@@ -209,7 +209,7 @@ class QtDownloadWorker(QThread):
     status_updated = Signal(str)
     items_planned = Signal(list)  # list of (title, url) after playlist expansion
     item_started = Signal(str, int, int)
-    item_finished = Signal(str, bool, str)
+    item_finished = Signal(str, bool, str, object)
     error_occurred = Signal(str, str)
     queue_completed = Signal(int, int)
 
@@ -219,25 +219,49 @@ class QtDownloadWorker(QThread):
         self.settings = dict(settings or {})
         self.cancelled = False
         self._current_index = 0
+        self._current_url = ""
         self.expanded_items = []
         worker = self
+
+        def _emit_item_finished(url, succeeded, format_type, result):
+            worker.item_finished.emit(
+                url,
+                bool(succeeded),
+                str(format_type or worker.settings.get("format", "video")),
+                dict(result) if isinstance(result, dict) else {},
+            )
 
         class _Engine(DownloadEngine):
             def _on_item_started(self, url, index, total):
                 worker._current_index = index
+                worker._current_url = url
                 worker.item_started.emit(url, index, total)
 
-            def _on_item_finished(self, url, success):
-                worker.item_finished.emit(url, success, worker.settings.get("format", "video"))
+        import inspect
+        engine_kwargs = {
+            "log": self.log_emitted.emit,
+            "status": self.status_updated.emit,
+            "progress": lambda data: self.progress_updated.emit({
+                "item_index": worker._current_index,
+                "url": worker._current_url,
+                **data,
+            }),
+            "error": self.error_occurred.emit,
+            "cancel": lambda: self.cancelled,
+        }
+        if "on_item_finished" in inspect.signature(DownloadEngine.__init__).parameters:
+            engine_kwargs["on_item_finished"] = _emit_item_finished
+        else:
+            def _fallback_item_finished(self_eng, url, success, format_type=None, result=None):
+                _emit_item_finished(
+                    url,
+                    success,
+                    format_type or worker.settings.get("format", "video"),
+                    result if isinstance(result, dict) else getattr(self_eng, "last_result", {}),
+                )
+            _Engine._on_item_finished = _fallback_item_finished
 
-        self.engine = _Engine(
-            self.settings,
-            log=self.log_emitted.emit,
-            status=self.status_updated.emit,
-            progress=lambda data: self.progress_updated.emit({"item_index": worker._current_index, **data}),
-            error=self.error_occurred.emit,
-            cancel=lambda: self.cancelled,
-        )
+        self.engine = _Engine(self.settings, **engine_kwargs)
 
     def cancel(self):
         self.cancelled = True
@@ -250,7 +274,11 @@ class QtDownloadWorker(QThread):
             # selected video remains one item even if the URL contains a
             # playlist parameter.
             if not self.settings.get("single_only", True):
-                pairs = expand_playlist_urls(self.urls, log=self.log_emitted.emit)
+                pairs = expand_playlist_urls(
+                    self.urls,
+                    log=self.log_emitted.emit,
+                    settings=self.settings,
+                )
                 self.expanded_items = pairs
                 self.urls = [url for _title, url in pairs]
                 self.items_planned.emit(pairs)
@@ -350,6 +378,7 @@ class QtMainWindow(QMainWindow):
         self._persist_settings = persist_settings
         self._preview_token = 0
         self._preview_workers = set()
+        self._pending_preview_url = ""
         self._thumbnail_workers = set()
         self._format_workers = set()
         self._download_worker = None
@@ -357,6 +386,7 @@ class QtMainWindow(QMainWindow):
         self._active_error_alert = None
         self._failed_this_run = []
         self._queue_rows = {}
+        self._active_queue_url = ""
         self._current_preview_data = None
         self._cookie_file_approved = False
         self._cookie_summary = None
@@ -1254,10 +1284,11 @@ class QtMainWindow(QMainWindow):
 
         self.log_box.appendPlainText(f"\n[INFO] Fetching exact format IDs for {url}...")
         self.list_formats_btn.setEnabled(False)
+        browser, cookies_file = self._preview_cookie_args()
         worker = FormatListWorker(
             url,
-            self.cookie_browser_combo.currentText(),
-            self.cookie_file_input.text().strip() if self._cookie_file_approved else "",
+            browser,
+            cookies_file,
             self.proxy_input.text().strip(),
             self,
         )
@@ -1587,35 +1618,58 @@ class QtMainWindow(QMainWindow):
     def _first_url(self):
         return next((line.strip() for line in self.url_text.toPlainText().splitlines() if line.strip()), "")
 
+    def _preview_cookie_args(self):
+        browser = self.cookie_browser_combo.currentText()
+        custom_file = getattr(self, "_custom_cookies_file", "") or self.cookie_file_input.text().strip()
+        if browser == "Custom cookies.txt file...":
+            cookies_file = custom_file if (self._cookie_file_approved or getattr(self, "_custom_cookies_file", "")) else ""
+            return "None", cookies_file
+        cookies_file = custom_file if self._cookie_file_approved else ""
+        return browser, cookies_file
+
     def _start_preview(self):
         url = self._current_preview_url()
         if not url:
+            self._pending_preview_url = ""
             return
         # Serialize extractions: overlapping yt-dlp runs are GIL-heavy and
         # starve the GUI thread (the classic multi-paste freeze).
         if any(w.isRunning() for w in tuple(self._preview_workers)):
+            self._pending_preview_url = url
             return
+        self._pending_preview_url = ""
         token = self._preview_token
         cached = self._batch_previews.get(url)
         if cached is not None:
             self._apply_preview(token, cached)
             return
         self.preview_status.setText("Fetching preview…")
+        browser, cookies_file = self._preview_cookie_args()
         worker = PreviewWorker(
             token, url,
-            self.cookie_browser_combo.currentText(),
-            self.cookie_file_input.text().strip() if self._cookie_file_approved else "",
+            browser,
+            cookies_file,
             self.proxy_input.text().strip(),
             self
         )
         worker.preview_ready.connect(self._apply_preview)
         worker.preview_failed.connect(self._apply_preview_error)
-        worker.finished.connect(lambda w=worker: self._preview_workers.discard(w))
-        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._on_preview_worker_finished(w))
         self._preview_workers.add(worker)
         worker.start()
 
+    def _on_preview_worker_finished(self, worker):
+        self._preview_workers.discard(worker)
+        worker.deleteLater()
+        if getattr(self, "_pending_preview_url", ""):
+            self._pending_preview_url = ""
+            if self._current_preview_url():
+                self._start_preview()
+            else:
+                self._clear_preview()
+
     def _clear_preview(self):
+        self._pending_preview_url = ""
         self._ghost_timer.stop()
         self._current_preview_data = None
         self.preview_title.setText("Paste a link to preview it")
@@ -1735,6 +1789,8 @@ class QtMainWindow(QMainWindow):
                     self._choose_output_folder()
                 return
 
+            browser_choice = self.cookie_browser_combo.currentText()
+            cookies_file_path = getattr(self, "_custom_cookies_file", "") or self.cookie_file_input.text().strip()
             settings = {
                 "format": "video" if self.video_radio.isChecked() else "audio",
                 "quality": self.quality_combo.currentText(),
@@ -1743,8 +1799,8 @@ class QtMainWindow(QMainWindow):
                 "ffmpeg_path": self.ffmpeg_path_input.text().strip() or get_default_ffmpeg_path(),
                 "single_only": self.single_only_check.isChecked(),
                 "filename_pattern": self.pattern_input.text().strip(),
-                "cookies_browser": self.cookie_browser_combo.currentText(),
-                "cookies_file": self.cookie_file_input.text().strip(),
+                "cookies_browser": "None" if browser_choice == "Custom cookies.txt file..." else browser_choice,
+                "cookies_file": cookies_file_path,
                 "proxy": self.proxy_input.text().strip(),
                 "embed_subtitles": self.download_subs_check.isChecked(),
                 "auto_subtitles": self.auto_subs_check.isChecked(),
@@ -1841,7 +1897,12 @@ class QtMainWindow(QMainWindow):
             self._download_worker.cancel()
             self.cancel_button.setEnabled(False)
             self.log_box.appendPlainText("[INFO] Cancellation requested...")
-            _kill_own_ffmpeg_children()
+            import threading
+            threading.Thread(
+                target=_kill_own_ffmpeg_children,
+                name="ggu-cancel-ffmpeg",
+                daemon=True,
+            ).start()
 
     def _on_progress_update(self, data):
         self.transfer_status.set_transfer_state(
@@ -1866,6 +1927,7 @@ class QtMainWindow(QMainWindow):
     def _queue_reset(self, pairs):
         """(Re)build queue rows from a list of (title, url) planned items."""
         self._queue_rows = {}
+        self._active_queue_url = ""
         self.queue_table.setRowCount(0)
         self.queue_retry_btn.setEnabled(False)
         # Keep Clear Queue disabled while downloads are in progress to prevent
@@ -1916,24 +1978,37 @@ class QtMainWindow(QMainWindow):
                 )
 
     def _on_queue_item_started(self, url, _index, _total):
+        self._active_queue_url = url
         self._queue_set_status(url, "Downloading", "#3a86ff")
         row = self._queue_row_for_url(url)
         if row is not None:
             self.queue_table.item(row, 3).setText("0%")
 
     def _on_queue_progress(self, data):
-        index = data.get("item_index") or 0
-        if index < 1 or index > self.queue_table.rowCount():
+        url = data.get("url")
+        if url:
+            row = self._queue_row_for_url(url)
+        else:
+            index = data.get("item_index") or 0
+            row = index - 1 if 1 <= index <= self.queue_table.rowCount() else None
+            if row is None:
+                active_url = getattr(self, "_active_queue_url", "")
+                if active_url:
+                    row = self._queue_row_for_url(active_url)
+        if row is None or row >= self.queue_table.rowCount():
             return
-        row = index - 1
         progress = data.get("progress") or 0
         self.queue_table.item(row, 3).setText(f"{progress:.0f}%")
         self.queue_table.item(row, 4).setText(data.get("download_rate") or "\u2014")
         self.queue_table.item(row, 5).setText(data.get("eta") or "\u2014")
 
-    def _on_queue_item_finished(self, url, succeeded, _format_type):
+    def _on_queue_item_finished(self, url, succeeded, _format_type, result=None):
         row = self._queue_row_for_url(url)
         if row is not None:
+            if isinstance(result, dict) and result.get("title"):
+                title_item = self.queue_table.item(row, 1)
+                if title_item is not None and (not title_item.text() or title_item.text() == url):
+                    title_item.setText(str(result["title"]))
             self.queue_table.item(row, 3).setText("100%" if succeeded else "\u2014")
             self.queue_table.item(row, 4).setText("\u2014")
             self.queue_table.item(row, 5).setText("\u2014")
@@ -2103,21 +2178,22 @@ class QtMainWindow(QMainWindow):
         self._active_error_alert = None
         QTimer.singleShot(0, self._show_next_error_alert)
 
-    def _on_item_finished(self, url, succeeded, format_type):
+    def _on_item_finished(self, url, succeeded, format_type, result=None):
         fingerprint = ""
-        result = {}
-        if self._download_worker is not None:
-            engine = getattr(self._download_worker, "engine", None)
-            result = getattr(engine, "last_result", {}) or {}
-            if succeeded:
-                fingerprint = compute_settings_fingerprint(self._download_worker.settings)
+        if self._download_worker is not None and succeeded:
+            fingerprint = compute_settings_fingerprint(self._download_worker.settings)
+        payload = result if isinstance(result, dict) else {}
+        title = str(payload.get("title") or "")
+        output_dir = str(payload.get("output_dir") or "")
+        final_file = str(payload.get("final_file") or "")
         update_history_entry(
             url,
             "Completed" if succeeded else "Failed or cancelled",
+            title=title,
             format_type=format_type,
             fingerprint=fingerprint,
-            output_dir=str(result.get("output_dir") or ""),
-            final_file=str(result.get("final_file") or ""),
+            output_dir=output_dir,
+            final_file=final_file,
         )
         if succeeded:
             self._play_notification_sound()

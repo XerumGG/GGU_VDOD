@@ -1,5 +1,6 @@
 """Connectivity checks and user-facing download error explanations."""
 
+import re
 import socket
 
 from ..core.constants import CONNECTIVITY_ENDPOINTS
@@ -26,9 +27,53 @@ CONNECTION_ERROR_HINTS = (
     "getaddrinfo failed", "10054", "10060", "10061",
 )
 
+RATE_LIMIT_HINTS = (
+    "too many requests",
+    "rate limit",
+    "rate-limit",
+    "ratelimit",
+)
+
+_HTTP_429_RE = re.compile(r"(?:^|\b(?:http|status|code|error)(?:\s+error)?\s*:?\s*)429\b")
+
+_GEO_BLOCK_PHRASES = (
+    "not available in your country",
+    "unavailable in your country",
+    "blocked in your country",
+    "not available in your region",
+    "unavailable in your region",
+    "blocked in your region",
+    "not available from your location",
+    "geo-restricted",
+    "geo restricted",
+    "georestricted",
+    "geo-blocked",
+    "geo blocked",
+    "geoblocked",
+    "geo restriction",
+    "geographic restriction",
+    "region-restricted",
+    "region restricted",
+    "region-locked",
+    "region locked",
+    "region-blocked",
+    "region blocked",
+    "country restriction",
+)
+
 
 def looks_like_connection_error(error):
-    return any(hint in str(error).lower() for hint in CONNECTION_ERROR_HINTS)
+    lower = str(error).lower()
+    return (
+        any(hint in lower for hint in CONNECTION_ERROR_HINTS)
+        or any(hint in lower for hint in RATE_LIMIT_HINTS)
+        or bool(_HTTP_429_RE.search(lower))
+    )
+
+
+def looks_like_retryable_error(error):
+    """Return True when an error is transient (network drop or HTTP 429 rate limit)."""
+    return looks_like_connection_error(error)
 
 
 def explain_download_error(error):
@@ -41,7 +86,7 @@ def explain_download_error(error):
         return "This content requires account access. Select browser cookies or a cookies.txt file."
     if "sign in" in lower or "login" in lower or "age-restricted" in lower:
         return "This content requires sign-in or age verification. Select valid browser cookies or a cookies.txt file."
-    if "not available in your country" in lower or "geo" in lower or "region" in lower:
+    if any(phrase in lower for phrase in _GEO_BLOCK_PHRASES):
         return "This content is region-restricted. Configure an appropriate proxy if you are authorized to access it."
     if "confirm you're not a bot" in lower or "captcha" in lower or "robot" in lower:
         return "The site requested bot verification. Try again later with valid browser cookies and an updated yt-dlp."

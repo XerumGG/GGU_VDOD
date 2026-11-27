@@ -5,10 +5,12 @@ through plain callables (log/status/progress/error/item events). This keeps
 the download pipeline testable and reusable without a running Qt loop.
 """
 
+import inspect
 import os
 import re
-import subprocess
+import signal
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -28,33 +30,152 @@ from ..core.constants import (
     VIDEO_FORMAT_EXTENSIONS,
 )
 from ..core.formatting import format_bytes, format_rate
+from ..services import network as network_service
 from ..services.network import (
     explain_download_error, looks_like_bot_check, looks_like_connection_error,
     looks_like_cookie_database_error, looks_like_subtitle_rate_limit,
 )
+from .model import DownloadJob, JobStatus, make_job
 
 
 class DownloadCancelled(Exception):
     """Raised from a progress hook to stop the active yt-dlp operation."""
 
 
+_TRACKED_FFMPEG_PIDS: set[int] = set()
+_TRACKED_PIDS_LOCK = threading.Lock()
+_CREDENTIAL_AUTH_MODES = frozenset({"credentials", "credential", "password", "basic", "local_test"})
+_NON_CREDENTIAL_COOKIE_MODES = frozenset({"browser_cookie", "imported_cookies", "cookies", "cookie", "cookie_only"})
+_RATE_LIMIT_HINTS = ("429", "too many requests", "rate limit", "ratelimit")
+
+
+def register_ffmpeg_pid(pid: int) -> None:
+    """Register an ffmpeg/ffprobe child PID for fast cleanup on cancellation."""
+    if isinstance(pid, int) and pid > 0:
+        with _TRACKED_PIDS_LOCK:
+            _TRACKED_FFMPEG_PIDS.add(pid)
+
+
+def unregister_ffmpeg_pid(pid: int) -> None:
+    """Unregister a finished ffmpeg/ffprobe child PID."""
+    with _TRACKED_PIDS_LOCK:
+        _TRACKED_FFMPEG_PIDS.discard(pid)
+
+
+def _win32_child_ffmpeg_pids(root_pid: int) -> list[int]:
+    """Enumerate ffmpeg.exe / ffprobe.exe descendants of ``root_pid`` via Toolhelp32."""
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    MAX_PATH = 260
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * MAX_PATH),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return []
+
+    children_by_parent: dict[int, list[tuple[int, str]]] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                children_by_parent.setdefault(int(entry.th32ParentProcessID), []).append(
+                    (int(entry.th32ProcessID), str(entry.szExeFile).lower())
+                )
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+
+    targets: list[int] = []
+    queue = [root_pid]
+    visited = {root_pid}
+    while queue:
+        parent = queue.pop(0)
+        for pid, exe_name in children_by_parent.get(parent, ()):
+            if pid in visited:
+                continue
+            visited.add(pid)
+            queue.append(pid)
+            if exe_name in ("ffmpeg.exe", "ffprobe.exe"):
+                targets.append(pid)
+    return targets
+
+
+def _terminate_win32_pid(pid: int) -> None:
+    """Terminate a single Windows process handle immediately."""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_TERMINATE = 0x0001
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+    if not handle:
+        return
+    try:
+        kernel32.TerminateProcess(handle, 1)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def kill_own_ffmpeg_children():
     """Terminate only ffmpeg/ffprobe processes spawned by this application,
     never unrelated system-wide instances owned by other programs."""
-    if sys.platform != "win32":
+    with _TRACKED_PIDS_LOCK:
+        tracked = list(_TRACKED_FFMPEG_PIDS)
+        _TRACKED_FFMPEG_PIDS.clear()
+
+    if sys.platform == "win32":
+        try:
+            pids = set(tracked)
+            pids.update(_win32_child_ffmpeg_pids(os.getpid()))
+            for pid in pids:
+                try:
+                    _terminate_win32_pid(pid)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         return
-    try:
-        my_pid = os.getpid()
-        query = (
-            "powershell", "-NoProfile", "-NonInteractive", "-Command",
-            "Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe' OR Name='ffprobe.exe'\" | "
-            f"Where-Object {{ $_.ParentProcessId -eq {my_pid} }} | "
-            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-        )
-        subprocess.run(query, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except Exception:
-        pass
+
+    for pid in tracked:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
 
 
 def format_eta_clean(eta_seconds) -> str:
@@ -98,7 +219,141 @@ yt_dlp = None
 PLAYLIST_EXPANSION_CAP = 500
 
 
-def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP):
+def _collect_js_runtimes() -> dict:
+    """Return available JS runtime definitions for yt-dlp challenge solving."""
+    js_runtimes = {}
+    try:
+        import shutil
+        qjs_bin = get_default_qjs_path()
+        if qjs_bin and os.path.exists(qjs_bin):
+            js_runtimes["quickjs"] = {"path": qjs_bin}
+        for rt in ("node", "deno", "bun", "qjs"):
+            rt_path = shutil.which(rt)
+            if rt_path:
+                key = "quickjs" if rt == "qjs" else rt
+                js_runtimes[key] = {"path": rt_path}
+    except Exception:
+        pass
+    return js_runtimes
+
+
+def _apply_impersonate_opts(ydl_opts: dict) -> None:
+    """Configure browser TLS impersonation when curl_cffi support is present."""
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        target = ImpersonateTarget.from_str("chrome")
+        ydl_opts["impersonate"] = target
+        ydl_opts.setdefault("extractor_args", {})["generic"] = ["impersonate"]
+    except Exception:
+        pass
+
+
+def _apply_cookies_and_proxy(ydl_opts: dict, settings: dict) -> None:
+    """Apply cookies and proxy configuration from settings onto ydl_opts."""
+    if not settings:
+        return
+    browser = settings.get("cookies_browser")
+    cookies_file = settings.get("cookies_file")
+    if cookies_file and os.path.exists(cookies_file):
+        ydl_opts["cookiefile"] = cookies_file
+    elif browser and browser not in ("None", "custom", "Custom cookies.txt file..."):
+        ydl_opts["cookiesfrombrowser"] = (browser.lower(),)
+
+    proxy = settings.get("proxy")
+    if proxy:
+        ydl_opts["proxy"] = proxy
+
+
+def _is_credential_auth_mode(auth_mode) -> bool:
+    """Return True only when the session's auth_mode represents username/password credentials."""
+    mode = str(auth_mode or "credentials").strip().lower()
+    if mode in _NON_CREDENTIAL_COOKIE_MODES or "cookie" in mode:
+        return False
+    return mode in _CREDENTIAL_AUTH_MODES
+
+
+def _resolve_domain_session_for_url(url: str) -> tuple[str, dict | None]:
+    """Resolve an active AuthManager session by walking exact host then parent domains."""
+    try:
+        from ..auth.manager import AuthManager
+        host = AuthManager.extract_domain(url)
+        if not host:
+            return "", None
+        parts = host.split(".")
+        if len(parts) <= 2:
+            candidates = [host]
+        else:
+            candidates = [".".join(parts[i:]) for i in range(len(parts) - 1)]
+        for candidate in candidates:
+            session = AuthManager.resolve_domain_session(candidate)
+            if session:
+                return candidate, session
+    except Exception:
+        pass
+    return "", None
+
+
+def _inject_domain_auth(ydl_opts: dict, url: str, log=None) -> None:
+    """Inject stored DPAPI credentials into ydl_opts when auth_mode allows credentials."""
+    matched_domain, session = _resolve_domain_session_for_url(url)
+    if not session:
+        return
+    auth_mode = session.get("auth_mode", "credentials")
+    if not _is_credential_auth_mode(auth_mode):
+        if log:
+            log(f"[INFO] Active domain session for {matched_domain} uses '{auth_mode}'; skipping credential injection.")
+        return
+    account_lbl = session.get("account_label")
+    sec = session.get("secret")
+    if account_lbl and sec:
+        ydl_opts["username"] = account_lbl
+        ydl_opts["password"] = sec
+        if log:
+            log(f"[INFO] Injected stored DPAPI account credentials for domain: {matched_domain} ({account_lbl})")
+    elif log:
+        log(f"[INFO] Injected active domain session for: {matched_domain}")
+
+
+def _resolve_entry_url(entry: dict, playlist_url: str) -> str:
+    """Resolve a flat playlist entry's URL, preserving valid non-YouTube and relative URLs."""
+    ie_key = str(entry.get("ie_key") or "").lower()
+    raw_candidates = [
+        entry.get("webpage_url"),
+        entry.get("original_url"),
+        entry.get("url"),
+    ]
+    if "youtube" in ie_key and entry.get("id"):
+        raw_candidates.append(entry.get("id"))
+
+    for raw in raw_candidates:
+        if not isinstance(raw, str):
+            continue
+        candidate = raw.strip()
+        if not candidate:
+            continue
+        if candidate.startswith("//"):
+            candidate = f"https:{candidate}"
+        lower = candidate.lower()
+        if lower.startswith(("http://", "https://")):
+            return candidate
+        parsed = urllib.parse.urlparse(candidate)
+        if parsed.scheme:
+            # Preserve valid non-HTTP schemes if explicitly present (e.g. rtmp, ftp)
+            return candidate
+        if "youtube" in ie_key and "/" not in candidate:
+            return f"https://www.youtube.com/watch?v={candidate}"
+        if candidate.startswith(("/", "./", "../")) or (
+            ("/" in candidate or "." in candidate)
+            and not any(ch.isspace() for ch in candidate)
+            and candidate != "wrong"
+        ):
+            joined = urllib.parse.urljoin(playlist_url, candidate)
+            if joined.lower().startswith(("http://", "https://")):
+                return joined
+    return ""
+
+
+def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, settings=None):
     """Expand playlist URLs into individual (title, url) pairs via cheap flat extraction.
 
     Non-playlist URLs pass through with an empty title. Anything that fails to
@@ -109,51 +364,63 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP):
         return [("", u) for u in urls]
     expanded = []
     max_items = max(1, int(max_items or PLAYLIST_EXPANSION_CAP))
-    seen_counts = {}
+    settings = dict(settings or {})
+
+    base_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "remote_components": ["ejs:github"],
+    }
+    js_runtimes = _collect_js_runtimes()
+    if js_runtimes:
+        base_opts["js_runtimes"] = js_runtimes
+    _apply_impersonate_opts(base_opts)
+    _apply_cookies_and_proxy(base_opts, settings)
+
     try:
-        with yt_dlp_mod.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True}) as ydl:
-            for url in urls:
-                info = None
-                try:
+        for url in urls:
+            per_url_opts = dict(base_opts)
+            if "extractor_args" in base_opts:
+                per_url_opts["extractor_args"] = {k: list(v) if isinstance(v, list) else v for k, v in base_opts["extractor_args"].items()}
+            _inject_domain_auth(per_url_opts, url, log=log)
+
+            info = None
+            try:
+                with yt_dlp_mod.YoutubeDL(per_url_opts) as ydl:
                     info = ydl.extract_info(url, download=False)
-                except Exception as error:
-                    if log:
-                        log(f"[INFO] Playlist pre-check skipped for {url}: {error}")
-                if isinstance(info, dict) and info.get("_type") == "playlist" and info.get("entries"):
-                    entries = []
-                    for entry in info["entries"]:
-                        if not isinstance(entry, dict):
-                            continue
-                        entry_url = (
-                            entry.get("webpage_url")
-                            or entry.get("original_url")
-                            or entry.get("url")
-                            or ""
-                        )
-                        if entry_url.startswith("//"):
-                            entry_url = f"https:{entry_url}"
-                        if not urllib.parse.urlparse(entry_url).scheme:
-                            ie_key = str(entry.get("ie_key") or "").lower()
-                            if "youtube" in ie_key:
-                                entry_url = f"https://www.youtube.com/watch?v={entry_url}"
-                        if not entry_url.startswith(("http://", "https://")):
-                            continue
-                        entries.append((entry.get("title") or entry_url, entry_url))
-                        if len(entries) >= max_items:
-                            break
+            except Exception as error:
+                if log:
+                    log(f"[INFO] Playlist pre-check skipped for {url}: {error}")
+
+            raw_entries = info.get("entries") if isinstance(info, dict) else None
+            if isinstance(info, dict) and info.get("_type") == "playlist" and raw_entries is not None:
+                entries = []
+                capped = False
+                for entry in raw_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_url = _resolve_entry_url(entry, url)
+                    if not entry_url:
+                        continue
+                    if len(entries) >= max_items:
+                        capped = True
+                        break
+                    entries.append((entry.get("title") or entry_url, entry_url))
+                if entries:
                     if log:
                         log(
                             f"[INFO] Playlist detected: expanding into {len(entries)} item(s)"
-                            + (" (capped)" if len(info.get("entries") or []) > len(entries) else "")
+                            + (" (capped)" if capped else "")
                         )
-                    for title, entry_url in entries:
-                        seen_counts[entry_url] = seen_counts.get(entry_url, 0) + 1
-                        suffix = f" #{seen_counts[entry_url]}" if seen_counts[entry_url] > 1 else ""
-                        expanded.append((f"{title}{suffix}", entry_url))
+                    expanded.extend(entries)
                 else:
                     expanded.append(("", url))
+            else:
+                expanded.append(("", url))
     except Exception:
         return [("", u) for u in urls]
+
     # Deduplicate identical media URLs while keeping the first title.
     result = []
     seen = set()
@@ -196,10 +463,58 @@ class YTDLPEventLogger:
         self._emit(f"[ERROR] {clean_msg}")
 
 
+def _call_with_arity(fn, args_4):
+    """Invoke a callback with 4, 3, or 2 positional arguments based on its signature."""
+    if fn is None:
+        return
+    try:
+        sig = inspect.signature(fn)
+        params = list(sig.parameters.values())
+        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_count = sum(
+            1 for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        )
+    except (ValueError, TypeError):
+        has_varargs = True
+        pos_count = len(args_4)
+
+    if has_varargs or pos_count >= 4:
+        fn(*args_4)
+    elif pos_count == 3:
+        fn(*args_4[:3])
+    else:
+        fn(*args_4[:2])
+
+
+def _is_rate_limit_error(error) -> bool:
+    """Return True if an error looks like HTTP 429 or platform rate limiting."""
+    text = str(error).lower()
+    return any(hint in text for hint in _RATE_LIMIT_HINTS)
+
+
+def _is_retryable_network_or_rate_error(error) -> bool:
+    """Return True for transient network errors or HTTP 429 rate-limit errors."""
+    checker = getattr(network_service, "looks_like_retryable_error", None)
+    if callable(checker) and checker(error):
+        return True
+    return looks_like_connection_error(error) or _is_rate_limit_error(error)
+
+
 class DownloadEngine:
     """Runs a download queue and reports structured events through callables."""
 
-    def __init__(self, settings, log=None, status=None, progress=None, error=None, cancel=None):
+    def __init__(
+        self,
+        settings,
+        log=None,
+        status=None,
+        progress=None,
+        error=None,
+        cancel=None,
+        on_item_started=None,
+        on_item_finished=None,
+    ):
         self.settings = dict(settings or {})
         self._log = log or (lambda message: None)
         self.last_result = {}
@@ -207,9 +522,33 @@ class DownloadEngine:
         self._progress = progress or (lambda data: None)
         self._error = error or (lambda url, message: None)
         self._cancel = cancel or (lambda: False)
+        self._on_item_started_cb = on_item_started
+        self._on_item_finished_cb = on_item_finished
+        self.jobs: dict[str, DownloadJob] = {}
+        self.current_job: DownloadJob | None = None
 
     def cancelled(self) -> bool:
         return bool(self._cancel())
+
+    def _sleep(self, seconds: float) -> bool:
+        """Sleep in short increments so cancellation interrupts backoff promptly.
+
+        Returns False if cancelled during sleep, True otherwise.
+        """
+        remaining = max(0.0, float(seconds))
+        while remaining > 0:
+            if self.cancelled():
+                return False
+            step = min(0.1, remaining)
+            time.sleep(step)
+            remaining -= step
+        return not self.cancelled()
+
+    @staticmethod
+    def _backoff_seconds(retry_index: int) -> float:
+        """Compute exponential backoff delay in seconds for the given 1-based retry."""
+        base = max(0.1, float(RETRY_WAIT_SECONDS))
+        return min(base * (2 ** max(0, retry_index - 1)), 60.0)
 
     @staticmethod
     def _disk_guard_message(free_bytes, required_bytes):
@@ -220,7 +559,42 @@ class DownloadEngine:
             f"{format_bytes(required_bytes)}, only {format_bytes(free_bytes)} free on the target drive"
         )
 
-    def _verify_integrity(self, final_file):
+    def _resolve_ffprobe_path(self, ffmpeg_path: str = "") -> str | None:
+        """Call probe.get_ffprobe_binary_path with custom_ffmpeg_path when supported."""
+        from ..services.probe import get_ffprobe_binary_path
+
+        custom = ffmpeg_path or self.settings.get("ffmpeg_path", "") or ""
+        try:
+            sig = inspect.signature(get_ffprobe_binary_path)
+            if "custom_ffmpeg_path" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return get_ffprobe_binary_path(custom_ffmpeg_path=custom)
+        except (ValueError, TypeError):
+            pass
+        return get_ffprobe_binary_path()
+
+    @staticmethod
+    def _call_probe_media_file(target: str, ffprobe_path: str | None = None, timeout: int = 20) -> dict:
+        """Call probe.probe_media_file while staying compatible with custom or mocked signatures."""
+        from ..services.probe import probe_media_file
+
+        kwargs: dict = {}
+        try:
+            sig = inspect.signature(probe_media_file)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if ffprobe_path and ("ffprobe_path" in params or has_var_kw):
+                kwargs["ffprobe_path"] = ffprobe_path
+            if "timeout" in params or has_var_kw:
+                kwargs["timeout"] = timeout
+        except (ValueError, TypeError):
+            if ffprobe_path:
+                kwargs["ffprobe_path"] = ffprobe_path
+            kwargs["timeout"] = timeout
+        return probe_media_file(target, **kwargs)
+
+    def _verify_integrity(self, final_file, ffmpeg_path: str = ""):
         """Fail broken or placeholder outputs instead of reporting false success."""
         if not final_file or not os.path.isfile(final_file):
             raise ValueError("media integrity check failed: output file was not created")
@@ -229,24 +603,22 @@ class DownloadEngine:
             raise ValueError(
                 f"media integrity check failed: output is only {format_bytes(size)} - likely a broken placeholder"
             )
-        try:
-            from ..services.probe import get_ffprobe_binary_path, probe_media_file
-            if get_ffprobe_binary_path():
-                res = probe_media_file(final_file, timeout=20)
-                if res.get("success") and not res.get("is_healthy", True):
-                    raise ValueError("media integrity check failed: ffprobe reports unhealthy streams")
-        except ValueError:
-            raise
-        except Exception:
-            pass
+        ffprobe_exe = self._resolve_ffprobe_path(ffmpeg_path)
+        if ffprobe_exe:
+            res = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe, timeout=20)
+            if not isinstance(res, dict) or not res.get("success"):
+                err_detail = res.get("error") if isinstance(res, dict) else "ffprobe failed"
+                raise ValueError(f"media integrity check failed: {err_detail or 'ffprobe failed'}")
+            if not res.get("is_healthy", True):
+                raise ValueError("media integrity check failed: ffprobe reports unhealthy streams")
 
     @staticmethod
     def _resolve_final_file(info, output_dir, started_at, target_ext):
         """Find the actual post-processed output produced by yt-dlp.
 
         yt-dlp does not reliably return ``filepath`` after remuxing or
-        recoding. Prefer an explicit final path, then locate the newly written
-        requested-format file so a successful MP4 is never reported as absent.
+        recoding. Prefer an explicit final path, then walk ``output_dir``
+        recursively so subdirectory filename patterns also resolve cleanly.
         """
         target_ext = str(target_ext or "").lower().lstrip(".")
         candidates = []
@@ -275,19 +647,22 @@ class DownloadEngine:
 
         try:
             recent_outputs = []
-            for name in os.listdir(output_dir):
-                path = os.path.join(output_dir, name)
-                lower_name = name.lower()
-                if (
-                    not os.path.isfile(path)
-                    or not matches_target(path)
-                    or lower_name.endswith((".part", ".ytdl"))
-                    or ".temp." in lower_name
-                    or re.search(r"\.f\d+\.", lower_name)
-                ):
-                    continue
-                if os.path.getmtime(path) >= started_at - 2:
-                    recent_outputs.append(path)
+            for root, _dirs, files in os.walk(output_dir):
+                for name in files:
+                    path = os.path.join(root, name)
+                    lower_name = name.lower()
+                    if (
+                        not os.path.isfile(path)
+                        or not matches_target(path)
+                        or lower_name.endswith((".part", ".ytdl"))
+                        or ".temp." in lower_name
+                        or ".ggu-conv." in lower_name
+                        or ".ggu-converted." in lower_name
+                        or re.search(r"\.f\d+\.", lower_name)
+                    ):
+                        continue
+                    if os.path.getmtime(path) >= started_at - 2:
+                        recent_outputs.append(path)
             if recent_outputs:
                 return max(recent_outputs, key=os.path.getmtime)
         except OSError:
@@ -305,18 +680,46 @@ class DownloadEngine:
 
         success_count = 0
         failure_count = 0
+        format_type = str(self.settings.get("format", "video"))
 
         for index, url in enumerate(urls, 1):
             if self.cancelled():
                 self._log("[INFO] Download operation cancelled by user.")
                 break
 
+            job = make_job(url, self.settings)
+            self.jobs[url] = job
+            self.current_job = job
+
             self._on_item_started(url, index, len(urls))
+            if self._on_item_started_cb is not None:
+                self._on_item_started_cb(url, index, len(urls))
             self._log(f"\n--- [Queue {index}/{len(urls)}] Processing {url} ---")
             self._status(f"Downloading item {index} of {len(urls)}...")
 
             success = self._download_with_retries(url)
-            self._on_item_finished(url, success)
+            if success:
+                base_res = self.last_result if isinstance(self.last_result, dict) else {}
+                item_result = {
+                    "title": base_res.get("title") or job.title,
+                    "output_dir": base_res.get("output_dir") or job.output_dir,
+                    "final_file": base_res.get("final_file") or job.final_file,
+                    "error": "",
+                    "job": job.snapshot(),
+                }
+            else:
+                item_result = {
+                    "title": job.title,
+                    "output_dir": job.output_dir,
+                    "final_file": job.final_file,
+                    "error": job.error,
+                    "job": job.snapshot(),
+                }
+
+            _call_with_arity(self._on_item_finished, (url, success, format_type, dict(item_result)))
+            if self._on_item_finished_cb is not None:
+                _call_with_arity(self._on_item_finished_cb, (url, success, format_type, dict(item_result)))
+
             if success:
                 success_count += 1
             else:
@@ -327,28 +730,57 @@ class DownloadEngine:
     def _on_item_started(self, url, index, total):
         pass  # overridden by adapters that need per-item start events
 
-    def _on_item_finished(self, url, success):
+    def _on_item_finished(self, url, success, format_type="video", result=None):
         pass  # overridden by adapters that need per-item completion events
 
     def _download_with_retries(self, url):
-        """Retry recoverable failures while keeping the final error visible."""
+        """Retry recoverable failures while preserving the genuine error on failure."""
         settings = dict(self.settings)
         self.last_result = {}
+
+        if self.current_job is not None and self.current_job.url == url:
+            job = self.current_job
+        else:
+            job = make_job(url, settings)
+            self.jobs[url] = job
+            self.current_job = job
+
         cookie_fallback_used = False
         subtitle_fallback_used = False
         botcheck_fallback_used = False
 
-        for attempt in range(1, MAX_RETRIES + 1):
+        attempt = 1
+        retry_count = 0
+        last_error: Exception | None = None
+
+        while attempt <= MAX_RETRIES:
             if self.cancelled():
+                job.mark_cancelled()
+                self.last_result = {}
                 self._log("[INFO] Item cancelled.")
                 return False
+
+            job.mark_downloading(attempt=attempt)
             try:
                 self.process_url(url, settings)
+                title = ""
+                output_dir = ""
+                final_file = ""
+                if isinstance(self.last_result, dict):
+                    title = str(self.last_result.get("title") or "")
+                    output_dir = str(self.last_result.get("output_dir") or "")
+                    final_file = str(self.last_result.get("final_file") or "")
+                job.mark_completed(final_file=final_file, title=title, output_dir=output_dir)
+                if isinstance(self.last_result, dict) and self.last_result:
+                    self.last_result["job"] = job.snapshot()
                 return True
             except DownloadCancelled:
+                job.mark_cancelled()
+                self.last_result = {}
                 self._log("[INFO] Item cancelled.")
                 return False
             except Exception as error:
+                last_error = error
                 if (
                     not cookie_fallback_used
                     and settings.get("cookies_browser") not in (None, "", "None")
@@ -387,23 +819,36 @@ class DownloadEngine:
                         "YouTube client (VisionOS/Web). For reliable access configure browser cookies."
                     )
                     continue
-                if looks_like_connection_error(error) and attempt < MAX_RETRIES:
-                    self._status(f"Connection issue; retrying ({attempt}/{MAX_RETRIES})...")
-                    self._log(
-                        f"[WARNING] Network error. Retrying in {RETRY_WAIT_SECONDS}s "
-                        f"({attempt}/{MAX_RETRIES})..."
-                    )
-                    for _ in range(RETRY_WAIT_SECONDS * 10):
-                        if self.cancelled():
-                            break
-                        time.sleep(0.1)
+                if _is_retryable_network_or_rate_error(error) and attempt < MAX_RETRIES:
+                    retry_count += 1
+                    wait_seconds = self._backoff_seconds(retry_count)
+                    wait_label = f"{wait_seconds:.1f}s" if wait_seconds % 1 else f"{int(wait_seconds)}s"
+                    if _is_rate_limit_error(error):
+                        self._status(f"Rate limited (HTTP 429); backing off ({attempt}/{MAX_RETRIES})...")
+                        self._log(
+                            f"[WARNING] Rate limited (HTTP 429). Retrying in {wait_label} "
+                            f"({attempt}/{MAX_RETRIES})..."
+                        )
+                    else:
+                        self._status(f"Connection issue; retrying ({attempt}/{MAX_RETRIES})...")
+                        self._log(
+                            f"[WARNING] Network error. Retrying in {wait_label} "
+                            f"({attempt}/{MAX_RETRIES})..."
+                        )
+                    if not self._sleep(wait_seconds):
+                        job.mark_cancelled()
+                        self.last_result = {}
+                        self._log("[INFO] Item cancelled.")
+                        return False
+                    attempt += 1
                     continue
-                self._log(f"[ERROR] Failed {url}: {explain_download_error(error)}")
-                self._error(url, str(error))
-                return False
-        # All retry attempts exhausted via fallback branches without success.
-        self._log(f"[ERROR] Failed {url}: all retry strategies exhausted")
-        self._error(url, "all retry strategies exhausted")
+                break
+
+        err_msg = str(last_error) if last_error is not None else "Download failed"
+        job.mark_failed(err_msg)
+        self.last_result = {}
+        self._log(f"[ERROR] Failed {url}: {explain_download_error(last_error or err_msg)}")
+        self._error(url, err_msg)
         return False
 
     def process_url(self, url, settings):
@@ -417,6 +862,11 @@ class DownloadEngine:
         if not target_ext:
             raise ValueError("Choose a valid output format before downloading.")
 
+        yt_dlp_mod = load_yt_dlp()
+        if not yt_dlp_mod:
+            raise RuntimeError("yt-dlp library is missing.")
+
+        job = self.current_job if (self.current_job is not None and self.current_job.url == url) else None
         last_emit = [0.0]
         disk_state = {"checked": False}
 
@@ -449,15 +899,25 @@ class DownloadEngine:
                 eta = d.get("eta") or 0
 
                 percent = (downloaded / total * 100.0) if total > 0 else 0
+                rate_str = format_rate(speed)
+                transferred_str = f"{format_bytes(downloaded)} / {format_bytes(total)}" if total else format_bytes(downloaded)
+                eta_str = format_eta_clean(eta)
+                if job is not None:
+                    job.progress = percent
+                    job.speed = rate_str
+                    job.transferred = transferred_str
+                    job.eta = eta_str
                 self._progress({
                     "status": "Downloading...",
                     "progress": percent,
-                    "download_rate": format_rate(speed),
+                    "download_rate": rate_str,
                     "upload_rate": "0 B/s",
-                    "transferred": f"{format_bytes(downloaded)} / {format_bytes(total)}" if total else format_bytes(downloaded),
-                    "eta": format_eta_clean(eta),
+                    "transferred": transferred_str,
+                    "eta": eta_str,
                 })
             elif status == "finished":
+                if job is not None:
+                    job.mark_processing()
                 self._log("[INFO] Primary download complete. Finalizing media file...")
 
         ydl_opts = {
@@ -475,34 +935,13 @@ class DownloadEngine:
             "postprocessors": [],
         }
 
-        try:
-            import shutil
-            js_runtimes = {}
-            qjs_bin = get_default_qjs_path()
-            if qjs_bin and os.path.exists(qjs_bin):
-                js_runtimes["quickjs"] = {"path": qjs_bin}
-            for rt in ["node", "deno", "bun", "qjs"]:
-                rt_path = shutil.which(rt)
-                if rt_path:
-                    key = "quickjs" if rt == "qjs" else rt
-                    js_runtimes[key] = {"path": rt_path}
-            if js_runtimes:
-                ydl_opts["js_runtimes"] = js_runtimes
-        except Exception:
-            pass
+        js_runtimes = _collect_js_runtimes()
+        if js_runtimes:
+            ydl_opts["js_runtimes"] = js_runtimes
 
         ydl_opts["remote_components"] = ["ejs:github"]
 
-        extractor_args = {}
-        try:
-            from yt_dlp.networking.impersonate import ImpersonateTarget
-            target = ImpersonateTarget.from_str("chrome")
-            ydl_opts["impersonate"] = target
-            extractor_args["generic"] = ["impersonate"]
-        except Exception:
-            pass
-        if extractor_args:
-            ydl_opts["extractor_args"] = extractor_args
+        _apply_impersonate_opts(ydl_opts)
         if settings.get("youtube_alt_clients"):
             # Alternate clients visionos/web provide the full 4K/2K/1080p/720p stream
             # catalog while bypassing standard browser bot-checks.
@@ -511,31 +950,18 @@ class DownloadEngine:
             ]
 
         # Automatic DPAPI Account & Session Injection for current target URL
-        try:
-            target_domain = urllib.parse.urlparse(url).netloc
-            if target_domain:
-                from ..auth.manager import AuthManager
-                session = AuthManager.resolve_domain_session(target_domain)
-                if session:
-                    account_lbl = session.get("account_label")
-                    sec = session.get("secret")
-                    if account_lbl and sec:
-                        ydl_opts["username"] = account_lbl
-                        ydl_opts["password"] = sec
-                        self._log(f"[INFO] Injected stored DPAPI account credentials for domain: {target_domain} ({account_lbl})")
-                    else:
-                        self._log(f"[INFO] Injected active domain session for: {target_domain}")
-        except Exception:
-            pass
+        _inject_domain_auth(ydl_opts, url, log=self._log)
 
         # User-configured FFmpeg path takes priority over bundled defaults.
+        # Rely exclusively on yt-dlp's ffmpeg_location instead of mutating os.environ["PATH"].
         user_ffmpeg = settings.get("ffmpeg_path") or ""
         if user_ffmpeg and os.path.exists(user_ffmpeg):
-            target_ffmpeg_dir = os.path.dirname(user_ffmpeg)
+            target_ffmpeg_dir = user_ffmpeg if os.path.isdir(user_ffmpeg) else os.path.dirname(user_ffmpeg)
         else:
             ffmpeg_dir = get_default_ffmpeg_dir()
             ffmpeg_path = get_default_ffmpeg_path()
-            if ffmpeg_dir and os.path.isdir(ffmpeg_dir) and os.path.exists(os.path.join(ffmpeg_dir, "ffmpeg.exe")):
+            ffmpeg_bin = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+            if ffmpeg_dir and os.path.isdir(ffmpeg_dir) and os.path.exists(os.path.join(ffmpeg_dir, ffmpeg_bin)):
                 target_ffmpeg_dir = ffmpeg_dir
             elif ffmpeg_path and os.path.exists(ffmpeg_path):
                 target_ffmpeg_dir = os.path.dirname(ffmpeg_path)
@@ -543,27 +969,15 @@ class DownloadEngine:
                 target_ffmpeg_dir = None
 
         if target_ffmpeg_dir:
-            path_entries = os.environ.get("PATH", "").split(os.pathsep)
-            if target_ffmpeg_dir not in path_entries:
-                os.environ["PATH"] = target_ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
             ydl_opts["ffmpeg_location"] = target_ffmpeg_dir
-            ffprobe_status = "(ffmpeg.exe & ffprobe.exe)" if os.path.exists(os.path.join(target_ffmpeg_dir, "ffprobe.exe")) else "(ffmpeg.exe)"
+            ffprobe_bin = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+            ffprobe_status = "(ffmpeg & ffprobe)" if os.path.exists(os.path.join(target_ffmpeg_dir, ffprobe_bin)) else "(ffmpeg)"
             self._log(f"[INFO] Using FFmpeg directory: {target_ffmpeg_dir} {ffprobe_status}")
         else:
             self._log("[WARNING] FFmpeg binary not found! Video merging and container conversion may be limited.")
 
-        # Cookies configuration
-        browser = settings.get("cookies_browser")
-        cookies_file = settings.get("cookies_file")
-        if cookies_file and os.path.exists(cookies_file):
-            ydl_opts["cookiefile"] = cookies_file
-        elif browser and browser not in ("None", "custom", "Custom cookies.txt file..."):
-            ydl_opts["cookiesfrombrowser"] = (browser.lower(),)
-
-        # Proxy configuration
-        proxy = settings.get("proxy")
-        if proxy:
-            ydl_opts["proxy"] = proxy
+        # Cookies and proxy configuration
+        _apply_cookies_and_proxy(ydl_opts, settings)
 
         # Subtitles configuration
         if settings.get("embed_subtitles"):
@@ -586,25 +1000,35 @@ class DownloadEngine:
         if settings.get("live_start_from_beginning"):
             ydl_opts["live_from_start"] = True
 
-        # Timestamp Cutter (start & end time range clipping)
+        # Timestamp Cutter: prefer yt-dlp download_ranges so thumbnail/subtitle/metadata
+        # postprocessors are never given -ss/-to, and never double-trim custom PPs.
         start_time_str = settings.get("start_time")
         end_time_str = settings.get("end_time")
         from ..services.probe import parse_time_str_to_seconds
         start_sec = parse_time_str_to_seconds(start_time_str)
         end_sec = parse_time_str_to_seconds(end_time_str)
+        trim_args: list[str] = []
         if start_sec is not None or end_sec is not None:
             s_val = start_sec if start_sec is not None else 0.0
             e_val = end_sec if end_sec is not None else None
-
-            ffmpeg_trim_args = []
-            if s_val > 0:
-                ffmpeg_trim_args.extend(["-ss", str(s_val)])
-            if e_val is not None:
-                ffmpeg_trim_args.extend(["-to", str(e_val)])
-
-            if ffmpeg_trim_args:
-                ydl_opts["postprocessor_args"] = {"ffmpeg": ffmpeg_trim_args}
-                self._log(f"[INFO] Video Timestamp Cutter active: Clipping range [{start_time_str or '00:00'} -> {end_time_str or 'END'}]")
+            if e_val is not None and e_val <= s_val:
+                raise ValueError("Timestamp Cutter end time must be after start time.")
+            range_func = getattr(getattr(yt_dlp_mod, "utils", None), "download_range_func", None)
+            if range_func is not None:
+                ydl_opts["download_ranges"] = range_func(
+                    None,
+                    [(s_val, e_val if e_val is not None else float("inf"))],
+                )
+                ydl_opts["force_keyframes_at_cuts"] = True
+            else:
+                if s_val > 0:
+                    trim_args.extend(["-ss", str(s_val)])
+                if e_val is not None:
+                    trim_args.extend(["-to", str(e_val)])
+            self._log(
+                f"[INFO] Video Timestamp Cutter active: Clipping range "
+                f"[{start_time_str or '00:00'} -> {end_time_str or 'END'}]"
+            )
 
         # Format & Quality selection
         exact_format_id = settings.get("exact_format_id")
@@ -624,9 +1048,10 @@ class DownloadEngine:
                     f"/bestvideo[height<={height}]+bestaudio"
                     f"/bestvideo[width<={height}]+bestaudio[protocol^=http]"
                     f"/bestvideo[width<={height}]+bestaudio"
+                    f"/best[height<={height}]"
                     f"/bestvideo+bestaudio[protocol^=http]"
                     f"/bestvideo+bestaudio"
-                    f"/best[height<={height}]/best"
+                    f"/best"
                 )
                 ydl_opts["format_sort"] = [f"res:{height}", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
             else:
@@ -647,26 +1072,37 @@ class DownloadEngine:
             ydl_opts["merge_output_format"] = (
                 target_ext if target_ext in ("mp4", "mkv", "webm", "ogv", "flv", "avi", "mov", "m4v", "ts", "3gp") else "mkv"
             )
-            if not video_args:
-                # No custom re-encode requested: let yt-dlp remux/recode directly.
+            if not video_args and not trim_args:
+                # No custom re-encode or PP-level trim requested: let yt-dlp remux/recode directly.
                 ydl_opts["recode_video"] = target_ext
 
         started_at = time.time()
-        yt_dlp_mod = load_yt_dlp()
-        if not yt_dlp_mod:
-            raise RuntimeError("yt-dlp library is missing.")
         with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
             if is_audio:
-                ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args))
-            elif video_args:
-                ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args))
+                pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
+            elif video_args or trim_args:
+                pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
             info = ydl.extract_info(url, download=True)
 
         if settings.get("clean_sidecars", True):
             clean_video_sidecars(output_dir, started_at, target_ext)
         final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
-        self.last_result = {"output_dir": output_dir, "final_file": final_file or ""}
-        self._verify_integrity(final_file)
+        self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
+
+        resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
+        if job is not None:
+            job.title = resolved_title or job.title
+            job.output_dir = output_dir
+            job.final_file = final_file or ""
+        self.last_result = {
+            "title": resolved_title,
+            "output_dir": output_dir,
+            "final_file": final_file or "",
+            "job": job.snapshot() if job is not None else make_job(url, settings, title=resolved_title).snapshot(),
+        }
+
         self._report_selected_format(info, settings, target_ext, final_file)
         self._log(f"[SUCCESS] Successfully processed: {url}")
 
@@ -693,21 +1129,28 @@ class DownloadEngine:
         if stream_details:
             self._log("[FORMAT] Selected source " + " | ".join(stream_details))
         requested_height = HEIGHT_MAP.get(settings.get("quality"))
-        if requested_height and selected_heights and max(selected_heights) < requested_height:
+        if requested_height and selected_heights:
+            actual_height = max(selected_heights)
             available = sorted(
                 {int(f.get("height")) for f in (info.get("formats") or [])
                  if isinstance(f, dict) and f.get("height")}
             )
-            closest = max([h for h in available if h <= requested_height], default=None)
-            self._log(
-                f"[FORMAT] Requested {requested_height}p; source only provided {max(selected_heights)}p. "
-                "The highest accessible lower-quality stream was used."
-            )
-            if available:
-                closest_label = f"{closest}p" if closest is not None else "N/A"
+            if actual_height < requested_height:
+                closest = max([h for h in available if h <= requested_height], default=None)
                 self._log(
-                    f"[FORMAT] Available heights: {', '.join(map(str, available))}. "
-                    f"Closest match to your request: {closest_label}"
+                    f"[WARNING] Requested {requested_height}p; source only provided {actual_height}p. "
+                    "The highest accessible lower-quality stream was used."
+                )
+                if available:
+                    closest_label = f"{closest}p" if closest is not None else "N/A"
+                    self._log(
+                        f"[FORMAT] Available heights: {', '.join(map(str, available))}. "
+                        f"Closest match to your request: {closest_label}"
+                    )
+            elif actual_height > requested_height:
+                self._log(
+                    f"[WARNING] Requested {requested_height}p was unavailable; "
+                    f"fallback selected {actual_height}p instead."
                 )
         conversion_resolution = settings.get("conversion_resolution", "Source")
         if conversion_resolution != "Source":
@@ -717,13 +1160,15 @@ class DownloadEngine:
         self._log(f"[FORMAT] Final container target: {target_ext.upper()}")
         if final_file and os.path.isfile(final_file):
             try:
-                from ..services.probe import probe_media_file
-                probe = probe_media_file(final_file)
-                if probe:
-                    w = probe.get("width")
-                    h = probe.get("height")
-                    vc = probe.get("video_codec")
-                    ac = probe.get("audio_codec")
+                ffprobe_exe = self._resolve_ffprobe_path(settings.get("ffmpeg_path", ""))
+                probe = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe)
+                if isinstance(probe, dict) and probe.get("success"):
+                    v_streams = probe.get("video_streams") or []
+                    a_streams = probe.get("audio_streams") or []
+                    w = probe.get("width") or (v_streams[0].get("width") if v_streams else None)
+                    h = probe.get("height") or (v_streams[0].get("height") if v_streams else None)
+                    vc = probe.get("video_codec") or (v_streams[0].get("codec_name") if v_streams else None)
+                    ac = probe.get("audio_codec") or (a_streams[0].get("codec_name") if a_streams else None)
                     if w and h:
                         self._log(f"[FORMAT] Verified output file on disk: {w}x{h} ({h}p), video={vc}, audio={ac}")
             except Exception:

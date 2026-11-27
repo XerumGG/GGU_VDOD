@@ -9,9 +9,27 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..config.paths import get_default_ffprobe_path
 
+MediaProbeResult = Dict[str, Any]
 
-def get_ffprobe_binary_path() -> Optional[str]:
-    """Return verified ffprobe.exe binary path."""
+
+def get_ffprobe_binary_path(custom_ffmpeg_path: str = "") -> Optional[str]:
+    """Return verified ffprobe binary path, checking beside custom_ffmpeg_path first."""
+    ffprobe_name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+    if custom_ffmpeg_path:
+        if os.path.isdir(custom_ffmpeg_path):
+            candidate = os.path.join(custom_ffmpeg_path, ffprobe_name)
+            if os.path.exists(candidate):
+                return candidate
+        else:
+            if (
+                os.path.basename(custom_ffmpeg_path).lower().startswith("ffprobe")
+                and os.path.exists(custom_ffmpeg_path)
+            ):
+                return custom_ffmpeg_path
+            candidate = os.path.join(os.path.dirname(custom_ffmpeg_path), ffprobe_name)
+            if os.path.exists(candidate):
+                return candidate
+
     exe = get_default_ffprobe_path()
     if exe and os.path.exists(exe):
         return exe
@@ -23,7 +41,7 @@ def parse_time_str_to_seconds(time_str: str) -> Optional[float]:
     if not time_str or not isinstance(time_str, str):
         return None
     s = time_str.strip().lower()
-    if not s:
+    if not s or s.startswith("-") or "-" in s:
         return None
 
     try:
@@ -36,6 +54,8 @@ def parse_time_str_to_seconds(time_str: str) -> Optional[float]:
                 hrs = float(h_match.group(1)) if h_match else 0.0
                 mins = float(m_match.group(1)) if m_match else 0.0
                 secs = float(s_match.group(1)) if s_match else 0.0
+                if hrs < 0 or mins < 0 or secs < 0:
+                    return None
                 return hrs * 3600.0 + mins * 60.0 + secs
 
         # 2. Clean off trailing 's', 'sec', 'secs', 'second', 'seconds'
@@ -48,9 +68,13 @@ def parse_time_str_to_seconds(time_str: str) -> Optional[float]:
             return val if val >= 0 else None
         elif len(parts) == 2:
             mins, secs = float(parts[0]), float(parts[1])
+            if mins < 0 or secs < 0:
+                return None
             return mins * 60.0 + secs
         elif len(parts) == 3:
             hrs, mins, secs = float(parts[0]), float(parts[1]), float(parts[2])
+            if hrs < 0 or mins < 0 or secs < 0:
+                return None
             return hrs * 3600.0 + mins * 60.0 + secs
     except Exception:
         pass
@@ -93,18 +117,29 @@ def format_duration_seconds(sec_val: Any) -> str:
         return str(sec_val)
 
 
-def probe_media_file(target: str, timeout: int = 10) -> Dict[str, Any]:
-    """Inspect media file or stream URL using ffprobe.exe and return structured JSON dictionary."""
+def probe_media_file(
+    target: str,
+    ffprobe_path: str = "",
+    timeout: int = 10,
+) -> MediaProbeResult:
+    """Inspect media file or stream URL using ffprobe and return structured JSON dictionary."""
     if not target or not isinstance(target, str):
         return {"success": False, "error": "Invalid target path or URL"}
 
-    ffprobe_exe = get_ffprobe_binary_path()
+    if isinstance(ffprobe_path, int):
+        timeout = ffprobe_path
+        ffprobe_path = ""
+
+    if ffprobe_path and os.path.isfile(ffprobe_path) and not os.path.basename(ffprobe_path).lower().startswith("ffmpeg"):
+        ffprobe_exe = ffprobe_path
+    else:
+        ffprobe_exe = get_ffprobe_binary_path(ffprobe_path)
     if not ffprobe_exe:
         return {"success": False, "error": "ffprobe.exe binary not found"}
 
     cmd = [
         ffprobe_exe,
-        "-v", "quiet",
+        "-v", "error",
         "-print_format", "json",
         "-show_format",
         "-show_streams",
@@ -117,6 +152,8 @@ def probe_media_file(target: str, timeout: int = 10) -> Dict[str, Any]:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
@@ -136,9 +173,11 @@ def probe_media_file(target: str, timeout: int = 10) -> Dict[str, Any]:
         for st in streams_list:
             codec_type = st.get("codec_type")
             if codec_type == "video":
-                # Skip attached picture embedded thumbnails unless main video stream
-                disposition = st.get("disposition", {})
-                is_attached_pic = bool(disposition.get("attached_pic"))
+                # Ignore embedded cover-art / thumbnail streams (attached_pic == 1)
+                disposition = st.get("disposition") or {}
+                is_attached_pic = isinstance(disposition, dict) and bool(disposition.get("attached_pic"))
+                if is_attached_pic:
+                    continue
                 video_streams.append({
                     "index": st.get("index"),
                     "codec_name": st.get("codec_name", "?").upper(),
@@ -151,7 +190,7 @@ def probe_media_file(target: str, timeout: int = 10) -> Dict[str, Any]:
                     "pix_fmt": st.get("pix_fmt", "—"),
                     "bit_rate": st.get("bit_rate"),
                     "aspect_ratio": st.get("display_aspect_ratio") or st.get("sample_aspect_ratio") or "—",
-                    "attached_pic": is_attached_pic,
+                    "attached_pic": False,
                 })
             elif codec_type == "audio":
                 audio_streams.append({

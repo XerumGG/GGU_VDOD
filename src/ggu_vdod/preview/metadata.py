@@ -13,13 +13,37 @@ def youtube_video_id(url):
     try:
         parsed = urllib.parse.urlsplit(url)
         host = parsed.netloc.casefold().split(":", 1)[0]
-        if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
-            return urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+        if host in {
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtube-nocookie.com",
+            "www.youtube-nocookie.com",
+        }:
+            video_id = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+            if video_id:
+                return video_id
+            parts = [part for part in parsed.path.split("/") if part]
+            if len(parts) >= 2 and parts[0] in {"shorts", "live", "embed", "v"}:
+                return parts[1]
+            return ""
         if host in {"youtu.be", "www.youtu.be"}:
             return parsed.path.strip("/").split("/", 1)[0]
     except (TypeError, ValueError):
         pass
     return ""
+
+
+def open_url(request, timeout=10, proxy=""):
+    """Open a URL with optional HTTP/HTTPS proxy forwarding."""
+    proxy = (proxy or "").strip()
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+        return opener.open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
 
 
 def preview_target_url(url):
@@ -30,14 +54,14 @@ def preview_target_url(url):
     return url
 
 
-def best_thumbnail_url(info):
+def best_thumbnail_url(info, proxy=""):
     # Only attempt the YouTube maxresdefault lookup for actual YouTube sources.
     yt_id = youtube_video_id(info.get("webpage_url") or info.get("url") or "")
     if yt_id:
         maxres_url = f"https://i.ytimg.com/vi/{yt_id}/maxresdefault.jpg"
         try:
             req = urllib.request.Request(maxres_url, headers={"User-Agent": "Mozilla/5.0"}, method="HEAD")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with open_url(req, timeout=3, proxy=proxy) as resp:
                 if resp.status == 200:
                     return maxres_url
         except Exception:
@@ -61,13 +85,13 @@ def best_thumbnail_url(info):
     return info.get("thumbnail") or ""
 
 
-def download_thumbnail_bytes(thumbnail_url, max_bytes=12 * 1024 * 1024):
+def download_thumbnail_bytes(thumbnail_url, max_bytes=12 * 1024 * 1024, proxy=""):
     if not thumbnail_url:
         return None
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"}
         request = urllib.request.Request(thumbnail_url, headers=headers)
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with open_url(request, timeout=10, proxy=proxy) as response:
             return response.read(max_bytes)
     except Exception:
         return None

@@ -63,11 +63,44 @@ class DownloadJob:
     def is_terminal(self) -> bool:
         return self.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
 
+    def mark_downloading(self, attempt: int = 1) -> None:
+        """Transition job into active downloading state for the given attempt."""
+        self.status = JobStatus.DOWNLOADING
+        self.attempt = max(1, int(attempt))
+        self.error = ""
 
-def make_job(url: str, settings: dict) -> DownloadJob:
+    def mark_processing(self) -> None:
+        """Transition job into post-processing state."""
+        self.status = JobStatus.PROCESSING
+
+    def mark_completed(self, final_file: str = "", title: str = "", output_dir: str = "") -> None:
+        """Finalize job as completed and update resolved artifact metadata."""
+        self.status = JobStatus.COMPLETED
+        self.progress = 100.0
+        self.error = ""
+        if title:
+            self.title = title
+        if output_dir:
+            self.output_dir = output_dir
+        if final_file:
+            self.final_file = final_file
+
+    def mark_failed(self, error: str = "") -> None:
+        """Finalize job as failed while preserving the error message."""
+        self.status = JobStatus.FAILED
+        self.error = str(error or "")
+
+    def mark_cancelled(self, error: str = "Cancelled by user") -> None:
+        """Finalize job as cancelled."""
+        self.status = JobStatus.CANCELLED
+        self.error = str(error or "")
+
+
+def make_job(url: str, settings: dict, title: str = "") -> DownloadJob:
     """Build a job from the flat settings dict currently produced by the UI."""
     return DownloadJob(
         url=url,
+        title=str(title or ""),
         format=str(settings.get("format", "video")),
         quality=str(settings.get("quality", "")),
         output_format=str(settings.get("output_format", "")),

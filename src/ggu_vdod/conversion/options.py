@@ -51,9 +51,31 @@ CONTAINER_SUPPORTED_VIDEO_CODECS = {
     "flv": {"H.264"},
     "avi": set(),
     "mpeg": set(),
-    "ogv": {"VP9"},
+    "ogv": set(),
     "3gp": {"H.264"},
 }
+
+_LOSSLESS_AUDIO_EXTS = {"wav", "flac", "aiff", "alac"}
+
+
+def _extract_audio_bitrate(raw_quality) -> str:
+    """Extract a numeric kbps bitrate only from audio-bitrate strings (not e.g. '2160p (4K)')."""
+    text = str(raw_quality or "").strip()
+    if not text:
+        return ""
+    if text in BITRATE_MAP:
+        return BITRATE_MAP[text]
+    if text.lower() in {"best available", "best", "source"}:
+        return ""
+    kbps_match = re.search(r"\b(\d+)\s*kbps\b", text, re.IGNORECASE)
+    if kbps_match:
+        val = int(kbps_match.group(1))
+        return str(val) if 0 < val <= 1000 else ""
+    plain_match = re.fullmatch(r"(\d+)\s*k?", text, re.IGNORECASE)
+    if plain_match:
+        val = int(plain_match.group(1))
+        return str(val) if 0 < val <= 1000 else ""
+    return ""
 
 
 def video_conversion_args(settings, target_ext):
@@ -117,11 +139,10 @@ def video_conversion_args(settings, target_ext):
 def audio_conversion_args(settings, target_ext):
     output_format = str(settings.get("output_format") or "").upper()
     args = list(audio_fallback_args(target_ext, output_format))
-    if target_ext not in {"wav", "flac", "aiff", "alac"} and output_format != "ALAC":
-        raw_quality = str(settings.get("quality") or "")
-        bitrate_val = BITRATE_MAP.get(raw_quality) or re.search(r"\d+", raw_quality)
-        bitrate_str = bitrate_val.group(0) if hasattr(bitrate_val, "group") else (bitrate_val or "320")
-        args += ["-b:a", f"{bitrate_str}k"]
+    if target_ext not in _LOSSLESS_AUDIO_EXTS and output_format != "ALAC":
+        bitrate_str = _extract_audio_bitrate(settings.get("quality", ""))
+        if bitrate_str:
+            args += ["-b:a", f"{bitrate_str}k"]
     sample_rate = settings.get("sample_rate", "Source")
     sr_match = re.search(r"\d+", str(sample_rate))
     if sr_match and sample_rate != "Source":
@@ -163,12 +184,37 @@ def _safe_replace_file(src, dst):
     return False
 
 
+def _finalize_converted_output(filename, out_filename, final_filename, target_ext, info):
+    """Move converted output into place and remove the replaced source file."""
+    if not os.path.exists(out_filename):
+        return
+    if _safe_replace_file(out_filename, final_filename):
+        info["filepath"] = final_filename
+    else:
+        info["filepath"] = out_filename
+    info["ext"] = target_ext
+    dest_path = info["filepath"]
+    if (
+        os.path.normcase(os.path.abspath(dest_path)) == os.path.normcase(os.path.abspath(final_filename))
+        and os.path.normcase(os.path.abspath(final_filename)) != os.path.normcase(os.path.abspath(filename))
+        and os.path.isfile(final_filename)
+        and os.path.getsize(final_filename) > 0
+        and os.path.exists(filename)
+    ):
+        try:
+            os.remove(filename)
+        except OSError:
+            pass
+
+
 class FFmpegCustomReencodePP(FFmpegPostProcessor):
     """Convert a video file locally when advanced conversion options are used."""
-    def __init__(self, downloader, target_ext, ffmpeg_args):
+
+    def __init__(self, downloader, target_ext, ffmpeg_args, trim_args: list[str] | None = None):
         super().__init__(downloader)
         self.target_ext = target_ext
-        self.ffmpeg_args = ffmpeg_args
+        self.ffmpeg_args = list(ffmpeg_args or [])
+        self.trim_args = list(trim_args or [])
 
     def run(self, info):
         filename = info.get("filepath")
@@ -178,8 +224,9 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
         stem = os.path.splitext(base_name)[0]
         out_filename = os.path.join(dir_name, f"{stem}.ggu-conv.{self.target_ext}")
         self.to_screen(f"[FFmpeg] Re-encoding media to {self.target_ext} with custom parameters...")
+        run_args = list(self.ffmpeg_args) + list(self.trim_args)
         try:
-            self.run_ffmpeg(filename, out_filename, self.ffmpeg_args)
+            self.run_ffmpeg(filename, out_filename, run_args)
         except Exception:
             # Never leave a partial .ggu-conv twin beside the original on failure.
             if os.path.exists(out_filename):
@@ -189,12 +236,7 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
                     pass
             raise
         final_filename = _available_final_path(dir_name, stem, self.target_ext, filename)
-        if os.path.exists(out_filename):
-            if _safe_replace_file(out_filename, final_filename):
-                info["filepath"] = final_filename
-            else:
-                info["filepath"] = out_filename
-            info["ext"] = self.target_ext
+        _finalize_converted_output(filename, out_filename, final_filename, self.target_ext, info)
         return [], info
 
 
@@ -202,23 +244,33 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
     """Convert any supported audio target with ffmpeg, including WMA, AIFF, and OGG."""
 
     _OVERRIDE_FLAGS = {"-b:a", "-ar", "-ac", "-compression_level"}
+    _DEFAULT_AUDIO_BITRATES = {"320k"}
     # Codecs that are themselves the user's request (lossless/explicit targets):
     # matching containers must still be re-encoded, e.g. ALAC inside .m4a.
     _MUST_ENCODE_CODECS = {"alac", "flac", "pcm_s16le", "pcm_s16be", "wmav2"}
 
-    def __init__(self, downloader, target_ext, ffmpeg_args):
+    def __init__(self, downloader, target_ext, ffmpeg_args, trim_args: list[str] | None = None):
         super().__init__(downloader)
         self.target_ext = target_ext
         self.ffmpeg_args = list(ffmpeg_args or [])
+        self.trim_args = list(trim_args or [])
 
     def _is_passthrough(self, source_ext: str) -> bool:
         """True when the file already matches the target and no user override
-        (bitrate/sample-rate/channels/compression or an explicit codec demand)
+        (non-default bitrate, sample-rate/channels/compression, trim, or explicit codec demand)
         requires a re-encode."""
         if source_ext != self.target_ext:
             return False
+        if self.trim_args:
+            return False
         args = self.ffmpeg_args
-        if any(flag in self._OVERRIDE_FLAGS for flag in args):
+        for idx, flag in enumerate(args):
+            if flag not in self._OVERRIDE_FLAGS:
+                continue
+            if flag == "-b:a":
+                bitrate = str(args[idx + 1]).lower() if idx + 1 < len(args) else ""
+                if bitrate in self._DEFAULT_AUDIO_BITRATES:
+                    continue
             return False
         if "-c:a" in args:
             idx = args.index("-c:a")
@@ -241,8 +293,9 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
         out_filename = os.path.join(dir_name, f"{stem}.ggu-conv.{self.target_ext}")
         final_filename = _available_final_path(dir_name, stem, self.target_ext, filename)
         self.to_screen(f"[FFmpeg] Converting audio to {self.target_ext}...")
+        run_args = list(self.ffmpeg_args) + list(self.trim_args)
         try:
-            self.run_ffmpeg(filename, out_filename, self.ffmpeg_args)
+            self.run_ffmpeg(filename, out_filename, run_args)
         except Exception:
             # Never leave a partial .ggu-conv twin beside the original on failure.
             if os.path.exists(out_filename):
@@ -251,12 +304,7 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
                 except OSError:
                     pass
             raise
-        if os.path.exists(out_filename):
-            if _safe_replace_file(out_filename, final_filename):
-                info["filepath"] = final_filename
-            else:
-                info["filepath"] = out_filename
-            info["ext"] = self.target_ext
+        _finalize_converted_output(filename, out_filename, final_filename, self.target_ext, info)
         return [], info
 
 
@@ -275,56 +323,78 @@ def _available_final_path(directory, stem, target_ext, source_filename):
 
 def clean_video_sidecars(output_dir, started_at=0, target_ext=""):
     """Keep the requested media file and remove matching temporary sidecars and stream fragments."""
-    try:
-        names = os.listdir(output_dir)
-    except OSError:
+    if not output_dir or not os.path.isdir(output_dir):
         return 0
 
-    target_ext = (target_ext or "").lower().lstrip(".")
-    finished_media = []
-    for name in names:
-        path = os.path.join(output_dir, name)
-        if not os.path.isfile(path):
-            continue
-        if target_ext and not name.casefold().endswith(f".{target_ext}"):
-            continue
-        if re.search(r"\.f\d+\.", name, re.IGNORECASE) or ".temp." in name.casefold() or ".part" in name.casefold() or ".ytdl" in name.casefold():
-            continue
+    def _is_recent(path):
+        if started_at == 0:
+            return True
         try:
-            if started_at == 0 or os.path.getmtime(path) >= started_at - 2:
-                finished_media.append(name)
+            return os.path.getmtime(path) >= started_at - 2
         except OSError:
-            continue
+            return False
 
+    target_ext = (target_ext or "").lower().lstrip(".")
     removed = 0
-    # 1. Clean explicit temporary sidecar markers (.ggu-converted, .temp, .part, .ytdl)
-    for name in names:
-        cf = name.casefold()
-        if ".ggu-converted." in cf or ".temp." in cf or cf.endswith(".part") or cf.endswith(".ytdl"):
-            path = os.path.join(output_dir, name)
-            try:
-                if os.path.isfile(path) and (started_at == 0 or os.path.getmtime(path) >= started_at - 2):
-                    os.remove(path)
-                    removed += 1
-            except OSError:
-                pass
+    removed_paths = set()
 
-    # 2. Clean matching stream format fragments (.f251, .f398, etc.) for finished files
-    for final_name in finished_media:
-        stem = os.path.splitext(final_name)[0]
-        fragment_re = re.compile(rf"^{re.escape(stem)}\.f\d+\.", re.IGNORECASE)
+    for root, _dirs, names in os.walk(output_dir):
+        finished_media = []
         for name in names:
-            if name == final_name:
-                continue
-            path = os.path.join(output_dir, name)
+            path = os.path.join(root, name)
             if not os.path.isfile(path):
                 continue
-            if fragment_re.match(name):
-                try:
-                    os.remove(path)
-                    removed += 1
-                except OSError:
-                    pass
+            if target_ext and not name.casefold().endswith(f".{target_ext}"):
+                continue
+            cf = name.casefold()
+            if (
+                re.search(r"\.f\d+\.", name, re.IGNORECASE)
+                or ".temp." in cf
+                or ".part" in cf
+                or ".ytdl" in cf
+                or ".ggu-conv." in cf
+                or ".ggu-converted." in cf
+            ):
+                continue
+            if _is_recent(path):
+                finished_media.append(name)
+
+        # 1. Clean explicit temporary sidecar markers (.ggu-conv, .ggu-converted, .temp, .part, .ytdl)
+        for name in names:
+            cf = name.casefold()
+            if (
+                ".ggu-conv." in cf
+                or ".ggu-converted." in cf
+                or ".temp." in cf
+                or cf.endswith(".part")
+                or cf.endswith(".ytdl")
+            ):
+                path = os.path.join(root, name)
+                if os.path.isfile(path) and _is_recent(path):
+                    try:
+                        os.remove(path)
+                        removed_paths.add(path)
+                        removed += 1
+                    except OSError:
+                        pass
+
+        # 2. Clean matching stream format fragments (.f251, .f398, etc.) for finished files
+        for final_name in finished_media:
+            stem = os.path.splitext(final_name)[0]
+            fragment_re = re.compile(rf"^{re.escape(stem)}\.f\d+\.", re.IGNORECASE)
+            for name in names:
+                if name == final_name:
+                    continue
+                path = os.path.join(root, name)
+                if path in removed_paths or not os.path.isfile(path):
+                    continue
+                if fragment_re.match(name) and _is_recent(path):
+                    try:
+                        os.remove(path)
+                        removed_paths.add(path)
+                        removed += 1
+                    except OSError:
+                        pass
     return removed
 
 
@@ -334,7 +404,10 @@ def output_template(settings, output_dir, target_ext):
         if settings.get("format", "video") == "video":
             pattern = "%(title)s [%(height)sp]"
         else:
-            pattern = f"%(title)s [{BITRATE_MAP.get(settings.get('quality', ''), '192')}kbps]"
+            output_format = str(settings.get("output_format") or "").upper()
+            is_lossless = str(target_ext or "").lower() in _LOSSLESS_AUDIO_EXTS or output_format == "ALAC"
+            bitrate = "" if is_lossless else _extract_audio_bitrate(settings.get("quality", ""))
+            pattern = f"%(title)s [{bitrate}kbps]" if bitrate else "%(title)s"
     if "%(ext)" not in pattern:
         pattern += ".%(ext)s"
     return os.path.join(output_dir, pattern)

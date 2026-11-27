@@ -1,8 +1,14 @@
 """Unit tests for Phase 3 Mailpit integration, domain allowlist, and Test Inbox widget."""
 
+import os
 from pathlib import Path
 import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = PROJECT_ROOT / "src"
@@ -39,12 +45,17 @@ class MailpitIntegrationTests(unittest.TestCase):
             widget.close()
 
     def test_main_window_has_three_tabs(self):
-        window = QtMainWindow()
-        try:
-            self.assertTrue(hasattr(window, "test_inbox_widget"))
-            self.assertEqual(window.main_tab_widget.count(), 3)
-        finally:
-            window.close()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir, \
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp_dir}):
+            window = QtMainWindow(
+                settings={"last_update_check": int(time.time())},
+                persist_settings=False,
+            )
+            try:
+                self.assertTrue(hasattr(window, "test_inbox_widget"))
+                self.assertEqual(window.main_tab_widget.count(), 3)
+            finally:
+                window.close()
 
 
 if __name__ == "__main__":
