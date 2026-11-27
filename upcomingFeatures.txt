@@ -4,38 +4,39 @@ Tags: #Refactor #Config #Fix #Feat #Test #UI #Security #USP
 
 COMPLETED / SHIPPED #Done
 Core architecture
-- Engine/UI separation: UI sends jobs, engine returns progress/status/errors. #Refactor #Done
-- Central settings manager for defaults, paths, quality, UI, preferences. #Config #Done
-- Crash reports: version, OS, traceback, sanitized settings. #Fix #Done
+- Engine/UI separation: UI sends jobs, engine returns progress/status/errors; headless imports decoupled from PySide6. #Refactor #Done
+- Structured DownloadJob model (URL/title/format/path/status/error/progress/file) integrated across DownloadEngine and QtMainWindow. #Refactor #Done
+- Central settings manager with RLock-guarded atomic config/history writes and full field preservation. #Config #Done
+- Crash reports: version, OS, traceback, sanitized settings/proxy/token logs. #Fix #Done
 Downloads & reliability
 - Reliable format selection: exact quality or closest-option notice, never silent fallback. #Fix #Done
-- Queue manager: live rows (title/status/progress/speed/ETA) + playlist auto-expansion. #Feat #Done
+- Queue manager: live rows (title/status/progress/speed/ETA), playlist auto-expansion, and multi-link/playlist preview wiring. #Feat #Done
 - Retry failed: one-click re-queue + auto back-off retries (429/timeout/network). #Feat #Done
 - Batch import/export: txt/csv/json/clipboard in, failed links out. #Feat #Done
-- Playlist mass download: sequential per-item progress. #Feat #Done
-- Integrity check: real playable file, never a broken placeholder. #Fix #Done
+- Playlist mass download: sequential per-item progress and per-item completion payloads. #Feat #Done
+- Integrity check: real playable file via custom-path-aware FFprobe (ignoring attached-pic cover art), never a broken placeholder. #Fix #Done
 - Disk-space pre-flight check before download. #Fix #Done
-- 11 video + 10 audio formats with inter-conversion; preset path templates. #Done
+- 11 video + 10 audio formats with inter-conversion, preset path templates, scoped trim args, and working audio passthrough (_is_passthrough) without duplicate/pointless re-encodes. #Fix #Done
 Errors & testing
-- Plain-English error dialogs (21-category engine, see errors.txt). #Fix #Done
+- Plain-English error dialogs (21-category engine, see errors.txt) with ErrorAlertDialog recovery action wiring, sanitized logs, and Copy Details. #Fix #Done
 - Failed-batch recovery reports with reason + next action. #Feat #Done
-- History upgrade: open file/folder, retry, copy URL. #Feat #Done
-- Offline regression test matrix. #Test #Done
-UI & experience
-- Key bindings, zoom, font panel, 5 themes + custom colors. #Done
-- Ghost thumbnail loading, HQ thumbnail download with source label. #Done
+- History upgrade: open file/folder, multi-row retry, copy URL; plus Media Library browser & FFprobe inspector. #Feat #Done
+- Isolated offline regression & parity test suite (never mutates live %LOCALAPPDATA%). #Test #Done
+UI, updates, auth & localization
+- Key bindings (with duplicate validation), zoom, font panel, 10 light/dark themes + custom colors, and theme-aware dialogs/tooltips. #Done
+- Ghost thumbnail loading, HQ thumbnail download with source label, and serialized preview requests with proxy forwarding. #Done
 - Component update checker, ISO subtitle picker, link history, timestamp cutter. #Done
+- Inline UpdateBanner with SHA-256 + PE verification, HTTPS redirect checks, and Releases-page fallback. #Feat #Done
+- 11 complete locales (100% key & placeholder parity) with Arabic RTL layout support. #Feat #Done
+- Optional local DPAPI / Windows Credential Manager domain sessions & built-in Mailpit test inbox (HTTP POST /api/v1/send + SMTP listener). #Feat #Done
 
 IN PROGRESS #WIP
-- Structured download job model (URL/title/format/path/status/error/progress/file). #Refactor
-- Test matrix expansion: live YouTube cases, cookie content, network failure. #Test
-- No duplicate converted output when source already matches. #Fix
-- Multi-link/playlist titles and previews. #Feat
+- Test matrix expansion: live YouTube integration cases, cookie content, network failure. #Test
 
 PLANNED
 Queue: pause/resume partials #Feat · duplicate upgrade (skip/overwrite/rename/better-only) #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
 Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat · chapter split #Feat · sponsor skipping #Feat
 UI: log filters (Simple/Details/Errors) #UI · richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
-Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · browser bookmark import #Feat · updater polish #Feat · portable mode #Feat · background action #Feat · localization #Feat · media library #Feat · audio player #Feat · in-app streaming #Feat
-Security: authorized session helper (no DRM/private bypass) #Security · privacy cleanup center #Security
+Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · browser bookmark import #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
+Security: privacy cleanup center #Security
 Policy: universal coverage via user's own sessions; DRM/private/geo circumvention out of scope — see USP.md. #USP

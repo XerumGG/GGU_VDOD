@@ -4,6 +4,14 @@ See [Releases](../../releases) for the full, per-version notes — every release
 
 Highlights:
 
+- **v0.2.41 #097** — Milestone 1–4 stabilization & hardening:
+  - **Architecture & Config (M1):** Decoupled headless imports (`ggu_vdod`, `download.engine`, `services.*`) from `PySide6`; preserved all settings across saves without baking auto-detected `ffmpeg_path` into `config.json`; added `RLock`-guarded atomic config/history writes; sanitized proxy/token crash logs; fixed Arabic (`ar`) RTL startup layout direction; isolated tests from live `%LOCALAPPDATA%\GGU_VDOD`.
+  - **Engine, Conversion, Probe & Preview (M2):** Fixed audio passthrough (`_is_passthrough`) and bitrate extraction; scoped trim args per post-processor; cleaned replaced sources and sidecars safely; integrated `DownloadJob` per-item callbacks across `DownloadEngine` and `QtMainWindow`; wired custom `ffmpeg_path` into `ffprobe` and ignored attached-pic cover streams; added HTTP 429 retry matching and hardened preview URL/cookie/proxy handling.
+  - **UI, Updater, Auth & Locales (M3):** Hardened `UpdateBanner` and `services/updates.py` with SHA-256 + PE verification and HTTPS redirect checks; wired `ErrorAlertDialog` recommendations, sanitized logs, Copy Details, and recovery actions; added HTTP (`POST /api/v1/send`) and local SMTP ingest to `EmbeddedMailpitServer`; fixed DPAPI/Credential Manager error logging and domain extraction; aligned all 10 light/dark themes and brought all 11 locales to 100% key/placeholder parity.
+  - **Build, CI & Docs (M4):** Replaced hardcoded paths in `build_exe.ps1` with `$PSScriptRoot` and added `GGU_NO_PAUSE` support; updated `GGU_VDOD.spec`, `installer/GGU_VDOD.iss`, `pyproject.toml`, and `.github/workflows/release.yml` with branch CI pytest runs and tag-version checks; reconciled documentation and roadmap.
+
+- **v0.2.40 #096** — Overhauled the in-app updater with an embedded inline `UpdateBanner` for update availability, download progress, speed, and install/dismiss controls.
+
 - **v0.2.29 #085** — YouTube 403 auto-recovery via alternate player clients + dedicated blocked-download message
 
 - **v0.2.27 #083** — correctly detect completed post-processed files and simplify failure alerts

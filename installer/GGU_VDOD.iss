@@ -6,7 +6,7 @@
 ; shortcuts and a proper Windows uninstaller entry.
 ; Copyright @XerumGG
 #ifndef AppVersion
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.41"
 #endif
 
 #ifndef SourceDir
@@ -17,7 +17,7 @@
 AppId={{1618653F-DA21-4DAE-9403-FC5A7748C2A5}
 AppName=GGU_VDOD
 AppVersion={#AppVersion}
-AppPublisher=XerumGG 
+AppPublisher=XerumGG
 DefaultDirName={localappdata}\Programs\GGU_VDOD
 DisableDirPage=no
 DefaultGroupName=GGU_VDOD

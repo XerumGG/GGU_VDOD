@@ -9,11 +9,10 @@
 
 Once `icon.ico` exists here, wire it in two places:
 
-1. `GGU_VDOD.spec` / build command: add `--icon assets\branding\icon.ico`
-2. `installer\GGU_VDOD.iss`: add lines
+1. `GGU_VDOD.spec` / `build_exe.ps1`: `GGU_VDOD.spec` and `build_exe.ps1` automatically attach `assets\branding\icon.ico` when present (or pass `--icon assets\branding\icon.ico` if invoking PyInstaller manually).
+2. `installer\GGU_VDOD.iss`: `UninstallDisplayIcon={app}\GGU_VDOD.exe` is already configured in `[Setup]`; add `SetupIconFile=..\assets\branding\icon.ico` under `[Setup]` once `icon.ico` exists:
    ```
    SetupIconFile=..\assets\branding\icon.ico
-   UninstallDisplayIcon={app}\GGU_VDOD.exe
    ```
 
 GitHub repo Settings → General → Social preview: upload `banner.png`.

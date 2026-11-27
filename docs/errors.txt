@@ -16,7 +16,7 @@ Format: [CODE] Title | Trigger -> Fix (sound)
   Trigger: 429 / too many requests -> Wait 1-2 min, retry. (EXCLAMATION)
 
 [ERR_AGE_RESTRICTED] 18+ Age Verification Required
-  Trigger: age gate -> Import age-verified browser cookies. (ASTERISK)
+  Trigger: age gate -> Import age-verified browser cookies or connect Mailpit test inbox via 'Setup Verification / Auth'. (ASTERISK)
 
 [ERR_PRIVATE_VIDEO] Private or Member-Only Content
   Trigger: private/members-only -> Use cookies from an account with access. (EXCLAMATION)
@@ -34,7 +34,7 @@ Format: [CODE] Title | Trigger -> Fix (sound)
   Trigger: not available in your country / 451 -> Use an allowed-country proxy/VPN. (EXCLAMATION)
 
 [ERR_FFMPEG_MISSING] FFmpeg / FFprobe Binary Missing
-  Trigger: ffmpeg not found -> Check D:\GGU_VDOD\ffmpeg\ or Browse FFmpeg. (STOP)
+  Trigger: ffmpeg not found -> Place ffmpeg.exe and ffprobe.exe in the app's 'ffmpeg' folder or on PATH, or click 'Browse FFmpeg'. (STOP)
 
 [ERR_FORMAT_UNAVAILABLE] Format / Resolution Unavailable
   Trigger: requested format not available -> 'Best available' or List Formats. (ASTERISK)
@@ -64,4 +64,4 @@ Format: [CODE] Title | Trigger -> Fix (sound)
   Trigger: generic 403 -> Load browser cookies and retry; verify link in browser. (EXCLAMATION)
 
 [ERR_UNHANDLED_EXCEPTION] Unexpected Application Error
-  Trigger: anything else -> Crash report recorded; Copy Technical Details / retry. (STOP)
+  Trigger: anything else -> Sanitized diagnostic log recorded; click 'Copy Details' or retry. (STOP)

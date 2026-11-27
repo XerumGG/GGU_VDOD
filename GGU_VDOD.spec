@@ -1,11 +1,74 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('src/ggu_vdod/locales', 'ggu_vdod/locales')]
+SPEC_ROOT = Path(SPECPATH) if 'SPECPATH' in globals() else Path('.').resolve()
+
+datas = [('src/ggu_vdod/locales/*.json', 'ggu_vdod/locales')]
 binaries = []
-hiddenimports = []
-tmp_ret = collect_all('PySide6')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+hiddenimports = [
+    'PySide6',
+    'yt_dlp',
+    'curl_cffi',
+    'ggu_vdod.app',
+    'ggu_vdod.core',
+    'ggu_vdod.core.constants',
+    'ggu_vdod.core.formatting',
+    'ggu_vdod.core.version',
+    'ggu_vdod.config',
+    'ggu_vdod.config.manager',
+    'ggu_vdod.config.paths',
+    'ggu_vdod.config.store',
+    'ggu_vdod.conversion',
+    'ggu_vdod.conversion.options',
+    'ggu_vdod.download',
+    'ggu_vdod.download.engine',
+    'ggu_vdod.download.model',
+    'ggu_vdod.preview',
+    'ggu_vdod.preview.metadata',
+    'ggu_vdod.preview.service',
+    'ggu_vdod.auth',
+    'ggu_vdod.auth.credman',
+    'ggu_vdod.auth.crypto',
+    'ggu_vdod.auth.mailpit',
+    'ggu_vdod.auth.manager',
+    'ggu_vdod.auth.sanitizer',
+    'ggu_vdod.auth.store',
+    'ggu_vdod.services',
+    'ggu_vdod.services.audio',
+    'ggu_vdod.services.cookies',
+    'ggu_vdod.services.crash',
+    'ggu_vdod.services.errors',
+    'ggu_vdod.services.i18n',
+    'ggu_vdod.services.network',
+    'ggu_vdod.services.probe',
+    'ggu_vdod.services.updates',
+    'ggu_vdod.ui',
+    'ggu_vdod.ui.qt',
+    'ggu_vdod.ui.qt.account_panel',
+    'ggu_vdod.ui.qt.application',
+    'ggu_vdod.ui.qt.dialogs',
+    'ggu_vdod.ui.qt.mailpit_inbox',
+    'ggu_vdod.ui.qt.main_window',
+    'ggu_vdod.ui.qt.theme',
+    'ggu_vdod.ui.qt.tooltip',
+    'ggu_vdod.ui.qt.update_banner',
+    'ggu_vdod.ui.qt.widgets',
+]
+
+for pkg in ('PySide6', 'yt_dlp', 'curl_cffi'):
+    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    datas += pkg_datas
+    binaries += pkg_binaries
+    hiddenimports += pkg_hidden
+
+qjs_path = SPEC_ROOT / 'bin' / 'qjs.exe'
+if qjs_path.is_file():
+    binaries.append((str(qjs_path), 'bin'))
+
+icon_path = SPEC_ROOT / 'assets' / 'branding' / 'icon.ico'
+exe_icon = str(icon_path) if icon_path.is_file() else None
 
 
 a = Analysis(
@@ -39,6 +102,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=exe_icon,
 )
 coll = COLLECT(
     exe,

@@ -1,0 +1,186 @@
+"""Tests for packaging, build scripts, CI workflow, and version synchronization."""
+
+import ast
+from pathlib import Path
+import re
+import sys
+import tempfile
+import tomllib
+import types
+import unittest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SOURCE_ROOT = PROJECT_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
+
+from ggu_vdod.core import version as version_mod
+
+
+class PackagingAndVersionTests(unittest.TestCase):
+    def test_version_py_and_pyproject_are_in_sync(self):
+        pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        project = pyproject["project"]
+
+        expected_pkg = f"{version_mod.MAJOR}.{version_mod.MINOR}.{version_mod.PATCH}"
+        expected_dev = f"{expected_pkg}.dev{version_mod.BUILD}"
+        expected_label = f"#{version_mod.BUILD:03d} Development build : v{expected_pkg}"
+
+        self.assertEqual(version_mod.PACKAGE_VERSION, expected_pkg)
+        self.assertEqual(version_mod.DEVELOPMENT_BUILD_LABEL, expected_label)
+        self.assertEqual(project["version"], expected_dev)
+
+        dev_deps = project["optional-dependencies"]["dev"]
+        self.assertTrue(any(dep.startswith("pytest") for dep in dev_deps))
+        self.assertTrue(any(dep.startswith("pyinstaller") for dep in dev_deps))
+        self.assertTrue(any(dep.startswith("ruff") for dep in dev_deps))
+        self.assertEqual(project["gui-scripts"]["ggu-vdod"], "ggu_vdod.app:main")
+
+    def test_requirements_txt_matches_pyproject_dependencies(self):
+        pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        reqs = [
+            line.strip()
+            for line in (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertEqual(reqs, pyproject["project"]["dependencies"])
+
+    def test_build_exe_ps1_has_no_hardcoded_paths_and_uses_spec(self):
+        content = (PROJECT_ROOT / "build_exe.ps1").read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"d:[\\/]GGU_VDOD", content, re.IGNORECASE),
+            "build_exe.ps1 must not contain hardcoded d:\\GGU_VDOD paths",
+        )
+        self.assertIn("$PSScriptRoot", content)
+        self.assertIn("Join-Path", content)
+        self.assertIn("GGU_NO_PAUSE", content)
+        self.assertIn("GGU_VDOD.spec", content)
+        self.assertIn("PyInstaller", content)
+
+    def test_pyinstaller_spec_is_valid_and_complete(self):
+        spec_path = PROJECT_ROOT / "GGU_VDOD.spec"
+        spec_text = spec_path.read_text(encoding="utf-8")
+        ast.parse(spec_text, filename=str(spec_path))
+
+        for expected_token in (
+            "locales",
+            "qjs.exe",
+            "PySide6",
+            "yt_dlp",
+            "curl_cffi",
+            "ggu_vdod.ui.qt.update_banner",
+            "ggu_vdod.download.model",
+            "assets",
+            "icon.ico",
+        ):
+            self.assertIn(expected_token, spec_text)
+
+        captured: dict[str, object] = {}
+
+        class _StubAnalysis:
+            def __init__(self, scripts, **kwargs):
+                self.scripts = scripts
+                self.pure = []
+                self.binaries = kwargs.get("binaries", [])
+                self.datas = kwargs.get("datas", [])
+                captured["analysis_scripts"] = scripts
+                captured["analysis_kwargs"] = kwargs
+
+        def _stub_pyz(*args, **kwargs):
+            return ("PYZ", args, kwargs)
+
+        def _stub_exe(*args, **kwargs):
+            captured["exe_kwargs"] = kwargs
+            return ("EXE", args, kwargs)
+
+        def _stub_collect(*args, **kwargs):
+            captured["collect_kwargs"] = kwargs
+            return ("COLLECT", args, kwargs)
+
+        fake_hooks = types.ModuleType("PyInstaller.utils.hooks")
+        fake_hooks.collect_all = lambda pkg: ([(f"{pkg}_data", pkg)], [], [pkg])
+        fake_utils = types.ModuleType("PyInstaller.utils")
+        fake_utils.hooks = fake_hooks
+        fake_pyinstaller = types.ModuleType("PyInstaller")
+        fake_pyinstaller.utils = fake_utils
+
+        saved_modules = {
+            name: sys.modules.get(name)
+            for name in ("PyInstaller", "PyInstaller.utils", "PyInstaller.utils.hooks")
+        }
+        try:
+            sys.modules["PyInstaller"] = fake_pyinstaller
+            sys.modules["PyInstaller.utils"] = fake_utils
+            sys.modules["PyInstaller.utils.hooks"] = fake_hooks
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_root = Path(tmpdir)
+                (tmp_root / "bin").mkdir()
+                (tmp_root / "bin" / "qjs.exe").write_bytes(b"MZ")
+                (tmp_root / "assets" / "branding").mkdir(parents=True)
+                (tmp_root / "assets" / "branding" / "icon.ico").write_bytes(b"ICO")
+
+                ns = {
+                    "SPECPATH": str(tmp_root),
+                    "Analysis": _StubAnalysis,
+                    "PYZ": _stub_pyz,
+                    "EXE": _stub_exe,
+                    "COLLECT": _stub_collect,
+                }
+                exec(compile(spec_text, str(spec_path), "exec"), ns)
+
+                analysis_kwargs = captured["analysis_kwargs"]
+                self.assertEqual(analysis_kwargs["pathex"], ["src"])
+                self.assertIn("ggu_vdod.ui.qt.update_banner", analysis_kwargs["hiddenimports"])
+                self.assertIn("ggu_vdod.download.model", analysis_kwargs["hiddenimports"])
+                self.assertTrue(
+                    any("locales" in src and dest == "ggu_vdod/locales" for src, dest in analysis_kwargs["datas"])
+                )
+                self.assertTrue(
+                    any(src.endswith("qjs.exe") and dest == "bin" for src, dest in analysis_kwargs["binaries"])
+                )
+                self.assertEqual(
+                    captured["exe_kwargs"]["icon"],
+                    str(tmp_root / "assets" / "branding" / "icon.ico"),
+                )
+
+                # Without icon.ico or qjs.exe, spec falls back to icon=None cleanly
+                (tmp_root / "assets" / "branding" / "icon.ico").unlink()
+                (tmp_root / "bin" / "qjs.exe").unlink()
+                captured.clear()
+                exec(compile(spec_text, str(spec_path), "exec"), {
+                    "SPECPATH": str(tmp_root),
+                    "Analysis": _StubAnalysis,
+                    "PYZ": _stub_pyz,
+                    "EXE": _stub_exe,
+                    "COLLECT": _stub_collect,
+                })
+                self.assertIsNone(captured["exe_kwargs"]["icon"])
+        finally:
+            for name, orig in saved_modules.items():
+                if orig is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = orig
+
+    def test_inno_setup_iss_publisher_and_fallback_version(self):
+        iss_lines = (PROJECT_ROOT / "installer" / "GGU_VDOD.iss").read_text(encoding="utf-8").splitlines()
+        publisher_lines = [line for line in iss_lines if line.startswith("AppPublisher=")]
+        self.assertEqual(publisher_lines, ["AppPublisher=XerumGG"])
+        version_lines = [line for line in iss_lines if line.startswith("#define AppVersion ")]
+        self.assertEqual(version_lines, [f'#define AppVersion "{version_mod.PACKAGE_VERSION}"'])
+
+    def test_release_workflow_ci_and_tag_check(self):
+        workflow_text = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("v0.2.10", workflow_text)
+        self.assertIn("GGU_MainBranch", workflow_text)
+        self.assertIn("pull_request:", workflow_text)
+        self.assertIn("3.11", workflow_text)
+        self.assertIn("3.12", workflow_text)
+        self.assertIn("pytest", workflow_text)
+        self.assertIn("PACKAGE_VERSION", workflow_text)
+        self.assertIn("GGU_VDOD.spec", workflow_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
