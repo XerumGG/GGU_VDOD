@@ -128,6 +128,23 @@ class HistoryPathPersistenceTests(unittest.TestCase):
 
 
 class CrashReportTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patchers = [
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": self._tmp.name}),
+            mock.patch("ggu_vdod.config.paths.get_config_dir", return_value=self._tmp.name),
+            mock.patch.object(sys, "excepthook", sys.excepthook),
+            mock.patch.object(
+                __import__("threading"),
+                "excepthook",
+                getattr(__import__("threading"), "excepthook", None),
+            ),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_report_contains_build_and_traceback(self):
         install_crash_handlers()  # must not raise (regression: missing threading import)
         try:
@@ -135,6 +152,10 @@ class CrashReportTests(unittest.TestCase):
         except ZeroDivisionError:
             path = write_crash_report(*sys.exc_info())
         self.assertTrue(path and os.path.isfile(path))
+        self.assertEqual(
+            os.path.commonpath([os.path.abspath(path), os.path.abspath(self._tmp.name)]),
+            os.path.abspath(self._tmp.name),
+        )
         with open(path, "r", encoding="utf-8") as f:
             body = f.read()
         self.assertIn(DEVELOPMENT_BUILD_LABEL, body)

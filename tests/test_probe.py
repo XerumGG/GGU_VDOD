@@ -1,18 +1,35 @@
 """Unit tests for FFprobe media inspection service module."""
 
+from pathlib import Path
+import sys
 import unittest
-from src.ggu_vdod.services.probe import (
-    format_duration_seconds, get_ffprobe_binary_path, parse_fraction_fps, probe_media_file,
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SOURCE_ROOT = PROJECT_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
+
+from ggu_vdod.services import probe as probe_service
+from ggu_vdod.services.probe import (
+    format_duration_seconds, get_ffprobe_binary_path, parse_fraction_fps,
+    parse_time_str_to_seconds, probe_media_file,
 )
 
 
-class TestFFprobeService(unittest.TestCase):
-    """Test FFprobe binary path discovery and output parsing."""
+def test_ffprobe_binary_path(tmp_path, monkeypatch):
+    fake_exe = tmp_path / "ffprobe.exe"
+    monkeypatch.setattr(probe_service, "get_default_ffprobe_path", lambda: str(fake_exe))
 
-    def test_ffprobe_binary_path(self):
-        path = get_ffprobe_binary_path()
-        self.assertIsNotNone(path)
-        self.assertTrue(path.endswith("ffprobe.exe"))
+    assert get_ffprobe_binary_path() is None
+
+    fake_exe.write_bytes(b"")
+    resolved = get_ffprobe_binary_path()
+    assert resolved == str(fake_exe)
+    assert resolved.endswith("ffprobe.exe")
+
+
+class TestFFprobeService(unittest.TestCase):
+    """Test FFprobe output parsing and error handling."""
 
     def test_parse_fraction_fps(self):
         self.assertEqual(parse_fraction_fps("60/1"), "60")
@@ -25,7 +42,6 @@ class TestFFprobeService(unittest.TestCase):
         self.assertEqual(format_duration_seconds(None), "—")
 
     def test_parse_time_str_to_seconds(self):
-        from src.ggu_vdod.services.probe import parse_time_str_to_seconds
         self.assertEqual(parse_time_str_to_seconds("10s"), 10.0)
         self.assertEqual(parse_time_str_to_seconds("180s"), 180.0)
         self.assertEqual(parse_time_str_to_seconds("1:30"), 90.0)

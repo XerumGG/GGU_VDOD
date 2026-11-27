@@ -8,10 +8,140 @@ only. Dependencies point inward: config never imports UI code.
 from copy import deepcopy
 
 from ..core.constants import (
-    DEFAULT_KEY_BINDINGS, SCROLL_SPEED_DEFAULT, ZOOM_DEFAULT_PERCENT,
+    DEFAULT_KEY_BINDINGS,
+    SCROLL_SPEED_DEFAULT,
+    ZOOM_DEFAULT_PERCENT,
+    clamp_scroll_speed,
+    clamp_zoom_percent,
 )
 from .paths import get_default_output_dir
 from .store import load_config, save_config
+
+
+_BOOL_KEYS = frozenset({
+    "single_only",
+    "clean_sidecars",
+    "remember_cookie_file",
+    "embed_subtitles",
+    "auto_subtitles",
+    "embed_metadata",
+    "embed_thumbnail",
+    "live_start_from_beginning",
+})
+
+_NON_EMPTY_STR_KEYS = frozenset({
+    "quality",
+    "output_format",
+    "cookies_browser",
+    "subtitle_langs",
+    "video_codec",
+    "conversion_resolution",
+    "frame_rate",
+    "sample_rate",
+    "channels",
+    "compression_level",
+    "font_family",
+    "theme_name",
+    "language",
+})
+
+_OPTIONAL_STR_KEYS = frozenset({
+    "output_dir",
+    "exact_format_id",
+    "ffmpeg_path",
+    "cookies_file",
+    "proxy",
+    "video_bitrate",
+    "start_time",
+    "end_time",
+    "filename_pattern",
+})
+
+
+def _clamp_int(value, minimum: int, maximum: int, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def _coerce_bool(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+    return default
+
+
+def _merge_key_bindings(raw_bindings) -> dict:
+    merged = dict(DEFAULT_KEY_BINDINGS)
+    if not isinstance(raw_bindings, dict):
+        return merged
+    for key, value in raw_bindings.items():
+        if isinstance(key, str) and isinstance(value, str) and value.strip():
+            merged[key] = value
+    return merged
+
+
+def _coerce_theme_colors(value):
+    if not isinstance(value, dict):
+        return None
+    cleaned = {
+        k: v for k, v in value.items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    return cleaned or None
+
+
+def _normalize_settings(data) -> dict:
+    """Merge incoming settings over canonical defaults with type validation & clamping."""
+    merged = deepcopy(default_settings())
+    if not isinstance(data, dict):
+        return merged
+
+    for key, value in data.items():
+        if key == "key_bindings":
+            merged["key_bindings"] = _merge_key_bindings(value)
+        elif key == "zoom_percent":
+            merged["zoom_percent"] = (
+                ZOOM_DEFAULT_PERCENT if isinstance(value, bool) else clamp_zoom_percent(value)
+            )
+        elif key == "scroll_speed":
+            merged["scroll_speed"] = (
+                SCROLL_SPEED_DEFAULT if isinstance(value, bool) else clamp_scroll_speed(value)
+            )
+        elif key == "font_size":
+            merged["font_size"] = _clamp_int(value, 8, 18, merged["font_size"])
+        elif key == "last_update_check":
+            merged["last_update_check"] = (
+                0 if isinstance(value, bool)
+                else max(0, _clamp_int(value, 0, 10**12, 0))
+            )
+        elif key == "format":
+            merged["format"] = value if value in ("video", "audio") else merged["format"]
+        elif key == "theme_colors":
+            merged["theme_colors"] = _coerce_theme_colors(value)
+        elif key in _BOOL_KEYS:
+            merged[key] = _coerce_bool(value, merged[key])
+        elif key in _NON_EMPTY_STR_KEYS:
+            if isinstance(value, str) and value.strip():
+                merged[key] = value
+        elif key in _OPTIONAL_STR_KEYS:
+            if isinstance(value, str):
+                merged[key] = value
+        else:
+            merged[key] = deepcopy(value)
+
+    return merged
 
 
 def default_settings() -> dict:
@@ -67,40 +197,33 @@ class SettingsManager:
     """Loads user settings over the defaults and persists changes atomically."""
 
     def __init__(self):
-        self._data = default_settings()
         try:
             stored = load_config()
         except Exception:
             stored = {}
-        if isinstance(stored, dict):
-            self._data.update(stored)
+        self._data = _normalize_settings(stored)
 
     def get(self, key, default=None):
         """Return a setting value; falls back to the canonical default."""
         if key in self._data:
-            return self._data[key]
+            value = self._data[key]
+            return deepcopy(value) if isinstance(value, dict) else value
         return default_settings().get(key, default)
 
     def set(self, key, value):
-        self._data[key] = value
+        self._data = _normalize_settings({**self._data, key: value})
 
     def update(self, values: dict):
-        self._data.update(values)
+        if isinstance(values, dict):
+            self._data = _normalize_settings({**self._data, **values})
 
     def snapshot(self) -> dict:
-        """Deep-enough copy safe to hand to UI code that mutates it."""
-        snap = dict(self._data)
-        for key, value in snap.items():
-            if isinstance(value, dict):
-                snap[key] = dict(value)
-        return snap
+        """Deep copy safe to hand to UI code that mutates it."""
+        return deepcopy(self._data)
 
     def replace(self, data: dict):
-        """Adopt a full settings dict (merged over defaults) and persist it."""
-        merged = default_settings()
-        if isinstance(data, dict):
-            merged.update(data)
-        self._data = merged
+        """Adopt a full settings dict (merged/validated over defaults) and persist it."""
+        self._data = _normalize_settings(data)
         self.save()
 
     def save(self):

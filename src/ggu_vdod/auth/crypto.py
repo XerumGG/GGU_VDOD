@@ -17,6 +17,34 @@ if sys.platform == "win32":
             ("pbData", ctypes.POINTER(ctypes.c_byte)),
         ]
 
+    _crypt32 = ctypes.windll.crypt32
+    _kernel32 = ctypes.windll.kernel32
+
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.wintypes.LPCWSTR,
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    _crypt32.CryptProtectData.restype = ctypes.wintypes.BOOL
+
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.POINTER(ctypes.wintypes.LPWSTR),
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    _crypt32.CryptUnprotectData.restype = ctypes.wintypes.BOOL
+
+    _kernel32.LocalFree.argtypes = [ctypes.wintypes.HLOCAL]
+    _kernel32.LocalFree.restype = ctypes.wintypes.HLOCAL
+
 
 class DPAPIError(Exception):
     """Raised when Windows DPAPI protection fails and secrets must not be written."""

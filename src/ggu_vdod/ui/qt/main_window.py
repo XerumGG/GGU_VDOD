@@ -1157,7 +1157,9 @@ class QtMainWindow(QMainWindow):
         self._set_combo_value(self.output_format_combo, self._config.get("output_format"))
         self.output_path.setText(self._config.get("output_dir") or get_default_output_dir())
         self.single_only_check.setChecked(self._config.get("single_only", self._config.get("only_this_video", True)))
-        self.ffmpeg_path_input.setText(self._config.get("ffmpeg_path") or get_default_ffmpeg_path())
+        self._auto_ffmpeg_path = get_default_ffmpeg_path()
+        custom_ffmpeg = (self._config.get("ffmpeg_path") or "").strip()
+        self.ffmpeg_path_input.setText(custom_ffmpeg or self._auto_ffmpeg_path)
         self._update_ffmpeg_status_label()
         self._set_combo_value(self.cookie_browser_combo, self._config.get("cookies_browser"))
         self.remember_cookie_path_check.setChecked(self._config.get("remember_cookie_file", False))
@@ -1184,8 +1186,14 @@ class QtMainWindow(QMainWindow):
         self.pattern_input.setText(self._config.get("filename_pattern", ""))
         self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
 
+        if hasattr(i18n, "apply_layout_direction"):
+            i18n.apply_layout_direction()
+
         # Check 24-hour scheduled update check
-        last_check = self._config.get("last_update_check", 0)
+        try:
+            last_check = max(0, int(self._config.get("last_update_check", 0) or 0))
+        except (TypeError, ValueError):
+            last_check = 0
         now = int(time.time())
         if now - last_check >= 86400:
             self._config["last_update_check"] = now
@@ -1294,13 +1302,36 @@ class QtMainWindow(QMainWindow):
         """Return every user-facing setting using the stable Qt configuration schema."""
         cookie_file = self.cookie_file_input.text().strip()
         remember_cookie_file = self.remember_cookie_path_check.isChecked()
+        ffmpeg_text = self.ffmpeg_path_input.text().strip()
+        auto_ffmpeg = getattr(self, "_auto_ffmpeg_path", "") or get_default_ffmpeg_path()
+        if not ffmpeg_text or (
+            auto_ffmpeg
+            and os.path.normcase(os.path.abspath(ffmpeg_text))
+            == os.path.normcase(os.path.abspath(auto_ffmpeg))
+        ):
+            ffmpeg_path = ""
+        else:
+            ffmpeg_path = ffmpeg_text
+
+        language = next(
+            (code for code, act in getattr(self, "_lang_actions", {}).items() if act.isChecked()),
+            None,
+        )
+        if not language:
+            language = self._config.get("language", "en")
+
+        try:
+            last_update_check = max(0, int(self._config.get("last_update_check", 0) or 0))
+        except (TypeError, ValueError):
+            last_update_check = 0
+
         return {
             "format": "video" if self.video_radio.isChecked() else "audio",
             "quality": self.quality_combo.currentText(),
             "output_format": self.output_format_combo.currentText(),
             "output_dir": self.output_path.text().strip(),
             "single_only": self.single_only_check.isChecked(),
-            "ffmpeg_path": self.ffmpeg_path_input.text().strip(),
+            "ffmpeg_path": ffmpeg_path,
             "cookies_browser": self.cookie_browser_combo.currentText(),
             "cookies_file": cookie_file if include_cookie_file or remember_cookie_file else "",
             "remember_cookie_file": remember_cookie_file,
@@ -1319,6 +1350,8 @@ class QtMainWindow(QMainWindow):
             "sample_rate": self.sample_rate_combo.currentText(),
             "channels": self.channel_combo.currentText(),
             "compression_level": self.compression_combo.currentText(),
+            "start_time": self.start_time_input.text().strip(),
+            "end_time": self.end_time_input.text().strip(),
             "filename_pattern": self.pattern_input.text().strip(),
             "clean_sidecars": self.clean_sidecars_check.isChecked(),
             "key_bindings": dict(self._config.get("key_bindings", DEFAULT_KEY_BINDINGS)),
@@ -1328,6 +1361,8 @@ class QtMainWindow(QMainWindow):
             "font_size": self.base_font_size,
             "theme_name": self._config.get("theme_name", "Dark"),
             "theme_colors": normalize_theme(self._config.get("theme_colors")),
+            "language": language,
+            "last_update_check": last_update_check,
         }
 
     def _save_settings(self):

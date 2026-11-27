@@ -32,8 +32,16 @@ def get_app_dir():
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
+def _exe_name(stem: str) -> str:
+    """Return the platform-appropriate executable name (.exe on Windows only)."""
+    return f"{stem}.exe" if sys.platform == "win32" else stem
+
+
 def get_default_ffmpeg_dir():
     """Return the FFmpeg & FFprobe directory, searching bundled/repo/PATH locations."""
+    ffmpeg_bin = _exe_name("ffmpeg")
+    ffprobe_bin = _exe_name("ffprobe")
+
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(sys.executable)
         meipass = getattr(sys, "_MEIPASS", exe_dir)
@@ -44,20 +52,20 @@ def get_default_ffmpeg_dir():
             meipass,
         ]:
             if os.path.isdir(folder) and (
-                os.path.exists(os.path.join(folder, "ffmpeg.exe"))
-                or os.path.exists(os.path.join(folder, "ffprobe.exe"))
+                os.path.exists(os.path.join(folder, ffmpeg_bin))
+                or os.path.exists(os.path.join(folder, ffprobe_bin))
             ):
                 return folder
 
     # Check relative to the repository / app root (portable).
     repo_ffmpeg = os.path.join(get_app_dir(), "ffmpeg")
-    if os.path.isdir(repo_ffmpeg) and os.path.exists(os.path.join(repo_ffmpeg, "ffmpeg.exe")):
+    if os.path.isdir(repo_ffmpeg) and os.path.exists(os.path.join(repo_ffmpeg, ffmpeg_bin)):
         return repo_ffmpeg
     import shutil
     ffmpeg_on_path = shutil.which("ffmpeg")
     if ffmpeg_on_path:
         path_dir = os.path.dirname(os.path.abspath(ffmpeg_on_path))
-        if os.path.exists(os.path.join(path_dir, "ffmpeg.exe")):
+        if os.path.exists(os.path.join(path_dir, ffmpeg_bin)):
             return path_dir
     # Fallback: return the expected repo-relative directory even if it doesn't
     # exist yet — callers check for existence before using it.
@@ -66,8 +74,9 @@ def get_default_ffmpeg_dir():
 
 def get_default_ffmpeg_path():
     """Return default FFmpeg binary path, searching bundled/repo/PATH locations."""
+    ffmpeg_bin = _exe_name("ffmpeg")
     dir_path = get_default_ffmpeg_dir()
-    exe = os.path.join(dir_path, "ffmpeg.exe")
+    exe = os.path.join(dir_path, ffmpeg_bin)
     if os.path.exists(exe):
         return exe
 
@@ -80,20 +89,22 @@ def get_default_ffmpeg_path():
         pass
 
     # Return the expected repo-relative path as a last resort.
-    return os.path.join(get_app_dir(), "ffmpeg", "ffmpeg.exe")
+    return os.path.join(get_app_dir(), "ffmpeg", ffmpeg_bin)
 
 
 def get_default_ffprobe_path():
     """Return default FFprobe binary path, searching bundled/repo/PATH locations."""
+    ffprobe_bin = _exe_name("ffprobe")
     dir_path = get_default_ffmpeg_dir()
-    exe = os.path.join(dir_path, "ffprobe.exe")
+    exe = os.path.join(dir_path, ffprobe_bin)
     if os.path.exists(exe):
         return exe
-    return os.path.join(get_app_dir(), "ffmpeg", "ffprobe.exe")
+    return os.path.join(get_app_dir(), "ffmpeg", ffprobe_bin)
 
 
 def get_default_qjs_path():
-    """Return default QuickJS binary path (qjs.exe) for solving YouTube JavaScript challenges."""
+    """Return default QuickJS binary path for solving YouTube JavaScript challenges."""
+    qjs_bin = _exe_name("qjs")
     app_root = get_app_dir()
     for folder in [
         get_default_ffmpeg_dir(),
@@ -101,7 +112,7 @@ def get_default_qjs_path():
         os.path.join(app_root, "bin"),
     ]:
         if folder and os.path.isdir(folder):
-            exe = os.path.join(folder, "qjs.exe")
+            exe = os.path.join(folder, qjs_bin)
             if os.path.exists(exe):
                 return exe
     import shutil
