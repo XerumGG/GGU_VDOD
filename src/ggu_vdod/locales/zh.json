@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#055 开发版本 : v0.02.07",
+    "dev_build": "#096 开发版本 : v0.2.40",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -39,7 +39,11 @@
     "help_center": "帮助中心",
     "platforms": "支持的平台与解析器...",
     "updates": "检查更新与依赖项...",
-    "about_app": "关于 GGU_VDOD"
+    "about_app": "关于 GGU_VDOD",
+    "import_file": "从文件导入链接列表...",
+    "import_clip": "从剪贴板导入链接",
+    "export_failed": "导出失败的链接...",
+    "zoom_reset": "重置缩放"
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -67,7 +71,8 @@
     "log_title": "运行日志",
     "clear_log": "清除日志",
     "status_idle": "就绪",
-    "status_downloading": "正在下载媒体..."
+    "status_downloading": "正在下载媒体...",
+    "queue_title": "下载队列"
   },
   "preview": {
     "prev": "◄ 上一个",
@@ -77,7 +82,8 @@
     "title_placeholder": "粘贴链接以预览视频",
     "source_waiting": "来源：等待输入链接",
     "details_placeholder": "标题、时长、上传者和平台信息将在此处显示。",
-    "waiting_status": "等待输入链接"
+    "waiting_status": "等待输入链接",
+    "no_preview": "无预览"
   },
   "status": {
     "download": "下载速度",

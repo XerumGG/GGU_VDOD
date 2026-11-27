@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#055 Entwicklungs-Build : v0.02.07",
+    "dev_build": "#096 Entwicklungs-Build : v0.2.40",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -39,7 +39,11 @@
     "help_center": "Hilfe-Center",
     "platforms": "Unterstützte Plattformen...",
     "updates": "Nach Updates suchen...",
-    "about_app": "Über GGU_VDOD"
+    "about_app": "Über GGU_VDOD",
+    "import_file": "Linkliste aus Datei importieren...",
+    "import_clip": "Links aus Zwischenablage importieren",
+    "export_failed": "Fehlgeschlagene Links exportieren...",
+    "zoom_reset": "Zoom zurücksetzen"
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -67,7 +71,8 @@
     "log_title": "Aktivitätsprotokoll",
     "clear_log": "Protokoll löschen",
     "status_idle": "Bereit",
-    "status_downloading": "Medien werden heruntergeladen..."
+    "status_downloading": "Medien werden heruntergeladen...",
+    "queue_title": "Download-Warteschlange"
   },
   "preview": {
     "prev": "◄ Zurück",
@@ -77,7 +82,8 @@
     "title_placeholder": "Link einfügen für Vorschau",
     "source_waiting": "Quelle: Warten auf Link",
     "details_placeholder": "Titel, Dauer, Uploader und Plattform erscheinen hier.",
-    "waiting_status": "Warten auf Link"
+    "waiting_status": "Warten auf Link",
+    "no_preview": "Keine Vorschau"
   },
   "status": {
     "download": "Download",

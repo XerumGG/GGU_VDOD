@@ -1,15 +1,16 @@
 """PySide6 Account & Session Management UI Panel for GGU_VDOD."""
 
 import time
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget, QInputDialog, QLineEdit, QDialog,
-    QFormLayout, QComboBox,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ...auth.manager import AuthManager
 from ...auth.sanitizer import sanitize_log_text
+from .theme import normalize_theme
 
 
 class AddCredentialDialog(QDialog):
@@ -41,6 +42,7 @@ class AddCredentialDialog(QDialog):
 
         btn_box = QHBoxLayout()
         self.save_btn = QPushButton("Save Session", self)
+        self.save_btn.setObjectName("primary")
         self.cancel_btn = QPushButton("Cancel", self)
         self.save_btn.clicked.connect(self.accept)
         self.cancel_btn.clicked.connect(self.reject)
@@ -71,9 +73,24 @@ class AccountSessionWidget(QWidget):
         super().closeEvent(event)
 
     def showEvent(self, event):
-        """Refresh only when the tab becomes visible instead of polling on a timer."""
+        """Refresh whenever the panel is shown."""
         super().showEvent(event)
-        self.refresh_sessions()
+        self.refresh_sessions(force=True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        app = QApplication.instance()
+        colors = normalize_theme(app.property("ggu_theme") if app else None)
+        if hasattr(self, "clear_btn"):
+            self.clear_btn.setStyleSheet(
+                f"QPushButton {{ background: {colors['panel_background']}; "
+                f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
+                f"QPushButton:hover {{ background: {colors['input_background']}; }}"
+            )
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -83,11 +100,12 @@ class AccountSessionWidget(QWidget):
         from ...services.i18n import i18n, t
 
         self.title_label = QLabel(t("auth.title", "Active Domain Sessions & Security Controls"), self)
-        self.title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        self.title_label.setObjectName("sectionTitle")
         layout.addWidget(self.title_label)
 
         self.sub_label = QLabel(t("auth.subtitle", "Credentials are encrypted with Windows DPAPI / Windows Credential Manager. Plaintext passwords are never stored."), self)
-        self.sub_label.setStyleSheet("color: #888888; font-size: 11px;")
+        self.sub_label.setObjectName("muted")
+        self.sub_label.setWordWrap(True)
         layout.addWidget(self.sub_label)
 
         # Table
@@ -118,7 +136,6 @@ class AccountSessionWidget(QWidget):
         self.purge_btn.clicked.connect(self._purge_expired)
 
         self.clear_btn = QPushButton(t("auth.clear_btn", "Clear All Sessions"), self)
-        self.clear_btn.setStyleSheet("background-color: #8b0000; color: white;")
         self.clear_btn.clicked.connect(self._clear_all)
 
         toolbar.addWidget(self.add_btn)
@@ -128,6 +145,7 @@ class AccountSessionWidget(QWidget):
         toolbar.addWidget(self.clear_btn)
 
         layout.addLayout(toolbar)
+        self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
         self.refresh_sessions()
 
@@ -187,9 +205,30 @@ class AccountSessionWidget(QWidget):
         dlg = AddCredentialDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             domain, account, secret, mode = dlg.get_data()
-            if domain:
+            if not domain:
+                QMessageBox.warning(
+                    self,
+                    "Invalid Domain",
+                    "Please enter a valid domain name or URL.",
+                )
+                return
+            try:
                 AuthManager.authenticate_domain(domain, account, secret, auth_mode=mode)
-                self.refresh_sessions()
+            except ValueError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Invalid Domain",
+                    str(exc),
+                )
+                return
+            except Exception as exc:
+                QMessageBox.critical(
+                    self,
+                    "Session Error",
+                    sanitize_log_text(str(exc)),
+                )
+                return
+            self.refresh_sessions(force=True)
 
     def _forget_selected(self):
         selected_rows = self.table.selectionModel().selectedRows()
@@ -220,14 +259,14 @@ class AccountSessionWidget(QWidget):
         for domain in domains:
             AuthManager.forget_session(domain)
 
-        self.refresh_sessions()
+        self.refresh_sessions(force=True)
 
     def _purge_expired(self):
         from ...services.i18n import t
 
         count = AuthManager.purge_expired_sessions()
         QMessageBox.information(self, t("auth.purge_title", "Purge Complete"), t("auth.purged_msg", f"Purged {count} expired session(s).", count=count))
-        self.refresh_sessions()
+        self.refresh_sessions(force=True)
 
     def _clear_all(self):
         from ...services.i18n import t
@@ -241,4 +280,4 @@ class AccountSessionWidget(QWidget):
         if res == QMessageBox.StandardButton.Yes:
             count = AuthManager.clear_all()
             QMessageBox.information(self, t("auth.cleared_title", "Sessions Cleared"), t("auth.cleared_msg", f"Cleared {count} stored session(s).", count=count))
-            self.refresh_sessions()
+            self.refresh_sessions(force=True)

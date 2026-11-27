@@ -87,7 +87,7 @@ THEME_PRESETS = {
         "accent": "#4b5563",
         "accent_hover": "#303844",
         "accent_text": "#ffffff",
-        "success": "#246b45",
+        "success": "#1b5e3a",
         "warning": "#8a5a00",
     },
 
@@ -127,7 +127,7 @@ THEME_PRESETS = {
         "accent": "#79a8ff",
         "accent_hover": "#456bb3",
         "accent_text": "#0d1628",
-        "success": "#291ef3",
+        "success": "#6ce8a8",
         "warning": "#8f81e8",
     },
 
@@ -143,7 +143,7 @@ THEME_PRESETS = {
         "accent": "#e7a0b5",
         "accent_hover": "#dc5983",
         "accent_text": "#26151c",
-        "success": "#fb21e5",
+        "success": "#80e5a8",
         "warning": "#f79efa",
         "media_background": "#301128",
 
@@ -161,7 +161,7 @@ THEME_PRESETS = {
         "accent": "#b79cff",
         "accent_hover": "#765bc1",
         "accent_text": "#17111f",
-        "success": "#662dec",
+        "success": "#7ee8a7",
         "warning": "#be90f3",
         "media_background": "#210a2b",
 
@@ -211,7 +211,7 @@ HEX_COLOR_ALPHA_RE = re.compile(r"^#[0-9a-fA-F]{8}$")
 # while these ratios keep labels, fields and headings proportional.
 BASE_FONT_SIZE = 10
 MIN_FONT_SIZE = 8
-MAX_FONT_SIZE = 16
+MAX_FONT_SIZE = 18
 BASE_SPACING = 10
 BASE_MARGIN = 16
 
@@ -383,7 +383,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             background: {media};
             color: {text};
             font-family: Consolas, monospace;
-            font-size: 12px;
+            font-size: {fz_sm}pt;
         }}
 
         QPlainTextEdit#logBox {{

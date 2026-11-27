@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#055 Versão de desenvolvimento : v0.02.07",
+    "dev_build": "#096 Versão de desenvolvimento : v0.2.40",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -39,7 +39,11 @@
     "help_center": "Central de ajuda",
     "platforms": "Plataformas suportadas...",
     "updates": "Verificar atualizações...",
-    "about_app": "Sobre o GGU_VDOD"
+    "about_app": "Sobre o GGU_VDOD",
+    "import_file": "Importar lista de links de arquivo...",
+    "import_clip": "Importar links da área de transferência",
+    "export_failed": "Exportar links com falha...",
+    "zoom_reset": "Redefinir zoom"
   },
   "home": {
     "url_label": "Insira links de vídeo ou playlist (um por linha):",
@@ -67,7 +71,8 @@
     "log_title": "Registro de atividades",
     "clear_log": "Limpar registro",
     "status_idle": "Pronto",
-    "status_downloading": "Baixando mídia..."
+    "status_downloading": "Baixando mídia...",
+    "queue_title": "Fila de Downloads"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -77,7 +82,8 @@
     "title_placeholder": "Cole um link para pré-visualizar",
     "source_waiting": "Origem: aguardando link",
     "details_placeholder": "Título, duração e plataforma aparecerão aqui.",
-    "waiting_status": "Aguardando link"
+    "waiting_status": "Aguardando link",
+    "no_preview": "Sem pré-visualização"
   },
   "status": {
     "download": "Download",

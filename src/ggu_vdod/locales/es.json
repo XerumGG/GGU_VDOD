@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#054 Versión de desarrollo : v0.02.07",
+    "dev_build": "#096 Versión de desarrollo : v0.2.40",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -22,6 +22,9 @@
     "pref_theme": "Preferencias - Temas y colores...",
     "new_list": "Nueva lista de enlaces",
     "open_folder": "Abrir carpeta de descargas",
+    "import_file": "Importar lista de enlaces desde archivo...",
+    "import_clip": "Importar enlaces desde el portapapeles",
+    "export_failed": "Exportar enlaces fallidos...",
     "history": "Historial de enlaces...",
     "exit": "Salir",
     "undo": "Deshacer",
@@ -36,6 +39,7 @@
     "zoom_in": "Acercar",
     "zoom_out": "Alejar",
     "reset_zoom": "Restablecer zoom",
+    "zoom_reset": "Restablecer zoom",
     "help_center": "Centro de ayuda",
     "platforms": "Plataformas compatibles...",
     "updates": "Buscar actualizaciones...",
@@ -66,6 +70,7 @@
     "end_time": "Tiempo Final (ej. 03:00 o 180s):",
     "log_title": "Registro de actividad",
     "clear_log": "Limpiar registro",
+    "queue_title": "Cola de Descarga",
     "status_idle": "Listo",
     "status_downloading": "Descargando medios..."
   },
@@ -74,6 +79,7 @@
     "next": "Siguiente ►",
     "item_counter": "Elemento {current} / {total}",
     "download_thumb_btn": "Descargar miniatura (HQ)",
+    "no_preview": "Sin vista previa",
     "title_placeholder": "Pegue un enlace para vista previa",
     "source_waiting": "Origen: esperando enlace",
     "details_placeholder": "Título, duración, autor y plataforma aparecerán aquí.",
@@ -96,7 +102,13 @@
     "add_btn": "Agregar sesión...",
     "forget_btn": "Olvidar seleccionados",
     "purge_btn": "Limpiar expirados",
-    "clear_btn": "Borrar todas las sesiones"
+    "clear_btn": "Borrar todas las sesiones",
+    "purge_title": "Limpieza completada",
+    "purged_msg": "Se eliminaron {count} sesión(es) expirada(s).",
+    "clear_title": "Borrar todas las sesiones",
+    "clear_confirm": "¿Está seguro de que desea eliminar todas las sesiones de dominio y credenciales guardadas?",
+    "cleared_title": "Sesiones borradas",
+    "cleared_msg": "Se borraron {count} sesión(es) guardada(s)."
   },
   "mailpit": {
     "title": "Buzón de pruebas local (Mailpit)",
@@ -109,7 +121,9 @@
     "open_link_btn": "Abrir enlace de verificación en el navegador",
     "refresh_btn": "Actualizar buzón",
     "open_webui_btn": "Abrir interfaz web Mailpit (127.0.0.1:8025)",
-    "clear_btn": "Limpiar buzón"
+    "clear_btn": "Limpiar buzón",
+    "clear_title": "Limpiar buzón de Mailpit",
+    "clear_confirm": "¿Está seguro de que desea eliminar todos los mensajes capturados en Mailpit local?"
   },
   "help": {
     "dialog_title": "Guía de referencia de opciones complejas",
@@ -121,7 +135,37 @@
     "fmt_desc": "Especifique códigos de formato yt-dlp (ej. 137+140) tras listar formatos.",
     "codec_desc": "Reencodifique video usando H.264, H.265, VP9, o AV1 con tasa de bits objetivo.",
     "res_desc": "Cambie la resolución de salida y la tasa de fotogramas (ej. 60 FPS).",
-    "sample_desc": "Cambie la frecuencia de audio (ej. 48000 Hz) y los canales (Mono/Estéreo)."
+    "sample_desc": "Cambie la frecuencia de audio (ej. 48000 Hz) y los canales (Mono/Estéreo).",
+    "center_title": "Centro de ayuda y guía rápida de GGU_VDOD",
+    "doc_header": "Documentación y guía de usuario de GGU_VDOD",
+    "doc_subtitle": "Guía de referencia para sesiones de cuenta, buzón local Mailpit, descargas de medios y opciones de conversión.",
+    "tab_account": "Sesiones de cuenta y buzón local",
+    "tab_download": "Descarga de medios",
+    "tab_complex": "Guía de opciones complejas",
+    "tab_shortcuts": "Atajos de teclado"
+  },
+  "about": {
+    "summary_header": "Resumen de la aplicación",
+    "summary_body": "es un descargador de medios de escritorio de alto rendimiento, procesador de colas por lotes y convertidor local diseñado para flujos de video/audio, fragmentos HLS/DASH y listas de reproducción.",
+    "dev_header": "Detalles del desarrollador y licencia",
+    "cap_header": "Capacidades clave y casos de uso",
+    "cap1_title": "Descargas en alta resolución y transcodificación:",
+    "cap1_body": "Descargue por lotes videos 4K/2K/1080p o convierta audio a MP3, WAV, FLAC, AAC, OPUS y M4A.",
+    "cap2_title": "Suplantación antibot de Cloudflare:",
+    "cap2_body": "Utiliza suplantación TLS nativa del navegador Chrome para superar desafíos HTTP 403 de Cloudflare.",
+    "cap3_title": "Sesiones de cuenta cifradas con DPAPI:",
+    "cap3_body": "Guarda credenciales de dominio y tokens de forma segura bajo el cifrado Windows DPAPI.",
+    "cap4_title": "Sesiones de cuenta y buzón de pruebas local:",
+    "cap4_body": "Registre sesiones de dominio e intégrese con Mailpit local (127.0.0.1:8025) para registros en entornos de prueba.",
+    "cap5_title": "Comprobación automática de actualizaciones:",
+    "cap5_body": "Verifica periódicamente las versiones instaladas de yt-dlp, PySide6, Pillow, PyInstaller, curl_cffi, FFmpeg y FFprobe."
+  },
+  "platforms": {
+    "search_lbl": "Buscar plataforma / extractor:",
+    "search_placeholder": "Filtrar plataformas (ej. youtube, vimeo, twitter, twitch)...",
+    "table_name": "Nombre del extractor / plataforma",
+    "table_desc": "Descripción",
+    "loading": "Cargando extractores..."
   },
   "advanced": {
     "ffmpeg_group": "Ubicación de FFmpeg y FFprobe",
@@ -178,7 +222,7 @@
     "cookies_browser": "Importar Cookies del Navegador:",
     "proxy": "URL del Proxy (HTTP/SOCKS):",
     "embed_metadata": "Incrustar Metadatos y Capítulos",
-    "embed_thumbnail": "Incrustar Carátula en Alta Resoluciòn",
+    "embed_thumbnail": "Incrustar Carátula en Alta Resolución",
     "subtitles": "Descargar Subtítulos",
     "audio_alerts": "Notificaciones de Alerta por Sonido",
     "save_btn": "Guardar Preferencias"

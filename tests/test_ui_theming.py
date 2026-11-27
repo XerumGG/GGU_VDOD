@@ -1,9 +1,13 @@
-"""Regression coverage: theme-driven surfaces, mnemonic-free tabs, layout guards."""
+"""Regression coverage: theme-driven surfaces, mnemonic-free tabs, dialog fixes, layout guards."""
 
 import os
-import sys
-import unittest
 from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +26,7 @@ class ThemeSurfaceTests(unittest.TestCase):
             self.assertRegex(normalized["media_background"], r"^#[0-9a-f]{6}$", name)
 
     def test_eight_digit_hex_folds_to_qss_safe_six_digits(self):
+        import re
         from ggu_vdod.ui.qt.theme import is_valid_theme_color, normalize_theme
 
         self.assertTrue(is_valid_theme_color("#f5f5f699"))
@@ -29,8 +34,6 @@ class ThemeSurfaceTests(unittest.TestCase):
         self.assertFalse(is_valid_theme_color("not-a-color"))
         colors = normalize_theme({"log_background": "#f5f5f699"})
         self.assertEqual(colors["log_background"], "#f5f5f6")
-        # Every normalized value must be QSS-parseable.
-        import re
         for key, value in normalize_theme(None).items():
             self.assertRegex(value, r"^#[0-9a-f]{6}$", key)
 
@@ -42,10 +45,19 @@ class MainWindowThemingTests(unittest.TestCase):
 
         cls.application = create_qt_application([])
 
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._env_patch = patch.dict(os.environ, {"LOCALAPPDATA": self._tmpdir.name})
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
+        self._tmpdir.cleanup()
+
     def _make_window(self):
         from ggu_vdod.ui.qt.main_window import QtMainWindow
 
-        return QtMainWindow(settings={}, persist_settings=False)
+        return QtMainWindow(settings={"last_update_check": int(time.time())}, persist_settings=False)
 
     def test_tab_titles_have_no_mnemonic_markers(self):
         window = self._make_window()
@@ -86,31 +98,146 @@ class MainWindowThemingTests(unittest.TestCase):
             window.close()
 
 
-class HelpDialogThemingTests(unittest.TestCase):
+class DialogContentAndThemingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from ggu_vdod.ui.qt.application import create_qt_application
 
         cls.application = create_qt_application([])
 
-    def test_help_surfaces_follow_live_theme(self):
+    def test_help_surfaces_follow_live_theme_and_accurate_docs(self):
         from PySide6.QtWidgets import QTextBrowser
+        from ggu_vdod.auth.mailpit import DEFAULT_TEST_DOMAIN_ALLOWLIST
         from ggu_vdod.ui.qt.dialogs import HelpCenterDialog
-        from ggu_vdod.ui.qt.theme import normalize_theme
 
         dialog = HelpCenterDialog()
         try:
             palette = HelpCenterDialog._doc_palette()
             self.assertIn(palette["accent"], dialog.tabs.styleSheet())
-            for browser in dialog.findChildren(QTextBrowser):
-                html = browser.toHtml()
+            browsers = dialog.findChildren(QTextBrowser)
+            for browser in browsers:
+                html_doc = browser.toHtml()
                 for dead in ("#141414", "#0a0a0a", "#e2e2e2", "#a7a7a7", "#cccccc"):
-                    self.assertNotIn(dead, html)
-            # Accent + text roles must appear in the rendered guide.
-            first = dialog.findChildren(QTextBrowser)[0].toHtml()
+                    self.assertNotIn(dead, html_doc)
+            first = dialog.tabs.widget(0).toHtml()
             self.assertIn(palette["accent"].lower(), first.lower())
+            self.assertIn("Option 4", first)
+            self.assertEqual(first.count("Option 3"), 1)
+            self.assertNotIn("happyadults.com", first)
+            self.assertNotIn("Verify Session", first)
+            self.assertIn("Open Verification Link in Browser", first)
+            for domain in DEFAULT_TEST_DOMAIN_ALLOWLIST:
+                self.assertIn(domain, first)
         finally:
             dialog.close()
+
+    def test_common_subtitle_languages_have_clean_utf8_names(self):
+        from ggu_vdod.ui.qt.dialogs import COMMON_SUBTITLE_LANGUAGES
+
+        by_code = dict((code, name) for code, name, _region in COMMON_SUBTITLE_LANGUAGES)
+        self.assertEqual(by_code["es"], "Spanish (Español)")
+        self.assertEqual(by_code["fr"], "French (Français)")
+        self.assertEqual(by_code["ja"], "Japanese (日本語)")
+        self.assertEqual(by_code["zh-Hans"], "Chinese Simplified (简体中文)")
+        self.assertEqual(by_code["zh-Hant"], "Chinese Traditional (繁體中文)")
+        self.assertEqual(by_code["hi"], "Hindi (हिन्दी)")
+        self.assertEqual(by_code["ru"], "Russian (Русский)")
+        self.assertEqual(by_code["pt"], "Portuguese (Português)")
+        self.assertEqual(by_code["ar"], "Arabic (العربية)")
+        self.assertEqual(by_code["ko"], "Korean (한국어)")
+        self.assertEqual(by_code["tr"], "Turkish (Türkçe)")
+        self.assertEqual(by_code["uk"], "Ukrainian (Українська)")
+        self.assertEqual(by_code["vi"], "Vietnamese (Tiếng Việt)")
+        self.assertEqual(by_code["th"], "Thai (ไทย)")
+
+    def test_supported_platforms_dialog_renders_two_columns(self):
+        from ggu_vdod.ui.qt.dialogs import SupportedPlatformsDialog
+
+        with patch.object(SupportedPlatformsDialog, "_start_loading"):
+            dlg = SupportedPlatformsDialog()
+        try:
+            self.assertEqual(dlg.table.columnCount(), 2)
+            dlg._on_extractors_loaded([("youtube", "YouTube extractor"), ("vimeo", "Vimeo extractor")])
+            self.assertEqual(dlg.table.rowCount(), 2)
+            self.assertEqual(dlg.table.item(0, 0).text(), "youtube")
+            self.assertEqual(dlg.table.item(0, 1).text(), "YouTube extractor")
+        finally:
+            dlg.close()
+
+    def test_deep_media_inspector_and_link_history_adapt_to_light_theme_and_multi_retry(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        from ggu_vdod.ui.qt.dialogs import DeepMediaInspectorDialog, LinkHistoryDialog
+        from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
+
+        apply_theme(self.application, THEME_PRESETS["White"])
+        try:
+            with patch.object(DeepMediaInspectorDialog, "_start_probe"):
+                inspector = DeepMediaInspectorDialog("sample.mp4")
+            try:
+                inspector._on_probe_completed({
+                    "success": True,
+                    "is_healthy": True,
+                    "filename": "sample.mp4",
+                    "format_name": "mp4",
+                    "duration_formatted": "00:10",
+                    "size": 1024,
+                    "video_streams": [],
+                    "audio_streams": [],
+                    "raw_json": {},
+                })
+                summary_html = inspector.summary_text.toHtml()
+                self.assertNotIn("#ffffff", summary_html.lower())
+                self.assertNotIn("#d0d0d0", summary_html.lower())
+            finally:
+                inspector.close()
+
+            class DummyParent(QPlainTextEdit):
+                def __init__(self):
+                    super().__init__()
+                    self.url_text = QPlainTextEdit()
+
+            sample_history = [
+                {"title": "Item 1", "url": "https://example.com/1", "status": "Failed", "format": "mp4", "timestamp": "2026-01-01"},
+                {"title": "Item 2", "url": "https://example.com/2", "status": "Completed", "format": "mp4", "timestamp": "2026-01-02"},
+            ]
+            parent = DummyParent()
+            with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"LOCALAPPDATA": tmpdir}), \
+                    patch("ggu_vdod.config.store.load_history", return_value=sample_history):
+                hist_dlg = LinkHistoryDialog(parent)
+                try:
+                    self.assertNotEqual(hist_dlg.table.item(0, 1).foreground().color().name().lower(), "#ff6b6b")
+                    self.assertNotEqual(hist_dlg.table.item(1, 1).foreground().color().name().lower(), "#57c26a")
+                    hist_dlg.table.selectAll()
+                    hist_dlg._retry_to_queue(only_failed=False)
+                    self.assertEqual(
+                        parent.url_text.toPlainText().splitlines(),
+                        ["https://example.com/1", "https://example.com/2"],
+                    )
+                finally:
+                    hist_dlg.close()
+        finally:
+            apply_theme(self.application, THEME_PRESETS["Dark"])
+
+    def test_key_bindings_dialog_prevents_duplicate_non_none_shortcuts(self):
+        from PySide6.QtWidgets import QMessageBox
+        from ggu_vdod.ui.qt.dialogs import KeyBindingsDialog
+
+        dlg = KeyBindingsDialog({"zoom_in": "Ctrl + 0", "zoom_out": "Ctrl + 0", "zoom_reset": "None"})
+        try:
+            with patch.object(QMessageBox, "warning") as warn:
+                dlg._accept_bindings()
+                warn.assert_called_once()
+                self.assertEqual(dlg.result(), 0)
+
+            dlg.combos["zoom_in"].setCurrentText("None")
+            dlg.combos["zoom_out"].setCurrentText("None")
+            dlg.combos["zoom_reset"].setCurrentText("None")
+            with patch.object(QMessageBox, "warning") as warn:
+                dlg._accept_bindings()
+                warn.assert_not_called()
+                self.assertEqual(dlg.result(), 1)
+        finally:
+            dlg.close()
 
 
 if __name__ == "__main__":

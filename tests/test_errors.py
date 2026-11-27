@@ -71,6 +71,58 @@ class TestErrorClassification(unittest.TestCase):
         self.assertEqual(details.code, "ERR_FFMPEG_MISSING")
         self.assertEqual(details.severity, "CRITICAL")
         self.assertEqual(details.action_type, "ffmpeg_browse")
+        self.assertNotIn("D:\\GGU_VDOD", details.recommendation)
+
+    def test_age_restricted_hyphenated_classification(self):
+        details = classify_error("ERROR: [youtube] This video is age-restricted and cannot be viewed")
+        self.assertEqual(details.code, "ERR_AGE_RESTRICTED")
+        self.assertEqual(details.action_type, "auth_setup")
+
+    def test_windows_disk_full_variants(self):
+        for msg in (
+            "[WinError 112] There is not enough space on the disk",
+            "OSError: Not enough space on the disk",
+        ):
+            with self.subTest(msg=msg):
+                details = classify_error(msg)
+                self.assertEqual(details.code, "ERR_DISK_FULL")
+                self.assertEqual(details.action_type, "change_dir")
+
+    def test_windows_socket_network_errors(self):
+        for msg in (
+            "URLError: <urlopen error [Errno 11001] getaddrinfo failed>",
+            "ConnectionResetError: [WinError 10054] An existing connection was forcibly closed",
+            "TimeoutError: [WinError 10060] A connection attempt failed",
+            "ConnectionRefusedError: [WinError 10061] No connection could be made",
+            "RemoteDisconnected: Connection aborted.",
+        ):
+            with self.subTest(msg=msg):
+                details = classify_error(msg)
+                self.assertEqual(details.code, "ERR_NET_DISCONNECTED")
+                self.assertEqual(details.action_type, "retry")
+
+    def test_raw_log_is_sanitized(self):
+        err_msg = (
+            "Failed fetching https://alice:supersecret@example.com/file?token=tok123456 "
+            "Authorization: Bearer abcdefghij12345"
+        )
+        details = classify_error(err_msg)
+        self.assertNotIn("supersecret", details.raw_log)
+        self.assertNotIn("tok123456", details.raw_log)
+        self.assertNotIn("abcdefghij12345", details.raw_log)
+        self.assertIn("[REDACTED]@", details.raw_log)
+        self.assertIn("***REDACTED***", details.raw_log)
+
+    def test_update_check_403_avoids_browser_cookies_hint(self):
+        details = classify_error("HTTP Error 403: Forbidden", context="update check")
+        self.assertEqual(details.code, "ERR_GITHUB_RATE_LIMIT")
+        self.assertEqual(details.action_type, "retry")
+        self.assertNotIn("cookie", details.recommendation.lower())
+        self.assertIn("releases", details.recommendation.lower())
+
+    def test_update_check_429_still_maps_to_429(self):
+        details = classify_error("HTTP Error 429: Too Many Requests", context="update check")
+        self.assertEqual(details.code, "ERR_RATE_LIMITED_429")
 
     def test_format_unavailable_classification(self):
         err_msg = "ERROR: [youtube] Requested format is not available. Use --list-formats to see available formats"

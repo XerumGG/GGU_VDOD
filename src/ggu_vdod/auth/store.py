@@ -1,9 +1,11 @@
 """Domain session registry with Windows Credential Manager & DPAPI integration."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 from ..config.paths import get_app_dir
@@ -11,6 +13,9 @@ from .credman import (
     delete_windows_credential, read_windows_credential, write_windows_credential,
 )
 from .crypto import decrypt_string, encrypt_string, protect_bytes, unprotect_bytes
+
+logger = logging.getLogger(__name__)
+_STORE_LOCK = threading.RLock()
 
 
 def get_auth_store_path() -> Path:
@@ -20,11 +25,12 @@ def get_auth_store_path() -> Path:
     installed to Program Files; legacy files next to the exe are migrated once.
     """
     from ..config.paths import get_config_dir
-    config_dir = Path(get_config_dir())
-    store_path = config_dir / "auth_sessions.json"
-    if not store_path.is_file():
-        _migrate_legacy_store(config_dir)
-    return store_path
+    with _STORE_LOCK:
+        config_dir = Path(get_config_dir())
+        store_path = config_dir / "auth_sessions.json"
+        if not store_path.is_file():
+            _migrate_legacy_store(config_dir)
+        return store_path
 
 
 def _legacy_store_path() -> Path:
@@ -46,37 +52,38 @@ def _migrate_legacy_store(config_dir: Path) -> None:
         if legacy_dat.is_file() and not target_dat.is_file():
             config_dir.mkdir(parents=True, exist_ok=True)
             target_dat.write_bytes(legacy_dat.read_bytes())
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to migrate legacy auth store: %s", exc)
 
 
 def load_auth_sessions() -> dict:
     """Load all saved domain sessions from auth_sessions.json (or dat fallback)."""
-    store_path = get_auth_store_path()
-    dat_path = store_path.with_suffix(".dat")
+    with _STORE_LOCK:
+        store_path = get_auth_store_path()
+        dat_path = store_path.with_suffix(".dat")
 
-    # Fallback to dat file if json doesn't exist yet
-    if not store_path.is_file() and dat_path.is_file():
+        # Fallback to dat file if json doesn't exist yet
+        if not store_path.is_file() and dat_path.is_file():
+            try:
+                raw_bytes = dat_path.read_bytes()
+                if raw_bytes:
+                    decrypted_bytes = unprotect_bytes(raw_bytes)
+                    data = json.loads(decrypted_bytes.decode("utf-8"))
+                    if isinstance(data, dict):
+                        save_auth_sessions(data)
+                        return data
+            except Exception as exc:
+                logger.warning("Failed to read legacy encrypted auth store %s: %s", dat_path, exc)
+
+        if not store_path.is_file():
+            return {}
         try:
-            raw_bytes = dat_path.read_bytes()
-            if raw_bytes:
-                decrypted_bytes = unprotect_bytes(raw_bytes)
-                data = json.loads(decrypted_bytes.decode("utf-8"))
-                if isinstance(data, dict):
-                    save_auth_sessions(data)
-                    return data
-        except Exception:
-            pass
-
-    if not store_path.is_file():
+            data = json.loads(store_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception as exc:
+            logger.warning("Failed to load auth sessions from %s: %s", store_path, exc)
         return {}
-    try:
-        data = json.loads(store_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return {}
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -91,12 +98,14 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def save_auth_sessions(sessions: dict) -> None:
     """Persist domain sessions to auth_sessions.json."""
-    store_path = get_auth_store_path()
-    try:
-        os.makedirs(store_path.parent, exist_ok=True)
-        _atomic_write_text(store_path, json.dumps(sessions, indent=2))
-    except Exception:
-        pass
+    with _STORE_LOCK:
+        store_path = get_auth_store_path()
+        try:
+            os.makedirs(store_path.parent, exist_ok=True)
+            _atomic_write_text(store_path, json.dumps(sessions, indent=2))
+        except Exception as exc:
+            logger.exception("Failed to save auth sessions to %s: %s", store_path, exc)
+            raise
 
 
 def save_domain_session(
@@ -114,30 +123,37 @@ def save_domain_session(
     now = int(time.time())
     expires_at = now + (expires_in_days * 86400) if expires_in_days > 0 else 0
 
-    # Store in Windows Credential Manager if available
-    if secret and sys.platform == "win32":
-        write_windows_credential(domain_key, account_label.strip(), secret)
-    elif not secret and sys.platform == "win32":
-        delete_windows_credential(domain_key)
+    with _STORE_LOCK:
+        # Store in Windows Credential Manager if available
+        if secret and sys.platform == "win32":
+            cred_ok = write_windows_credential(domain_key, account_label.strip(), secret)
+            if not cred_ok:
+                logger.warning(
+                    "CredWriteW failed for domain '%s'; falling back to DPAPI encrypted_secret.",
+                    domain_key,
+                )
+        elif not secret and sys.platform == "win32":
+            delete_windows_credential(domain_key)
 
-    sessions = load_auth_sessions()
-    sessions[domain_key] = {
-        "domain": domain_key,
-        "account_label": account_label.strip(),
-        "encrypted_secret": encrypt_string(secret) if secret else "",
-        "auth_mode": auth_mode,
-        "created_at": now,
-        "expires_at": expires_at,
-    }
-    save_auth_sessions(sessions)
-    return sessions[domain_key]
+        sessions = load_auth_sessions()
+        sessions[domain_key] = {
+            "domain": domain_key,
+            "account_label": account_label.strip(),
+            "encrypted_secret": encrypt_string(secret) if secret else "",
+            "auth_mode": auth_mode,
+            "created_at": now,
+            "expires_at": expires_at,
+        }
+        save_auth_sessions(sessions)
+        return sessions[domain_key]
 
 
 def get_domain_session(domain: str) -> dict | None:
     """Retrieve session metadata and secret from Windows Credential Manager / DPAPI."""
     domain_key = domain.strip().lower()
-    sessions = load_auth_sessions()
-    entry = sessions.get(domain_key)
+    with _STORE_LOCK:
+        sessions = load_auth_sessions()
+        entry = sessions.get(domain_key)
     if not entry:
         return None
 
@@ -172,7 +188,8 @@ def get_domain_session(domain: str) -> dict | None:
 
 def list_active_sessions() -> list[dict]:
     """Return summary list of all stored domain sessions without decrypted secrets."""
-    sessions = load_auth_sessions()
+    with _STORE_LOCK:
+        sessions = load_auth_sessions()
     now = int(time.time())
     result = []
     for domain, entry in sessions.items():
@@ -191,23 +208,45 @@ def list_active_sessions() -> list[dict]:
 def forget_domain_session(domain: str) -> bool:
     """Delete session entry from Windows Credential Manager and local store."""
     domain_key = domain.strip().lower()
-    if sys.platform == "win32":
-        delete_windows_credential(domain_key)
+    with _STORE_LOCK:
+        if sys.platform == "win32":
+            delete_windows_credential(domain_key)
 
-    sessions = load_auth_sessions()
-    if domain_key in sessions:
-        del sessions[domain_key]
+        sessions = load_auth_sessions()
+        if domain_key in sessions:
+            del sessions[domain_key]
+            save_auth_sessions(sessions)
+            return True
+        return False
+
+
+def purge_expired_sessions() -> int:
+    """Delete all expired domain sessions, persisting the store at most once."""
+    with _STORE_LOCK:
+        sessions = load_auth_sessions()
+        now = int(time.time())
+        expired_domains = [
+            domain
+            for domain, entry in sessions.items()
+            if entry.get("expires_at", 0) and now > entry.get("expires_at", 0)
+        ]
+        if not expired_domains:
+            return 0
+        for domain in expired_domains:
+            if sys.platform == "win32":
+                delete_windows_credential(domain)
+            del sessions[domain]
         save_auth_sessions(sessions)
-        return True
-    return False
+        return len(expired_domains)
 
 
 def clear_all_sessions() -> int:
     """Delete all stored domain sessions from Windows Credential Manager and store."""
-    sessions = load_auth_sessions()
-    count = len(sessions)
-    if sys.platform == "win32":
-        for domain in sessions:
-            delete_windows_credential(domain)
-    save_auth_sessions({})
-    return count
+    with _STORE_LOCK:
+        sessions = load_auth_sessions()
+        count = len(sessions)
+        if sys.platform == "win32":
+            for domain in sessions:
+                delete_windows_credential(domain)
+        save_auth_sessions({})
+        return count

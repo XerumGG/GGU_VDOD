@@ -1,23 +1,37 @@
 """High-level Authentication Manager service for domain resolution and session TTL enforcement."""
 
 import fnmatch
+import ipaddress
 from urllib.parse import urlparse
 
 from .store import (
     clear_all_sessions, forget_domain_session, get_domain_session,
-    list_active_sessions, save_domain_session,
+    purge_expired_sessions as store_purge_expired_sessions, save_domain_session,
 )
 
 
 def extract_domain(url_or_domain: str) -> str:
-    """Extract clean domain name from URL or domain string."""
+    """Extract clean domain or IP address from URL, host:port, or user:pass@host string."""
     if not url_or_domain:
         return ""
     text = url_or_domain.strip().lower()
+    if not text:
+        return ""
     if "://" in text:
-        parsed = urlparse(text)
-        return parsed.hostname or ""
-    return text.split("/")[0].split(":")[0]
+        try:
+            return urlparse(text).hostname or ""
+        except ValueError:
+            return ""
+    # Handle bare unbracketed IPv6 addresses such as "::1" or "2001:db8::1".
+    if text.count(":") > 1 and "[" not in text and "@" not in text and "/" not in text:
+        try:
+            return str(ipaddress.ip_address(text))
+        except ValueError:
+            pass
+    try:
+        return urlparse(f"//{text}").hostname or ""
+    except ValueError:
+        return ""
 
 
 class AuthManager:
@@ -44,14 +58,28 @@ class AuthManager:
 
     @classmethod
     def resolve_domain_session(cls, domain_or_url: str) -> dict | None:
-        """Fetch active session for domain if valid and not expired."""
+        """Fetch active session for domain (with parent-domain fallback) if valid and not expired."""
         domain = extract_domain(domain_or_url)
         if not domain:
             return None
         session = get_domain_session(domain)
-        if session and session.get("is_expired"):
+        if session is not None:
+            return None if session.get("is_expired") else session
+
+        try:
+            ipaddress.ip_address(domain)
             return None
-        return session
+        except ValueError:
+            pass
+
+        parts = domain.split(".")
+        # Walk parent domains down to registrable two-label domains (avoid bare TLDs).
+        for idx in range(1, len(parts) - 1):
+            parent_domain = ".".join(parts[idx:])
+            parent_session = get_domain_session(parent_domain)
+            if parent_session is not None and not parent_session.get("is_expired"):
+                return parent_session
+        return None
 
     @classmethod
     def is_domain_authorized(cls, domain_or_url: str) -> bool:
@@ -72,14 +100,8 @@ class AuthManager:
 
     @classmethod
     def purge_expired_sessions(cls) -> int:
-        """Purge all expired domain sessions."""
-        sessions = list_active_sessions()
-        purged = 0
-        for s in sessions:
-            if s.get("is_expired"):
-                forget_domain_session(s["domain"])
-                purged += 1
-        return purged
+        """Purge all expired domain sessions in a single store write."""
+        return store_purge_expired_sessions()
 
     @classmethod
     def validate_allowlist(cls, domain_or_url: str, allowlist: list[str]) -> bool:

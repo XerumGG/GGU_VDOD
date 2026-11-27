@@ -22,32 +22,89 @@ class QtPopupAndUpdateTests(unittest.TestCase):
 
         cls.application = create_qt_application([])
 
+    def setUp(self):
+        from ggu_vdod.config import manager
+
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cfg_dir = os.path.join(self._tmp.name, "GGU_VDOD")
+        cfg_file = os.path.join(cfg_dir, "config.json")
+        hist_file = os.path.join(cfg_dir, "history.json")
+        self._patches = [
+            patch.dict(os.environ, {"LOCALAPPDATA": self._tmp.name}),
+            patch("ggu_vdod.config.paths.get_config_dir", return_value=cfg_dir),
+            patch("ggu_vdod.config.paths.CONFIG_DIR", cfg_dir),
+            patch("ggu_vdod.config.paths.CONFIG_FILE", cfg_file),
+            patch("ggu_vdod.config.store.CONFIG_DIR", cfg_dir),
+            patch("ggu_vdod.config.store.CONFIG_FILE", cfg_file),
+            patch("ggu_vdod.config.store.HISTORY_FILE", hist_file),
+        ]
+        for p in self._patches:
+            p.start()
+
+        isolated_mgr = manager.SettingsManager()
+        mgr_patches = [
+            patch("ggu_vdod.config.manager.settings_manager", isolated_mgr),
+            patch("ggu_vdod.ui.qt.main_window.settings_manager", isolated_mgr),
+        ]
+        for p in mgr_patches:
+            p.start()
+            self._patches.append(p)
+
+    def tearDown(self):
+        from PySide6.QtCore import QEvent
+
+        self.application.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        self.application.processEvents()
+        self.application.processEvents()
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    def _close_dialog(self, dialog):
+        if dialog is None:
+            return
+        from PySide6.QtCore import QEvent
+
+        try:
+            dialog.close()
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+        self.application.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        self.application.processEvents()
+        self.application.processEvents()
+
     def test_custom_dialogs_receive_native_minimize_maximize_and_close_controls(self):
         from PySide6.QtCore import Qt
         from ggu_vdod.ui.qt.dialogs import KeyBindingsDialog
 
         dialog = KeyBindingsDialog()
-        dialog.show()
-        self.application.processEvents()
-        flags = dialog.windowFlags()
-        self.assertTrue(flags & Qt.WindowType.WindowMinimizeButtonHint)
-        self.assertTrue(flags & Qt.WindowType.WindowMaximizeButtonHint)
-        self.assertTrue(flags & Qt.WindowType.WindowCloseButtonHint)
-        self.assertTrue(dialog.isSizeGripEnabled())
-        dialog.close()
+        try:
+            dialog.show()
+            self.application.processEvents()
+            flags = dialog.windowFlags()
+            self.assertTrue(flags & Qt.WindowType.WindowMinimizeButtonHint)
+            self.assertTrue(flags & Qt.WindowType.WindowMaximizeButtonHint)
+            self.assertTrue(flags & Qt.WindowType.WindowCloseButtonHint)
+            self.assertTrue(dialog.isSizeGripEnabled())
+        finally:
+            self._close_dialog(dialog)
 
     def test_update_button_enables_only_for_supported_available_updates(self):
         from ggu_vdod.ui.qt.dialogs import UpdateCheckDialog
 
         with patch.object(UpdateCheckDialog, "_check_versions"):
             dialog = UpdateCheckDialog()
-        dialog._populate_results([
-            ("curl_cffi", "dependency", "0.15.0", "0.16.0", "Update available"),
-            ("FFmpeg", "binary", "Ready", "Latest Build", "Ready"),
-        ])
-        self.assertTrue(dialog.update_btn.isEnabled())
-        self.assertIn("1 available", dialog.update_btn.text())
-        dialog.close()
+        try:
+            dialog._populate_results([
+                ("curl_cffi", "dependency", "0.15.0", "0.16.0", "Update available"),
+                ("FFmpeg", "binary", "Ready", "Latest Build", "Ready"),
+            ])
+            self.assertTrue(dialog.update_btn.isEnabled())
+            self.assertIn("1 available", dialog.update_btn.text())
+            self.assertFalse(hasattr(dialog, "worker"))
+        finally:
+            self._close_dialog(dialog)
 
     def test_frozen_app_prepends_bundled_qt_directory(self):
         import ggu_vdod.ui.qt.application as qt_application

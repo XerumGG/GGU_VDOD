@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#055 Version de développement : v0.02.07",
+    "dev_build": "#096 Version de développement : v0.2.40",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -39,7 +39,11 @@
     "help_center": "Centre d'aide",
     "platforms": "Plateformes prises en charge...",
     "updates": "Vérifier les mises à jour...",
-    "about_app": "À propos de GGU_VDOD"
+    "about_app": "À propos de GGU_VDOD",
+    "import_file": "Importer une liste de liens depuis un fichier...",
+    "import_clip": "Importer des liens depuis le presse-papiers",
+    "export_failed": "Exporter les liens échoués...",
+    "zoom_reset": "Réinitialiser le zoom"
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -67,7 +71,8 @@
     "log_title": "Journal d'activité",
     "clear_log": "Effacer le journal",
     "status_idle": "Prêt",
-    "status_downloading": "Téléchargement des médias..."
+    "status_downloading": "Téléchargement des médias...",
+    "queue_title": "File de téléchargement"
   },
   "preview": {
     "prev": "◄ Précédent",
@@ -77,7 +82,8 @@
     "title_placeholder": "Collez un lien pour voir l'aperçu",
     "source_waiting": "Source : en attente d'un lien",
     "details_placeholder": "Le titre, la durée et la plateforme apparaîtront ici.",
-    "waiting_status": "En attente d'un lien"
+    "waiting_status": "En attente d'un lien",
+    "no_preview": "Pas d'aperçu"
   },
   "status": {
     "download": "Téléchargement",

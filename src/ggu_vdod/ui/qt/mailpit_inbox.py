@@ -1,14 +1,18 @@
 """PySide6 Local Test Inbox (Mailpit) UI Widget for GGU_VDOD."""
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+import urllib.parse
+
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit,
-    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ...auth.mailpit import MailpitClient, is_staging_domain
+from ...auth.manager import extract_domain
+from .theme import normalize_theme
 from .widgets import detach_running_worker
 
 
@@ -41,8 +45,22 @@ class MailpitMessageDetailThread(QThread):
 
     def run(self):
         detail = self.client.get_message(self.message_id) or {}
-        links = self.client.extract_verification_links(self.message_id)
+        links = self.client.extract_links_from_message(detail)
         self.detail_ready.emit(self.message_id, detail, links)
+
+
+class MailpitClearThread(QThread):
+    """Clear all messages from Mailpit off the UI thread."""
+
+    clear_completed = Signal(bool)
+
+    def __init__(self, client: MailpitClient, parent=None):
+        super().__init__(parent)
+        self.client = client
+
+    def run(self):
+        ok = self.client.delete_all_messages()
+        self.clear_completed.emit(ok)
 
 
 class MailpitTestInboxWidget(QWidget):
@@ -53,8 +71,11 @@ class MailpitTestInboxWidget(QWidget):
         self.client = MailpitClient()
         self._active_poll_thread = None
         self._active_detail_thread = None
-        self._current_message_id = None
-        self._extracted_links = []
+        self._active_clear_thread = None
+        self._pending_detail_id: str | None = None
+        self._current_message_id: str | None = None
+        self._extracted_links: list[str] = []
+        self._status_state = "checking"
         self._init_ui()
 
         self._poll_timer = QTimer(self)
@@ -66,10 +87,36 @@ class MailpitTestInboxWidget(QWidget):
             self._poll_timer.stop()
         detach_running_worker(self._active_poll_thread)
         detach_running_worker(self._active_detail_thread)
+        detach_running_worker(self._active_clear_thread)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.trigger_poll()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self._apply_theme_styles()
 
     def closeEvent(self, event):
         self.shutdown()
         super().closeEvent(event)
+
+    def _theme_colors(self) -> dict:
+        app = QApplication.instance()
+        return normalize_theme(app.property("ggu_theme") if app else None)
+
+    def _apply_theme_styles(self):
+        colors = self._theme_colors()
+        if hasattr(self, "status_label"):
+            color = colors["success"] if self._status_state == "online" else colors["warning"]
+            self.status_label.setStyleSheet(f"font-weight: 600; color: {color};")
+        if hasattr(self, "clear_btn"):
+            self.clear_btn.setStyleSheet(
+                f"QPushButton {{ background: {colors['panel_background']}; "
+                f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
+                f"QPushButton:hover {{ background: {colors['input_background']}; }}"
+            )
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -81,12 +128,11 @@ class MailpitTestInboxWidget(QWidget):
         # Header Status Row
         header_row = QHBoxLayout()
         self.title_label = QLabel(t("mailpit.title", "Local Test Inbox (Mailpit - Owned Staging Only)"), self)
-        self.title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        self.title_label.setObjectName("sectionTitle")
         header_row.addWidget(self.title_label)
         header_row.addStretch()
 
         self.status_label = QLabel("Mailpit: Checking...", self)
-        self.status_label.setStyleSheet("font-weight: 600; color: #ffa500;")
         header_row.addWidget(self.status_label)
         layout.addLayout(header_row)
 
@@ -94,7 +140,8 @@ class MailpitTestInboxWidget(QWidget):
             t("mailpit.subtitle", "Captures local test verification emails for user-owned staging sites (localhost, *.local, *.test). Never used for external public sites."),
             self,
         )
-        self.sub_label.setStyleSheet("color: #888888; font-size: 11px;")
+        self.sub_label.setObjectName("muted")
+        self.sub_label.setWordWrap(True)
         layout.addWidget(self.sub_label)
 
         # Main Splitter (Message Table + Email Preview Box)
@@ -148,11 +195,10 @@ class MailpitTestInboxWidget(QWidget):
         self.refresh_btn.clicked.connect(self.trigger_poll)
 
         self.open_webui_btn = QPushButton(t("mailpit.open_webui_btn", "Open Mailpit Web UI (127.0.0.1:8025)"), self)
-        self.open_webui_btn.setToolTip("Open Mailpit web dashboard in your default web browser.")
+        self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
         self.open_webui_btn.clicked.connect(self._open_webui)
 
         self.clear_btn = QPushButton(t("mailpit.clear_btn", "Clear Test Mailbox"), self)
-        self.clear_btn.setStyleSheet("background-color: #8b0000; color: white;")
         self.clear_btn.clicked.connect(self._clear_mailbox)
 
         toolbar.addWidget(self.refresh_btn)
@@ -161,6 +207,7 @@ class MailpitTestInboxWidget(QWidget):
         toolbar.addWidget(self.clear_btn)
 
         layout.addLayout(toolbar)
+        self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
 
     def _retranslate_ui(self):
@@ -201,42 +248,96 @@ class MailpitTestInboxWidget(QWidget):
         )
         self._active_poll_thread.start()
 
+    def _selected_message_id(self) -> str | None:
+        selected_rows = self.table.selectionModel().selectedRows()
+        if not selected_rows:
+            return None
+        item = self.table.item(selected_rows[0].row(), 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _clear_preview_state(self):
+        self._current_message_id = None
+        self._pending_detail_id = None
+        self._extracted_links = []
+        self.preview_box.clear()
+        self.open_link_btn.setEnabled(False)
+
     def _on_poll_completed(self, is_running: bool, messages: list):
+        endpoint = urllib.parse.urlparse(self.client.base_url).netloc or self.client.base_url
         if not is_running:
-            self.status_label.setText("Mailpit: Offline (Run Mailpit on localhost:8025)")
-            self.status_label.setStyleSheet("font-weight: 600; color: #ff4444;")
-            self.table.setRowCount(0)
+            self._status_state = "offline"
+            self.status_label.setText(f"Mailpit: Offline ({endpoint})")
+            self._apply_theme_styles()
+            with QSignalBlocker(self.table):
+                self.table.setRowCount(0)
+            self._clear_preview_state()
             return
 
-        self.status_label.setText("Mailpit: Online (localhost:8025)")
-        self.status_label.setStyleSheet("font-weight: 600; color: #00cc66;")
+        self._status_state = "online"
+        smtp_port = getattr(self.client, "smtp_port", None)
+        smtp_suffix = f", SMTP :{smtp_port}" if smtp_port else ""
+        self.status_label.setText(f"Mailpit: Online ({endpoint}{smtp_suffix})")
+        self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
+        self._apply_theme_styles()
 
-        self.table.setRowCount(0)
-        for row, msg in enumerate(messages):
-            self.table.insertRow(row)
+        previous_selected_id = self._selected_message_id() or self._current_message_id
+        matched_row = None
 
-            msg_id = msg.get("ID", "")
-            from_str = msg.get("From", {}).get("Address", "") or "Unknown"
-            to_list = msg.get("To", [])
-            to_str = to_list[0].get("Address", "") if to_list else "Unknown"
-            subject = msg.get("Subject", "(No Subject)")
-            created = msg.get("Created", "")[:19].replace("T", " ")
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            for row, msg in enumerate(messages):
+                self.table.insertRow(row)
 
-            item_from = QTableWidgetItem(from_str)
-            item_from.setData(Qt.ItemDataRole.UserRole, msg_id)
+                msg_id = msg.get("ID", "")
+                from_field = msg.get("From", {})
+                from_str = (from_field.get("Address", "") if isinstance(from_field, dict) else str(from_field)) or "Unknown"
+                to_list = msg.get("To", [])
+                if isinstance(to_list, list) and to_list:
+                    first_to = to_list[0]
+                    to_str = (first_to.get("Address", "") if isinstance(first_to, dict) else str(first_to)) or "Unknown"
+                else:
+                    to_str = "Unknown"
+                subject = msg.get("Subject", "(No Subject)")
+                created = str(msg.get("Created", ""))[:19].replace("T", " ")
 
-            self.table.setItem(row, 0, item_from)
-            self.table.setItem(row, 1, QTableWidgetItem(to_str))
-            self.table.setItem(row, 2, QTableWidgetItem(subject))
-            self.table.setItem(row, 3, QTableWidgetItem(created))
+                item_from = QTableWidgetItem(from_str)
+                item_from.setData(Qt.ItemDataRole.UserRole, msg_id)
+
+                self.table.setItem(row, 0, item_from)
+                self.table.setItem(row, 1, QTableWidgetItem(to_str))
+                self.table.setItem(row, 2, QTableWidgetItem(subject))
+                self.table.setItem(row, 3, QTableWidgetItem(created))
+
+                if previous_selected_id and msg_id == previous_selected_id:
+                    matched_row = row
+
+            if matched_row is not None:
+                self.table.selectRow(matched_row)
+
+        if previous_selected_id and matched_row is None:
+            self._clear_preview_state()
+
+    def _start_detail_fetch(self, msg_id: str):
+        if self._active_detail_thread and self._active_detail_thread.isRunning():
+            self._pending_detail_id = msg_id
+            return
+        self._pending_detail_id = None
+        self._active_detail_thread = MailpitMessageDetailThread(self.client, msg_id, self)
+        self._active_detail_thread.detail_ready.connect(self._on_message_detail)
+        self._active_detail_thread.finished.connect(self._on_detail_thread_finished)
+        self._active_detail_thread.start()
+
+    def _on_detail_thread_finished(self):
+        self._active_detail_thread = None
+        next_id = self._pending_detail_id
+        self._pending_detail_id = None
+        if next_id:
+            self._start_detail_fetch(next_id)
 
     def _on_message_selected(self):
         selected_rows = self.table.selectionModel().selectedRows()
         if not selected_rows:
-            self.preview_box.clear()
-            self.open_link_btn.setEnabled(False)
-            self._current_message_id = None
-            self._extracted_links = []
+            self._clear_preview_state()
             return
 
         row = selected_rows[0].row()
@@ -251,14 +352,7 @@ class MailpitTestInboxWidget(QWidget):
         self._current_message_id = msg_id
         self.preview_box.setPlainText("Loading message…")
         self.open_link_btn.setEnabled(False)
-        if self._active_detail_thread and self._active_detail_thread.isRunning():
-            return
-        self._active_detail_thread = MailpitMessageDetailThread(self.client, msg_id, self)
-        self._active_detail_thread.detail_ready.connect(self._on_message_detail)
-        self._active_detail_thread.finished.connect(
-            lambda t=self._active_detail_thread: setattr(self, "_active_detail_thread", None)
-        )
-        self._active_detail_thread.start()
+        self._start_detail_fetch(msg_id)
 
     def _on_message_detail(self, msg_id, detail, links):
         if msg_id != self._current_message_id:
@@ -268,18 +362,40 @@ class MailpitTestInboxWidget(QWidget):
             self.preview_box.setPlainText("(Could not load message details)")
             return
         body = detail.get("Text") or detail.get("HTML") or "(Empty Email Body)"
-        preview_text = f"Subject: {detail.get('Subject')}\nFrom: {detail.get('From', {}).get('Address')}\nDate: {detail.get('Created')}\n"
+        from_field = detail.get("From", {})
+        from_addr = from_field.get("Address") if isinstance(from_field, dict) else from_field
+        preview_text = (
+            f"Subject: {detail.get('Subject')}\n"
+            f"From: {from_addr}\n"
+            f"Date: {detail.get('Created')}\n"
+        )
         preview_text += f"\n--- Verification Links ({len(links)}) ---\n"
         for link in links:
-            preview_text += f" {link}\n"
+            domain = extract_domain(link)
+            if is_staging_domain(domain):
+                preview_text += f" [STAGING] {link}\n"
+            else:
+                preview_text += f" [NON-STAGING WARNING: {domain or 'unknown'}] {link}\n"
         preview_text += f"\n--- Email Body ---\n{body}"
         self.preview_box.setPlainText(preview_text)
         self.open_link_btn.setEnabled(bool(links))
 
     def _open_selected_verification_link(self):
-        if self._extracted_links:
-            target_link = self._extracted_links[0]
-            QDesktopServices.openUrl(QUrl(target_link))
+        if not self._extracted_links:
+            return
+        target_link = self._extracted_links[0]
+        domain = extract_domain(target_link)
+        if not is_staging_domain(domain):
+            answer = QMessageBox.warning(
+                self,
+                "Non-Staging Verification Link",
+                f"This link points to '{domain or target_link}', which is not in the local staging allowlist.\n\nOpen it in your browser anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        QDesktopServices.openUrl(QUrl(target_link))
 
     def _clear_mailbox(self):
         from ...services.i18n import t
@@ -290,8 +406,19 @@ class MailpitTestInboxWidget(QWidget):
             t("mailpit.clear_confirm", "Are you sure you want to delete all captured messages in local Mailpit?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
-        if res == QMessageBox.StandardButton.Yes:
-            self.client.delete_all_messages()
-            self.trigger_poll()
-            self.preview_box.clear()
-            self.open_link_btn.setEnabled(False)
+        if res != QMessageBox.StandardButton.Yes:
+            return
+        if self._active_clear_thread and self._active_clear_thread.isRunning():
+            return
+        self.clear_btn.setEnabled(False)
+        self._active_clear_thread = MailpitClearThread(self.client, self)
+        self._active_clear_thread.clear_completed.connect(self._on_clear_completed)
+        self._active_clear_thread.finished.connect(
+            lambda t=self._active_clear_thread: setattr(self, "_active_clear_thread", None)
+        )
+        self._active_clear_thread.start()
+
+    def _on_clear_completed(self, _ok: bool):
+        self.clear_btn.setEnabled(True)
+        self._clear_preview_state()
+        self.trigger_poll()

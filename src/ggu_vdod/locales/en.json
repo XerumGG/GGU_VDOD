@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#055 Development build : v0.02.07",
+    "dev_build": "#096 Development build : v0.2.40",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -22,6 +22,9 @@
     "pref_theme": "Preferences - Themes and colors...",
     "new_list": "New link list",
     "open_folder": "Open save folder",
+    "import_file": "Import link list from file...",
+    "import_clip": "Import links from clipboard",
+    "export_failed": "Export failed links...",
     "history": "Link history...",
     "exit": "Exit",
     "undo": "Undo",
@@ -36,6 +39,7 @@
     "zoom_in": "Zoom in",
     "zoom_out": "Zoom out",
     "reset_zoom": "Reset zoom",
+    "zoom_reset": "Reset zoom",
     "help_center": "Help center",
     "platforms": "Supported platforms and extractors...",
     "updates": "Check for updates & dependencies...",
@@ -66,6 +70,7 @@
     "end_time": "End Time (e.g. 03:00 or 180s):",
     "log_title": "Log Stream",
     "clear_log": "Clear Log",
+    "queue_title": "Download Queue",
     "status_idle": "Ready",
     "status_downloading": "Downloading media..."
   },
@@ -74,6 +79,7 @@
     "next": "Next ►",
     "item_counter": "Item {current} / {total}",
     "download_thumb_btn": "Download thumbnail (HQ)",
+    "no_preview": "No preview",
     "title_placeholder": "Paste a link to preview it",
     "source_waiting": "Source: waiting for a link",
     "details_placeholder": "Title, duration, uploader, and platform will appear here.",

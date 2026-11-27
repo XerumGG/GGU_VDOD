@@ -1,8 +1,12 @@
 """GitHub Releases update service for GGU_VDOD."""
 
+import hashlib
+import hmac
 import json
 import os
 import re
+import socket
+import struct
 import urllib.parse
 import urllib.request
 
@@ -10,6 +14,7 @@ RELEASES_API = "https://api.github.com/repos/XerumGG/GGU_VDOD/releases/latest"
 RELEASES_PAGE = "https://github.com/XerumGG/GGU_VDOD/releases/latest"
 EXPANDED_ASSETS = "https://github.com/XerumGG/GGU_VDOD/releases/expanded_assets/{tag}"
 USER_AGENT = "GGU_VDOD-Updater"
+MIN_TRICKLE_BPS = 1024
 
 
 def parse_version(text):
@@ -26,7 +31,7 @@ def current_version_tuple():
 
 
 def fetch_latest_release(timeout=10):
-    """Return dict(tag_name, version_tuple, installer_url, installer_size) or raise.
+    """Return dict(tag_name, version_tuple, installer_url, installer_size, sha256) or raise.
 
     The REST API allows only ~60 unauthenticated requests per hour per IP and
     answers HTTP 403 'rate limit exceeded' beyond that, so on any API failure
@@ -37,8 +42,20 @@ def fetch_latest_release(timeout=10):
     except Exception as api_error:
         try:
             return _fetch_via_releases_page(timeout)
-        except Exception:
-            raise api_error
+        except Exception as fallback_error:
+            raise RuntimeError(
+                f"GitHub API check failed ({api_error}); "
+                f"Releases page fallback failed ({fallback_error})"
+            ) from fallback_error
+
+
+def _extract_sha256_digest(digest_value):
+    raw = str(digest_value or "").strip().lower()
+    if raw.startswith("sha256:"):
+        raw = raw.split(":", 1)[1].strip()
+    if re.fullmatch(r"[0-9a-f]{64}", raw):
+        return raw
+    return ""
 
 
 def _fetch_via_api(timeout):
@@ -51,17 +68,20 @@ def _fetch_via_api(timeout):
 
     installer_url = ""
     installer_size = 0
+    installer_sha256 = ""
     for asset in data.get("assets", []):
         name = asset.get("name", "")
         if name.startswith("GGU_VDOD-setup-") and name.endswith(".exe"):
             installer_url = asset.get("browser_download_url", "")
             installer_size = asset.get("size", 0)
+            installer_sha256 = _extract_sha256_digest(asset.get("digest"))
             break
     return {
         "tag_name": data.get("tag_name", ""),
         "version_tuple": parse_version(data.get("tag_name")),
         "installer_url": installer_url,
         "installer_size": installer_size,
+        "sha256": installer_sha256,
         "html_url": data.get("html_url") or RELEASES_PAGE,
     }
 
@@ -76,30 +96,32 @@ def _fetch_via_releases_page(timeout):
     if not match:
         raise RuntimeError("Could not resolve the latest release tag from the Releases page")
     tag = urllib.parse.unquote(match.group(1))
+    encoded_tag = urllib.parse.quote(tag, safe="")
 
-    installer_url = ""
+    installer_url = None
     try:
         assets_request = urllib.request.Request(
-            EXPANDED_ASSETS.format(tag=tag), headers={"User-Agent": USER_AGENT}
+            EXPANDED_ASSETS.format(tag=encoded_tag), headers={"User-Agent": USER_AGENT}
         )
         with urllib.request.urlopen(assets_request, timeout=timeout) as response:
             html = response.read(1024 * 1024).decode("utf-8", "ignore")
-        asset_match = re.search(r'href="(/[^"]*GGU_VDOD-setup-[^"]*\.exe|https://github\.com[^"]*GGU_VDOD-setup-[^"]*\.exe)"', html)
+        asset_match = re.search(
+            r'href="(/[^"]*GGU_VDOD-setup-[^"]*\.exe|https://github\.com[^"]*GGU_VDOD-setup-[^"]*\.exe)"',
+            html,
+        )
         if asset_match:
             href = asset_match.group(1)
             installer_url = "https://github.com" + href if href.startswith("/") else href
     except Exception:
         pass
 
-    if not installer_url:
-        installer_url = f"https://github.com/XerumGG/GGU_VDOD/releases/download/{tag}/GGU_VDOD-setup-{tag}.exe"
-
     return {
         "tag_name": tag,
         "version_tuple": parse_version(tag),
         "installer_url": installer_url,
         "installer_size": 0,
-        "html_url": f"https://github.com/XerumGG/GGU_VDOD/releases/tag/{tag}",
+        "sha256": "",
+        "html_url": f"https://github.com/XerumGG/GGU_VDOD/releases/tag/{encoded_tag}",
     }
 
 
@@ -110,36 +132,75 @@ def is_newer(latest_tuple):
 MIN_INSTALLER_BYTES = 5 * 1024 * 1024
 
 
-def verify_installer_file(path, min_bytes=MIN_INSTALLER_BYTES):
-    """True only if path exists, is plausibly large, and starts with the MZ exe header.
-
-    Catches truncated downloads and HTML error pages saved with an .exe name.
-    """
+def verify_installer_file(path, expected_sha256: str = "", min_bytes: int = MIN_INSTALLER_BYTES):
+    """True only if path is a valid PE executable above min_bytes (and matches expected_sha256 if given)."""
     try:
         if not path or not os.path.isfile(path):
             return False
-        if os.path.getsize(path) < min_bytes:
+        size = os.path.getsize(path)
+        if size < min_bytes or size < 0x40:
             return False
+
         with open(path, "rb") as f:
-            return f.read(2) == b"MZ"
+            dos_header = f.read(0x40)
+            if len(dos_header) < 0x40 or dos_header[:2] != b"MZ":
+                return False
+            e_lfanew = struct.unpack("<I", dos_header[0x3C:0x40])[0]
+            if e_lfanew < 0x40 or e_lfanew + 4 > size:
+                return False
+            f.seek(e_lfanew)
+            if f.read(4) != b"PE\x00\x00":
+                return False
+
+            expected_hex = _extract_sha256_digest(expected_sha256)
+            if str(expected_sha256 or "").strip() and not expected_hex:
+                return False
+            if expected_hex:
+                f.seek(0)
+                hasher = hashlib.sha256()
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                if not hmac.compare_digest(hasher.hexdigest().lower(), expected_hex):
+                    return False
+        return True
     except OSError:
         return False
 
 
 def download_installer(url, dest_path, progress_cb=None, timeout=30,
                        stall_deadline_s=180, should_stop=None):
-    """Stream the setup exe to dest_path; progress_cb(bytes_done, total_bytes, speed_bps).
+    """Stream the setup exe over HTTPS to dest_path; progress_cb(bytes_done, total_bytes, speed_bps).
 
-    Raises TimeoutError if no bytes arrive for stall_deadline_s seconds, and
-    InterruptedError if should_stop() returns True (partial file is removed).
+    Raises ValueError for non-HTTPS URLs, TimeoutError on dead or trickle stalls,
+    and InterruptedError if should_stop() returns True (partial file is removed).
     """
     import time as _time
-    request = urllib.request.Request(url, headers={"User-Agent": "GGU_VDOD-Updater"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"Installer download URL must use https:// (got {url!r})")
+
+    socket_timeout = min(30, max(5, int(stall_deadline_s)))
+    if timeout and timeout > 0:
+        socket_timeout = min(float(timeout), float(socket_timeout))
+
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=socket_timeout) as response:
+        final_url = response.geturl() or ""
+        if final_url:
+            final_scheme = urllib.parse.urlparse(final_url).scheme.lower()
+            if final_scheme and final_scheme != "https":
+                raise ValueError(f"Redirected installer URL must use https:// (got {final_url!r})")
+
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
-        last_activity = _time.monotonic()
         start_time = _time.monotonic()
+        last_activity = start_time
+        window_start = start_time
+        window_bytes = 0
         try:
             with open(dest_path, "wb") as f:
                 while True:
@@ -150,24 +211,50 @@ def download_installer(url, dest_path, progress_cb=None, timeout=30,
                         raise TimeoutError(
                             f"no data received for {stall_deadline_s}s (stalled connection)"
                         )
-                    chunk = response.read(65536)
+                    try:
+                        chunk = response.read(65536)
+                    except (TimeoutError, socket.timeout) as read_err:
+                        if should_stop is not None and should_stop():
+                            raise InterruptedError("cancelled") from read_err
+                        now = _time.monotonic()
+                        if now - last_activity >= stall_deadline_s:
+                            raise TimeoutError(
+                                f"no data received for {stall_deadline_s}s (stalled connection)"
+                            ) from read_err
+                        continue
                     if not chunk:
                         break
                     f.write(chunk)
                     done += len(chunk)
                     last_activity = _time.monotonic()
-                    
+
+                    if stall_deadline_s > 0:
+                        window_elapsed = last_activity - window_start
+                        if window_elapsed >= stall_deadline_s:
+                            window_speed = (done - window_bytes) / window_elapsed
+                            if window_speed < MIN_TRICKLE_BPS:
+                                raise TimeoutError(
+                                    f"download stalled (speed below {MIN_TRICKLE_BPS} B/s over {stall_deadline_s}s)"
+                                )
+                            window_start = last_activity
+                            window_bytes = done
+
                     if progress_cb:
                         elapsed = last_activity - start_time
                         speed_bps = (done / elapsed) if elapsed > 0 else 0
                         progress_cb(done, total, speed_bps)
+
+                if total > 0 and done < total:
+                    raise ConnectionError(
+                        f"incomplete installer download: received {done} of {total} bytes"
+                    )
         except BaseException:
+            try:
+                if os.path.exists(dest_path):
+                    os.remove(dest_path)
+            except OSError:
+                pass
             if should_stop is not None and should_stop():
-                try:
-                    if os.path.exists(dest_path):
-                        os.remove(dest_path)
-                except OSError:
-                    pass
                 raise InterruptedError("cancelled")
             raise
     return dest_path

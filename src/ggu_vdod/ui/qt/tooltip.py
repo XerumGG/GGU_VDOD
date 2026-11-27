@@ -1,8 +1,10 @@
 """Smooth Animated ToolTip system with fade-in/out transitions for PySide6."""
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPropertyAnimation, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont
+from PySide6.QtGui import QColor, QCursor, QFont, QPalette
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QLabel, QVBoxLayout, QWidget
+
+from .theme import normalize_theme
 
 
 class SmoothAnimatedToolTip(QFrame):
@@ -11,23 +13,9 @@ class SmoothAnimatedToolTip(QFrame):
     _instance = None
 
     def __init__(self):
-        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setStyleSheet("""
-            QFrame#ToolTipFrame {
-                background-color: #161616;
-                color: #f0f0f0;
-                border: 1px solid #3d3d3d;
-                border-radius: 6px;
-            }
-            QLabel {
-                color: #f0f0f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                font-size: 11px;
-                padding: 4px 8px;
-            }
-        """)
         self.setObjectName("ToolTipFrame")
 
         # Layout & Text Label
@@ -36,6 +24,8 @@ class SmoothAnimatedToolTip(QFrame):
         self.label = QLabel(self)
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
+
+        self._apply_theme_colors()
 
         # Subtle Drop Shadow Effect
         shadow = QGraphicsDropShadowEffect(self)
@@ -46,9 +36,56 @@ class SmoothAnimatedToolTip(QFrame):
 
         # Fade Animations
         self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_out_connected: bool = False
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide_tooltip)
+
+    def _apply_theme_colors(self):
+        """Style the tooltip from the active theme or QApplication palette."""
+        app = QApplication.instance()
+        theme_data = app.property("ggu_theme") if app is not None else None
+        if isinstance(theme_data, dict):
+            colors = normalize_theme(theme_data)
+            bg = colors["panel_background"]
+            fg = colors["text"]
+            border = colors["border"]
+        else:
+            pal = app.palette() if app is not None else self.palette()
+            bg = pal.color(QPalette.ColorRole.ToolTipBase).name()
+            fg = pal.color(QPalette.ColorRole.ToolTipText).name()
+            border = pal.color(QPalette.ColorRole.Mid).name()
+
+        app_font = app.font() if app is not None else self.font()
+        font_family = (app_font.family() or "Segoe UI").replace("'", "")
+        pt_size = max(8, (app_font.pointSize() if app_font.pointSize() > 0 else 10) - 1)
+
+        self.setStyleSheet(
+            f"""
+            QFrame#ToolTipFrame {{
+                background-color: {bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 6px;
+            }}
+            QLabel {{
+                background: transparent;
+                color: {fg};
+                font-family: '{font_family}', 'Segoe UI', system-ui, sans-serif;
+                font-size: {pt_size}pt;
+                padding: 4px 8px;
+            }}
+            """
+        )
+
+    def _disconnect_fade_finished(self):
+        """Disconnect pending fade-out finish slots before starting a new transition."""
+        if self._fade_out_connected:
+            self._fade_out_connected = False
+            try:
+                self._fade_anim.finished.disconnect(self._on_fade_out_finished)
+            except (RuntimeError, TypeError):
+                pass
 
     @classmethod
     def get_instance(cls):
@@ -61,6 +98,7 @@ class SmoothAnimatedToolTip(QFrame):
             self.hide_tooltip()
             return
 
+        self._apply_theme_colors()
         self.label.setText(text)
         self.adjustSize()
 
@@ -79,7 +117,8 @@ class SmoothAnimatedToolTip(QFrame):
 
         self.move(max(screen_geo.left(), x), max(screen_geo.top(), y))
 
-        # Fade-in animation (0.0 -> 0.95 opacity in 180ms)
+        # Disconnect any interrupted fade-out handler so fade-in completion never hides it.
+        self._disconnect_fade_finished()
         self._fade_anim.stop()
         self.setWindowOpacity(0.0)
         self.show()
@@ -97,18 +136,17 @@ class SmoothAnimatedToolTip(QFrame):
         if not self.isVisible():
             return
         self._hide_timer.stop()
+        self._disconnect_fade_finished()
         self._fade_anim.stop()
         self._fade_anim.setDuration(140)
         self._fade_anim.setStartValue(self.windowOpacity())
         self._fade_anim.setEndValue(0.0)
         self._fade_anim.finished.connect(self._on_fade_out_finished)
+        self._fade_out_connected = True
         self._fade_anim.start()
 
     def _on_fade_out_finished(self):
-        try:
-            self._fade_anim.finished.disconnect(self._on_fade_out_finished)
-        except Exception:
-            pass
+        self._disconnect_fade_finished()
         self.hide()
 
 

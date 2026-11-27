@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#055 開発ビルド : v0.02.07",
+    "dev_build": "#096 開発ビルド : v0.2.40",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -39,7 +39,11 @@
     "help_center": "ヘルプセンター",
     "platforms": "対応プラットフォーム...",
     "updates": "アップデートを確認...",
-    "about_app": "GGU_VDODについて"
+    "about_app": "GGU_VDODについて",
+    "import_file": "ファイルからリンクリストをインポート...",
+    "import_clip": "クリップボードからリンクをインポート",
+    "export_failed": "失敗したリンクをエクスポート...",
+    "zoom_reset": "ズームをリセット"
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -67,7 +71,8 @@
     "log_title": "実行ログ",
     "clear_log": "ログを消去",
     "status_idle": "準備完了",
-    "status_downloading": "メディアをダウンロード中..."
+    "status_downloading": "メディアをダウンロード中...",
+    "queue_title": "ダウンロードキュー"
   },
   "preview": {
     "prev": "◄ 前へ",
@@ -77,7 +82,8 @@
     "title_placeholder": "URLを貼り付けてプレビューを表示",
     "source_waiting": "ソース: URL待ち",
     "details_placeholder": "タイトル、再生時間、投稿者、プラットフォームがここに表示されます。",
-    "waiting_status": "URLの入力待ち"
+    "waiting_status": "URLの入力待ち",
+    "no_preview": "プレビューなし"
   },
   "status": {
     "download": "ダウンロード",

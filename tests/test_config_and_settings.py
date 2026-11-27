@@ -17,11 +17,16 @@ if str(SOURCE_ROOT) not in sys.path:
 
 
 def _isolate_store(monkeypatch, tmp_path):
-    from ggu_vdod.config import manager, store
+    from ggu_vdod.config import manager, paths, store
 
-    cfg_dir = tmp_path / "config"
+    local_appdata = tmp_path / "localappdata"
+    cfg_dir = local_appdata / "GGU_VDOD"
     cfg_file = cfg_dir / "config.json"
     hist_file = cfg_dir / "history.json"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+    monkeypatch.setattr(paths, "get_config_dir", lambda: str(cfg_dir))
+    monkeypatch.setattr(paths, "CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(cfg_file))
     monkeypatch.setattr(store, "CONFIG_DIR", str(cfg_dir))
     monkeypatch.setattr(store, "CONFIG_FILE", str(cfg_file))
     monkeypatch.setattr(store, "HISTORY_FILE", str(hist_file))
@@ -199,7 +204,18 @@ def test_qt_main_window_settings_from_ui_preserves_fields_and_avoids_baking_defa
     monkeypatch.setattr(mw_module, "get_default_ffmpeg_path", lambda: default_ffmpeg)
 
     test_mgr = manager.SettingsManager()
+    monkeypatch.setattr(manager, "settings_manager", test_mgr)
     monkeypatch.setattr(mw_module, "settings_manager", test_mgr)
+
+    orig_single_shot = mw_module.QTimer.singleShot
+
+    def _safe_single_shot(msec, callback, *args):
+        if getattr(callback, "__name__", "") == "_run_scheduled_update_check":
+            return None
+        return orig_single_shot(msec, callback, *args)
+
+    monkeypatch.setattr(mw_module.QTimer, "singleShot", staticmethod(_safe_single_shot))
+    monkeypatch.setattr(mw_module.QtMainWindow, "_run_scheduled_update_check", lambda _self: None)
 
     recent_check = int(time.time()) - 60
     app = create_qt_application([])
@@ -214,6 +230,10 @@ def test_qt_main_window_settings_from_ui_preserves_fields_and_avoids_baking_defa
         persist_settings=True,
     )
     try:
+        scheduled_timer = getattr(window, "_scheduled_update_timer", None)
+        if scheduled_timer is not None:
+            scheduled_timer.stop()
+
         # UI shows auto-detected ffmpeg, but _settings_from_ui() must not bake it in.
         assert window.ffmpeg_path_input.text() == default_ffmpeg
         extracted = window._settings_from_ui()
@@ -240,5 +260,17 @@ def test_qt_main_window_settings_from_ui_preserves_fields_and_avoids_baking_defa
         saved = json.loads(cfg_file.read_text(encoding="utf-8"))
         assert saved["ffmpeg_path"] == custom_ffmpeg
     finally:
+        from PySide6.QtCore import QEvent
+
+        scheduled_timer = getattr(window, "_scheduled_update_timer", None)
+        if scheduled_timer is not None:
+            scheduled_timer.stop()
+        app.removeEventFilter(window)
         window.close()
+        window.deleteLater()
+        app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         app.processEvents()
+        app.processEvents()
+        for thread in threading.enumerate():
+            if thread.name == "ggu-close-cleanup" and thread.is_alive():
+                thread.join(timeout=2.0)

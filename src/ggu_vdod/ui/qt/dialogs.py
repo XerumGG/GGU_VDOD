@@ -96,7 +96,7 @@ class KeyBindingsDialog(QDialog):
 
         save_btn = QPushButton("Save")
         save_btn.setObjectName("primary")
-        save_btn.clicked.connect(self.accept)
+        save_btn.clicked.connect(self._accept_bindings)
         btn_box.addWidget(save_btn)
 
         cancel_btn = QPushButton("Cancel")
@@ -104,6 +104,24 @@ class KeyBindingsDialog(QDialog):
         btn_box.addWidget(cancel_btn)
 
         layout.addLayout(btn_box)
+
+    def _accept_bindings(self):
+        seen = {}
+        for name, combo in self.combos.items():
+            choice = combo.currentText()
+            if choice == "None":
+                continue
+            if choice in seen:
+                QMessageBox.warning(
+                    self,
+                    "Duplicate shortcut",
+                    f"Shortcut '{choice}' is already assigned to '{seen[choice]}'. "
+                    "Choose a unique shortcut or 'None' for each action.",
+                )
+                combo.setFocus()
+                return
+            seen[choice] = name
+        self.accept()
 
     def _reset_defaults(self):
         for action_name, default_val in DEFAULT_KEY_BINDINGS.items():
@@ -171,11 +189,14 @@ class SupportedPlatformsDialog(QDialog):
         layout.addLayout(header)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(1)
+        self.table.setColumnCount(2)
         self.table.setHorizontalHeaderLabels([
             t("platforms.table_name", "Extractor / Platform Name"),
+            t("platforms.table_desc", "Description"),
         ])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 240)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
@@ -210,12 +231,13 @@ class SupportedPlatformsDialog(QDialog):
         query = query.strip().lower()
         filtered = [
             (name, desc) for name, desc in self.all_extractors
-            if not query or query in name.lower()
+            if not query or query in name.lower() or query in desc.lower()
         ]
 
         self.table.setRowCount(len(filtered))
         for row, (name, desc) in enumerate(filtered):
             self.table.setItem(row, 0, QTableWidgetItem(name))
+            self.table.setItem(row, 1, QTableWidgetItem(desc))
 
 
 def get_installed_component_version(name: str, module_name: str) -> str:
@@ -542,6 +564,8 @@ def _dialog_palette():
         "text": colors["text"],
         "muted": colors["muted_text"],
         "accent": colors["accent"],
+        "success": colors["success"],
+        "warning": colors["warning"],
     }
 
 
@@ -675,41 +699,57 @@ class DeepMediaInspectorDialog(QDialog):
         self.worker.start()
 
     def _on_probe_completed(self, res: dict):
+        pal = _dialog_palette()
+        is_light = QColor(pal["window"]).lightness() > 128
+
         if not res.get("success"):
+            err_bg = "#fdecea" if is_light else "#4a1c1c"
+            err_fg = "#b71c1c" if is_light else "#ff9999"
             self.health_badge.setText("PROBE FAILED")
-            self.health_badge.setStyleSheet("background: #5c1d1d; color: #ff9999; font-weight: 700; border-radius: 4px; padding: 6px 12px;")
-            err_msg = res.get("error", "Unknown error inspecting media file")
-            self.summary_text.setHtml(f"<p style='color: #ff6666;'><b>FFprobe Inspection Failed:</b> {err_msg}</p>")
+            self.health_badge.setStyleSheet(
+                f"background: {err_bg}; color: {err_fg}; border: 1px solid {err_fg};"
+                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+            )
+            err_msg = html.escape(str(res.get("error", "Unknown error inspecting media file")))
+            self.summary_text.setHtml(
+                f"<p style='color: {err_fg};'><b>FFprobe Inspection Failed:</b> {err_msg}</p>"
+            )
             return
 
         is_healthy = res.get("is_healthy", True)
         if is_healthy:
             self.health_badge.setText("HEALTHY STREAM")
-            self.health_badge.setStyleSheet("background: #1b4721; color: #75f086; font-weight: 700; border-radius: 4px; padding: 6px 12px;")
+            self.health_badge.setStyleSheet(
+                f"background: {pal['input']}; color: {pal['success']}; border: 1px solid {pal['success']};"
+                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+            )
         else:
             self.health_badge.setText("CHECK REQUIRED")
-            self.health_badge.setStyleSheet("background: #543714; color: #ffd166; font-weight: 700; border-radius: 4px; padding: 6px 12px;")
+            self.health_badge.setStyleSheet(
+                f"background: {pal['input']}; color: {pal['warning']}; border: 1px solid {pal['warning']};"
+                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+            )
 
-        filename = res.get("filename", "Media File")
-        format_name = res.get("format_name", "—")
-        duration_fmt = res.get("duration_formatted", "—")
+        filename = html.escape(str(res.get("filename", "Media File")))
+        format_name = html.escape(str(res.get("format_name", "—")))
+        duration_fmt = html.escape(str(res.get("duration_formatted", "—")))
         from ...core.formatting import format_bytes
-        size_str = format_bytes(int(res.get("size") or 0)) if res.get("size") else "—"
+        size_str = html.escape(format_bytes(int(res.get("size") or 0)) if res.get("size") else "—")
 
         vid_streams = res.get("video_streams", [])
         aud_streams = res.get("audio_streams", [])
 
         # Summary Tab HTML
         summary_html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6;">
-            <h3 style="margin-top: 0; color: #ffffff;">Media Container Overview</h3>
-            <table style="width: 100%; border-collapse: collapse; color: #d0d0d0;">
-                <tr><td style="padding: 4px 0; width: 140px;"><b>File Name:</b></td><td>{filename}</td></tr>
-                <tr><td style="padding: 4px 0;"><b>Format Container:</b></td><td>{format_name}</td></tr>
-                <tr><td style="padding: 4px 0;"><b>Duration:</b></td><td>{duration_fmt}</td></tr>
-                <tr><td style="padding: 4px 0;"><b>File Size:</b></td><td>{size_str}</td></tr>
-                <tr><td style="padding: 4px 0;"><b>Video Streams:</b></td><td>{len(vid_streams)} track(s)</td></tr>
-                <tr><td style="padding: 4px 0;"><b>Audio Streams:</b></td><td>{len(aud_streams)} track(s)</td></tr>
+        <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6; color: {pal['text']};">
+            <h3 style="margin-top: 0; color: {pal['text']};">Media Container Overview</h3>
+            <table style="width: 100%; border-collapse: collapse; color: {pal['text']};">
+                <tr><td style="padding: 4px 0; width: 140px; color: {pal['muted']};"><b>File Name:</b></td><td>{filename}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Format Container:</b></td><td>{format_name}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Duration:</b></td><td>{duration_fmt}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>File Size:</b></td><td>{size_str}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Video Streams:</b></td><td>{len(vid_streams)} track(s)</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Audio Streams:</b></td><td>{len(aud_streams)} track(s)</td></tr>
             </table>
         </div>
         """
@@ -923,6 +963,8 @@ class HelpCenterDialog(QDialog):
 
     def _build_account_mailpit_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
+        from ...auth.mailpit import DEFAULT_TEST_DOMAIN_ALLOWLIST
+
         browser = QTextBrowser(self)
         browser.setOpenExternalLinks(True)
         d = self._doc
@@ -930,8 +972,9 @@ class HelpCenterDialog(QDialog):
             f"QTextBrowser {{ background: {d['window']}; color: {d['text']};"
             " border: none; padding: 16px; font-size: 13px; line-height: 1.6; }"
         )
+        allowlist_codes = ", ".join(f"<code>{html.escape(dom)}</code>" for dom in DEFAULT_TEST_DOMAIN_ALLOWLIST)
 
-        html = f"""
+        doc_html = f"""
         <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6;">
             <div style="background: {d['panel']}; border: 1px solid {d['accent']}; border-radius: 8px; padding: 16px; margin-bottom: 18px;">
                 <h3 style="margin-top: 0; color: {d['accent']}; font-size: 16px;">1. Account Sessions & Local Test Inbox Guide</h3>
@@ -942,7 +985,7 @@ class HelpCenterDialog(QDialog):
                     <li><b>Option 1 (Auto-Import Browser Cookies):</b> Imports active session cookies from Chrome, Firefox, Edge, Brave, Vivaldi, etc., to bypass age verification gates automatically.</li>
                     <li><b>Option 2 (Account Sessions Tab):</b> Registers stored account credentials (username/password/token) under DPAPI encryption for the domain.</li>
                     <li><b>Option 3 (Local Test Inbox Mailpit):</b> Opens local email capture dashboard on <code>127.0.0.1:8025</code> for staging account signups.</li>
-                    <li><b>Option 3 (Continue without sign-in):</b> Sets native <code>age_limit: 99</code> bypass flags in yt-dlp to extract public age-restricted streams without login.</li>
+                    <li><b>Option 4 (Continue without sign-in):</b> Sets native <code>age_limit: 99</code> bypass flags in yt-dlp to extract public age-restricted streams without login.</li>
                 </ul>
             </div>
 
@@ -951,14 +994,14 @@ class HelpCenterDialog(QDialog):
                 <p style="color: {d['muted']}; font-size: 12px; margin-top: -6px;"><i>Complete walkthrough for testing local registration & email verification workflows</i></p>
 
                 <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">What is Mailpit?</h4>
-                <p style="color: {d['text']}; margin-top: 4px;">Mailpit is a lightweight, zero-dependency local email capture server running directly inside GGU_VDOD on <code>127.0.0.1:8025</code>. It intercepts all outgoing emails sent to test domains (e.g. <code>localhost</code>, <code>127.0.0.1</code>, <code>*.local</code>, <code>*.test</code>, <code>happyadults.com</code>) without sending real messages over the internet.</p>
+                <p style="color: {d['text']}; margin-top: 4px;">Mailpit is a lightweight, zero-dependency local email capture server running directly inside GGU_VDOD on <code>127.0.0.1:8025</code>. It intercepts all outgoing emails sent to local staging domains ({allowlist_codes}) without sending real messages over the internet.</p>
 
                 <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">Step-by-Step Mailpit Workflow</h4>
                 <ol style="margin-top: 4px; padding-left: 20px;">
                     <li><b>Open Local Inbox:</b> Switch to the <b>Local Test Inbox (Mailpit)</b> tab at the top of GGU_VDOD or click <i>Open Mailpit Web UI (127.0.0.1:8025)</i> to launch the web dashboard in Chrome, Firefox, or Edge.</li>
-                    <li><b>Trigger Signup / Verification Email:</b> On your staging platform (e.g. <code>happyadults.com</code> or local auth server), register a new test user account or trigger a password reset email.</li>
+                    <li><b>Trigger Signup / Verification Email:</b> On your staging platform (e.g. <code>staging.local</code> or <code>app.test</code>), register a new test user account or trigger a password reset email.</li>
                     <li><b>Instant Email Capture:</b> The email is captured in-memory by GGU_VDOD's Mailpit server on port 8025. It appears instantly in the live inbox table.</li>
-                    <li><b>One-Click Session Verification:</b> Click <b>Verify Session</b> next to the captured message row. GGU_VDOD automatically extracts verification links (e.g. <code>https://staging.local/verify?token=...</code>) and confirms your session link!</li>
+                    <li><b>One-Click Verification Link:</b> Select a captured message row and click <b>Open Verification Link in Browser</b>. GGU_VDOD automatically extracts verification links (e.g. <code>https://staging.local/verify?token=...</code>) for immediate confirmation!</li>
                     <li><b>Clear Mailbox:</b> Click <b>Clear Test Mailbox</b> at any time to purge captured test messages.</li>
                 </ol>
 
@@ -966,13 +1009,13 @@ class HelpCenterDialog(QDialog):
                 <ul style="margin-top: 4px; padding-left: 20px;">
                     <li><b>Web Dashboard URL:</b> <code>http://127.0.0.1:8025/</code> or <code>http://localhost:8025/</code></li>
                     <li><b>REST API Endpoint:</b> <code>http://127.0.0.1:8025/api/v1/messages</code></li>
-                    <li><b>Supported Domains:</b> <code>localhost</code>, <code>127.0.0.1</code>, <code>*.local</code>, <code>*.test</code>, <code>*.staging</code>, <code>*.dev</code>, <code>happyadults.com</code></li>
+                    <li><b>Supported Domains:</b> {allowlist_codes}</li>
                     <li><b>Automatic Fallback:</b> If an external Mailpit binary is not running, GGU_VDOD automatically launches its built-in in-memory Mailpit server fallback on port 8025.</li>
                 </ul>
             </div>
         </div>
         """
-        browser.setHtml(html)
+        browser.setHtml(doc_html)
         return browser
 
     def _build_download_tab(self) -> QWidget:
@@ -1094,6 +1137,7 @@ class LinkHistoryDialog(QDialog):
         self.table.setHorizontalHeaderLabels(["Title / URL", "Status", "Format", "Date"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table, 1)
 
@@ -1130,6 +1174,11 @@ class LinkHistoryDialog(QDialog):
     def _load_data(self):
         from ...config.store import load_history
         history = load_history()
+        pal = _dialog_palette()
+        is_light = QColor(pal["window"]).lightness() > 128
+        failed_color = QColor("#b71c1c" if is_light else "#ff6b6b")
+        completed_color = QColor(pal["success"])
+
         self.table.setRowCount(len(history))
         for row, item in enumerate(history):
             title_item = QTableWidgetItem(item.get("title") or item.get("url") or "")
@@ -1138,11 +1187,9 @@ class LinkHistoryDialog(QDialog):
             title_item.setToolTip(item.get("url") or "")
             status_item = QTableWidgetItem(item.get("status", ""))
             if str(item.get("status", "")).startswith("Failed"):
-                from PySide6.QtGui import QColor
-                status_item.setForeground(QColor("#ff6b6b"))
+                status_item.setForeground(failed_color)
             elif item.get("status") == "Completed":
-                from PySide6.QtGui import QColor
-                status_item.setForeground(QColor("#57c26a"))
+                status_item.setForeground(completed_color)
             self.table.setItem(row, 0, title_item)
             self.table.setItem(row, 1, status_item)
             self.table.setItem(row, 2, QTableWidgetItem(item.get("format", "")))
@@ -1180,23 +1227,28 @@ class LinkHistoryDialog(QDialog):
         parent = self.parent()
         if not parent or not hasattr(parent, "url_text"):
             return
+        selected_rows = set()
+        if not only_failed:
+            sel_model = self.table.selectionModel()
+            if sel_model is not None:
+                selected_rows = {idx.row() for idx in sel_model.selectedRows()}
+            if not selected_rows and self.table.currentRow() >= 0:
+                selected_rows = {self.table.currentRow()}
+
         urls = []
-        rows = range(self.table.rowCount())
-        for row in rows:
+        for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             status = self.table.item(row, 1)
             url = item.data(Qt.ItemDataRole.UserRole) if item else ""
             st = status.text() if status else ""
             if only_failed and not st.startswith("Failed"):
                 continue
-            if not only_failed:
-                row_sel = self.table.currentRow()
-                if row_sel != row:
-                    continue
-            if url:
+            if not only_failed and row not in selected_rows:
+                continue
+            if url and url not in urls:
                 urls.append(url)
         if not urls:
-            QMessageBox.information(self, "Nothing to retry", "Select a row (or use Retry All Failed).")
+            QMessageBox.information(self, "Nothing to retry", "Select one or more rows (or use Retry All Failed).")
             return
         curr = parent.url_text.toPlainText().strip()
         parent.url_text.setPlainText("\n".join(filter(None, [curr, *urls])))
@@ -1378,82 +1430,145 @@ class LibraryDialog(QDialog):
 
 
 class ErrorAlertDialog(QDialog):
-    """Compact failure alert that keeps the outcome clear and actionable."""
+    """Actionable failure alert displaying summary, recommendation, copyable details, and sanitized logs."""
+
+    RESULT_RETRY = 2
+    RESULT_CHANGE_DIR = 3
+    RESULT_AUTH_SETUP = 4
+    RESULT_FFMPEG_BROWSE = 5
+    RESULT_CHANGE_QUALITY = 6
+
+    _ACTION_BUTTONS = {
+        "retry": ("Retry Download", RESULT_RETRY),
+        "close_browser": ("Retry After Closing Browser", RESULT_RETRY),
+        "change_dir": ("Change Save Folder", RESULT_CHANGE_DIR),
+        "auth_setup": ("Setup Verification / Auth", RESULT_AUTH_SETUP),
+        "ffmpeg_browse": ("Browse FFmpeg", RESULT_FFMPEG_BROWSE),
+        "change_quality": ("Change Quality", RESULT_CHANGE_QUALITY),
+    }
 
     def __init__(self, error_details, parent=None):
         super().__init__(parent)
         from ...services.errors import ErrorDetails
         self.details: ErrorDetails = error_details
         self.setWindowTitle(f"Alert: {self.details.title}")
-        self.resize(480, 190)
-        self.setMinimumSize(400, 160)
+        self.resize(520, 240)
+        self.setMinimumSize(420, 180)
 
         from ...services.audio import play_error_sound
         play_error_sound(self.details.sound_type, self.details.code)
 
         self._build_ui()
 
+    def _sanitized_raw_log(self) -> str:
+        from ...auth.sanitizer import sanitize_log_text
+        return sanitize_log_text(self.details.raw_log or "").strip()
+
+    def _formatted_details(self) -> str:
+        parts = [
+            f"[{self.details.code}] {self.details.title}",
+            f"Summary: {self.details.simple_message}",
+        ]
+        if self.details.recommendation:
+            parts.append(f"Recommendation: {self.details.recommendation}")
+        raw = self._sanitized_raw_log()
+        if raw:
+            parts.append(f"Technical Details:\n{raw}")
+        return "\n\n".join(parts)
+
     def _build_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
 
-        title_lbl = QLabel(self.details.title, self)
-        title_lbl.setStyleSheet("font-size: 16px; font-weight: 700;")
-        layout.addWidget(title_lbl)
+        self.title_lbl = QLabel(self.details.title, self)
+        self.title_lbl.setObjectName("sectionTitle")
+        layout.addWidget(self.title_lbl)
 
-        outcome_lbl = QLabel(f"Not downloaded. {self.details.simple_message}", self)
-        outcome_lbl.setWordWrap(True)
-        layout.addWidget(outcome_lbl)
+        self.outcome_lbl = QLabel(f"Not downloaded. {self.details.simple_message}", self)
+        self.outcome_lbl.setWordWrap(True)
+        layout.addWidget(self.outcome_lbl)
+
+        self.recommendation_lbl = None
+        if self.details.recommendation:
+            self.recommendation_lbl = QLabel(self.details.recommendation, self)
+            self.recommendation_lbl.setObjectName("muted")
+            self.recommendation_lbl.setWordWrap(True)
+            layout.addWidget(self.recommendation_lbl)
+
+        sanitized_log = self._sanitized_raw_log()
+        self.details_toggle_btn = QPushButton("Show Technical Details", self)
+        self.details_toggle_btn.setCheckable(True)
+        self.details_toggle_btn.toggled.connect(self._toggle_raw_log)
+        self.details_toggle_btn.setVisible(bool(sanitized_log))
+
+        self.raw_log_box = QPlainTextEdit(self)
+        self.raw_log_box.setObjectName("logBox")
+        self.raw_log_box.setReadOnly(True)
+        self.raw_log_box.setPlainText(sanitized_log)
+        self.raw_log_box.setMinimumHeight(110)
+        self.raw_log_box.setMaximumHeight(200)
+        self.raw_log_box.setVisible(False)
+        layout.addWidget(self.raw_log_box)
 
         # Button Bar
         btn_row = QHBoxLayout()
+        if sanitized_log:
+            btn_row.addWidget(self.details_toggle_btn)
+
+        self.copy_btn = QPushButton("Copy Details", self)
+        self.copy_btn.clicked.connect(self._copy_details)
+        btn_row.addWidget(self.copy_btn)
+
         btn_row.addStretch(1)
 
-        # Contextual Action Button if available
-        if self.details.action_type == "retry":
-            action_btn = QPushButton("Retry Download")
-            action_btn.setObjectName("primary")
-            action_btn.clicked.connect(lambda: self.done(2))  # 2 = Retry requested
-            btn_row.addWidget(action_btn)
-        elif self.details.action_type == "change_dir":
-            action_btn = QPushButton("Change Save Folder")
-            action_btn.setObjectName("primary")
-            action_btn.clicked.connect(lambda: self.done(3))  # 3 = Change Dir requested
-            btn_row.addWidget(action_btn)
-        elif self.details.action_type == "auth_setup":
-            action_btn = QPushButton("Setup Verification / Auth")
-            action_btn.setObjectName("primary")
-            action_btn.clicked.connect(lambda: self.done(4))  # 4 = Auth Setup requested
-            btn_row.addWidget(action_btn)
+        self.action_btn = None
+        action_spec = self._ACTION_BUTTONS.get(self.details.action_type)
+        if action_spec is not None:
+            btn_label, result_code = action_spec
+            self.action_btn = QPushButton(btn_label, self)
+            self.action_btn.setObjectName("primary")
+            self.action_btn.clicked.connect(lambda _checked=False, code=result_code: self.done(code))
+            btn_row.addWidget(self.action_btn)
 
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton("Close", self)
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
 
         layout.addLayout(btn_row)
+
+    def _toggle_raw_log(self, expanded: bool):
+        self.raw_log_box.setVisible(expanded)
+        self.details_toggle_btn.setText("Hide Technical Details" if expanded else "Show Technical Details")
+        self.adjustSize()
+
+    def _copy_details(self):
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._formatted_details())
+        self.copy_btn.setText("Copied!")
 
 
 COMMON_SUBTITLE_LANGUAGES = [
     ("en", "English", "Global / Primary"),
-    ("es", "Spanish (EspaÃ±ol)", "International"),
-    ("fr", "French (FranÃ§ais)", "International"),
+    ("es", "Spanish (Español)", "International"),
+    ("fr", "French (Français)", "International"),
     ("de", "German (Deutsch)", "International"),
-    ("ja", "Japanese (æ—¥æœ¬èªž)", "Anime / East Asia"),
-    ("zh-Hans", "Chinese Simplified (ç®€ä½“ä¸­æ–‡)", "East Asia"),
-    ("zh-Hant", "Chinese Traditional (ç¹é«”ä¸­æ–‡)", "East Asia"),
-    ("hi", "Hindi (à¤¹à¤¿à¤¨à¥à¤¦à¥€)", "South Asia"),
-    ("ru", "Russian (Ð ÑƒÑÑÐºÐ¸Ð¹)", "Eurasia"),
-    ("pt", "Portuguese (PortuguÃªs)", "International"),
+    ("ja", "Japanese (日本語)", "Anime / East Asia"),
+    ("zh-Hans", "Chinese Simplified (简体中文)", "East Asia"),
+    ("zh-Hant", "Chinese Traditional (繁體中文)", "East Asia"),
+    ("hi", "Hindi (हिन्दी)", "South Asia"),
+    ("ru", "Russian (Русский)", "Eurasia"),
+    ("pt", "Portuguese (Português)", "International"),
     ("it", "Italian (Italiano)", "Europe"),
-    ("ar", "Arabic (Ø§Ù„Ø¹Ø±Ø¨ÙŠØ©)", "Middle East"),
-    ("ko", "Korean (í•œêµ­ì–´)", "East Asia"),
-    ("tr", "Turkish (TÃ¼rkÃ§e)", "Eurasia"),
+    ("ar", "Arabic (العربية)", "Middle East"),
+    ("ko", "Korean (한국어)", "East Asia"),
+    ("tr", "Turkish (Türkçe)", "Eurasia"),
     ("nl", "Dutch (Nederlands)", "Europe"),
     ("pl", "Polish (Polski)", "Europe"),
-    ("uk", "Ukrainian (Ð£ÐºÑ€Ð°Ñ—Ð½ÑÑŒÐºÐ°)", "Europe"),
-    ("vi", "Vietnamese (Tiáº¿ng Viá»‡t)", "Southeast Asia"),
-    ("th", "Thai (à¹„à¸—à¸¢)", "Southeast Asia"),
+    ("uk", "Ukrainian (Українська)", "Europe"),
+    ("vi", "Vietnamese (Tiếng Việt)", "Southeast Asia"),
+    ("th", "Thai (ไทย)", "Southeast Asia"),
     ("id", "Indonesian (Bahasa Indonesia)", "Southeast Asia"),
     ("all", "All Available Languages", "Wildcard"),
 ]

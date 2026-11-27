@@ -7,6 +7,8 @@ import sys
 import traceback
 from typing import Any, Dict, Optional, Tuple
 
+from ..auth.sanitizer import sanitize_log_text
+
 
 @dataclass
 class ErrorDetails:
@@ -26,6 +28,7 @@ _STATUS_CODE_PATTERNS = {
     code: re.compile(rf"(?<!\d){code}(?!\d)")
     for code in ("403", "404", "407", "429", "451")
 }
+_SOCKET_ERROR_CODE_RE = re.compile(r"(?<!\d)(?:10054|10060|10061)(?!\d)")
 
 
 def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDetails:
@@ -39,6 +42,7 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
         raw_log = str(error_input or "Unknown runtime error")
         err_str = str(error_input or "").strip()
 
+    raw_log = sanitize_log_text(raw_log)
     err_lower = err_str.lower()
     ctx_lower = (context or "").lower()
     full_text = f"{err_lower} {ctx_lower}"
@@ -50,6 +54,8 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
     if (
         "no space left on device" in full_text
         or "errno 28" in full_text
+        or "winerror 112" in full_text
+        or "not enough space on the disk" in full_text
         or "disk full" in full_text
         or "insufficient disk space" in full_text
     ):
@@ -69,17 +75,20 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
         kw in full_text
         for kw in (
             "connectionreseterror",
+            "connectionabortederror",
             "urlerror",
             "socket.timeout",
             "dnslookuperror",
             "networkunreachable",
             "nameresolutionerror",
             "connection refused",
+            "connection aborted",
+            "getaddrinfo failed",
             "network is unreachable",
             "timed out",
             "temporary failure in name resolution",
         )
-    ):
+    ) or _SOCKET_ERROR_CODE_RE.search(full_text) is not None:
         return ErrorDetails(
             code="ERR_NET_DISCONNECTED",
             title="Network Connection Lost",
@@ -104,8 +113,14 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
             action_type="auth_setup",
         )
 
-    # 3b. GITHUB API RATE LIMIT (HTTP 403 rate limit exceeded)
-    if "rate limit" in full_text and (has_code("403") or "api.github.com" in full_text or "github" in full_text):
+    # 3b. GITHUB API RATE LIMIT / UPDATE CHECK 403 (non-429)
+    if not has_code("429") and (
+        ("rate limit" in full_text and (has_code("403") or "api.github.com" in full_text or "github" in full_text))
+        or (
+            ctx_lower.strip() == "update check"
+            and (has_code("403") or "forbidden" in err_lower or "http error 403" in err_lower)
+        )
+    ):
         return ErrorDetails(
             code="ERR_GITHUB_RATE_LIMIT",
             title="Update Check Temporarily Blocked",
@@ -135,6 +150,8 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
         kw in full_text
         for kw in (
             "agerestricted",
+            "age-restricted",
+            "age restricted",
             "confirm your age",
             "sign in to confirm your age",
             "adult content",
@@ -253,7 +270,7 @@ def classify_error(error_input: Any, context: Optional[str] = None) -> ErrorDeta
             code="ERR_FFMPEG_MISSING",
             title="FFmpeg / FFprobe Binary Missing",
             simple_message="The FFmpeg encoder binary is missing or could not be loaded for media merging.",
-            recommendation="Verify that ffmpeg.exe and ffprobe.exe are inside 'D:\\GGU_VDOD\\ffmpeg\\', or click 'Browse FFmpeg'.",
+            recommendation="Place ffmpeg.exe and ffprobe.exe in the application's 'ffmpeg' folder or on your system PATH, or click 'Browse FFmpeg'.",
             severity="CRITICAL",
             sound_type="MB_ICONSTOP",
             raw_log=raw_log,

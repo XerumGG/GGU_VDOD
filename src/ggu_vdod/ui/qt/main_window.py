@@ -313,10 +313,11 @@ class UpdateDownloadWorker(QThread):
     finished_ok = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, url, dest, parent=None):
+    def __init__(self, url, dest, parent=None, expected_sha256: str = ""):
         super().__init__(parent)
         self.url = url
         self.dest = dest
+        self.expected_sha256 = str(expected_sha256 or "")
         self._is_cancelled = False
 
     def cancel(self):
@@ -342,7 +343,9 @@ class UpdateDownloadWorker(QThread):
                     )
                     if self._is_cancelled:
                         return
-                    if not updates.verify_installer_file(self.dest):
+                    if not updates.verify_installer_file(
+                        self.dest, expected_sha256=self.expected_sha256
+                    ):
                         raise RuntimeError(
                             "the downloaded file failed verification "
                             "(incomplete download or a server error page, not an installer)"
@@ -530,10 +533,10 @@ class QtMainWindow(QMainWindow):
         self.zoom_in_act.triggered.connect(lambda: self._change_zoom(ZOOM_STEP_PERCENT))
         self.view_menu.addAction(self.zoom_in_act)
 
-        zoom_in_eq_act = QAction("Zoom in (=)", self)
-        zoom_in_eq_act.setShortcut(QKeySequence("Ctrl+="))
-        zoom_in_eq_act.triggered.connect(lambda: self._change_zoom(ZOOM_STEP_PERCENT))
-        self.addAction(zoom_in_eq_act)
+        self.zoom_in_eq_act = QAction("Zoom in (=)", self)
+        self.zoom_in_eq_act.setShortcut(QKeySequence("Ctrl+="))
+        self.zoom_in_eq_act.triggered.connect(lambda: self._change_zoom(ZOOM_STEP_PERCENT))
+        self.addAction(self.zoom_in_eq_act)
 
         self.zoom_out_act = QAction(t("menu.zoom_out", "Zoom out"), self)
         self.zoom_out_act.setShortcut(QKeySequence("Ctrl+-"))
@@ -545,9 +548,9 @@ class QtMainWindow(QMainWindow):
         self.zoom_reset_act.triggered.connect(lambda: self._apply_zoom(ZOOM_DEFAULT_PERCENT))
         self.view_menu.addAction(self.zoom_reset_act)
         self._zoom_actions = {
-            "zoom_in": self.zoom_in_act,
-            "zoom_out": self.zoom_out_act,
-            "zoom_reset": self.zoom_reset_act,
+            "zoom_in": (self.zoom_in_act, self.zoom_in_eq_act),
+            "zoom_out": (self.zoom_out_act,),
+            "zoom_reset": (self.zoom_reset_act,),
         }
 
         # Help Menu
@@ -1218,8 +1221,18 @@ class QtMainWindow(QMainWindow):
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
+        if getattr(i18n, "_active_code", "en") not in ("", "en"):
+            self._retranslate_ui()
 
         # Check 24-hour scheduled update check
+        if getattr(self, "_scheduled_update_timer", None) is None:
+            self._scheduled_update_timer = QTimer(self)
+            self._scheduled_update_timer.setSingleShot(True)
+            self._scheduled_update_timer.setInterval(2000)
+            self._scheduled_update_timer.timeout.connect(self._run_scheduled_update_check)
+        else:
+            self._scheduled_update_timer.stop()
+
         try:
             last_check = max(0, int(self._config.get("last_update_check", 0) or 0))
         except (TypeError, ValueError):
@@ -1229,9 +1242,13 @@ class QtMainWindow(QMainWindow):
             self._config["last_update_check"] = now
             if self._persist_settings:
                 settings_manager.replace(self._config)
-            QTimer.singleShot(2000, self._run_scheduled_update_check)
+            self._scheduled_update_timer.start(2000)
 
     def _run_scheduled_update_check(self):
+        existing = getattr(self, "_scheduled_update_worker", None)
+        if existing is not None and existing.isRunning():
+            return
+        detach_running_worker(existing, grace_ms=0)
         self.log_box.appendPlainText("[INFO] Performing scheduled 24-hour component and dependency update check...")
         from .dialogs import UpdateCheckWorker
         self._scheduled_update_worker = UpdateCheckWorker(self)
@@ -1245,19 +1262,29 @@ class QtMainWindow(QMainWindow):
             self.log_box.appendPlainText(msg)
         else:
             self.log_box.appendPlainText("[INFO] Scheduled 24-hr update check complete: All frameworks, libraries, and binaries are up to date.")
-            
+
         # Now check for app updates
-        if not getattr(self, "_update_fetch_worker", None) or not self._update_fetch_worker.isRunning():
-            self._update_fetch_worker = UpdateFetchWorker(self)
-            self._update_fetch_worker.checked.connect(self._on_scheduled_app_update_check_done)
-            detach_running_worker(self._update_fetch_worker, grace_ms=0)
-            self._update_fetch_worker.start()
+        existing_fetch = getattr(self, "_update_fetch_worker", None)
+        if existing_fetch is not None and existing_fetch.isRunning():
+            return
+        detach_running_worker(existing_fetch, grace_ms=0)
+        self._update_fetch_worker = UpdateFetchWorker(self)
+        self._update_fetch_worker.checked.connect(self._on_scheduled_app_update_check_done)
+        self._update_fetch_worker.failed.connect(self._on_scheduled_app_update_check_failed)
+        self._update_fetch_worker.start()
+
+    def _on_scheduled_app_update_check_failed(self, error):
+        self.log_box.appendPlainText(f"[INFO] Scheduled app update check skipped: {error}")
 
     def _on_scheduled_app_update_check_done(self, release):
         from ...services import updates
-        if updates.is_newer(release["version_tuple"]):
-            self.log_box.appendPlainText(f"[NOTICE] App update available: {release['tag_name']}")
-            self.update_banner.show_available(release)
+        if not isinstance(release, dict):
+            return
+        if updates.is_newer(release.get("version_tuple", ())):
+            tag = release.get("tag_name") or "latest"
+            self.log_box.appendPlainText(f"[NOTICE] App update available: {tag}")
+            if release.get("installer_url"):
+                self.update_banner.show_available(release)
 
     def _choose_ffmpeg_file(self):
         file_path, _ = QFileDialog.getOpenFileName(self, "Select ffmpeg.exe", "", "Executables (*.exe);;All files (*.*)")
@@ -1446,8 +1473,22 @@ class QtMainWindow(QMainWindow):
             "Ctrl + 0": [QKeySequence("Ctrl+0")],
             "None": [],
         }
-        for name, action in self._zoom_actions.items():
-            action.setShortcuts(sequence_map.get(bindings.get(name, DEFAULT_KEY_BINDINGS[name]), []))
+        for name, actions in self._zoom_actions.items():
+            choice = bindings.get(name, DEFAULT_KEY_BINDINGS[name])
+            seqs = sequence_map.get(choice, [])
+            if isinstance(actions, (tuple, list)):
+                primary = actions[0]
+                if name == "zoom_in" and len(actions) > 1:
+                    if choice == "Ctrl + + / Ctrl + =":
+                        primary.setShortcuts([QKeySequence.ZoomIn, QKeySequence("Ctrl++")])
+                        actions[1].setShortcuts([QKeySequence("Ctrl+=")])
+                    else:
+                        primary.setShortcuts(seqs)
+                        actions[1].setShortcuts([])
+                else:
+                    primary.setShortcuts(seqs)
+            else:
+                actions.setShortcuts(seqs)
 
     def _choose_output_folder(self):
         folder = QFileDialog.getExistingDirectory(
@@ -2106,7 +2147,14 @@ class QtMainWindow(QMainWindow):
                 for h in _load_history()
                 if str(h.get("status", "")).startswith("Failed")
             ]
-        if not failed:
+        urls = []
+        seen = set()
+        for url, _reason in failed:
+            cleaned = (url or "").strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                urls.append(cleaned)
+        if not urls:
             QMessageBox.information(self, "Nothing to export", "No failed downloads recorded.")
             return
         default_name = time.strftime("GGU_VDOD_failed_links_%Y%m%d_%H%M%S.txt")
@@ -2117,12 +2165,12 @@ class QtMainWindow(QMainWindow):
             return
         try:
             with open(path, "w", encoding="utf-8") as f:
-                for url, _reason in failed:
+                for url in urls:
                     f.write(f"{url}\n")
         except Exception as err:
             QMessageBox.warning(self, "Export failed", f"Could not write the file:\n{err}")
             return
-        QMessageBox.information(self, "Exported", f"{len(failed)} failed link(s) written to:\n{path}")
+        QMessageBox.information(self, "Exported", f"{len(urls)} failed link(s) written to:\n{path}")
 
     def _play_notification_sound(self):
         """Play Windows default notification sound chime when a download finishes."""
@@ -2174,8 +2222,42 @@ class QtMainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
 
-    def _on_error_alert_closed(self, _result):
+    def _retry_queue_after_alert(self):
+        if self._download_worker and self._download_worker.isRunning():
+            return
+        has_failed = any(
+            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text() == "Failed"
+            for r in range(self.queue_table.rowCount())
+        )
+        if has_failed:
+            self._retry_failed_from_queue()
+        elif self.url_text.toPlainText().strip():
+            self._start_download()
+
+    def _handle_error_alert_action(self, result: int, source: str = "download"):
+        if result == ErrorAlertDialog.RESULT_RETRY:
+            if source == "update":
+                self._check_for_updates_clicked()
+            else:
+                self._retry_queue_after_alert()
+        elif result == ErrorAlertDialog.RESULT_CHANGE_DIR:
+            self._choose_output_folder()
+        elif result == ErrorAlertDialog.RESULT_AUTH_SETUP:
+            if hasattr(self, "main_tab_widget") and hasattr(self, "account_widget"):
+                self.main_tab_widget.setCurrentWidget(self.account_widget)
+        elif result == ErrorAlertDialog.RESULT_FFMPEG_BROWSE:
+            if hasattr(self, "advanced_toggle") and not self.advanced_toggle.isChecked():
+                self.advanced_toggle.setChecked(True)
+            self._choose_ffmpeg_file()
+        elif result == ErrorAlertDialog.RESULT_CHANGE_QUALITY:
+            if hasattr(self, "main_tab_widget") and hasattr(self, "content_scroll"):
+                self.main_tab_widget.setCurrentWidget(self.content_scroll)
+            if hasattr(self, "quality_combo"):
+                self.quality_combo.setFocus()
+
+    def _on_error_alert_closed(self, result):
         self._active_error_alert = None
+        self._handle_error_alert_action(result, source="download")
         QTimer.singleShot(0, self._show_next_error_alert)
 
     def _on_item_finished(self, url, succeeded, format_type, result=None):
@@ -2199,9 +2281,20 @@ class QtMainWindow(QMainWindow):
             self._play_notification_sound()
 
     def closeEvent(self, event):
-        """Stop timers and detach workers fast; slow cleanup runs on a daemon thread."""
+        """Stop timers, detach workers, and run cleanup before exit."""
         self._ghost_timer.stop()
         self._preview_timer.stop()
+        sched_timer = getattr(self, "_scheduled_update_timer", None)
+        if sched_timer is not None:
+            sched_timer.stop()
+        self._pending_error_alerts.clear()
+        if self._active_error_alert is not None:
+            try:
+                self._active_error_alert.close()
+            except Exception:
+                pass
+            self._active_error_alert = None
+
         for child_name in ("account_widget", "test_inbox_widget"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
@@ -2213,21 +2306,23 @@ class QtMainWindow(QMainWindow):
             detach_running_worker(worker, grace_ms=400)
         scheduled = getattr(self, "_scheduled_update_worker", None)
         detach_running_worker(scheduled, grace_ms=400)
+        update_dl = getattr(self, "_update_dl_worker", None)
+        if update_dl is not None:
+            if hasattr(update_dl, "cancel"):
+                update_dl.cancel()
+            detach_running_worker(update_dl, grace_ms=400)
+        update_fetch = getattr(self, "_update_fetch_worker", None)
+        detach_running_worker(update_fetch, grace_ms=400)
         self._save_settings()
 
-        import threading
-
-        def _slow_cleanup():
-            try:
-                from ...services.cookies import purge_all_temporary_cookie_files
-                from ...auth.manager import AuthManager
-                purge_all_temporary_cookie_files()
-                AuthManager.purge_expired_sessions()
-                _kill_own_ffmpeg_children()
-            except Exception:
-                pass
-
-        threading.Thread(target=_slow_cleanup, name="ggu-close-cleanup", daemon=True).start()
+        try:
+            from ...services.cookies import purge_all_temporary_cookie_files
+            from ...auth.manager import AuthManager
+            purge_all_temporary_cookie_files()
+            AuthManager.purge_expired_sessions()
+            _kill_own_ffmpeg_children()
+        except Exception:
+            pass
         super().closeEvent(event)
 
     # Dialog Connectors
@@ -2342,9 +2437,11 @@ class QtMainWindow(QMainWindow):
     def _check_for_updates_clicked(self):
         if getattr(self, "_update_dl_worker", None) and self._update_dl_worker.isRunning():
             return
-        if getattr(self, "_update_fetch_worker", None) and self._update_fetch_worker.isRunning():
+        existing_fetch = getattr(self, "_update_fetch_worker", None)
+        if existing_fetch is not None and existing_fetch.isRunning():
             return
-            
+        detach_running_worker(existing_fetch, grace_ms=0)
+
         self.update_btn.setEnabled(False)
         self.update_btn.setText("Checking…")
         self._update_fetch_worker = UpdateFetchWorker(self)
@@ -2353,7 +2450,6 @@ class QtMainWindow(QMainWindow):
         self._update_fetch_worker.finished.connect(
             lambda w=self._update_fetch_worker: (self.update_btn.setEnabled(True), self.update_btn.setText("Check for Updates"))
         )
-        detach_running_worker(self._update_fetch_worker, grace_ms=0)
         self._update_fetch_worker.start()
 
     def _on_update_check_failed(self, error):
@@ -2362,7 +2458,12 @@ class QtMainWindow(QMainWindow):
 
         details = classify_error(error, context="update check")
         dlg = ErrorAlertDialog(details, self)
-        dlg.exec()
+        result = dlg.exec()
+        if result == ErrorAlertDialog.RESULT_RETRY:
+            worker = getattr(self, "_update_fetch_worker", None)
+            if worker is not None and worker.isRunning():
+                worker.wait(200)
+        self._handle_error_alert_action(result, source="update")
 
     def _on_update_check_done(self, release):
         from ...services import updates
@@ -2402,6 +2503,8 @@ class QtMainWindow(QMainWindow):
             return
             
         installer_url = release.get("installer_url")
+        expected_sha256 = str(release.get("sha256") or "")
+        self._pending_update_sha256 = expected_sha256
         dest = os.path.join(tempfile.gettempdir(), f"GGU_VDOD-setup-{release['tag_name']}.exe")
         self.log_box.appendPlainText(
             f"[UPDATE] Downloading {release['tag_name']} — the app will close when the setup launches."
@@ -2409,7 +2512,9 @@ class QtMainWindow(QMainWindow):
         
         self.update_banner.show_downloading()
 
-        self._update_dl_worker = UpdateDownloadWorker(installer_url, dest, self)
+        self._update_dl_worker = UpdateDownloadWorker(
+            installer_url, dest, self, expected_sha256=expected_sha256
+        )
         self._update_dl_worker.progressed.connect(self.update_banner.update_progress)
         self._update_dl_worker.finished_ok.connect(self._on_update_download_finished)
         self._update_dl_worker.failed.connect(self._on_update_download_failed)
@@ -2429,7 +2534,13 @@ class QtMainWindow(QMainWindow):
 
     def _launch_update(self, path):
         from ...services import updates
-        if not path or not updates.verify_installer_file(path):
+        release = getattr(self.update_banner, "release_info", None) or {}
+        expected_sha256 = str(
+            getattr(self, "_pending_update_sha256", "") or release.get("sha256") or ""
+        )
+        if not path or not updates.verify_installer_file(
+            path, expected_sha256=expected_sha256
+        ):
             try:
                 if path and os.path.exists(path):
                     os.remove(path)
@@ -2588,8 +2699,6 @@ class QtMainWindow(QMainWindow):
             self.subtitle_lbl.setText(t("app.subtitle", "Paste one or more video links below (one per line)"))
         if hasattr(self, "url_text"):
             self.url_text.setPlaceholderText(t("home.url_placeholder", "https://www.youtube.com/watch?v=..."))
-        if hasattr(self, "preview_title_lbl"):
-            self.preview_title_lbl.setText(t("home.preview_title", "Video preview"))
         if hasattr(self, "prev_batch_btn"):
             self.prev_batch_btn.setText(t("preview.prev", "◄ Prev"))
         if hasattr(self, "next_batch_btn"):
@@ -2598,9 +2707,10 @@ class QtMainWindow(QMainWindow):
             self.download_thumbnail_btn.setText(t("preview.download_thumb_btn", "Download thumbnail (HQ)"))
         preview_active = bool(getattr(self, "_current_preview_data", None))
         if hasattr(self, "preview_image"):
-            has_pixmap = not self.preview_image.pixmap().isNull()
-        if not has_pixmap and not preview_active:
-            self.preview_image.setText(t("preview.no_preview", "No preview"))
+            pm = self.preview_image.pixmap()
+            has_pixmap = bool(pm is not None and not pm.isNull())
+            if not has_pixmap and not preview_active:
+                self.preview_image.setText(t("preview.no_preview", "No preview"))
         if hasattr(self, "preview_title") and not preview_active:
             self.preview_title.setText(t("preview.title_placeholder", "Paste a link to preview it"))
         if hasattr(self, "preview_source") and not preview_active:
@@ -2609,8 +2719,6 @@ class QtMainWindow(QMainWindow):
             self.preview_details.setText(t("preview.details_placeholder", "Title, duration, uploader, and platform will appear here."))
         if hasattr(self, "preview_status") and not preview_active:
             self.preview_status.setText(t("preview.waiting_status", "Waiting for a link"))
-        if hasattr(self, "preview_btn"):
-            self.preview_btn.setText(t("home.preview_btn", "Fetch Link Preview"))
         if hasattr(self, "video_radio"):
             self.video_radio.setText(t("home.video_radio", "Video"))
         if hasattr(self, "audio_radio"):
