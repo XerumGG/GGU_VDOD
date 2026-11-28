@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#097 إصدار التطوير : v0.2.41",
+    "dev_build": "#098 إصدار التطوير : v0.2.42",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "مسح السجل",
     "status_idle": "جاهز",
     "status_downloading": "جارٍ تنزيل الوسائط...",
-    "queue_title": "قائمة انتظار التنزيل"
+    "queue_title": "قائمة انتظار التنزيل",
+    "uninstall_btn": "إلغاء التثبيت",
+    "update_btn": "التحقق من التحديثات",
+    "checking_updates": "جارٍ التحقق…",
+    "expand_advanced": "توسيع [+]",
+    "collapse_advanced": "طي [-]",
+    "queue_recovery_btn": "تقرير الاسترداد",
+    "queue_retry_btn": "إعادة محاولة الفاشلة",
+    "queue_clear_btn": "مسح القائمة",
+    "queue_col_title": "العنوان / الرابط",
+    "queue_col_status": "الحالة",
+    "queue_col_progress": "التقدم",
+    "queue_col_speed": "السرعة",
+    "queue_col_eta": "الوقت المتبقي"
   },
   "preview": {
     "prev": "◄ السابق",
@@ -108,7 +121,20 @@
     "clear_title": "مسح جميع الجلسات",
     "clear_confirm": "هل أنت تأكد من رغبتك في حذف جميع الجلسات وبيانات الاعتماد المحفوظة؟",
     "cleared_title": "تم مسح الجلسات",
-    "cleared_msg": "تم مسح {count} جلسة محفوظة."
+    "cleared_msg": "تم مسح {count} جلسة محفوظة.",
+    "add_dialog_title": "إضافة بيانات اعتماد النطاق",
+    "field_domain": "النطاق / الرابط:",
+    "domain_placeholder": "مثال: staging.local أو example.com",
+    "field_account": "تسمية الحساب:",
+    "account_placeholder": "اسم المستخدم أو البريد الإلكتروني",
+    "field_secret": "السر / الرمز:",
+    "secret_placeholder": "كلمة المرور أو رمز المصادقة",
+    "field_mode": "وضع المصادقة:",
+    "save_session_btn": "حفظ الجلسة",
+    "anonymous": "مجهول",
+    "never": "أبدًا",
+    "status_active": "نشط",
+    "status_expired": "منتهي الصلاحية"
   },
   "mailpit": {
     "title": "البريد المحلي للاختبار (Mailpit)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "فتح واجهة Mailpit (127.0.0.1:8025)",
     "clear_btn": "مسح صندوق البريد",
     "clear_title": "مسح صندوق Mailpit",
-    "clear_confirm": "هل أنت تأكد من حذف جميع الرسائل الملتقطة في Mailpit المحلي؟"
+    "clear_confirm": "هل أنت تأكد من حذف جميع الرسائل الملتقطة في Mailpit المحلي؟",
+    "status_checking": "Mailpit: جارٍ التحقق...",
+    "status_online": "Mailpit: متصل ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: غير متصل ({endpoint})"
   },
   "help": {
     "dialog_title": "دليل مرجعي للخيارات المتقدمة",
@@ -211,7 +240,12 @@
     "title": "سجل التنزيلات المحلي",
     "clear_btn": "مسح السجل",
     "open_folder": "فتح مجلد التنزيلات",
-    "search_placeholder": "البحث في السجل..."
+    "search_placeholder": "البحث في السجل...",
+    "retry_selected": "إعادة محاولة المحدد",
+    "retry_failed": "إعادة محاولة كل الفاشلة",
+    "retry_cancelled": "إعادة محاولة الملغاة",
+    "clear_title": "مسح سجل الروابط",
+    "clear_confirm": "هل أنت متأكد أنك تريد مسح جميع إدخالات سجل التنزيل نهائيًا؟"
   },
   "settings": {
     "title": "التفضيلات والتكوين",
@@ -238,7 +272,8 @@
     "show_details": "إظهار التفاصيل التقنية",
     "hide_details": "إخفاء التفاصيل التقنية",
     "copy_details": "نسخ التفاصيل",
-    "copied": "تم النسخ!"
+    "copied": "تم النسخ!",
+    "refresh": "تحديث"
   },
   "updater": {
     "available_title": "يتوفر تحديث",

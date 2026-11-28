@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#097 Versión de desarrollo : v0.2.41",
+    "dev_build": "#098 Versión de desarrollo : v0.2.42",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Limpiar registro",
     "queue_title": "Cola de Descarga",
     "status_idle": "Listo",
-    "status_downloading": "Descargando medios..."
+    "status_downloading": "Descargando medios...",
+    "uninstall_btn": "Desinstalar",
+    "update_btn": "Buscar actualizaciones",
+    "checking_updates": "Comprobando…",
+    "expand_advanced": "Expandir [+]",
+    "collapse_advanced": "Contraer [-]",
+    "queue_recovery_btn": "Informe de recuperación",
+    "queue_retry_btn": "Reintentar fallidos",
+    "queue_clear_btn": "Vaciar cola",
+    "queue_col_title": "Título / URL",
+    "queue_col_status": "Estado",
+    "queue_col_progress": "Progreso",
+    "queue_col_speed": "Velocidad",
+    "queue_col_eta": "ETA"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -108,7 +121,20 @@
     "clear_title": "Borrar todas las sesiones",
     "clear_confirm": "¿Está seguro de que desea eliminar todas las sesiones de dominio y credenciales guardadas?",
     "cleared_title": "Sesiones borradas",
-    "cleared_msg": "Se borraron {count} sesión(es) guardada(s)."
+    "cleared_msg": "Se borraron {count} sesión(es) guardada(s).",
+    "add_dialog_title": "Agregar credencial de dominio",
+    "field_domain": "Dominio / URL:",
+    "domain_placeholder": "p. ej. staging.local o example.com",
+    "field_account": "Etiqueta de cuenta:",
+    "account_placeholder": "Usuario o correo electrónico",
+    "field_secret": "Secreto / Token:",
+    "secret_placeholder": "Contraseña o token de autenticación",
+    "field_mode": "Modo de autenticación:",
+    "save_session_btn": "Guardar sesión",
+    "anonymous": "Anónimo",
+    "never": "Nunca",
+    "status_active": "Activa",
+    "status_expired": "Expirada"
   },
   "mailpit": {
     "title": "Buzón de pruebas local (Mailpit)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Abrir interfaz web Mailpit (127.0.0.1:8025)",
     "clear_btn": "Limpiar buzón",
     "clear_title": "Limpiar buzón de Mailpit",
-    "clear_confirm": "¿Está seguro de que desea eliminar todos los mensajes capturados en Mailpit local?"
+    "clear_confirm": "¿Está seguro de que desea eliminar todos los mensajes capturados en Mailpit local?",
+    "status_checking": "Mailpit: Comprobando...",
+    "status_online": "Mailpit: En línea ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: Desconectado ({endpoint})"
   },
   "help": {
     "dialog_title": "Guía de referencia de opciones complejas",
@@ -211,7 +240,12 @@
     "title": "Historial de Descargas Locales",
     "clear_btn": "Limpiar Historial",
     "open_folder": "Abrir Carpeta de Descargas",
-    "search_placeholder": "Buscar en historial..."
+    "search_placeholder": "Buscar en historial...",
+    "retry_selected": "Reintentar seleccionados",
+    "retry_failed": "Reintentar todos los fallidos",
+    "retry_cancelled": "Reintentar cancelados",
+    "clear_title": "Borrar historial de enlaces",
+    "clear_confirm": "¿Seguro que deseas borrar permanentemente todas las entradas del historial de descargas?"
   },
   "settings": {
     "title": "Preferencias y Configuración",
@@ -238,7 +272,8 @@
     "show_details": "Mostrar detalles técnicos",
     "hide_details": "Ocultar detalles técnicos",
     "copy_details": "Copiar detalles",
-    "copied": "¡Copiado!"
+    "copied": "¡Copiado!",
+    "refresh": "Actualizar"
   },
   "updater": {
     "available_title": "Actualización disponible",

@@ -12,10 +12,10 @@ import threading
 import urllib.parse
 import urllib.request
 from PySide6.QtCore import Qt, QThread, Signal, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -26,14 +26,55 @@ from ...core.constants import (
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
-from .theme import THEME_COLOR_FIELDS, THEME_PRESETS, is_valid_theme_color, normalize_theme, theme_name
+from .theme import (
+    THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, is_valid_theme_color,
+    normalize_theme, theme_name, theme_palette_tokens,
+)
 from .widgets import detach_running_worker
+
+
+_DEFAULT_MENU_SHORTCUTS = {
+    "Ctrl+N": "New link list",
+    "Ctrl+H": "Link history...",
+    "Alt+F4": "Exit",
+    "Ctrl+Z": "Undo",
+    "Ctrl+Y": "Redo",
+    "Ctrl+X": "Cut",
+    "Ctrl+C": "Copy",
+    "Ctrl+V": "Paste",
+    "Ctrl+A": "Select all",
+    "Ctrl+Shift+`": "Force restart application (reboot)",
+    "Ctrl+L": "Downloaded content library...",
+    "Ctrl+I": "Inspect local file / stream details...",
+}
+
+
+def _normalize_seq_str(seq: QKeySequence | str) -> str:
+    qseq = seq if isinstance(seq, QKeySequence) else QKeySequence(str(seq or "").strip())
+    if qseq.isEmpty():
+        return ""
+    return qseq.toString(QKeySequence.SequenceFormat.PortableText)
+
+
+def _expand_shortcut_choice(choice: str) -> list[str]:
+    text = str(choice or "").strip()
+    if not text or text == "None":
+        return []
+    if text == "Ctrl + + / Ctrl + =":
+        return [s for s in (_normalize_seq_str("Ctrl++"), _normalize_seq_str("Ctrl+=")) if s]
+    parts = [p.strip() for p in text.split("/") if p.strip()]
+    normalized = []
+    for part in parts:
+        seq = _normalize_seq_str(part)
+        if seq and seq not in normalized:
+            normalized.append(seq)
+    return normalized
 
 
 class KeyBindingsDialog(QDialog):
     """Preferences dialog for key bindings and scroll speed."""
 
-    def __init__(self, key_bindings=None, scroll_speed=SCROLL_SPEED_DEFAULT, parent=None):
+    def __init__(self, key_bindings=None, scroll_speed=SCROLL_SPEED_DEFAULT, parent=None, reserved_shortcuts=None):
         super().__init__(parent)
         self.setWindowTitle("Preferences - Key Bindings & Scroll Speed")
         self.resize(600, 480)
@@ -42,16 +83,54 @@ class KeyBindingsDialog(QDialog):
         self.bindings = dict(DEFAULT_KEY_BINDINGS if key_bindings is None else key_bindings)
         self.scroll_speed = clamp_scroll_speed(scroll_speed)
         self.combos = {}
+        self.reserved_shortcuts = self._collect_reserved_shortcuts(parent, reserved_shortcuts)
 
         self._build_ui()
 
+    @staticmethod
+    def _collect_reserved_shortcuts(parent, explicit_reserved=None) -> dict[str, str]:
+        reserved: dict[str, str] = {}
+        zoom_action_ids = set()
+        if parent is not None and isinstance(getattr(parent, "_zoom_actions", None), dict):
+            for entry in parent._zoom_actions.values():
+                acts = entry if isinstance(entry, (tuple, list)) else (entry,)
+                for act in acts:
+                    zoom_action_ids.add(id(act))
+
+        if isinstance(parent, QMainWindow) or (parent is not None and hasattr(parent, "findChildren")):
+            for act in parent.findChildren(QAction):
+                if id(act) in zoom_action_ids:
+                    continue
+                label = act.text().replace("&", "").strip() or "Menu action"
+                seqs = list(act.shortcuts())
+                if not seqs and not act.shortcut().isEmpty():
+                    seqs = [act.shortcut()]
+                for seq in seqs:
+                    norm = _normalize_seq_str(seq)
+                    if norm and norm not in reserved:
+                        reserved[norm] = label
+
+        if not reserved and explicit_reserved is None:
+            for raw_seq, label in _DEFAULT_MENU_SHORTCUTS.items():
+                norm = _normalize_seq_str(raw_seq)
+                if norm:
+                    reserved[norm] = label
+
+        if isinstance(explicit_reserved, dict):
+            for raw_seq, label in explicit_reserved.items():
+                norm = _normalize_seq_str(raw_seq)
+                if norm:
+                    reserved[norm] = str(label or "Menu action")
+        return reserved
+
     def _build_ui(self):
+        ft = app_font_tokens()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(14)
 
         title = QLabel("Key Bindings & Scroll Speed")
-        title.setStyleSheet("font-size: 18px; font-weight: bold;")
+        title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: bold;")
         layout.addWidget(title)
 
         form = QFormLayout()
@@ -60,10 +139,16 @@ class KeyBindingsDialog(QDialog):
         for action_name, default_val in DEFAULT_KEY_BINDINGS.items():
             combo = QComboBox()
             combo.addItems(KEY_BINDING_CHOICES)
-            current = self.bindings.get(action_name, default_val)
+            if action_name in self.bindings:
+                raw_val = self.bindings[action_name]
+                current = "None" if raw_val in (None, "") else str(raw_val)
+            else:
+                current = default_val
             idx = combo.findText(current)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
+            if idx < 0:
+                combo.addItem(current)
+                idx = combo.findText(current)
+            combo.setCurrentIndex(idx)
             self.combos[action_name] = combo
             form.addRow(QLabel(f"{action_name}:"), combo)
 
@@ -106,21 +191,42 @@ class KeyBindingsDialog(QDialog):
         layout.addLayout(btn_box)
 
     def _accept_bindings(self):
-        seen = {}
+        seen_choices = {}
+        seen_seqs = {}
         for name, combo in self.combos.items():
             choice = combo.currentText()
             if choice == "None":
                 continue
-            if choice in seen:
+            if choice in seen_choices:
                 QMessageBox.warning(
                     self,
                     "Duplicate shortcut",
-                    f"Shortcut '{choice}' is already assigned to '{seen[choice]}'. "
+                    f"Shortcut '{choice}' is already assigned to '{seen_choices[choice]}'. "
                     "Choose a unique shortcut or 'None' for each action.",
                 )
                 combo.setFocus()
                 return
-            seen[choice] = name
+            for seq in _expand_shortcut_choice(choice):
+                if seq in self.reserved_shortcuts:
+                    QMessageBox.warning(
+                        self,
+                        "Shortcut collision",
+                        f"Shortcut '{choice}' conflicts with menu shortcut '{self.reserved_shortcuts[seq]}'. "
+                        "Choose a different shortcut or 'None'.",
+                    )
+                    combo.setFocus()
+                    return
+                if seq in seen_seqs:
+                    QMessageBox.warning(
+                        self,
+                        "Duplicate shortcut",
+                        f"Shortcut '{choice}' conflicts with '{seen_seqs[seq]}'. "
+                        "Choose a unique shortcut or 'None' for each action.",
+                    )
+                    combo.setFocus()
+                    return
+                seen_seqs[seq] = name
+            seen_choices[choice] = name
         self.accept()
 
     def _reset_defaults(self):
@@ -446,12 +552,13 @@ class UpdateCheckDialog(QDialog):
         self._check_versions()
 
     def _build_ui(self):
+        ft = app_font_tokens()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(14)
 
         title = QLabel("Component & Dependency Status")
-        title.setStyleSheet("font-size: 17px; font-weight: bold;")
+        title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: bold;")
         layout.addWidget(title)
 
         self.update_note = QLabel(
@@ -626,9 +733,8 @@ class UpdateCheckDialog(QDialog):
 def _dialog_palette():
     """Live theme colors for dialogs with custom surfaces (never hardcoded)."""
     from PySide6.QtWidgets import QApplication
-    from .theme import normalize_theme
     app = QApplication.instance()
-    colors = normalize_theme(app.property("ggu_theme") if app else None)
+    colors = theme_palette_tokens(app.property("ggu_theme") if app else None)
     return {
         "window": colors["window_background"],
         "panel": colors["panel_background"],
@@ -639,7 +745,29 @@ def _dialog_palette():
         "accent": colors["accent"],
         "success": colors["success"],
         "warning": colors["warning"],
+        "danger": colors["danger"],
+        "danger_bg": colors["danger_bg"],
+        "danger_border": colors["danger_border"],
+        "info": colors["info"],
+        "is_light": colors["is_light"],
     }
+
+
+def _format_bitrate(value) -> str:
+    """Format raw bit/s values cleanly into Mbps, kbps, or bps."""
+    if value is None or value == "" or value == "—":
+        return "—"
+    try:
+        bps = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if bps <= 0:
+        return "—"
+    if bps >= 1_000_000:
+        return f"{bps / 1_000_000:.2f} Mbps"
+    if bps >= 1_000:
+        return f"{bps / 1_000:.0f} kbps"
+    return f"{int(bps)} bps"
 
 
 class MediaProbeWorker(QThread):
@@ -679,6 +807,9 @@ class DeepMediaInspectorDialog(QDialog):
         self._start_probe()
 
     def _build_ui(self):
+        from ...services.i18n import t
+
+        ft = app_font_tokens()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
@@ -696,7 +827,7 @@ class DeepMediaInspectorDialog(QDialog):
 
         hdr_info = QVBoxLayout()
         self.title_lbl = QLabel("Inspecting Media Stream…", self)
-        self.title_lbl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {pal['text']};")
+        self.title_lbl.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {pal['text']};")
         self.target_lbl = QLabel(os.path.basename(self.target) or self.target, self)
         self.target_lbl.setObjectName("muted")
         hdr_info.addWidget(self.title_lbl)
@@ -706,7 +837,7 @@ class DeepMediaInspectorDialog(QDialog):
         self.health_badge = QLabel("ANALYZING…", self)
         self.health_badge.setStyleSheet(
             f"background: {pal['panel']}; color: {pal['muted']}; font-weight: 700;"
-            " border-radius: 4px; padding: 6px 12px; font-size: 12px;"
+            f" border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
         )
         hdr_layout.addWidget(self.health_badge)
         layout.addWidget(hdr_frame)
@@ -749,7 +880,19 @@ class DeepMediaInspectorDialog(QDialog):
         aud_layout.addWidget(self.audio_table)
         self.tabs.addTab(self.audio_tab, "Audio Tracks")
 
-        # Tab 4: Raw JSON Report
+        # Tab 4: Subtitle Streams Table
+        self.subtitle_tab = QWidget()
+        sub_layout = QVBoxLayout(self.subtitle_tab)
+        sub_layout.setContentsMargins(12, 12, 12, 12)
+        self.subtitle_table = QTableWidget()
+        self.subtitle_table.setColumnCount(3)
+        self.subtitle_table.setHorizontalHeaderLabels(["Index", "Codec", "Language"])
+        self.subtitle_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.subtitle_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        sub_layout.addWidget(self.subtitle_table)
+        self.tabs.addTab(self.subtitle_tab, "Subtitle Tracks")
+
+        # Tab 5: Raw JSON Report
         self.json_tab = QWidget()
         json_layout = QVBoxLayout(self.json_tab)
         json_layout.setContentsMargins(12, 12, 12, 12)
@@ -760,6 +903,11 @@ class DeepMediaInspectorDialog(QDialog):
 
         # Button Row
         btn_row = QHBoxLayout()
+        self.refresh_btn = QPushButton(t("dialogs.refresh", "Refresh"), self)
+        self.refresh_btn.setToolTip("Re-run FFprobe inspection for this media target.")
+        self.refresh_btn.clicked.connect(self._start_probe)
+        btn_row.addWidget(self.refresh_btn)
+
         copy_json_btn = QPushButton("Copy JSON")
         copy_json_btn.setToolTip("Copy complete ffprobe JSON report to clipboard.")
         copy_json_btn.clicked.connect(self._copy_json)
@@ -769,31 +917,49 @@ class DeepMediaInspectorDialog(QDialog):
         btn_row.addWidget(save_json_btn)
         btn_row.addStretch(1)
 
-        close_btn = QPushButton("Close")
+        close_btn = QPushButton(t("dialogs.close", "Close"), self)
         close_btn.clicked.connect(self.accept)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
 
     def _start_probe(self):
+        if getattr(self, "worker", None) and self.worker.isRunning():
+            return
+        pal = _dialog_palette()
+        ft = app_font_tokens()
+        self._raw_json_text = ""
+        self.title_lbl.setText("Inspecting Media Stream…")
+        self.health_badge.setText("ANALYZING…")
+        self.health_badge.setStyleSheet(
+            f"background: {pal['panel']}; color: {pal['muted']}; font-weight: 700;"
+            f" border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
+        )
+        if hasattr(self, "refresh_btn"):
+            self.refresh_btn.setEnabled(False)
         self.worker = MediaProbeWorker(self.target, self)
         self.worker.probe_completed.connect(self._on_probe_completed)
         self.worker.failed.connect(self._on_probe_failed)
+        self.worker.finished.connect(lambda: hasattr(self, "refresh_btn") and self.refresh_btn.setEnabled(True))
         self.worker.start()
 
     def _render_probe_failure(self, error_text: str):
         from ...services.errors import classify_error
 
         pal = _dialog_palette()
-        is_light = QColor(pal["window"]).lightness() > 128
-        err_bg = "#fdecea" if is_light else "#4a1c1c"
-        err_fg = "#b71c1c" if is_light else "#ff9999"
+        ft = app_font_tokens()
+        family_esc = html.escape(ft["family"])
+        err_bg = pal["danger_bg"]
+        err_fg = pal["danger"]
+        self._raw_json_text = ""
+        if hasattr(self, "refresh_btn"):
+            self.refresh_btn.setEnabled(True)
 
         details = classify_error(error_text, context=self.target)
         self.title_lbl.setText(f"Inspection Failed: {details.title}")
         self.health_badge.setText("PROBE FAILED")
         self.health_badge.setStyleSheet(
             f"background: {err_bg}; color: {err_fg}; border: 1px solid {err_fg};"
-            " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+            f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
         )
         title_esc = html.escape(details.title)
         code_esc = html.escape(details.code)
@@ -801,7 +967,7 @@ class DeepMediaInspectorDialog(QDialog):
         rec_esc = html.escape(details.recommendation)
         raw_esc = html.escape(details.raw_log or "")
         self.summary_text.setHtml(
-            f"<div style='font-family: \"Segoe UI\", system-ui, sans-serif; line-height: 1.5; color: {pal['text']};'>"
+            f"<div style='font-family: \"{family_esc}\", system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.5; color: {pal['text']};'>"
             f"<p style='color: {err_fg};'><b>[{code_esc}] {title_esc}</b></p>"
             f"<p>{msg_esc}</p>"
             f"<p style='color: {pal['muted']};'><b>Recommended Action:</b> {rec_esc}</p>"
@@ -814,6 +980,10 @@ class DeepMediaInspectorDialog(QDialog):
 
     def _on_probe_completed(self, res: dict):
         pal = _dialog_palette()
+        ft = app_font_tokens()
+        family_esc = html.escape(ft["family"])
+        if hasattr(self, "refresh_btn"):
+            self.refresh_btn.setEnabled(True)
 
         if not res.get("success"):
             self._render_probe_failure(str(res.get("error", "Unknown error inspecting media file")))
@@ -825,13 +995,13 @@ class DeepMediaInspectorDialog(QDialog):
             self.health_badge.setText("HEALTHY STREAM")
             self.health_badge.setStyleSheet(
                 f"background: {pal['input']}; color: {pal['success']}; border: 1px solid {pal['success']};"
-                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
             )
         else:
             self.health_badge.setText("CHECK REQUIRED")
             self.health_badge.setStyleSheet(
                 f"background: {pal['input']}; color: {pal['warning']}; border: 1px solid {pal['warning']};"
-                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
             )
 
         filename = html.escape(str(res.get("filename", "Media File")))
@@ -839,21 +1009,36 @@ class DeepMediaInspectorDialog(QDialog):
         duration_fmt = html.escape(str(res.get("duration_formatted", "—")))
         from ...core.formatting import format_bytes
         size_str = html.escape(format_bytes(int(res.get("size") or 0)) if res.get("size") else "—")
+        overall_bitrate = html.escape(_format_bitrate(res.get("overall_bitrate")))
 
-        vid_streams = res.get("video_streams", [])
-        aud_streams = res.get("audio_streams", [])
+        vid_streams = res.get("video_streams", []) or []
+        aud_streams = res.get("audio_streams", []) or []
+        sub_streams = res.get("subtitle_streams", []) or []
+        chapters_count = int(res.get("chapters_count") or 0)
+        sub_summary = ""
+        if sub_streams:
+            langs = ", ".join(
+                html.escape(f"{s.get('codec_name', '?')}/{s.get('language', '—')}")
+                for s in sub_streams[:5]
+            )
+            if len(sub_streams) > 5:
+                langs += f", +{len(sub_streams) - 5} more"
+            sub_summary = f" ({langs})"
 
         # Summary Tab HTML
         summary_html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6; color: {pal['text']};">
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.6; color: {pal['text']};">
             <h3 style="margin-top: 0; color: {pal['text']};">Media Container Overview</h3>
             <table style="width: 100%; border-collapse: collapse; color: {pal['text']};">
-                <tr><td style="padding: 4px 0; width: 140px; color: {pal['muted']};"><b>File Name:</b></td><td>{filename}</td></tr>
+                <tr><td style="padding: 4px 0; width: 150px; color: {pal['muted']};"><b>File Name:</b></td><td>{filename}</td></tr>
                 <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Format Container:</b></td><td>{format_name}</td></tr>
                 <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Duration:</b></td><td>{duration_fmt}</td></tr>
                 <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>File Size:</b></td><td>{size_str}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Overall Bitrate:</b></td><td>{overall_bitrate}</td></tr>
                 <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Video Streams:</b></td><td>{len(vid_streams)} track(s)</td></tr>
                 <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Audio Streams:</b></td><td>{len(aud_streams)} track(s)</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Subtitle Streams:</b></td><td>{len(sub_streams)} track(s){sub_summary}</td></tr>
+                <tr><td style="padding: 4px 0; color: {pal['muted']};"><b>Chapters:</b></td><td>{chapters_count}</td></tr>
             </table>
         </div>
         """
@@ -868,7 +1053,7 @@ class DeepMediaInspectorDialog(QDialog):
             self.video_table.setItem(row, 3, QTableWidgetItem(str(v.get("resolution", "—"))))
             self.video_table.setItem(row, 4, QTableWidgetItem(str(v.get("fps", "—"))))
             self.video_table.setItem(row, 5, QTableWidgetItem(str(v.get("pix_fmt", "—"))))
-            self.video_table.setItem(row, 6, QTableWidgetItem(str(v.get("bit_rate") or "—")))
+            self.video_table.setItem(row, 6, QTableWidgetItem(_format_bitrate(v.get("bit_rate"))))
             self.video_table.setItem(row, 7, QTableWidgetItem(str(v.get("aspect_ratio", "—"))))
 
         # Audio Table
@@ -879,24 +1064,31 @@ class DeepMediaInspectorDialog(QDialog):
             self.audio_table.setItem(row, 2, QTableWidgetItem(str(a.get("sample_rate", "—"))))
             self.audio_table.setItem(row, 3, QTableWidgetItem(str(a.get("channels", "—"))))
             self.audio_table.setItem(row, 4, QTableWidgetItem(str(a.get("channel_layout", "—"))))
-            self.audio_table.setItem(row, 5, QTableWidgetItem(str(a.get("bit_rate") or "—")))
+            self.audio_table.setItem(row, 5, QTableWidgetItem(_format_bitrate(a.get("bit_rate"))))
             self.audio_table.setItem(row, 6, QTableWidgetItem(str(a.get("language", "—"))))
 
+        # Subtitle Table
+        self.subtitle_table.setRowCount(len(sub_streams))
+        for row, s in enumerate(sub_streams):
+            self.subtitle_table.setItem(row, 0, QTableWidgetItem(str(s.get("index", row))))
+            self.subtitle_table.setItem(row, 1, QTableWidgetItem(str(s.get("codec_name", "?"))))
+            self.subtitle_table.setItem(row, 2, QTableWidgetItem(str(s.get("language", "—"))))
+
         # Raw JSON Tab
-        raw_obj = res.get("raw_json", {})
-        self._raw_json_text = json.dumps(raw_obj, indent=2)
+        raw_obj = res.get("raw_json")
+        self._raw_json_text = json.dumps(raw_obj, indent=2) if raw_obj else ""
         self.json_edit.setPlainText(self._raw_json_text)
 
     def _copy_json(self):
-        if not self._raw_json_text:
-            QMessageBox.information(self, "No Report Data", "Wait for media inspection to complete before copying JSON.")
+        if not self._raw_json_text.strip():
+            QMessageBox.warning(self, "No Report Data", "No FFprobe JSON report data is available to copy.")
             return
         QApplication.clipboard().setText(self._raw_json_text)
         QMessageBox.information(self, "Copied", "FFprobe JSON report copied to clipboard.")
 
     def _save_json(self):
-        if not self._raw_json_text:
-            QMessageBox.information(self, "No Report Data", "Wait for media inspection to complete before saving JSON.")
+        if not self._raw_json_text.strip():
+            QMessageBox.warning(self, "No Report Data", "No FFprobe JSON report data is available to save.")
             return
         save_path, _ = QFileDialog.getSaveFileName(self, "Save FFprobe Report", f"{os.path.basename(self.target)}_probe.json", "JSON files (*.json)")
         if save_path:
@@ -938,6 +1130,8 @@ class AboutDialog(QDialog):
         hdr = QFrame()
         hdr.setObjectName("panel")
         pal = _dialog_palette()
+        ft = app_font_tokens()
+        family_esc = html.escape(ft["family"])
         hdr.setStyleSheet(
             f"QFrame#panel {{ background: {pal['panel']};"
             f" border: 1px solid {pal['border']}; border-radius: 8px; }}"
@@ -946,17 +1140,17 @@ class AboutDialog(QDialog):
         hdr_layout.setContentsMargins(18, 14, 18, 14)
 
         title = QLabel(APP_NAME, self)
-        title.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {pal['accent']};")
+        title.setStyleSheet(f"font-size: {ft['pt_xl']}pt; font-weight: 700; color: {pal['accent']};")
         sub = QLabel(f"Developer: XerumGG\n{DEVELOPMENT_BUILD_LABEL} | Version: {PACKAGE_VERSION}", self)
-        sub.setStyleSheet(f"font-size: 13px; color: {pal['text']}; margin-top: 4px; font-weight: 500;")
+        sub.setStyleSheet(f"font-size: {ft['pt_md']}pt; color: {pal['text']}; margin-top: 4px; font-weight: 500;")
         hdr_layout.addWidget(title)
         hdr_layout.addWidget(sub)
         layout.addWidget(hdr)
 
         text_edit = QTextEdit(self)
         text_edit.setReadOnly(True)
-        html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6; color: {pal['text']};">
+        about_html = f"""
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.6; color: {pal['text']};">
             <h3 style="color: {pal['text']}; margin-top: 0;">{t('about.summary_header', 'Application Summary')}</h3>
             <p><b>{APP_NAME}</b> {t('about.summary_body', 'is a high-performance desktop media downloader, batch queue processor, and local converter designed for video/audio streams, HLS/DASH fragments, and playlists.')}</p>
             
@@ -978,7 +1172,7 @@ class AboutDialog(QDialog):
             </ol>
         </div>
         """
-        text_edit.setHtml(html)
+        text_edit.setHtml(about_html)
         layout.addWidget(text_edit, 1)
 
         btn_box = QHBoxLayout()
@@ -1017,6 +1211,8 @@ class HelpCenterDialog(QDialog):
         self.resize(780, 580)
         self.setMinimumSize(700, 500)
         self._doc = self._doc_palette()
+        ft = app_font_tokens()
+        self._ft = ft
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -1033,9 +1229,9 @@ class HelpCenterDialog(QDialog):
         hdr_layout.setContentsMargins(16, 12, 16, 12)
 
         title = QLabel(t("help.doc_header", f"{APP_NAME} Documentation & User Guide"), self)
-        title.setStyleSheet(f"font-size: 17px; font-weight: 700; color: {self._doc['text']};")
+        title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {self._doc['text']};")
         subtitle = QLabel(t("help.doc_subtitle", "Reference guide for account sessions, local mailpit testing, media downloads, and conversion options."), self)
-        subtitle.setStyleSheet(f"font-size: 12px; color: {self._doc['muted']}; margin-top: 2px;")
+        subtitle.setStyleSheet(f"font-size: {ft['pt_sm']}pt; color: {self._doc['muted']}; margin-top: 2px;")
         subtitle.setWordWrap(True)
         hdr_layout.addWidget(title)
         hdr_layout.addWidget(subtitle)
@@ -1049,7 +1245,7 @@ class HelpCenterDialog(QDialog):
             QTabWidget::pane {{ border: 1px solid {self._doc['border']}; border-radius: 8px; background: {self._doc['window']}; }}
             QTabBar::tab {{
                 background: {self._doc['panel']}; color: {self._doc['muted']}; border: 1px solid {self._doc['border']};
-                padding: 9px 18px; font-size: 12px; font-weight: 600; border-top-left-radius: 6px; border-top-right-radius: 6px;
+                padding: 9px 18px; font-size: {ft['pt_sm']}pt; font-weight: 600; border-top-left-radius: 6px; border-top-right-radius: 6px;
                 margin-right: 4px;
             }}
             QTabBar::tab:selected {{ background: {self._doc['input']}; color: {self._doc['text']}; border-bottom: 2px solid {self._doc['accent']}; font-weight: 700; }}
@@ -1084,19 +1280,21 @@ class HelpCenterDialog(QDialog):
         browser = QTextBrowser(self)
         browser.setOpenExternalLinks(True)
         d = self._doc
+        ft = self._ft
+        family_esc = html.escape(ft["family"])
         browser.setStyleSheet(
             f"QTextBrowser {{ background: {d['window']}; color: {d['text']};"
-            " border: none; padding: 16px; font-size: 13px; line-height: 1.6; }"
+            f" border: none; padding: 16px; font-size: {ft['pt']}pt; line-height: 1.6; }}"
         )
         allowlist_codes = ", ".join(f"<code>{html.escape(dom)}</code>" for dom in DEFAULT_TEST_DOMAIN_ALLOWLIST)
 
         doc_html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6;">
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.6;">
             <div style="background: {d['panel']}; border: 1px solid {d['accent']}; border-radius: 8px; padding: 16px; margin-bottom: 18px;">
-                <h3 style="margin-top: 0; color: {d['accent']}; font-size: 16px;">1. Account Sessions & Local Test Inbox Guide</h3>
-                <p style="color: {d['muted']}; font-size: 12px; margin-top: -6px;"><i>Example Targets: Protected media platforms (e.g. <b>example.com</b> or <b>staging.local</b>)</i></p>
+                <h3 style="margin-top: 0; color: {d['accent']}; font-size: {ft['pt_lg']}pt;">1. Account Sessions & Local Test Inbox Guide</h3>
+                <p style="color: {d['muted']}; font-size: {ft['pt_sm']}pt; margin-top: -6px;"><i>Example Targets: Protected media platforms (e.g. <b>example.com</b> or <b>staging.local</b>)</i></p>
 
-                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">B. Authentication Options for Age-Restricted Sites</h4>
+                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: {ft['pt_md']}pt;">B. Authentication Options for Age-Restricted Sites</h4>
                 <ul style="margin-top: 4px; padding-left: 20px;">
                     <li><b>Option 1 (Auto-Import Browser Cookies):</b> Imports active session cookies from Chrome, Firefox, Edge, Brave, Vivaldi, etc., to bypass age verification gates automatically.</li>
                     <li><b>Option 2 (Account Sessions Tab):</b> Registers stored account credentials (username/password/token) under DPAPI encryption for the domain.</li>
@@ -1106,13 +1304,13 @@ class HelpCenterDialog(QDialog):
             </div>
 
             <div style="background: {d['panel']}; border: 1px solid {d['border']}; border-radius: 8px; padding: 16px; margin-bottom: 18px;">
-                <h3 style="margin-top: 0; color: {d['text']}; font-size: 16px;">2. Elaborate Local Mailpit Test Inbox Guide</h3>
-                <p style="color: {d['muted']}; font-size: 12px; margin-top: -6px;"><i>Complete walkthrough for testing local registration & email verification workflows</i></p>
+                <h3 style="margin-top: 0; color: {d['text']}; font-size: {ft['pt_lg']}pt;">2. Elaborate Local Mailpit Test Inbox Guide</h3>
+                <p style="color: {d['muted']}; font-size: {ft['pt_sm']}pt; margin-top: -6px;"><i>Complete walkthrough for testing local registration & email verification workflows</i></p>
 
-                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">What is Mailpit?</h4>
+                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: {ft['pt_md']}pt;">What is Mailpit?</h4>
                 <p style="color: {d['text']}; margin-top: 4px;">Mailpit is a lightweight, zero-dependency local email capture server running directly inside GGU_VDOD on <code>127.0.0.1:8025</code>. It intercepts all outgoing emails sent to local staging domains ({allowlist_codes}) without sending real messages over the internet.</p>
 
-                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">Step-by-Step Mailpit Workflow</h4>
+                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: {ft['pt_md']}pt;">Step-by-Step Mailpit Workflow</h4>
                 <ol style="margin-top: 4px; padding-left: 20px;">
                     <li><b>Open Local Inbox:</b> Switch to the <b>Local Test Inbox (Mailpit)</b> tab at the top of GGU_VDOD or click <i>Open Mailpit Web UI (127.0.0.1:8025)</i> to launch the web dashboard in Chrome, Firefox, or Edge.</li>
                     <li><b>Trigger Signup / Verification Email:</b> On your staging platform (e.g. <code>staging.local</code> or <code>app.test</code>), register a new test user account or trigger a password reset email.</li>
@@ -1121,7 +1319,7 @@ class HelpCenterDialog(QDialog):
                     <li><b>Clear Mailbox:</b> Click <b>Clear Test Mailbox</b> at any time to purge captured test messages.</li>
                 </ol>
 
-                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: 14px;">Mailpit Technical Details & Port Specs</h4>
+                <h4 style="color: {d['text']}; margin-bottom: 6px; font-size: {ft['pt_md']}pt;">Mailpit Technical Details & Port Specs</h4>
                 <ul style="margin-top: 4px; padding-left: 20px;">
                     <li><b>Web Dashboard URL:</b> <code>http://127.0.0.1:8025/</code> or <code>http://localhost:8025/</code></li>
                     <li><b>REST API Endpoint:</b> <code>http://127.0.0.1:8025/api/v1/messages</code></li>
@@ -1138,13 +1336,15 @@ class HelpCenterDialog(QDialog):
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
         d = self._doc
+        ft = self._ft
+        family_esc = html.escape(ft["family"])
         browser.setStyleSheet(
             f"QTextBrowser {{ background: {d['window']}; color: {d['text']};"
-            " border: none; padding: 16px; font-size: 13px; line-height: 1.6; }"
+            f" border: none; padding: 16px; font-size: {ft['pt']}pt; line-height: 1.6; }}"
         )
-        html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif;">
-            <h3 style="color: {d['text']}; margin-top: 0; font-size: 16px;">2. How to Download Media</h3>
+        doc_html = f"""
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt;">
+            <h3 style="color: {d['text']}; margin-top: 0; font-size: {ft['pt_lg']}pt;">2. How to Download Media</h3>
             <ol style="padding-left: 20px;">
                 <li>Paste video or audio links into the main URL text box (one link per line).</li>
                 <li>Select media format: <b>Video</b> or <b>Audio only</b>.</li>
@@ -1154,20 +1354,22 @@ class HelpCenterDialog(QDialog):
             </ol>
         </div>
         """
-        browser.setHtml(html)
+        browser.setHtml(doc_html)
         return browser
 
     def _build_complex_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
         d = self._doc
+        ft = self._ft
+        family_esc = html.escape(ft["family"])
         browser.setStyleSheet(
             f"QTextBrowser {{ background: {d['window']}; color: {d['text']};"
-            " border: none; padding: 16px; font-size: 13px; line-height: 1.6; }"
+            f" border: none; padding: 16px; font-size: {ft['pt']}pt; line-height: 1.6; }}"
         )
-        html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif;">
-            <h3 style="color: {d['text']}; margin-top: 0; font-size: 16px;">3. Complex Conversion & Advanced Options</h3>
+        doc_html = f"""
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt;">
+            <h3 style="color: {d['text']}; margin-top: 0; font-size: {ft['pt_lg']}pt;">3. Complex Conversion & Advanced Options</h3>
             <ul style="padding-left: 20px;">
                 <li><b>Expand [+] Button:</b> Located on the <i>Complex & Advanced Conversion Options</i> section header to reveal granular FFmpeg controls.</li>
                 <li><b>FFmpeg Location:</b> Custom path to <code>ffmpeg.exe</code> binary for local re-encoding and audio extraction.</li>
@@ -1179,20 +1381,22 @@ class HelpCenterDialog(QDialog):
             </ul>
         </div>
         """
-        browser.setHtml(html)
+        browser.setHtml(doc_html)
         return browser
 
     def _build_shortcuts_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
         d = self._doc
+        ft = self._ft
+        family_esc = html.escape(ft["family"])
         browser.setStyleSheet(
             f"QTextBrowser {{ background: {d['window']}; color: {d['text']};"
-            " border: none; padding: 16px; font-size: 13px; line-height: 1.6; }"
+            f" border: none; padding: 16px; font-size: {ft['pt']}pt; line-height: 1.6; }}"
         )
-        html = f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif;">
-            <h3 style="color: {d['text']}; margin-top: 0; font-size: 16px;">4. Keyboard & Mouse Shortcuts</h3>
+        doc_html = f"""
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt;">
+            <h3 style="color: {d['text']}; margin-top: 0; font-size: {ft['pt_lg']}pt;">4. Keyboard & Mouse Shortcuts</h3>
             <table style="width: 100%; border-collapse: collapse; margin-top: 10px;">
                 <tr style="border-bottom: 1px solid {d['border']}; text-align: left;">
                     <th style="padding: 8px; color: {d['muted']};">Shortcut</th>
@@ -1221,7 +1425,7 @@ class HelpCenterDialog(QDialog):
             </table>
         </div>
         """
-        browser.setHtml(html)
+        browser.setHtml(doc_html)
         return browser
 
 
@@ -1230,20 +1434,24 @@ class LinkHistoryDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Link History")
-        self.resize(850, 520)
+        from ...services.i18n import t
+
+        self.setWindowTitle(t("history.title", "Link History"))
+        self.resize(880, 520)
         self._build_ui()
         self._load_data()
 
     def _build_ui(self):
+        from ...services.i18n import t
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
 
         hdr = QHBoxLayout()
-        hdr.addWidget(QLabel("Media Download History"))
+        hdr.addWidget(QLabel(t("history.title", "Media Download History")))
         hdr.addStretch(1)
-        clear_btn = QPushButton("Clear History")
+        clear_btn = QPushButton(t("history.clear_btn", "Clear History"))
         clear_btn.clicked.connect(self._clear_history)
         hdr.addWidget(clear_btn)
         layout.addLayout(hdr)
@@ -1267,22 +1475,26 @@ class LinkHistoryDialog(QDialog):
         open_file_btn.clicked.connect(self._open_selected_file)
         btn_row.addWidget(open_file_btn)
 
-        open_folder_btn = QPushButton("Open Folder")
+        open_folder_btn = QPushButton(t("history.open_folder", "Open Folder"))
         open_folder_btn.clicked.connect(self._open_selected_folder)
         btn_row.addWidget(open_folder_btn)
 
-        retry_sel_btn = QPushButton("Retry Selected")
+        retry_sel_btn = QPushButton(t("history.retry_selected", "Retry Selected"))
         retry_sel_btn.setObjectName("primary")
         retry_sel_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False))
         btn_row.addWidget(retry_sel_btn)
 
-        retry_failed_btn = QPushButton("Retry All Failed")
+        retry_failed_btn = QPushButton(t("history.retry_failed", "Retry All Failed"))
         retry_failed_btn.setObjectName("primary")
         retry_failed_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=True))
         btn_row.addWidget(retry_failed_btn)
 
+        retry_cancelled_btn = QPushButton(t("history.retry_cancelled", "Retry Cancelled"))
+        retry_cancelled_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False, only_cancelled=True))
+        btn_row.addWidget(retry_cancelled_btn)
+
         btn_row.addStretch(1)
-        close_btn = QPushButton("Close")
+        close_btn = QPushButton(t("dialogs.close", "Close"))
         close_btn.clicked.connect(self.close)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
@@ -1291,8 +1503,8 @@ class LinkHistoryDialog(QDialog):
         from ...config.store import load_history
         history = load_history()
         pal = _dialog_palette()
-        is_light = QColor(pal["window"]).lightness() > 128
-        failed_color = QColor("#b71c1c" if is_light else "#ff6b6b")
+        failed_color = QColor(pal["danger"])
+        cancelled_color = QColor(pal["warning"])
         completed_color = QColor(pal["success"])
 
         self.table.setRowCount(len(history))
@@ -1301,28 +1513,63 @@ class LinkHistoryDialog(QDialog):
             title_item.setData(Qt.ItemDataRole.UserRole, item.get("url") or "")
             title_item.setData(Qt.ItemDataRole.UserRole + 1, item.get("final_file") or "")
             title_item.setToolTip(item.get("url") or "")
-            status_item = QTableWidgetItem(item.get("status", ""))
-            if str(item.get("status", "")).startswith("Failed"):
+            status_text = str(item.get("status", ""))
+            status_item = QTableWidgetItem(status_text)
+            if self._is_cancelled_status(status_text):
+                status_item.setForeground(cancelled_color)
+            elif self._is_failed_status(status_text):
                 status_item.setForeground(failed_color)
-            elif item.get("status") == "Completed":
+            elif status_text == "Completed":
                 status_item.setForeground(completed_color)
             self.table.setItem(row, 0, title_item)
             self.table.setItem(row, 1, status_item)
             self.table.setItem(row, 2, QTableWidgetItem(item.get("format", "")))
             self.table.setItem(row, 3, QTableWidgetItem(item.get("timestamp", "")))
 
+    @staticmethod
+    def _is_cancelled_status(status_text: str) -> bool:
+        lower = str(status_text or "").strip().lower()
+        return lower == "cancelled" or lower.startswith("cancelled")
+
+    @staticmethod
+    def _is_failed_status(status_text: str) -> bool:
+        text = str(status_text or "").strip()
+        lower = text.lower()
+        if lower == "cancelled" or lower.startswith("cancelled"):
+            return False
+        return text.startswith("Failed") and "cancel" not in lower
+
+    def _selected_rows(self) -> list[int]:
+        sel_model = self.table.selectionModel()
+        rows = sorted({idx.row() for idx in sel_model.selectedRows()}) if sel_model is not None else []
+        if not rows and self.table.currentRow() >= 0:
+            rows = [self.table.currentRow()]
+        return rows
+
+    def _selected_urls(self) -> list[str]:
+        urls = []
+        for row in self._selected_rows():
+            item = self.table.item(row, 0)
+            url = str(item.data(Qt.ItemDataRole.UserRole) or "") if item is not None else ""
+            if url and url not in urls:
+                urls.append(url)
+        return urls
+
     def _selected_url(self):
-        row = self.table.currentRow()
-        if row < 0:
+        rows = self._selected_rows()
+        if not rows:
             return "", ""
-        item = self.table.item(row, 0)
+        item = self.table.item(rows[0], 0)
+        if item is None:
+            return "", ""
         return (item.data(Qt.ItemDataRole.UserRole) or "", item.data(Qt.ItemDataRole.UserRole + 1) or "")
 
     def _copy_selected(self):
-        url, _ = self._selected_url()
-        if url:
-            QApplication.clipboard().setText(url)
-            QMessageBox.information(self, "Copied", "Link copied to clipboard!")
+        urls = self._selected_urls()
+        if urls:
+            QApplication.clipboard().setText("\n".join(urls))
+            msg = "Link copied to clipboard!" if len(urls) == 1 else f"{len(urls)} links copied to clipboard!"
+            QMessageBox.information(self, "Copied", msg)
 
     def _open_selected_file(self):
         _, final_file = self._selected_url()
@@ -1339,17 +1586,13 @@ class LinkHistoryDialog(QDialog):
         else:
             QMessageBox.information(self, "Not available", "The folder for this entry was not recorded or no longer exists.")
 
-    def _retry_to_queue(self, only_failed: bool):
+    def _retry_to_queue(self, only_failed: bool = False, only_cancelled: bool = False):
         parent = self.parent()
         if not parent or not hasattr(parent, "url_text"):
             return
         selected_rows = set()
-        if not only_failed:
-            sel_model = self.table.selectionModel()
-            if sel_model is not None:
-                selected_rows = {idx.row() for idx in sel_model.selectedRows()}
-            if not selected_rows and self.table.currentRow() >= 0:
-                selected_rows = {self.table.currentRow()}
+        if not only_failed and not only_cancelled:
+            selected_rows = set(self._selected_rows())
 
         urls = []
         for row in range(self.table.rowCount()):
@@ -1357,21 +1600,39 @@ class LinkHistoryDialog(QDialog):
             status = self.table.item(row, 1)
             url = item.data(Qt.ItemDataRole.UserRole) if item else ""
             st = status.text() if status else ""
-            if only_failed and not st.startswith("Failed"):
+            if only_failed and not self._is_failed_status(st):
                 continue
-            if not only_failed and row not in selected_rows:
+            if only_cancelled and not self._is_cancelled_status(st):
+                continue
+            if not only_failed and not only_cancelled and row not in selected_rows:
                 continue
             if url and url not in urls:
                 urls.append(url)
         if not urls:
-            QMessageBox.information(self, "Nothing to retry", "Select one or more rows (or use Retry All Failed).")
+            QMessageBox.information(self, "Nothing to retry", "Select one or more rows (or use Retry All Failed / Retry Cancelled).")
             return
         curr = parent.url_text.toPlainText().strip()
-        parent.url_text.setPlainText("\n".join(filter(None, [curr, *urls])))
+        existing = {line.strip() for line in curr.splitlines() if line.strip()}
+        new_urls = [u for u in urls if u not in existing]
+        if not new_urls:
+            QMessageBox.information(self, "Already in Queue", "All selected URL(s) are already present in the download box.")
+            return
+        parent.url_text.setPlainText("\n".join(filter(None, [curr, *new_urls])))
         self.accept()
 
     def _clear_history(self):
         from ...config.store import clear_history
+        from ...services.i18n import t
+
+        answer = QMessageBox.question(
+            self,
+            t("history.clear_title", "Clear Link History"),
+            t("history.clear_confirm", "Are you sure you want to permanently clear all download history entries?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         clear_history()
         self._load_data()
 
@@ -1542,35 +1803,58 @@ class LibraryDialog(QDialog):
             table.item(row, 0).setData(Qt.ItemDataRole.UserRole, path)
 
     def _get_active_table(self):
-        return [self.video_table, self.audio_table, self.image_table][self.tabs.currentIndex()]
+        tables = (self.video_table, self.audio_table, self.image_table)
+        idx = self.tabs.currentIndex() if hasattr(self, "tabs") else -1
+        if 0 <= idx < len(tables):
+            return tables[idx]
+        return None
+
+    def _selected_entry_path(self) -> str | None:
+        table = self._get_active_table()
+        if table is None:
+            return None
+        row = table.currentRow()
+        if row < 0:
+            return None
+        item = table.item(row, 0)
+        if item is None:
+            return None
+        path = item.data(Qt.ItemDataRole.UserRole)
+        return str(path) if path else None
 
     def _open_selected_file(self):
-        table = self._get_active_table()
-        row = table.currentRow()
-        if row >= 0:
-            path = table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-            if path and os.path.exists(path):
-                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        path = self._selected_entry_path()
+        if not path:
+            QMessageBox.information(self, "No Selection", "Please select a media file first.")
+            return
+        if not os.path.exists(path):
+            QMessageBox.warning(self, "File Missing", f"The selected file does not exist:\n{path}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            QMessageBox.warning(self, "Open Failed", f"Could not open the selected file:\n{path}")
 
     def _show_in_folder(self):
-        table = self._get_active_table()
-        row = table.currentRow()
-        if row >= 0:
-            path = table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-            if path and os.path.exists(path):
-                folder = os.path.dirname(path)
-                QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        path = self._selected_entry_path()
+        if not path:
+            QMessageBox.information(self, "No Selection", "Please select a media file first.")
+            return
+        folder = os.path.dirname(path)
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.warning(self, "Folder Missing", f"The containing folder does not exist:\n{folder or path}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+            QMessageBox.warning(self, "Open Failed", f"Could not open the containing folder:\n{folder}")
 
     def _inspect_selected_file(self):
-        table = self._get_active_table()
-        row = table.currentRow()
-        if row >= 0:
-            path = table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-            if path and os.path.exists(path):
-                dlg = DeepMediaInspectorDialog(path, self)
-                dlg.exec()
-            else:
-                QMessageBox.warning(self, "File Missing", f"The selected file does not exist:\n{path}")
+        path = self._selected_entry_path()
+        if not path:
+            QMessageBox.information(self, "No Selection", "Please select a media file first.")
+            return
+        if os.path.exists(path):
+            dlg = DeepMediaInspectorDialog(path, self)
+            dlg.exec()
+        else:
+            QMessageBox.warning(self, "File Missing", f"The selected file does not exist:\n{path}")
 
     def closeEvent(self, event):
         detach_running_worker(getattr(self, "_scan_worker", None))
@@ -2115,8 +2399,11 @@ class FontPreferencesDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Preferences - UI Font Panel")
         self.resize(480, 260)
-        self.font_family = current_font.family() if current_font and current_font.family() else "Segoe UI"
-        self.font_size = current_font.pointSize() if current_font and current_font.pointSize() > 0 else 10
+        app = QApplication.instance()
+        default_family = (app.font().family() if app is not None and app.font().family() else "") or "Segoe UI"
+        default_pt = app.font().pointSize() if app is not None and app.font().pointSize() > 0 else 10
+        self.font_family = current_font.family() if current_font and current_font.family() else default_family
+        self.font_size = current_font.pointSize() if current_font and current_font.pointSize() > 0 else default_pt
         self._build_ui()
 
     def _build_ui(self):

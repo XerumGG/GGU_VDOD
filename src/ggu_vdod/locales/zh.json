@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#097 开发版本 : v0.2.41",
+    "dev_build": "#098 开发版本 : v0.2.42",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "清除日志",
     "status_idle": "就绪",
     "status_downloading": "正在下载媒体...",
-    "queue_title": "下载队列"
+    "queue_title": "下载队列",
+    "uninstall_btn": "卸载",
+    "update_btn": "检查更新",
+    "checking_updates": "检查中…",
+    "expand_advanced": "展开 [+]",
+    "collapse_advanced": "收起 [-]",
+    "queue_recovery_btn": "恢复报告",
+    "queue_retry_btn": "重试失败项",
+    "queue_clear_btn": "清空队列",
+    "queue_col_title": "标题 / URL",
+    "queue_col_status": "状态",
+    "queue_col_progress": "进度",
+    "queue_col_speed": "速度",
+    "queue_col_eta": "预计剩余时间"
   },
   "preview": {
     "prev": "◄ 上一个",
@@ -108,7 +121,20 @@
     "clear_title": "清除所有会话",
     "clear_confirm": "确定要删除所有已保存的域名会话和凭据吗？",
     "cleared_title": "会话已清除",
-    "cleared_msg": "已清除 {count} 个存储的会话。"
+    "cleared_msg": "已清除 {count} 个存储的会话。",
+    "add_dialog_title": "添加域名凭据",
+    "field_domain": "域名 / URL：",
+    "domain_placeholder": "例如 staging.local 或 example.com",
+    "field_account": "账号标签：",
+    "account_placeholder": "用户名或邮箱",
+    "field_secret": "密钥 / 令牌：",
+    "secret_placeholder": "密码或认证令牌",
+    "field_mode": "认证模式：",
+    "save_session_btn": "保存会话",
+    "anonymous": "匿名",
+    "never": "永不",
+    "status_active": "有效",
+    "status_expired": "已过期"
   },
   "mailpit": {
     "title": "本地测试收件箱 (Mailpit - 仅限测试环境)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "打开 Mailpit Web 界面 (127.0.0.1:8025)",
     "clear_btn": "清空测试邮箱",
     "clear_title": "清空 Mailpit 邮箱",
-    "clear_confirm": "确定要删除本地 Mailpit 中的所有捕获邮件吗？"
+    "clear_confirm": "确定要删除本地 Mailpit 中的所有捕获邮件吗？",
+    "status_checking": "Mailpit：检查中...",
+    "status_online": "Mailpit：在线 ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit：离线 ({endpoint})"
   },
   "help": {
     "dialog_title": "复杂选项参考指南",
@@ -211,7 +240,12 @@
     "title": "本地下载历史记录",
     "clear_btn": "清除历史记录",
     "open_folder": "打开下载文件夹",
-    "search_placeholder": "搜索历史记录..."
+    "search_placeholder": "搜索历史记录...",
+    "retry_selected": "重试所选",
+    "retry_failed": "重试所有失败项",
+    "retry_cancelled": "重试已取消项",
+    "clear_title": "清空链接历史",
+    "clear_confirm": "确定要永久清空所有下载历史记录吗？"
   },
   "settings": {
     "title": "偏好设置与配置",
@@ -238,7 +272,8 @@
     "show_details": "显示技术详情",
     "hide_details": "隐藏技术详情",
     "copy_details": "复制详情",
-    "copied": "已复制！"
+    "copied": "已复制！",
+    "refresh": "刷新"
   },
   "updater": {
     "available_title": "有可用更新",

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#097 開発ビルド : v0.2.41",
+    "dev_build": "#098 開発ビルド : v0.2.42",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "ログを消去",
     "status_idle": "準備完了",
     "status_downloading": "メディアをダウンロード中...",
-    "queue_title": "ダウンロードキュー"
+    "queue_title": "ダウンロードキュー",
+    "uninstall_btn": "アンインストール",
+    "update_btn": "アップデートを確認",
+    "checking_updates": "確認中…",
+    "expand_advanced": "展開 [+]",
+    "collapse_advanced": "折りたたむ [-]",
+    "queue_recovery_btn": "復旧レポート",
+    "queue_retry_btn": "失敗を再試行",
+    "queue_clear_btn": "キューをクリア",
+    "queue_col_title": "タイトル / URL",
+    "queue_col_status": "状態",
+    "queue_col_progress": "進捗",
+    "queue_col_speed": "速度",
+    "queue_col_eta": "残り時間"
   },
   "preview": {
     "prev": "◄ 前へ",
@@ -108,7 +121,20 @@
     "clear_title": "全セッションをクリア",
     "clear_confirm": "保存されているすべてのドメインセッションと認証情報を削除してもよろしいですか？",
     "cleared_title": "セッション消去完了",
-    "cleared_msg": "{count} 件のセッションを消去しました。"
+    "cleared_msg": "{count} 件のセッションを消去しました。",
+    "add_dialog_title": "ドメイン認証情報を追加",
+    "field_domain": "ドメイン / URL:",
+    "domain_placeholder": "例: staging.local または example.com",
+    "field_account": "アカウントラベル:",
+    "account_placeholder": "ユーザー名またはメールアドレス",
+    "field_secret": "シークレット / トークン:",
+    "secret_placeholder": "パスワードまたは認証トークン",
+    "field_mode": "認証モード:",
+    "save_session_btn": "セッションを保存",
+    "anonymous": "匿名",
+    "never": "無期限",
+    "status_active": "有効",
+    "status_expired": "期限切れ"
   },
   "mailpit": {
     "title": "ローカルテスト受信トレイ (Mailpit - テスト環境用)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Mailpit Web UIを開く (127.0.0.1:8025)",
     "clear_btn": "メールボックスをクリア",
     "clear_title": "Mailpitメールボックスの削除",
-    "clear_confirm": "ローカル Mailpit 内のすべてのメッセージを削除してもよろしいですか？"
+    "clear_confirm": "ローカル Mailpit 内のすべてのメッセージを削除してもよろしいですか？",
+    "status_checking": "Mailpit: 確認中...",
+    "status_online": "Mailpit: オンライン ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: オフライン ({endpoint})"
   },
   "help": {
     "dialog_title": "高度なオプション リファレンスガイド",
@@ -211,7 +240,12 @@
     "title": "ローカルダウンロード履歴",
     "clear_btn": "履歴を消去",
     "open_folder": "ダウンロードフォルダを開く",
-    "search_placeholder": "履歴を検索..."
+    "search_placeholder": "履歴を検索...",
+    "retry_selected": "選択項目を再試行",
+    "retry_failed": "失敗をすべて再試行",
+    "retry_cancelled": "キャンセル済みを再試行",
+    "clear_title": "リンク履歴をクリア",
+    "clear_confirm": "ダウンロード履歴のすべての項目を完全に削除してもよろしいですか？"
   },
   "settings": {
     "title": "設定と構成",
@@ -238,7 +272,8 @@
     "show_details": "技術的な詳細を表示",
     "hide_details": "技術的な詳細を非表示",
     "copy_details": "詳細をコピー",
-    "copied": "コピーしました！"
+    "copied": "コピーしました！",
+    "refresh": "更新"
   },
   "updater": {
     "available_title": "アップデートが利用可能です",

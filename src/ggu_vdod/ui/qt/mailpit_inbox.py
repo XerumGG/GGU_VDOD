@@ -76,6 +76,8 @@ class MailpitTestInboxWidget(QWidget):
         self._current_message_id: str | None = None
         self._extracted_links: list[str] = []
         self._status_state = "checking"
+        self._status_endpoint = ""
+        self._status_smtp_port = None
         self._init_ui()
 
         self._poll_timer = QTimer(self)
@@ -132,7 +134,8 @@ class MailpitTestInboxWidget(QWidget):
         header_row.addWidget(self.title_label)
         header_row.addStretch()
 
-        self.status_label = QLabel("Mailpit: Checking...", self)
+        self.status_label = QLabel("", self)
+        self._update_status_label()
         header_row.addWidget(self.status_label)
         layout.addLayout(header_row)
 
@@ -210,10 +213,32 @@ class MailpitTestInboxWidget(QWidget):
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
 
+    def _update_status_label(self):
+        from ...services.i18n import t
+
+        if self._status_state == "online":
+            smtp_suffix = f", SMTP :{self._status_smtp_port}" if self._status_smtp_port else ""
+            text = t(
+                "mailpit.status_online",
+                "Mailpit: Online ({endpoint}{smtp_suffix})",
+                endpoint=self._status_endpoint,
+                smtp_suffix=smtp_suffix,
+            )
+        elif self._status_state == "offline":
+            text = t(
+                "mailpit.status_offline",
+                "Mailpit: Offline ({endpoint})",
+                endpoint=self._status_endpoint,
+            )
+        else:
+            text = t("mailpit.status_checking", "Mailpit: Checking...")
+        self.status_label.setText(text)
+
     def _retranslate_ui(self):
         from ...services.i18n import t
         self.title_label.setText(t("mailpit.title", "Local Test Inbox (Mailpit - Owned Staging Only)"))
         self.sub_label.setText(t("mailpit.subtitle", "Captures local test verification emails for user-owned staging sites (localhost, *.local, *.test). Never used for external public sites."))
+        self._update_status_label()
         self.table.setHorizontalHeaderLabels([
             t("mailpit.table_from", "From"),
             t("mailpit.table_to", "To"),
@@ -224,6 +249,7 @@ class MailpitTestInboxWidget(QWidget):
         self.open_link_btn.setText(t("mailpit.open_link_btn", "Open Verification Link in Browser"))
         self.refresh_btn.setText(t("mailpit.refresh_btn", "Refresh Inbox"))
         self.open_webui_btn.setText(t("mailpit.open_webui_btn", "Open Mailpit Web UI (127.0.0.1:8025)"))
+        self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
         self.clear_btn.setText(t("mailpit.clear_btn", "Clear Test Mailbox"))
 
     def _open_webui(self):
@@ -264,9 +290,11 @@ class MailpitTestInboxWidget(QWidget):
 
     def _on_poll_completed(self, is_running: bool, messages: list):
         endpoint = urllib.parse.urlparse(self.client.base_url).netloc or self.client.base_url
+        self._status_endpoint = endpoint
         if not is_running:
             self._status_state = "offline"
-            self.status_label.setText(f"Mailpit: Offline ({endpoint})")
+            self._status_smtp_port = None
+            self._update_status_label()
             self._apply_theme_styles()
             with QSignalBlocker(self.table):
                 self.table.setRowCount(0)
@@ -274,9 +302,8 @@ class MailpitTestInboxWidget(QWidget):
             return
 
         self._status_state = "online"
-        smtp_port = getattr(self.client, "smtp_port", None)
-        smtp_suffix = f", SMTP :{smtp_port}" if smtp_port else ""
-        self.status_label.setText(f"Mailpit: Online ({endpoint}{smtp_suffix})")
+        self._status_smtp_port = getattr(self.client, "smtp_port", None)
+        self._update_status_label()
         self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
         self._apply_theme_styles()
 

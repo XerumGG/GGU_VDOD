@@ -264,6 +264,69 @@ def _font_size(value):
     return max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, value))
 
 
+def _relative_luminance(color: QColor) -> float:
+    def _channel(val: float) -> float:
+        return val / 12.92 if val <= 0.03928 else ((val + 0.055) / 1.055) ** 2.4
+
+    return (
+        0.2126 * _channel(color.redF())
+        + 0.7152 * _channel(color.greenF())
+        + 0.0722 * _channel(color.blueF())
+    )
+
+
+def _contrast_ratio(c1: QColor, c2: QColor) -> float:
+    l1 = _relative_luminance(c1)
+    l2 = _relative_luminance(c2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def theme_palette_tokens(theme=None):
+    """Return normalized theme colors plus derived light/dark-aware status tokens."""
+    colors = normalize_theme(theme)
+    bg_qcolor = QColor(colors["window_background"])
+    panel_qcolor = QColor(colors["panel_background"])
+    accent_qcolor = QColor(colors["accent"])
+    is_light = bg_qcolor.lightness() > 128
+
+    if _contrast_ratio(panel_qcolor, accent_qcolor) >= 4.5:
+        info = colors["accent"]
+    else:
+        info = "#0d47a1" if is_light else "#6cb4ff"
+
+    return {
+        **colors,
+        "is_light": is_light,
+        "danger": "#b71c1c" if is_light else "#ff6b6b",
+        "danger_border": "#b71c1c" if is_light else "#e5484d",
+        "danger_bg": "#fdecea" if is_light else "#4a1c1c",
+        "danger_hover_bg": "rgba(183, 28, 28, 0.12)" if is_light else "rgba(229, 72, 77, 0.18)",
+        "info": info,
+        "info_hover_bg": "rgba(13, 71, 161, 0.12)" if is_light else "rgba(108, 180, 255, 0.18)",
+        "link": "#0d47a1" if is_light else info,
+    }
+
+
+def app_font_tokens(application=None):
+    """Return the active application font family and proportional point-size scale."""
+    from PySide6.QtWidgets import QApplication
+
+    app = application if application is not None else QApplication.instance()
+    font = app.font() if app is not None else None
+    family = (font.family() if font is not None else "") or "Segoe UI"
+    raw_pt = font.pointSize() if font is not None and font.pointSize() > 0 else BASE_FONT_SIZE
+    pt = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE + 4, int(raw_pt)))
+    return {
+        "family": family,
+        "pt": pt,
+        "pt_sm": max(MIN_FONT_SIZE, pt - 1),
+        "pt_md": pt + 1,
+        "pt_lg": pt + 4,
+        "pt_xl": pt + 8,
+    }
+
+
 def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     """Apply palette, stylesheet, and the shared application font policy."""
     colors = normalize_theme(theme)

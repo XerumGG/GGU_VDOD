@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#097 विकास संस्करण : v0.2.41",
+    "dev_build": "#098 विकास संस्करण : v0.2.42",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "लॉग साफ करें",
     "queue_title": "डाउनलोड कतार",
     "status_idle": "तैयार",
-    "status_downloading": "मीडिया डाउनलोड हो रहा है..."
+    "status_downloading": "मीडिया डाउनलोड हो रहा है...",
+    "uninstall_btn": "अनइंस्टॉल करें",
+    "update_btn": "अपडेट जांचें",
+    "checking_updates": "जांच हो रही है…",
+    "expand_advanced": "विस्तार करें [+]",
+    "collapse_advanced": "समेकित करें [-]",
+    "queue_recovery_btn": "रिकवरी रिपोर्ट",
+    "queue_retry_btn": "विफल पुनः प्रयास करें",
+    "queue_clear_btn": "कतार साफ़ करें",
+    "queue_col_title": "शीर्षक / URL",
+    "queue_col_status": "स्थिति",
+    "queue_col_progress": "प्रगति",
+    "queue_col_speed": "गति",
+    "queue_col_eta": "अनुमानित समय"
   },
   "preview": {
     "prev": "◄ पिछला",
@@ -108,7 +121,20 @@
     "clear_title": "सभी सत्र साफ़ करें",
     "clear_confirm": "क्या आप वाकई सभी सहेजे गए डोमेन सत्र और क्रेडेंशियल हटाना चाहते हैं?",
     "cleared_title": "सत्र साफ़ किए गए",
-    "cleared_msg": "{count} सहेजे गए सत्र हटाए गए।"
+    "cleared_msg": "{count} सहेजे गए सत्र हटाए गए।",
+    "add_dialog_title": "डोमेन क्रेडेंशियल जोड़ें",
+    "field_domain": "डोमेन / URL:",
+    "domain_placeholder": "जैसे staging.local या example.com",
+    "field_account": "खाता लेबल:",
+    "account_placeholder": "उपयोगकर्ता नाम या ईमेल",
+    "field_secret": "सीक्रेट / टोकन:",
+    "secret_placeholder": "पासवर्ड या ऑथ टोकन",
+    "field_mode": "प्रमाणीकरण मोड:",
+    "save_session_btn": "सत्र सहेजें",
+    "anonymous": "अनाम",
+    "never": "कभी नहीं",
+    "status_active": "सक्रिय",
+    "status_expired": "समाप्त"
   },
   "mailpit": {
     "title": "स्थानीय परीक्षण इनबॉक्स (Mailpit - परीक्षण वातावरण)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Mailpit वेब UI खोलें (127.0.0.1:8025)",
     "clear_btn": "मेलबॉक्स साफ करें",
     "clear_title": "Mailpit मेलबॉक्स साफ़ करें",
-    "clear_confirm": "क्या आप वाकई स्थानीय Mailpit में कैप्चर किए गए सभी संदेश हटाना चाहते हैं?"
+    "clear_confirm": "क्या आप वाकई स्थानीय Mailpit में कैप्चर किए गए सभी संदेश हटाना चाहते हैं?",
+    "status_checking": "Mailpit: जांच हो रही है...",
+    "status_online": "Mailpit: ऑनलाइन ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: ऑफ़लाइन ({endpoint})"
   },
   "help": {
     "dialog_title": "उन्नत विकल्प संदर्भ निर्देशिका",
@@ -211,7 +240,12 @@
     "title": "लोकल डाउनलोड इतिहास",
     "clear_btn": "इतिहास साफ करें",
     "open_folder": "डाउनलोड फ़ोल्डर खोलें",
-    "search_placeholder": "इतिहास में खोजें..."
+    "search_placeholder": "इतिहास में खोजें...",
+    "retry_selected": "चयनित पुनः प्रयास करें",
+    "retry_failed": "सभी विफल पुनः प्रयास करें",
+    "retry_cancelled": "रद्द किए गए पुनः प्रयास करें",
+    "clear_title": "लिंक इतिहास साफ़ करें",
+    "clear_confirm": "क्या आप वाकई सभी डाउनलोड इतिहास प्रविष्टियों को स्थायी रूप से हटाना चाहते हैं?"
   },
   "settings": {
     "title": "प्राथमिकताएं और कॉन्फ़िगरेशन",
@@ -238,7 +272,8 @@
     "show_details": "तकनीकी विवरण दिखाएं",
     "hide_details": "तकनीकी विवरण छिपाएं",
     "copy_details": "विवरण कॉपी करें",
-    "copied": "कॉपी हो गया!"
+    "copied": "कॉपी हो गया!",
+    "refresh": "रीफ़्रेश करें"
   },
   "updater": {
     "available_title": "अपडेट उपलब्ध है",

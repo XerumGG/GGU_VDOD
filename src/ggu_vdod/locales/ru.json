@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#097 Сборка для разработчиков : v0.2.41",
+    "dev_build": "#098 Сборка для разработчиков : v0.2.42",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Очистить журнал",
     "status_idle": "Готов",
     "status_downloading": "Загрузка медиафайлов...",
-    "queue_title": "Очередь загрузки"
+    "queue_title": "Очередь загрузки",
+    "uninstall_btn": "Удалить",
+    "update_btn": "Проверить обновления",
+    "checking_updates": "Проверка…",
+    "expand_advanced": "Развернуть [+]",
+    "collapse_advanced": "Свернуть [-]",
+    "queue_recovery_btn": "Отчёт о восстановлении",
+    "queue_retry_btn": "Повторить ошибки",
+    "queue_clear_btn": "Очистить очередь",
+    "queue_col_title": "Название / URL",
+    "queue_col_status": "Статус",
+    "queue_col_progress": "Прогресс",
+    "queue_col_speed": "Скорость",
+    "queue_col_eta": "Осталось"
   },
   "preview": {
     "prev": "◄ Пред.",
@@ -108,7 +121,20 @@
     "clear_title": "Очистить все сессии",
     "clear_confirm": "Вы уверены, что хотите удалить все сохраненные сессии и учетные данные?",
     "cleared_title": "Сессии очищены",
-    "cleared_msg": "Удалено {count} сохраненных сессий."
+    "cleared_msg": "Удалено {count} сохраненных сессий.",
+    "add_dialog_title": "Добавить учётные данные домена",
+    "field_domain": "Домен / URL:",
+    "domain_placeholder": "напр., staging.local или example.com",
+    "field_account": "Метка аккаунта:",
+    "account_placeholder": "Имя пользователя или эл. почта",
+    "field_secret": "Секрет / Токен:",
+    "secret_placeholder": "Пароль или токен авторизации",
+    "field_mode": "Режим авторизации:",
+    "save_session_btn": "Сохранить сессию",
+    "anonymous": "Анонимный",
+    "never": "Никогда",
+    "status_active": "Активна",
+    "status_expired": "Истекла"
   },
   "mailpit": {
     "title": "Локальный почтовый ящик (Mailpit - Тестовая среда)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Открыть Mailpit Web UI (127.0.0.1:8025)",
     "clear_btn": "Очистить почтовый ящик",
     "clear_title": "Очистка почтового ящика Mailpit",
-    "clear_confirm": "Вы уверены, что хотите удалить все полученные письма в Mailpit?"
+    "clear_confirm": "Вы уверены, что хотите удалить все полученные письма в Mailpit?",
+    "status_checking": "Mailpit: Проверка...",
+    "status_online": "Mailpit: В сети ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: Не в сети ({endpoint})"
   },
   "help": {
     "dialog_title": "Справочник по расширенным параметрам",
@@ -211,7 +240,12 @@
     "title": "История локальных загрузок",
     "clear_btn": "Очистить историю",
     "open_folder": "Открыть папку загрузок",
-    "search_placeholder": "Поиск по истории..."
+    "search_placeholder": "Поиск по истории...",
+    "retry_selected": "Повторить выбранные",
+    "retry_failed": "Повторить все с ошибкой",
+    "retry_cancelled": "Повторить отменённые",
+    "clear_title": "Очистить историю ссылок",
+    "clear_confirm": "Вы уверены, что хотите навсегда удалить все записи истории загрузок?"
   },
   "settings": {
     "title": "Настройки и конфигурация",
@@ -238,7 +272,8 @@
     "show_details": "Показать технические подробности",
     "hide_details": "Скрыть технические подробности",
     "copy_details": "Копировать подробности",
-    "copied": "Скопировано!"
+    "copied": "Скопировано!",
+    "refresh": "Обновить"
   },
   "updater": {
     "available_title": "Доступно обновление",

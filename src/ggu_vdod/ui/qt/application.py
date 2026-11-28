@@ -110,7 +110,10 @@ def _prepare_bundled_qt_dll_search_path():
 _prepare_bundled_qt_dll_search_path()
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import (
+    QApplication, QColorDialog, QDialog, QFileDialog, QFontDialog,
+    QInputDialog, QMessageBox, QProgressDialog,
+)
 
 from .main_window import QtMainWindow
 from .theme import apply_dark_theme
@@ -118,10 +121,26 @@ from .tooltip import install_animated_tooltips
 
 
 class PopupWindowPolicy(QObject):
-    """Give every custom Qt popup native Windows window controls and resizing."""
+    """Give custom non-compact Qt dialogs native Windows window controls and resizing."""
+
+    _SKIP_DIALOG_TYPES = (
+        QMessageBox,
+        QColorDialog,
+        QFileDialog,
+        QInputDialog,
+        QProgressDialog,
+        QFontDialog,
+    )
+    _COMPACT_DIALOG_NAMES = frozenset({"ErrorAlertDialog", "AddCredentialDialog"})
 
     def eventFilter(self, watched, event):
         if isinstance(watched, QDialog) and event.type() == QEvent.Type.Polish:
+            if (
+                isinstance(watched, self._SKIP_DIALOG_TYPES)
+                or type(watched).__name__ in self._COMPACT_DIALOG_NAMES
+                or bool(watched.property("ggu_compact_dialog"))
+            ):
+                return super().eventFilter(watched, event)
             flags = watched.windowFlags()
             watched.setWindowFlags(
                 flags
@@ -160,7 +179,7 @@ def create_qt_application(arguments=None):
 
 
 def run_qt_application(arguments=None):
-    """Run the Qt window. Not the production entry point until feature parity."""
+    """Create the shared Qt application, show the main window, and run the event loop."""
     application = create_qt_application(arguments)
     window = QtMainWindow()
     window.show()

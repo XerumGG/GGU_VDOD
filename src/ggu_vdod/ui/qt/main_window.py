@@ -1,6 +1,7 @@
 """PySide6 main window providing 100% complete desktop downloader capabilities."""
 
 import json
+import logging
 import os
 import re
 import sys
@@ -25,7 +26,7 @@ from ...config.paths import (
 from ...config.manager import settings_manager
 from ...config.store import (
     add_history_entry, compute_settings_fingerprint, load_history,
-    update_history_entry,
+    save_history, update_history_entry,
 )
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
@@ -53,9 +54,11 @@ from .dialogs import (
     _build_batch_recovery_report_compat, _format_batch_recovery_text_compat,
 )
 from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
-from .theme import BASE_FONT_SIZE, apply_theme, normalize_theme
+from .theme import BASE_FONT_SIZE, apply_theme, normalize_theme, theme_palette_tokens
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
+
+logger = logging.getLogger(__name__)
 
 def _load_yt_dlp():
     """Import yt-dlp lazily so cold start does not pay for it before a download.
@@ -178,19 +181,19 @@ class FormatListWorker(QThread):
                 qjs_bin = get_default_qjs_path()
                 if qjs_bin and os.path.exists(qjs_bin):
                     options["js_runtimes"] = {"quickjs": {"path": qjs_bin}}
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("QuickJS runtime detection skipped: %s", exc)
             try:
                 from yt_dlp.networking.impersonate import ImpersonateTarget
                 options["impersonate"] = ImpersonateTarget.from_str("chrome")
                 options.setdefault("extractor_args", {})["generic"] = ["impersonate"]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("yt-dlp impersonation setup skipped: %s", exc)
             try:
                 from ...download.engine import _inject_domain_auth
                 _inject_domain_auth(options, self.url)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Domain auth injection skipped for format list: %s", exc)
             if self.cookies_file and os.path.exists(self.cookies_file):
                 options["cookiefile"] = self.cookies_file
             elif self.browser and self.browser not in ("None", "Custom cookies.txt file..."):
@@ -379,13 +382,20 @@ class UpdateDownloadWorker(QThread):
                     )
                     if self._is_cancelled:
                         return
-                    if not updates.verify_installer_file(
-                        self.dest, expected_sha256=self.expected_sha256
-                    ):
-                        raise RuntimeError(
+                    if hasattr(updates, "verify_installer_detailed"):
+                        ok, reason = updates.verify_installer_detailed(
+                            self.dest, expected_sha256=self.expected_sha256
+                        )
+                    else:
+                        ok = updates.verify_installer_file(
+                            self.dest, expected_sha256=self.expected_sha256
+                        )
+                        reason = (
                             "the downloaded file failed verification "
                             "(incomplete download or a server error page, not an installer)"
                         )
+                    if not ok:
+                        raise RuntimeError(reason or "the downloaded file failed verification")
                     self.finished_ok.emit(self.dest)
                     return
                 except InterruptedError:
@@ -397,12 +407,69 @@ class UpdateDownloadWorker(QThread):
                     try:
                         if os.path.exists(self.dest):
                             os.remove(self.dest)
-                    except Exception:
-                        pass
+                    except Exception as rm_err:
+                        logger.debug("Could not remove partial update installer %s: %s", self.dest, rm_err)
             self.failed.emit(last_error or "download failed")
         except Exception as error:
             if not self._is_cancelled:
                 self.failed.emit(str(error))
+
+
+class InstallerVerifyWorker(QThread):
+    """Verify installer PE signature and SHA-256 off the UI thread."""
+    verified = Signal(bool, str, str)
+
+    def __init__(self, path: str, expected_sha256: str = "", parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.expected_sha256 = str(expected_sha256 or "")
+
+    def run(self):
+        from ...services import updates
+
+        try:
+            if hasattr(updates, "verify_installer_detailed"):
+                ok, reason = updates.verify_installer_detailed(
+                    self.path, expected_sha256=self.expected_sha256
+                )
+            else:
+                ok = updates.verify_installer_file(
+                    self.path, expected_sha256=self.expected_sha256
+                )
+                reason = "" if ok else "Downloaded file failed installer verification (invalid PE or SHA-256 mismatch)."
+        except Exception as exc:
+            ok = False
+            reason = str(exc) or type(exc).__name__
+        self.verified.emit(bool(ok), str(reason or ""), self.path)
+
+
+class UninstallWipeWorker(QThread):
+    """Wipe local config directory off the UI thread before uninstall/exit."""
+    completed = Signal(str)
+
+    def __init__(self, config_dir: str, parent=None):
+        super().__init__(parent)
+        self.config_dir = config_dir
+
+    def run(self):
+        import shutil
+
+        try:
+            if self.config_dir:
+                shutil.rmtree(self.config_dir, ignore_errors=True)
+            self.completed.emit("")
+        except Exception as exc:
+            self.completed.emit(str(exc) or type(exc).__name__)
+
+
+class RestartCleanupWorker(QThread):
+    """Terminate owned FFmpeg child processes off the UI thread before restart."""
+
+    def run(self):
+        try:
+            _kill_own_ffmpeg_children()
+        except Exception as exc:
+            logger.warning("Failed stopping child ffmpeg processes before restart: %s", exc)
 
 
 class QtMainWindow(QMainWindow):
@@ -432,6 +499,10 @@ class QtMainWindow(QMainWindow):
         self._current_preview_data = None
         self._cookie_file_approved = False
         self._cookie_summary = None
+        self._verified_installer_meta = None
+        self._verify_worker = None
+        self._uninstall_worker = None
+        self._restart_worker = None
 
         self._batch_urls = []
         self._batch_previews = {}
@@ -637,29 +708,18 @@ class QtMainWindow(QMainWindow):
         corner_row.setContentsMargins(0, 0, 8, 0)
         corner_row.setSpacing(6)
 
-        self.uninstall_btn = QPushButton("Uninstall")
+        self.uninstall_btn = QPushButton(t("home.uninstall_btn", "Uninstall"))
         self.uninstall_btn.setToolTip("Remove GGU_VDOD from this computer. Optionally wipe settings, sessions, and history.")
         self.uninstall_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.uninstall_btn.setStyleSheet(
-            "QPushButton { background: transparent; color: #e5484d; border: 1px solid #b3261e;"
-            " border-radius: 4px; padding: 1px 12px; min-height: 16px; }"
-            "QPushButton:hover { background: rgba(179, 38, 30, 0.18); border-color: #e5484d; }"
-        )
         self.uninstall_btn.clicked.connect(self._run_uninstall_flow)
-        self.uninstall_btn.setMinimumWidth(self.uninstall_btn.sizeHint().width() + 16)
         corner_row.addWidget(self.uninstall_btn)
 
-        self.update_btn = QPushButton("Check for Updates")
+        self.update_btn = QPushButton(t("home.update_btn", "Check for Updates"))
         self.update_btn.setToolTip("Download and install the latest version from GitHub Releases.")
         self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_btn.setStyleSheet(
-            "QPushButton { background: transparent; color: #4c9aff; border: 1px solid #1f6feb;"
-            " border-radius: 4px; padding: 1px 12px; min-height: 16px; }"
-            "QPushButton:hover { background: rgba(31, 111, 235, 0.18); border-color: #4c9aff; }"
-        )
         self.update_btn.clicked.connect(self._check_for_updates_clicked)
-        self.update_btn.setMinimumWidth(self.update_btn.sizeHint().width() + 16)
         corner_row.addWidget(self.update_btn)
+        self._apply_corner_button_styles()
 
         menubar.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
@@ -710,10 +770,10 @@ class QtMainWindow(QMainWindow):
         preview_layout = QVBoxLayout(preview)
         preview_layout.setContentsMargins(16, 12, 16, 12)
         preview_hdr_row = QHBoxLayout()
-        preview_title_lbl = QLabel("Video preview")
-        preview_title_lbl.setObjectName("muted")
-        preview_title_lbl.setStyleSheet("font-weight: 600;")
-        preview_hdr_row.addWidget(preview_title_lbl)
+        self.preview_title_lbl = QLabel(t("home.preview_title", "Video preview"))
+        self.preview_title_lbl.setObjectName("muted")
+        self.preview_title_lbl.setStyleSheet("font-weight: 600;")
+        preview_hdr_row.addWidget(self.preview_title_lbl)
         preview_hdr_row.addStretch(1)
 
         self.prev_batch_btn = QPushButton(t("preview.prev", "◄ Prev"))
@@ -850,7 +910,7 @@ class QtMainWindow(QMainWindow):
         self.adv_title_label.setStyleSheet("font-weight: 600;")
 
         self.advanced_toggle = QToolButton(self)
-        self.advanced_toggle.setText("Expand [+]")
+        self.advanced_toggle.setText(t("home.expand_advanced", "Expand [+]"))
         self.advanced_toggle.setCheckable(True)
         self.advanced_toggle.setToolTip("Expand or collapse advanced FFmpeg, cookie, proxy, subtitle, and codec settings.")
 
@@ -1105,7 +1165,11 @@ class QtMainWindow(QMainWindow):
 
         self.advanced_panel.setVisible(False)
         self.advanced_toggle.toggled.connect(lambda open_: self.advanced_panel.setVisible(open_))
-        self.advanced_toggle.toggled.connect(lambda open_: self.advanced_toggle.setText("Collapse [-]" if open_ else "Expand [+]"))
+        self.advanced_toggle.toggled.connect(
+            lambda open_: self.advanced_toggle.setText(
+                t("home.collapse_advanced", "Collapse [-]") if open_ else t("home.expand_advanced", "Expand [+]")
+            )
+        )
         layout.addWidget(self.advanced_panel)
 
         # Download Actions Row
@@ -1146,18 +1210,18 @@ class QtMainWindow(QMainWindow):
         self.queue_title_lbl = QLabel(t("home.queue_title", "Download Queue"))
         queue_hdr.addWidget(self.queue_title_lbl)
         queue_hdr.addStretch(1)
-        self.queue_recovery_btn = QPushButton("Recovery Report")
+        self.queue_recovery_btn = QPushButton(t("home.queue_recovery_btn", "Recovery Report"))
         self.queue_recovery_btn.setEnabled(False)
         self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
         self.queue_recovery_btn.clicked.connect(self._show_batch_recovery_dialog)
         queue_hdr.addWidget(self.queue_recovery_btn)
-        self.queue_retry_btn = QPushButton("Retry Failed")
+        self.queue_retry_btn = QPushButton(t("home.queue_retry_btn", "Retry Failed"))
         self.queue_retry_btn.setObjectName("primary")
         self.queue_retry_btn.setEnabled(False)
         self.queue_retry_btn.setToolTip("Re-queue every failed item from the last run.")
         self.queue_retry_btn.clicked.connect(self._retry_failed_from_queue)
         queue_hdr.addWidget(self.queue_retry_btn)
-        self.queue_clear_btn = QPushButton("Clear Queue")
+        self.queue_clear_btn = QPushButton(t("home.queue_clear_btn", "Clear Queue"))
         self.queue_clear_btn.setEnabled(False)
         self.queue_clear_btn.clicked.connect(self._clear_queue_view)
         queue_hdr.addWidget(self.queue_clear_btn)
@@ -1189,7 +1253,14 @@ class QtMainWindow(QMainWindow):
 
         self.queue_table = QTableWidget()
         self.queue_table.setColumnCount(6)
-        self.queue_table.setHorizontalHeaderLabels(["#", "Title / URL", "Status", "Progress", "Speed", "ETA"])
+        self.queue_table.setHorizontalHeaderLabels([
+            "#",
+            t("home.queue_col_title", "Title / URL"),
+            t("home.queue_col_status", "Status"),
+            t("home.queue_col_progress", "Progress"),
+            t("home.queue_col_speed", "Speed"),
+            t("home.queue_col_eta", "ETA"),
+        ])
         self.queue_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.queue_table.verticalHeader().setVisible(False)
         self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1235,7 +1306,7 @@ class QtMainWindow(QMainWindow):
         self.main_tab_widget.addTab(self.account_widget, self._tab_label(t("nav.auth", "Account Sessions")))
 
         self.test_inbox_widget = MailpitTestInboxWidget(self)
-        self.main_tab_widget.addTab(self.test_inbox_widget, "Local Test Inbox (Mailpit)")
+        self.main_tab_widget.addTab(self.test_inbox_widget, self._tab_label(t("nav.mailpit", "Local Test Inbox (Mailpit)")))
 
         main_vbox.addWidget(self.main_tab_widget, 1)
 
@@ -1300,8 +1371,7 @@ class QtMainWindow(QMainWindow):
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
-        if getattr(i18n, "_active_code", "en") not in ("", "en"):
-            self._retranslate_ui()
+        self._retranslate_ui()
 
         # Check 24-hour scheduled update check
         if getattr(self, "_scheduled_update_timer", None) is None:
@@ -1385,13 +1455,14 @@ class QtMainWindow(QMainWindow):
             self._update_ffmpeg_status_label()
 
     def _update_ffmpeg_status_label(self):
+        tokens = theme_palette_tokens(self._config.get("theme_colors"))
         path = self.ffmpeg_path_input.text().strip()
         if path and os.path.exists(path):
             self.ffmpeg_status_label.setText(f"✔ Using: {path}")
-            self.ffmpeg_status_label.setStyleSheet("color: #57c26a; font-weight: 500;")
+            self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['success']}; font-weight: 500;")
         else:
             self.ffmpeg_status_label.setText("⚠ FFmpeg executable not found at specified path. System PATH will be used.")
-            self.ffmpeg_status_label.setStyleSheet("color: #e5b84d; font-weight: 500;")
+            self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['warning']}; font-weight: 500;")
 
     def _list_formats(self):
         url = self._first_url()
@@ -1570,6 +1641,23 @@ class QtMainWindow(QMainWindow):
     def _scaled_font_size(self):
         return self._clamp_font_size(round(self.base_font_size * self.zoom_percent / 100.0))
 
+    def _apply_corner_button_styles(self):
+        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        if hasattr(self, "uninstall_btn"):
+            self.uninstall_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {tokens['danger']}; border: 1px solid {tokens['danger_border']};"
+                " border-radius: 4px; padding: 1px 12px; min-height: 16px; }"
+                f"QPushButton:hover {{ background: {tokens['danger_hover_bg']}; border-color: {tokens['danger']}; }}"
+            )
+            self.uninstall_btn.setMinimumWidth(self.uninstall_btn.sizeHint().width() + 16)
+        if hasattr(self, "update_btn"):
+            self.update_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {tokens['info']}; border: 1px solid {tokens['info']};"
+                " border-radius: 4px; padding: 1px 12px; min-height: 16px; }"
+                f"QPushButton:hover {{ background: {tokens['info_hover_bg']}; border-color: {tokens['info']}; }}"
+            )
+            self.update_btn.setMinimumWidth(self.update_btn.sizeHint().width() + 16)
+
     def _apply_ui_theme(self):
         """Apply the saved colors and one proportional font scale to all Qt widgets."""
         app = QApplication.instance()
@@ -1580,6 +1668,10 @@ class QtMainWindow(QMainWindow):
         app.setFont(font)
         apply_theme(app, normalize_theme(self._config.get("theme_colors")), base_font_size=scaled_size)
         self.setFont(font)
+        self._apply_corner_button_styles()
+        if hasattr(self, "ffmpeg_status_label"):
+            self._update_ffmpeg_status_label()
+        self._refresh_queue_status_colors()
 
     def _apply_key_bindings(self, bindings):
         sequence_map = {
@@ -1590,7 +1682,13 @@ class QtMainWindow(QMainWindow):
         }
         for name, actions in self._zoom_actions.items():
             choice = bindings.get(name, DEFAULT_KEY_BINDINGS[name])
-            seqs = sequence_map.get(choice, [])
+            if choice in sequence_map:
+                seqs = sequence_map[choice]
+            elif choice and choice != "None":
+                parsed = QKeySequence(str(choice).strip())
+                seqs = [parsed] if not parsed.isEmpty() else []
+            else:
+                seqs = []
             if isinstance(actions, (tuple, list)):
                 primary = actions[0]
                 if name == "zoom_in" and len(actions) > 1:
@@ -1976,7 +2074,8 @@ class QtMainWindow(QMainWindow):
                 import shutil
                 du = shutil.disk_usage(out_dir)
                 free_mb = du.free / (1024 * 1024)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Disk usage check skipped for %s: %s", out_dir, exc)
                 free_mb = None
             if free_mb is not None and free_mb < 500:
                 from ...services.errors import classify_error
@@ -2052,8 +2151,11 @@ class QtMainWindow(QMainWindow):
                         self.log_box.appendPlainText("[INFO] Nothing left to download.")
                         return
 
-            for url in urls:
-                add_history_entry(url, title=url, format_type=settings.get("format", "video"), status="Queued", fingerprint=current_fingerprint)
+            self._record_queued_history_batch(
+                [(u, u) for u in urls],
+                format_type=settings.get("format", "video"),
+                fingerprint=current_fingerprint,
+            )
 
             self.download_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
@@ -2071,8 +2173,8 @@ class QtMainWindow(QMainWindow):
             if old_worker is not None:
                 try:
                     old_worker.deleteLater()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not schedule old download worker deletion: %s", exc)
             self._download_worker = QtDownloadWorker(urls, settings, self)
             self._download_worker.finished.connect(self._download_worker.deleteLater)
             self._download_worker.log_emitted.connect(self.log_box.appendPlainText)
@@ -2158,32 +2260,88 @@ class QtMainWindow(QMainWindow):
             return None
         return row
 
-    def _queue_set_status(self, url, status, color=None):
+    def _record_queued_history_batch(self, items, format_type="", fingerprint=""):
+        """Batch-write Queued entries into history.json in a single atomic save."""
+        if not items:
+            return
+        try:
+            history = load_history()
+            queued_urls = {str(url) for _title, url in items if url}
+            if not queued_urls:
+                return
+            history = [entry for entry in history if entry.get("url") not in queued_urls]
+            timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            new_entries = []
+            seen = set()
+            for title, url in items:
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                new_entries.append({
+                    "url": url,
+                    "title": title or url,
+                    "format": format_type,
+                    "status": "Queued",
+                    "fingerprint": fingerprint,
+                    "output_dir": "",
+                    "final_file": "",
+                    "timestamp": timestamp,
+                })
+            save_history((new_entries + history)[:500])
+        except Exception as exc:
+            logger.warning("Failed to batch-record queued history entries: %s", exc)
+
+    def _queue_status_color(self, role: str) -> str:
+        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        if role == "downloading":
+            return tokens["info"]
+        if role == "completed":
+            return tokens["success"]
+        if role == "cancelled":
+            return tokens["warning"]
+        if role == "failed":
+            return tokens["danger"]
+        return tokens["text"]
+
+    def _refresh_queue_status_colors(self):
+        if not hasattr(self, "queue_table"):
+            return
+        for row in range(self.queue_table.rowCount()):
+            item = self.queue_table.item(row, 2)
+            if item is None:
+                continue
+            role = item.data(Qt.ItemDataRole.UserRole)
+            if role:
+                item.setForeground(QColor(self._queue_status_color(str(role))))
+
+    def _queue_set_status(self, url, status, color_role=None):
         row = self._queue_row_for_url(url)
         if row is None:
             return
         item = self.queue_table.item(row, 2)
         item.setText(status)
-        if color:
-            item.setForeground(QColor(color))
+        if color_role:
+            role = str(color_role)
+            if role.startswith("#"):
+                item.setForeground(QColor(role))
+            else:
+                item.setData(Qt.ItemDataRole.UserRole, role)
+                item.setForeground(QColor(self._queue_status_color(role)))
 
     def _on_queue_items_planned(self, pairs):
         self._queue_reset(pairs)
         worker = self._download_worker
         if worker is not None:
             fingerprint = compute_settings_fingerprint(worker.settings)
-            for title, url in pairs:
-                add_history_entry(
-                    url,
-                    title=title or url,
-                    format_type=worker.settings.get("format", "video"),
-                    status="Queued",
-                    fingerprint=fingerprint,
-                )
+            self._record_queued_history_batch(
+                [(title or url, url) for title, url in pairs],
+                format_type=worker.settings.get("format", "video"),
+                fingerprint=fingerprint,
+            )
 
     def _on_queue_item_started(self, url, _index, _total):
         self._active_queue_url = url
-        self._queue_set_status(url, "Downloading", "#3a86ff")
+        self._queue_set_status(url, "Downloading", "downloading")
         row = self._queue_row_for_url(url)
         if row is not None:
             self.queue_table.item(row, 3).setText("0%")
@@ -2217,7 +2375,8 @@ class QtMainWindow(QMainWindow):
         if len(label) > 52:
             label = label[:49] + "…"
         item.setText(label)
-        item.setForeground(QColor("#ff6b6b"))
+        item.setData(Qt.ItemDataRole.UserRole, "failed")
+        item.setForeground(QColor(self._queue_status_color("failed")))
         item.setToolTip(
             f"[{details.code}] {details.title}\n"
             f"{details.simple_message}\n"
@@ -2226,25 +2385,33 @@ class QtMainWindow(QMainWindow):
 
     def _on_queue_item_finished(self, url, succeeded, _format_type, result=None):
         row = self._queue_row_for_url(url)
+        payload = result if isinstance(result, dict) else {}
         if row is not None:
-            if isinstance(result, dict) and result.get("title"):
+            if payload.get("title"):
                 title_item = self.queue_table.item(row, 1)
                 if title_item is not None and (not title_item.text() or title_item.text() == url):
-                    title_item.setText(str(result["title"]))
+                    title_item.setText(str(payload["title"]))
             self.queue_table.item(row, 3).setText("100%" if succeeded else "\u2014")
             self.queue_table.item(row, 4).setText("\u2014")
             self.queue_table.item(row, 5).setText("\u2014")
         if succeeded:
-            self._queue_set_status(url, "Completed", "#57c26a")
+            self._queue_set_status(url, "Completed", "completed")
         else:
+            is_cancelled = bool(
+                (payload.get("job") or {}).get("status") == "cancelled"
+                or (self._download_worker is not None and self._download_worker.cancelled)
+            )
+            if is_cancelled:
+                self._queue_set_status(url, "Cancelled", "cancelled")
+                return
             details = self._failed_by_url.get(url)
-            if details is None and isinstance(result, dict) and (result.get("error") or result.get("error_code")):
+            if details is None and (payload.get("error") or payload.get("error_code")):
                 from ...services.errors import classify_error
-                details = classify_error(result.get("error") or result.get("error_code"), context=url)
+                details = classify_error(payload.get("error") or payload.get("error_code"), context=url)
             if details is not None:
                 self._apply_queue_failure_details(url, details)
             else:
-                self._queue_set_status(url, "Failed", "#ff6b6b")
+                self._queue_set_status(url, "Failed", "failed")
 
     def _on_queue_completed(self, _success_count, _failure_count):
         # Anything still marked queued was skipped (cancel or duplicate skip).
@@ -2561,9 +2728,17 @@ class QtMainWindow(QMainWindow):
         title = str(payload.get("title") or "")
         output_dir = str(payload.get("output_dir") or "")
         final_file = str(payload.get("final_file") or "")
+        if succeeded:
+            history_status = "Completed"
+        else:
+            is_cancelled = bool(
+                (payload.get("job") or {}).get("status") == "cancelled"
+                or (self._download_worker is not None and self._download_worker.cancelled)
+            )
+            history_status = "Cancelled" if is_cancelled else "Failed"
         update_history_entry(
             url,
-            "Completed" if succeeded else "Failed or cancelled",
+            history_status,
             title=title,
             format_type=format_type,
             fingerprint=fingerprint,
@@ -2584,8 +2759,8 @@ class QtMainWindow(QMainWindow):
         if self._active_error_alert is not None:
             try:
                 self._active_error_alert.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not close active error alert on shutdown: %s", exc)
             self._active_error_alert = None
 
         for child_name in ("account_widget", "test_inbox_widget"):
@@ -2606,6 +2781,8 @@ class QtMainWindow(QMainWindow):
             detach_running_worker(update_dl, grace_ms=400)
         update_fetch = getattr(self, "_update_fetch_worker", None)
         detach_running_worker(update_fetch, grace_ms=400)
+        for worker_attr in ("_verify_worker", "_uninstall_worker", "_restart_worker"):
+            detach_running_worker(getattr(self, worker_attr, None), grace_ms=400)
         self._save_settings()
 
         try:
@@ -2614,8 +2791,8 @@ class QtMainWindow(QMainWindow):
             purge_all_temporary_cookie_files()
             AuthManager.purge_expired_sessions()
             _kill_own_ffmpeg_children()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Cleanup failed during window close: %s", exc)
         super().closeEvent(event)
 
     # Dialog Connectors
@@ -2736,14 +2913,17 @@ class QtMainWindow(QMainWindow):
         detach_running_worker(existing_fetch, grace_ms=0)
 
         self.update_btn.setEnabled(False)
-        self.update_btn.setText("Checking…")
+        self.update_btn.setText(t("home.checking_updates", "Checking…"))
         self._update_fetch_worker = UpdateFetchWorker(self)
         self._update_fetch_worker.checked.connect(self._on_update_check_done)
         self._update_fetch_worker.failed.connect(self._on_update_check_failed)
-        self._update_fetch_worker.finished.connect(
-            lambda w=self._update_fetch_worker: (self.update_btn.setEnabled(True), self.update_btn.setText("Check for Updates"))
-        )
+        self._update_fetch_worker.finished.connect(self._on_update_check_finished)
         self._update_fetch_worker.start()
+
+    def _on_update_check_finished(self):
+        self.update_btn.setEnabled(True)
+        self.update_btn.setText(t("home.update_btn", "Check for Updates"))
+        self.update_btn.setMinimumWidth(self.update_btn.sizeHint().width() + 16)
 
     def _on_update_check_failed(self, error):
         """Explain update-check failures in simple English with a recommended fix."""
@@ -2840,6 +3020,13 @@ class QtMainWindow(QMainWindow):
         self.update_banner.hide()
 
     def _on_update_download_finished(self, dest):
+        try:
+            st = os.stat(dest)
+            expected_sha256 = str(getattr(self, "_pending_update_sha256", "") or "")
+            self._verified_installer_meta = (os.path.abspath(dest), expected_sha256, st.st_size, st.st_mtime_ns)
+        except OSError as exc:
+            logger.debug("Could not stat downloaded installer %s: %s", dest, exc)
+            self._verified_installer_meta = None
         self.update_banner.show_ready(dest)
 
     def _on_update_download_failed(self, error):
@@ -2856,41 +3043,25 @@ class QtMainWindow(QMainWindow):
         self.log_box.appendPlainText(f"[UPDATE] Download failed [{details.code}]: {summary}")
         self.update_banner.show_error(summary, raw_details=raw_details)
 
-    def _launch_update(self, path):
-        from ...services import updates
-        release = getattr(self.update_banner, "release_info", None) or {}
-        expected_sha256 = str(
-            getattr(self, "_pending_update_sha256", "") or release.get("sha256") or ""
+    def _handle_installer_verification_failure(self, path: str, reason: str):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception as rm_err:
+            self.log_box.appendPlainText(f"[WARNING] Could not remove invalid installer '{path}': {rm_err}")
+        display_reason = reason or "Downloaded file failed verification."
+        self.log_box.appendPlainText(f"[UPDATE] {display_reason}; deleted.")
+        self.update_banner.show_error(
+            display_reason,
+            raw_details=f"Installer Verification Failed\nPath: {path}\nReason: {display_reason}",
         )
-        if not path:
-            self.log_box.appendPlainText("[UPDATE] No installer path was provided; verification skipped.")
-            self.update_banner.show_error("No installer path was provided for verification.")
-            return
 
-        if hasattr(updates, "verify_installer_detailed"):
-            ok, reason = updates.verify_installer_detailed(path, expected_sha256=expected_sha256)
-        else:
-            ok = updates.verify_installer_file(path, expected_sha256=expected_sha256)
-            reason = "" if ok else "Downloaded file failed installer verification (invalid PE or SHA-256 mismatch)."
-
-        if not ok:
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except Exception as rm_err:
-                self.log_box.appendPlainText(f"[WARNING] Could not remove invalid installer '{path}': {rm_err}")
-            display_reason = reason or "Downloaded file failed verification."
-            self.log_box.appendPlainText(f"[UPDATE] {display_reason}; deleted.")
-            self.update_banner.show_error(
-                display_reason,
-                raw_details=f"Installer Verification Failed\nPath: {path}\nReason: {display_reason}",
-            )
-            return
-
+    def _execute_verified_installer(self, path: str):
         self.log_box.appendPlainText(f"[UPDATE] Launching installer: {path}")
         try:
             os.startfile(path)
-        except Exception:
+        except Exception as start_err:
+            logger.debug("os.startfile failed for %s (%s); falling back to Popen", path, start_err)
             import subprocess
             try:
                 subprocess.Popen([path], shell=True)
@@ -2902,6 +3073,58 @@ class QtMainWindow(QMainWindow):
                 )
                 return  # do NOT quit: let the user run it by hand
         QApplication.quit()
+
+    def _on_installer_verified(self, ok: bool, reason: str, path: str):
+        if hasattr(self.update_banner, "primary_btn"):
+            self.update_banner.primary_btn.setEnabled(True)
+        if not ok:
+            self._handle_installer_verification_failure(path, reason)
+            return
+        self._execute_verified_installer(path)
+
+    def _launch_update(self, path):
+        from ...services import updates
+        release = getattr(self.update_banner, "release_info", None) or {}
+        expected_sha256 = str(
+            getattr(self, "_pending_update_sha256", "") or release.get("sha256") or ""
+        )
+        if not path:
+            self.log_box.appendPlainText("[UPDATE] No installer path was provided; verification skipped.")
+            self.update_banner.show_error("No installer path was provided for verification.")
+            return
+
+        # Fast-fail missing / non-PE files immediately without hashing on the UI thread.
+        if hasattr(updates, "verify_installer_detailed"):
+            header_ok, header_reason = updates.verify_installer_detailed(path, expected_sha256="")
+        else:
+            header_ok = updates.verify_installer_file(path, expected_sha256="")
+            header_reason = "" if header_ok else "Downloaded file failed installer verification (invalid PE executable)."
+        if not header_ok:
+            self._handle_installer_verification_failure(path, header_reason)
+            return
+
+        if not expected_sha256:
+            self._execute_verified_installer(path)
+            return
+
+        try:
+            st = os.stat(path)
+            current_meta = (os.path.abspath(path), expected_sha256, st.st_size, st.st_mtime_ns)
+        except OSError:
+            current_meta = None
+        if current_meta is not None and current_meta == getattr(self, "_verified_installer_meta", None):
+            self._execute_verified_installer(path)
+            return
+
+        if getattr(self, "_verify_worker", None) and self._verify_worker.isRunning():
+            return
+        if hasattr(self.update_banner, "primary_btn"):
+            self.update_banner.primary_btn.setEnabled(False)
+        self.log_box.appendPlainText("[UPDATE] Verifying installer SHA-256 checksum in background...")
+        self._verify_worker = InstallerVerifyWorker(path, expected_sha256=expected_sha256, parent=self)
+        self._verify_worker.verified.connect(self._on_installer_verified)
+        self._verify_worker.finished.connect(lambda: setattr(self, "_verify_worker", None))
+        self._verify_worker.start()
 
     def _run_uninstall_flow(self):
         from ...services.updates import find_installed_uninstaller
@@ -2936,14 +3159,28 @@ class QtMainWindow(QMainWindow):
             uninstaller = ""
 
         if wipe:
-            import shutil
             from ...services.updates import get_config_dir
-            try:
-                shutil.rmtree(get_config_dir(), ignore_errors=True)
-                self.log_box.appendPlainText("[INFO] Local data wiped (settings, sessions, history).")
-            except Exception as err:
-                self.log_box.appendPlainText(f"[ERROR] Could not fully wipe local data: {err}")
 
+            if getattr(self, "_uninstall_worker", None) and self._uninstall_worker.isRunning():
+                return
+            self._uninstall_worker = UninstallWipeWorker(get_config_dir(), self)
+            self._uninstall_worker.completed.connect(
+                lambda err, u=uninstaller: self._on_uninstall_wipe_completed(err, u)
+            )
+            self._uninstall_worker.finished.connect(lambda: setattr(self, "_uninstall_worker", None))
+            self._uninstall_worker.start()
+            return
+
+        self._launch_uninstaller_and_quit(uninstaller)
+
+    def _on_uninstall_wipe_completed(self, err: str, uninstaller: str):
+        if err:
+            self.log_box.appendPlainText(f"[ERROR] Could not fully wipe local data: {err}")
+        else:
+            self.log_box.appendPlainText("[INFO] Local data wiped (settings, sessions, history).")
+        self._launch_uninstaller_and_quit(uninstaller)
+
+    def _launch_uninstaller_and_quit(self, uninstaller: str):
         if uninstaller:
             import subprocess
             self.log_box.appendPlainText("[INFO] Launching uninstaller…")
@@ -2952,9 +3189,16 @@ class QtMainWindow(QMainWindow):
 
     def _force_restart_app(self):
         """Force restart application (reboot) on Ctrl+Shift+` or menu selection."""
+        if getattr(self, "_restart_worker", None) and self._restart_worker.isRunning():
+            return
         self.log_box.appendPlainText("[INFO] Force restart requested. Terminating processes and relaunching...")
         self._save_settings()
-        _kill_own_ffmpeg_children()
+        self._restart_worker = RestartCleanupWorker(self)
+        self._restart_worker.finished.connect(self._on_restart_cleanup_finished)
+        self._restart_worker.start()
+
+    def _on_restart_cleanup_finished(self):
+        self._restart_worker = None
         from PySide6.QtCore import QProcess
         QProcess.startDetached(sys.executable, sys.argv)
         QApplication.quit()
@@ -2966,7 +3210,7 @@ class QtMainWindow(QMainWindow):
         self._retranslate_ui()
 
     def _retranslate_ui(self):
-        self.setWindowTitle(t("app.title", APP_NAME))
+        self.setWindowTitle(APP_NAME)
         # Top Menus
         if hasattr(self, "file_menu"):
             self.file_menu.setTitle(t("menu.file", "File"))
@@ -2986,6 +3230,12 @@ class QtMainWindow(QMainWindow):
             self.new_list_act.setText(t("menu.new_list", "New link list"))
         if hasattr(self, "open_folder_act"):
             self.open_folder_act.setText(t("menu.open_folder", "Open save folder"))
+        if hasattr(self, "import_file_act"):
+            self.import_file_act.setText(t("menu.import_file", "Import link list from file..."))
+        if hasattr(self, "import_clip_act"):
+            self.import_clip_act.setText(t("menu.import_clip", "Import links from clipboard"))
+        if hasattr(self, "export_failed_act"):
+            self.export_failed_act.setText(t("menu.export_failed", "Export failed links..."))
         if hasattr(self, "history_act"):
             self.history_act.setText(t("menu.history", "Link history..."))
         if hasattr(self, "exit_act"):
@@ -3018,6 +3268,8 @@ class QtMainWindow(QMainWindow):
             self.inspect_act.setText(t("menu.inspect", "Inspect local file / stream details..."))
         if hasattr(self, "zoom_in_act"):
             self.zoom_in_act.setText(t("menu.zoom_in", "Zoom in"))
+        if hasattr(self, "zoom_in_eq_act"):
+            self.zoom_in_eq_act.setText(f"{t('menu.zoom_in', 'Zoom in')} (=)")
         if hasattr(self, "zoom_out_act"):
             self.zoom_out_act.setText(t("menu.zoom_out", "Zoom out"))
         if hasattr(self, "zoom_reset_act"):
@@ -3030,6 +3282,15 @@ class QtMainWindow(QMainWindow):
             self.updates_act.setText(t("menu.updates", "Check for updates & dependencies..."))
         if hasattr(self, "about_act"):
             self.about_act.setText(t("menu.about_app", "About GGU_VDOD"))
+        if hasattr(self, "uninstall_btn"):
+            self.uninstall_btn.setText(t("home.uninstall_btn", "Uninstall"))
+            self.uninstall_btn.setMinimumWidth(self.uninstall_btn.sizeHint().width() + 16)
+        if hasattr(self, "update_btn"):
+            if self.update_btn.isEnabled():
+                self.update_btn.setText(t("home.update_btn", "Check for Updates"))
+            else:
+                self.update_btn.setText(t("home.checking_updates", "Checking…"))
+            self.update_btn.setMinimumWidth(self.update_btn.sizeHint().width() + 16)
 
         # Main Page Labels & Headers
         if hasattr(self, "page_title_lbl"):
@@ -3038,10 +3299,14 @@ class QtMainWindow(QMainWindow):
             self.subtitle_lbl.setText(t("app.subtitle", "Paste one or more video links below (one per line)"))
         if hasattr(self, "url_text"):
             self.url_text.setPlaceholderText(t("home.url_placeholder", "https://www.youtube.com/watch?v=..."))
+        if hasattr(self, "preview_title_lbl"):
+            self.preview_title_lbl.setText(t("home.preview_title", "Video preview"))
         if hasattr(self, "prev_batch_btn"):
             self.prev_batch_btn.setText(t("preview.prev", "◄ Prev"))
         if hasattr(self, "next_batch_btn"):
             self.next_batch_btn.setText(t("preview.next", "Next ►"))
+        if hasattr(self, "batch_counter_lbl"):
+            self._update_batch_navigation()
         if hasattr(self, "download_thumbnail_btn"):
             self.download_thumbnail_btn.setText(t("preview.download_thumb_btn", "Download thumbnail (HQ)"))
         preview_active = bool(getattr(self, "_current_preview_data", None))
@@ -3076,6 +3341,12 @@ class QtMainWindow(QMainWindow):
         # Advanced Toggle Bar & Cards
         if hasattr(self, "adv_title_label"):
             self.adv_title_label.setText(t("home.adv_title", "Complex & Advanced Conversion Options"))
+        if hasattr(self, "advanced_toggle"):
+            self.advanced_toggle.setText(
+                t("home.collapse_advanced", "Collapse [-]")
+                if self.advanced_toggle.isChecked()
+                else t("home.expand_advanced", "Expand [+]")
+            )
         if hasattr(self, "complex_help_btn"):
             self.complex_help_btn.setText(t("home.help_btn", "Help [?]"))
         if hasattr(self, "ffmpeg_box"):
@@ -3152,6 +3423,21 @@ class QtMainWindow(QMainWindow):
             self.clear_log_btn.setText(t("home.clear_log", "Clear Log"))
         if hasattr(self, "queue_title_lbl"):
             self.queue_title_lbl.setText(t("home.queue_title", "Download Queue"))
+        if hasattr(self, "queue_recovery_btn"):
+            self.queue_recovery_btn.setText(t("home.queue_recovery_btn", "Recovery Report"))
+        if hasattr(self, "queue_retry_btn"):
+            self.queue_retry_btn.setText(t("home.queue_retry_btn", "Retry Failed"))
+        if hasattr(self, "queue_clear_btn"):
+            self.queue_clear_btn.setText(t("home.queue_clear_btn", "Clear Queue"))
+        if hasattr(self, "queue_table"):
+            self.queue_table.setHorizontalHeaderLabels([
+                "#",
+                t("home.queue_col_title", "Title / URL"),
+                t("home.queue_col_status", "Status"),
+                t("home.queue_col_progress", "Progress"),
+                t("home.queue_col_speed", "Speed"),
+                t("home.queue_col_eta", "ETA"),
+            ])
         if hasattr(self, "update_banner") and hasattr(self.update_banner, "retranslate_ui"):
             self.update_banner.retranslate_ui()
 
@@ -3160,5 +3446,5 @@ class QtMainWindow(QMainWindow):
             self.main_tab_widget.setTabText(0, self._tab_label(t("nav.home", "Downloader Queue")))
             self.main_tab_widget.setTabText(1, self._tab_label(t("nav.auth", "Account Sessions")))
             if self.main_tab_widget.count() > 2:
-                self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
+                self.main_tab_widget.setTabText(2, self._tab_label(t("nav.mailpit", "Local Test Inbox (Mailpit)")))
 

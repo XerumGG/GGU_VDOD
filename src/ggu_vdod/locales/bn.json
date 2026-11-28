@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#097 ডেভেলপমেন্ট বিল্ড : v0.2.41",
+    "dev_build": "#098 ডেভেলপমেন্ট বিল্ড : v0.2.42",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "লগ ক্লিয়ার করুন",
     "status_idle": "প্রস্তুত",
     "status_downloading": "মিডিয়া ডাউনলোড হচ্ছে...",
-    "queue_title": "ডাউনলোড সারি"
+    "queue_title": "ডাউনলোড সারি",
+    "uninstall_btn": "আনইনস্টল করুন",
+    "update_btn": "আপডেট পরীক্ষা করুন",
+    "checking_updates": "পরীক্ষা করা হচ্ছে…",
+    "expand_advanced": "প্রসারিত করুন [+]",
+    "collapse_advanced": "সংকুচিত করুন [-]",
+    "queue_recovery_btn": "রিকভারি রিপোর্ট",
+    "queue_retry_btn": "ব্যর্থগুলো আবার চেষ্টা করুন",
+    "queue_clear_btn": "সারি পরিষ্কার করুন",
+    "queue_col_title": "শিরোনাম / URL",
+    "queue_col_status": "অবস্থা",
+    "queue_col_progress": "অগ্রগতি",
+    "queue_col_speed": "গতি",
+    "queue_col_eta": "বাকি সময়"
   },
   "preview": {
     "prev": "◄ পূর্ববর্তী",
@@ -108,7 +121,20 @@
     "clear_title": "সব সেশন ক্লিয়ার করুন",
     "clear_confirm": "আপনি কি সমস্ত সংরক্ষিত ডোমেইন সেশন মুছতে নিশ্চিত?",
     "cleared_title": "সেশন মোছা সম্পন্ন",
-    "cleared_msg": "{count} টি সেশন মোছা হয়েছে।"
+    "cleared_msg": "{count} টি সেশন মোছা হয়েছে।",
+    "add_dialog_title": "ডোমেইন ক্রেডেনশিয়াল যোগ করুন",
+    "field_domain": "ডোমেইন / URL:",
+    "domain_placeholder": "যেমন staging.local বা example.com",
+    "field_account": "অ্যাকাউন্ট লেবেল:",
+    "account_placeholder": "ব্যবহারকারীর নাম বা ইমেইল",
+    "field_secret": "গোপন কী / টোকেন:",
+    "secret_placeholder": "পাসওয়ার্ড বা অথ টোকেন",
+    "field_mode": "প্রমাণীকরণ মোড:",
+    "save_session_btn": "সেশন সংরক্ষণ করুন",
+    "anonymous": "বেনামী",
+    "never": "কখনো না",
+    "status_active": "সক্রিয়",
+    "status_expired": "মেয়াদোত্তীর্ণ"
   },
   "mailpit": {
     "title": "লোকাল টেস্ট ইনবক্স (Mailpit - টেস্ট এনভায়রনমেন্ট)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Mailpit Web UI খুলুন (127.0.0.1:8025)",
     "clear_btn": "মেইলবক্স ক্লিয়ার করুন",
     "clear_title": "Mailpit মেইলবক্স মোছা",
-    "clear_confirm": "আপনি কি লোকাল Mailpit-এর সব মেসেজ মুছে ফেলতে চান?"
+    "clear_confirm": "আপনি কি লোকাল Mailpit-এর সব মেসেজ মুছে ফেলতে চান?",
+    "status_checking": "Mailpit: পরীক্ষা করা হচ্ছে...",
+    "status_online": "Mailpit: অনলাইন ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: অফলাইন ({endpoint})"
   },
   "help": {
     "dialog_title": "অ্যাডভান্সড অপশন রেফারেন্স নির্দেশিকা",
@@ -211,7 +240,12 @@
     "title": "লোকাল ডাউনলোড হিস্ট্রি",
     "clear_btn": "হিস্ট্রি ক্লিয়ার করুন",
     "open_folder": "ডাউনলোড ফোল্ডার খুলুন",
-    "search_placeholder": "হিস্ট্রিতে খুঁজুন..."
+    "search_placeholder": "হিস্ট্রিতে খুঁজুন...",
+    "retry_selected": "নির্বাচিতগুলো আবার চেষ্টা করুন",
+    "retry_failed": "সব ব্যর্থগুলো আবার চেষ্টা করুন",
+    "retry_cancelled": "বাতিলকৃতগুলো আবার চেষ্টা করুন",
+    "clear_title": "লিঙ্ক ইতিহাস মুছুন",
+    "clear_confirm": "আপনি কি নিশ্চিত যে সব ডাউনলোড ইতিহাসের এন্ট্রি স্থায়ীভাবে মুছে ফেলতে চান?"
   },
   "settings": {
     "title": "পছন্দসমূহ এবং কনফিগারেশন",
@@ -238,7 +272,8 @@
     "show_details": "প্রযুক্তিগত বিবরণ দেখান",
     "hide_details": "প্রযুক্তিগত বিবরণ লুকান",
     "copy_details": "বিবরণ কপি করুন",
-    "copied": "কপি হয়েছে!"
+    "copied": "কপি হয়েছে!",
+    "refresh": "রিফ্রেশ করুন"
   },
   "updater": {
     "available_title": "আপডেট উপলব্ধ",

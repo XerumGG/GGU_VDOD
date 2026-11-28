@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#097 Development build : v0.2.41",
+    "dev_build": "#098 Development build : v0.2.42",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Clear Log",
     "queue_title": "Download Queue",
     "status_idle": "Ready",
-    "status_downloading": "Downloading media..."
+    "status_downloading": "Downloading media...",
+    "uninstall_btn": "Uninstall",
+    "update_btn": "Check for Updates",
+    "checking_updates": "Checking…",
+    "expand_advanced": "Expand [+]",
+    "collapse_advanced": "Collapse [-]",
+    "queue_recovery_btn": "Recovery Report",
+    "queue_retry_btn": "Retry Failed",
+    "queue_clear_btn": "Clear Queue",
+    "queue_col_title": "Title / URL",
+    "queue_col_status": "Status",
+    "queue_col_progress": "Progress",
+    "queue_col_speed": "Speed",
+    "queue_col_eta": "ETA"
   },
   "preview": {
     "prev": "◄ Prev",
@@ -108,7 +121,20 @@
     "clear_title": "Clear All Sessions",
     "clear_confirm": "Are you sure you want to delete all stored domain sessions and credentials?",
     "cleared_title": "Sessions Cleared",
-    "cleared_msg": "Cleared {count} stored session(s)."
+    "cleared_msg": "Cleared {count} stored session(s).",
+    "add_dialog_title": "Add Domain Credential",
+    "field_domain": "Domain / URL:",
+    "domain_placeholder": "e.g. staging.local or example.com",
+    "field_account": "Account Label:",
+    "account_placeholder": "Username or email",
+    "field_secret": "Secret / Token:",
+    "secret_placeholder": "Password or Auth Token",
+    "field_mode": "Auth Mode:",
+    "save_session_btn": "Save Session",
+    "anonymous": "Anonymous",
+    "never": "Never",
+    "status_active": "Active",
+    "status_expired": "Expired"
   },
   "mailpit": {
     "title": "Local Test Inbox (Mailpit - Owned Staging Only)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Open Mailpit Web UI (127.0.0.1:8025)",
     "clear_btn": "Clear Test Mailbox",
     "clear_title": "Clear Mailpit Mailbox",
-    "clear_confirm": "Are you sure you want to delete all captured messages in local Mailpit?"
+    "clear_confirm": "Are you sure you want to delete all captured messages in local Mailpit?",
+    "status_checking": "Mailpit: Checking...",
+    "status_online": "Mailpit: Online ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: Offline ({endpoint})"
   },
   "help": {
     "dialog_title": "Complex Options Reference Guide",
@@ -211,7 +240,12 @@
     "title": "Local Download History",
     "clear_btn": "Clear History",
     "open_folder": "Open Download Folder",
-    "search_placeholder": "Search history entries..."
+    "search_placeholder": "Search history entries...",
+    "retry_selected": "Retry Selected",
+    "retry_failed": "Retry All Failed",
+    "retry_cancelled": "Retry Cancelled",
+    "clear_title": "Clear Link History",
+    "clear_confirm": "Are you sure you want to permanently clear all download history entries?"
   },
   "settings": {
     "title": "Preferences & Configuration",
@@ -238,7 +272,8 @@
     "show_details": "Show Technical Details",
     "hide_details": "Hide Technical Details",
     "copy_details": "Copy Details",
-    "copied": "Copied!"
+    "copied": "Copied!",
+    "refresh": "Refresh"
   },
   "updater": {
     "available_title": "Update available",

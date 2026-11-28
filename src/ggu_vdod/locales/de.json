@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#097 Entwicklungs-Build : v0.2.41",
+    "dev_build": "#098 Entwicklungs-Build : v0.2.42",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Protokoll löschen",
     "status_idle": "Bereit",
     "status_downloading": "Medien werden heruntergeladen...",
-    "queue_title": "Download-Warteschlange"
+    "queue_title": "Download-Warteschlange",
+    "uninstall_btn": "Deinstallieren",
+    "update_btn": "Nach Updates suchen",
+    "checking_updates": "Wird geprüft…",
+    "expand_advanced": "Erweitern [+]",
+    "collapse_advanced": "Einklappen [-]",
+    "queue_recovery_btn": "Wiederherstellungsbericht",
+    "queue_retry_btn": "Fehlgeschlagene wiederholen",
+    "queue_clear_btn": "Warteschlange leeren",
+    "queue_col_title": "Titel / URL",
+    "queue_col_status": "Status",
+    "queue_col_progress": "Fortschritt",
+    "queue_col_speed": "Geschwindigkeit",
+    "queue_col_eta": "Restzeit"
   },
   "preview": {
     "prev": "◄ Zurück",
@@ -108,7 +121,20 @@
     "clear_title": "Alle Sitzungen löschen",
     "clear_confirm": "Möchten Sie wirklich alle gespeicherten Domain-Sitzungen und Zugangsdaten löschen?",
     "cleared_title": "Sitzungen gelöscht",
-    "cleared_msg": "{count} Sitzung(en) gelöscht."
+    "cleared_msg": "{count} Sitzung(en) gelöscht.",
+    "add_dialog_title": "Domain-Anmeldedaten hinzufügen",
+    "field_domain": "Domain / URL:",
+    "domain_placeholder": "z. B. staging.local oder example.com",
+    "field_account": "Kontobezeichnung:",
+    "account_placeholder": "Benutzername oder E-Mail",
+    "field_secret": "Geheimnis / Token:",
+    "secret_placeholder": "Passwort oder Auth-Token",
+    "field_mode": "Auth-Modus:",
+    "save_session_btn": "Sitzung speichern",
+    "anonymous": "Anonym",
+    "never": "Nie",
+    "status_active": "Aktiv",
+    "status_expired": "Abgelaufen"
   },
   "mailpit": {
     "title": "Lokaler Test-Posteingang (Mailpit - Testumgebung)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Mailpit Web UI öffnen (127.0.0.1:8025)",
     "clear_btn": "Postfach leeren",
     "clear_title": "Mailpit-Postfach leeren",
-    "clear_confirm": "Möchten Sie wirklich alle erfassten Nachrichten im lokalen Mailpit löschen?"
+    "clear_confirm": "Möchten Sie wirklich alle erfassten Nachrichten im lokalen Mailpit löschen?",
+    "status_checking": "Mailpit: Wird geprüft...",
+    "status_online": "Mailpit: Online ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: Offline ({endpoint})"
   },
   "help": {
     "dialog_title": "Referenzhandbuch für erweiterte Optionen",
@@ -211,7 +240,12 @@
     "title": "Lokaler Download-Verlauf",
     "clear_btn": "Verlauf löschen",
     "open_folder": "Download-Ordner öffnen",
-    "search_placeholder": "Im Verlauf suchen..."
+    "search_placeholder": "Im Verlauf suchen...",
+    "retry_selected": "Auswahl wiederholen",
+    "retry_failed": "Alle fehlgeschlagenen wiederholen",
+    "retry_cancelled": "Abgebrochene wiederholen",
+    "clear_title": "Link-Verlauf leeren",
+    "clear_confirm": "Möchten Sie wirklich alle Einträge im Download-Verlauf dauerhaft löschen?"
   },
   "settings": {
     "title": "Einstellungen & Konfiguration",
@@ -238,7 +272,8 @@
     "show_details": "Technische Details anzeigen",
     "hide_details": "Technische Details ausblenden",
     "copy_details": "Details kopieren",
-    "copied": "Kopiert!"
+    "copied": "Kopiert!",
+    "refresh": "Aktualisieren"
   },
   "updater": {
     "available_title": "Update verfügbar",

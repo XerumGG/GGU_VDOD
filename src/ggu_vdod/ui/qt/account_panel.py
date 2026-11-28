@@ -1,7 +1,7 @@
 """PySide6 Account & Session Management UI Panel for GGU_VDOD."""
 
 import time
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -17,39 +17,65 @@ class AddCredentialDialog(QDialog):
     """Dialog to manually register domain credentials."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Add Domain Credential")
+        self.setProperty("ggu_compact_dialog", True)
         self.setMinimumWidth(400)
 
         layout = QFormLayout(self)
 
+        self.domain_lbl = QLabel(self)
         self.domain_input = QLineEdit(self)
-        self.domain_input.setPlaceholderText("e.g. staging.local or example.com")
 
+        self.account_lbl = QLabel(self)
         self.account_input = QLineEdit(self)
-        self.account_input.setPlaceholderText("Username or email")
 
+        self.secret_lbl = QLabel(self)
         self.secret_input = QLineEdit(self)
         self.secret_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.secret_input.setPlaceholderText("Password or Auth Token")
 
+        self.mode_lbl = QLabel(self)
         self.mode_combo = QComboBox(self)
         self.mode_combo.addItems(["credentials", "local_test", "browser_cookie", "imported_cookies"])
 
-        layout.addRow("Domain / URL:", self.domain_input)
-        layout.addRow("Account Label:", self.account_input)
-        layout.addRow("Secret / Token:", self.secret_input)
-        layout.addRow("Auth Mode:", self.mode_combo)
+        layout.addRow(self.domain_lbl, self.domain_input)
+        layout.addRow(self.account_lbl, self.account_input)
+        layout.addRow(self.secret_lbl, self.secret_input)
+        layout.addRow(self.mode_lbl, self.mode_combo)
 
         btn_box = QHBoxLayout()
-        self.save_btn = QPushButton("Save Session", self)
+        self.save_btn = QPushButton(self)
         self.save_btn.setObjectName("primary")
-        self.cancel_btn = QPushButton("Cancel", self)
+        self.cancel_btn = QPushButton(self)
         self.save_btn.clicked.connect(self.accept)
         self.cancel_btn.clicked.connect(self.reject)
         btn_box.addWidget(self.save_btn)
         btn_box.addWidget(self.cancel_btn)
 
         layout.addRow(btn_box)
+        self._retranslate_ui()
+
+        from ...services.i18n import i18n
+        i18n.language_changed.connect(self._retranslate_ui)
+        self.finished.connect(self._disconnect_i18n)
+
+    def _disconnect_i18n(self):
+        from ...services.i18n import i18n
+        try:
+            i18n.language_changed.disconnect(self._retranslate_ui)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _retranslate_ui(self):
+        from ...services.i18n import t
+        self.setWindowTitle(t("auth.add_dialog_title", "Add Domain Credential"))
+        self.domain_lbl.setText(t("auth.field_domain", "Domain / URL:"))
+        self.domain_input.setPlaceholderText(t("auth.domain_placeholder", "e.g. staging.local or example.com"))
+        self.account_lbl.setText(t("auth.field_account", "Account Label:"))
+        self.account_input.setPlaceholderText(t("auth.account_placeholder", "Username or email"))
+        self.secret_lbl.setText(t("auth.field_secret", "Secret / Token:"))
+        self.secret_input.setPlaceholderText(t("auth.secret_placeholder", "Password or Auth Token"))
+        self.mode_lbl.setText(t("auth.field_mode", "Auth Mode:"))
+        self.save_btn.setText(t("auth.save_session_btn", "Save Session"))
+        self.cancel_btn.setText(t("dialogs.cancel", "Cancel"))
 
     def get_data(self) -> tuple[str, str, str, str]:
         return (
@@ -160,6 +186,22 @@ class AccountSessionWidget(QWidget):
             t("auth.table_expires", "Expires In"),
             t("auth.table_status", "Status"),
         ])
+        for row in range(self.table.rowCount()):
+            account_item = self.table.item(row, 1)
+            if account_item is not None and account_item.data(Qt.ItemDataRole.UserRole) == "anonymous":
+                account_item.setText(t("auth.anonymous", "Anonymous"))
+            ttl_item = self.table.item(row, 3)
+            if ttl_item is not None and ttl_item.data(Qt.ItemDataRole.UserRole) == "never":
+                ttl_item.setText(t("auth.never", "Never"))
+            status_item = self.table.item(row, 4)
+            if status_item is not None:
+                is_expired = status_item.data(Qt.ItemDataRole.UserRole)
+                if is_expired is not None:
+                    status_item.setText(
+                        t("auth.status_expired", "Expired")
+                        if is_expired
+                        else t("auth.status_active", "Active")
+                    )
         self.add_btn.setText(t("auth.add_btn", "Add Session..."))
         self.forget_btn.setText(t("auth.forget_btn", "Forget Selected"))
         self.purge_btn.setText(t("auth.purge_btn", "Purge Expired"))
@@ -170,6 +212,7 @@ class AccountSessionWidget(QWidget):
         if not force and not self.isVisible():
             return
         from ...auth.store import list_active_sessions
+        from ...services.i18n import t
         active_list = list_active_sessions()
 
         self.table.setRowCount(0)
@@ -179,7 +222,10 @@ class AccountSessionWidget(QWidget):
             self.table.insertRow(row)
 
             domain_item = QTableWidgetItem(entry.get("domain", ""))
-            account_item = QTableWidgetItem(entry.get("account_label", "Anonymous"))
+            raw_label = entry.get("account_label")
+            account_item = QTableWidgetItem(raw_label or t("auth.anonymous", "Anonymous"))
+            if not raw_label:
+                account_item.setData(Qt.ItemDataRole.UserRole, "anonymous")
             mode_item = QTableWidgetItem(entry.get("auth_mode", "credentials"))
 
             expires_at = entry.get("expires_at", 0)
@@ -188,12 +234,15 @@ class AccountSessionWidget(QWidget):
                 days = ttl_secs // 86400
                 hours = (ttl_secs % 86400) // 3600
                 ttl_str = f"{days}d {hours}h"
+                ttl_item = QTableWidgetItem(ttl_str)
             else:
-                ttl_str = "Never"
+                ttl_item = QTableWidgetItem(t("auth.never", "Never"))
+                ttl_item.setData(Qt.ItemDataRole.UserRole, "never")
 
-            ttl_item = QTableWidgetItem(ttl_str)
-            status_str = "Expired" if entry.get("is_expired") else "Active"
+            is_expired = bool(entry.get("is_expired"))
+            status_str = t("auth.status_expired", "Expired") if is_expired else t("auth.status_active", "Active")
             status_item = QTableWidgetItem(status_str)
+            status_item.setData(Qt.ItemDataRole.UserRole, is_expired)
 
             self.table.setItem(row, 0, domain_item)
             self.table.setItem(row, 1, account_item)

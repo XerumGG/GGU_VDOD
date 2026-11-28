@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#097 Versão de desenvolvimento : v0.2.41",
+    "dev_build": "#098 Versão de desenvolvimento : v0.2.42",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Limpar registro",
     "status_idle": "Pronto",
     "status_downloading": "Baixando mídia...",
-    "queue_title": "Fila de Downloads"
+    "queue_title": "Fila de Downloads",
+    "uninstall_btn": "Desinstalar",
+    "update_btn": "Verificar atualizações",
+    "checking_updates": "Verificando…",
+    "expand_advanced": "Expandir [+]",
+    "collapse_advanced": "Recolher [-]",
+    "queue_recovery_btn": "Relatório de recuperação",
+    "queue_retry_btn": "Repetir falhas",
+    "queue_clear_btn": "Limpar fila",
+    "queue_col_title": "Título / URL",
+    "queue_col_status": "Status",
+    "queue_col_progress": "Progresso",
+    "queue_col_speed": "Velocidade",
+    "queue_col_eta": "ETA"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -108,7 +121,20 @@
     "clear_title": "Limpar todas as sessões",
     "clear_confirm": "Tem certeza de que deseja excluir todas as sessões registradas?",
     "cleared_title": "Sessões limpas",
-    "cleared_msg": "{count} sessão(ões) limpa(s)."
+    "cleared_msg": "{count} sessão(ões) limpa(s).",
+    "add_dialog_title": "Adicionar credencial de domínio",
+    "field_domain": "Domínio / URL:",
+    "domain_placeholder": "ex.: staging.local ou example.com",
+    "field_account": "Rótulo da conta:",
+    "account_placeholder": "Nome de usuário ou e-mail",
+    "field_secret": "Segredo / Token:",
+    "secret_placeholder": "Senha ou token de autenticação",
+    "field_mode": "Modo de autenticação:",
+    "save_session_btn": "Salvar sessão",
+    "anonymous": "Anônimo",
+    "never": "Nunca",
+    "status_active": "Ativa",
+    "status_expired": "Expirada"
   },
   "mailpit": {
     "title": "Caixa de entrada local de testes (Mailpit)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Abrir interface Mailpit (127.0.0.1:8025)",
     "clear_btn": "Limpar caixa de entrada",
     "clear_title": "Limpar caixa do Mailpit",
-    "clear_confirm": "Tem certeza de que deseja excluir todas as mensagens capturadas no Mailpit?"
+    "clear_confirm": "Tem certeza de que deseja excluir todas as mensagens capturadas no Mailpit?",
+    "status_checking": "Mailpit: Verificando...",
+    "status_online": "Mailpit: Online ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit: Offline ({endpoint})"
   },
   "help": {
     "dialog_title": "Guia de referência de opções avançadas",
@@ -211,7 +240,12 @@
     "title": "Histórico de Downloads Locais",
     "clear_btn": "Limpar Histórico",
     "open_folder": "Abrir Pasta de Downloads",
-    "search_placeholder": "Pesquisar no histórico..."
+    "search_placeholder": "Pesquisar no histórico...",
+    "retry_selected": "Repetir selecionados",
+    "retry_failed": "Repetir todas as falhas",
+    "retry_cancelled": "Repetir cancelados",
+    "clear_title": "Limpar histórico de links",
+    "clear_confirm": "Tem certeza de que deseja apagar permanentemente todas as entradas do histórico de downloads?"
   },
   "settings": {
     "title": "Preferências e Configuração",
@@ -238,7 +272,8 @@
     "show_details": "Mostrar Detalhes Técnicos",
     "hide_details": "Ocultar Detalhes Técnicos",
     "copy_details": "Copiar Detalhes",
-    "copied": "Copiado!"
+    "copied": "Copiado!",
+    "refresh": "Atualizar"
   },
   "updater": {
     "available_title": "Atualização disponível",

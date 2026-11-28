@@ -4,6 +4,10 @@ See [Releases](../../releases) for the full, per-version notes — every release
 
 Highlights:
 
+- **v0.2.42 #098** — Phase E1 & E2 error handling mastery, UI polish & performance:
+  - **Error Handling Mastery (E1):** Added structured error classification, `BatchRecoveryDialog` with grouped recovery/retry/export actions, worker error signals on `DownloadJob`, atomic persistence backups, audio alert preference toggle, installer SHA-256/PE verification details, DPAPI/Credential Manager rollback & logging, and two-label SLD auth domain guard (`_TWO_LABEL_SLDS`).
+  - **UI Polish, Localization & Performance (E2):** Completed `_retranslate_ui()` coverage across main window, menus, queue, `MailpitInboxWidget`, and `AccountPanel`; updated `PopupWindowPolicy` for compact dialogs; polished `KeyBindingsDialog`, `LinkHistoryDialog`, `LibraryDialog`, and `DeepMediaInspectorDialog` with theme tokens; batched `history.json` writes and moved blocking update/restart/uninstall work off the UI thread.
+
 - **v0.2.41 #097** — Milestone 1–4 stabilization & hardening:
   - **Architecture & Config (M1):** Decoupled headless imports (`ggu_vdod`, `download.engine`, `services.*`) from `PySide6`; preserved all settings across saves without baking auto-detected `ffmpeg_path` into `config.json`; added `RLock`-guarded atomic config/history writes; sanitized proxy/token crash logs; fixed Arabic (`ar`) RTL startup layout direction; isolated tests from live `%LOCALAPPDATA%\GGU_VDOD`.
   - **Engine, Conversion, Probe & Preview (M2):** Fixed audio passthrough (`_is_passthrough`) and bitrate extraction; scoped trim args per post-processor; cleaned replaced sources and sidecars safely; integrated `DownloadJob` per-item callbacks across `DownloadEngine` and `QtMainWindow`; wired custom `ffmpeg_path` into `ffprobe` and ignored attached-pic cover streams; added HTTP 429 retry matching and hardened preview URL/cookie/proxy handling.

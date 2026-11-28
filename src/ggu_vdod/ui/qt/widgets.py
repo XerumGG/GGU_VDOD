@@ -1,11 +1,14 @@
 """Reusable PySide6 widgets that are independent of downloader logic."""
 
+import logging
+
 from PySide6.QtCore import QThread, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar
 
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...services.i18n import i18n, t
 
+logger = logging.getLogger(__name__)
 _detached_workers: list = []
 
 
@@ -19,8 +22,8 @@ def detach_running_worker(worker: QThread, grace_ms: int = 1000) -> None:
     if worker.isRunning():
         try:
             worker.setParent(None)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not clear parent on detached worker %s: %s", type(worker).__name__, exc)
         _detached_workers.append(worker)
         worker.finished.connect(lambda w=worker: _detached_workers.remove(w) if w in _detached_workers else None)
 

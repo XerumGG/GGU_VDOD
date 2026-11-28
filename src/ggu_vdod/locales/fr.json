@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#097 Version de développement : v0.2.41",
+    "dev_build": "#098 Version de développement : v0.2.42",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -72,7 +72,20 @@
     "clear_log": "Effacer le journal",
     "status_idle": "Prêt",
     "status_downloading": "Téléchargement des médias...",
-    "queue_title": "File de téléchargement"
+    "queue_title": "File de téléchargement",
+    "uninstall_btn": "Désinstaller",
+    "update_btn": "Rechercher des mises à jour",
+    "checking_updates": "Vérification…",
+    "expand_advanced": "Développer [+]",
+    "collapse_advanced": "Réduire [-]",
+    "queue_recovery_btn": "Rapport de récupération",
+    "queue_retry_btn": "Réessayer les échecs",
+    "queue_clear_btn": "Vider la file",
+    "queue_col_title": "Titre / URL",
+    "queue_col_status": "Statut",
+    "queue_col_progress": "Progression",
+    "queue_col_speed": "Vitesse",
+    "queue_col_eta": "Temps restant"
   },
   "preview": {
     "prev": "◄ Précédent",
@@ -108,7 +121,20 @@
     "clear_title": "Effacer toutes les sessions",
     "clear_confirm": "Voulez-vous vraiment supprimer toutes les sessions enregistrées ?",
     "cleared_title": "Sessions effacées",
-    "cleared_msg": "{count} session(s) effacée(s)."
+    "cleared_msg": "{count} session(s) effacée(s).",
+    "add_dialog_title": "Ajouter un identifiant de domaine",
+    "field_domain": "Domaine / URL :",
+    "domain_placeholder": "ex. staging.local ou example.com",
+    "field_account": "Libellé du compte :",
+    "account_placeholder": "Nom d’utilisateur ou e-mail",
+    "field_secret": "Secret / Jeton :",
+    "secret_placeholder": "Mot de passe ou jeton d’authentification",
+    "field_mode": "Mode d’authentification :",
+    "save_session_btn": "Enregistrer la session",
+    "anonymous": "Anonyme",
+    "never": "Jamais",
+    "status_active": "Actif",
+    "status_expired": "Expiré"
   },
   "mailpit": {
     "title": "Boîte de réception de test locale (Mailpit)",
@@ -123,7 +149,10 @@
     "open_webui_btn": "Ouvrir l'interface Mailpit (127.0.0.1:8025)",
     "clear_btn": "Vider la boîte de réception",
     "clear_title": "Vider la boîte Mailpit",
-    "clear_confirm": "Voulez-vous vraiment supprimer tous les messages capturés dans Mailpit ?"
+    "clear_confirm": "Voulez-vous vraiment supprimer tous les messages capturés dans Mailpit ?",
+    "status_checking": "Mailpit : Vérification...",
+    "status_online": "Mailpit : En ligne ({endpoint}{smtp_suffix})",
+    "status_offline": "Mailpit : Hors ligne ({endpoint})"
   },
   "help": {
     "dialog_title": "Guide de référence des options avancées",
@@ -211,7 +240,12 @@
     "title": "Historique des téléchargements locaux",
     "clear_btn": "Effacer l'historique",
     "open_folder": "Ouvrir le dossier de téléchargement",
-    "search_placeholder": "Rechercher dans l'historique..."
+    "search_placeholder": "Rechercher dans l'historique...",
+    "retry_selected": "Réessayer la sélection",
+    "retry_failed": "Réessayer tous les échecs",
+    "retry_cancelled": "Réessayer les annulés",
+    "clear_title": "Effacer l’historique des liens",
+    "clear_confirm": "Voulez-vous vraiment supprimer définitivement toutes les entrées de l’historique des téléchargements ?"
   },
   "settings": {
     "title": "Préférences et Configuration",
@@ -238,7 +272,8 @@
     "show_details": "Afficher les détails techniques",
     "hide_details": "Masquer les détails techniques",
     "copy_details": "Copier les détails",
-    "copied": "Copié !"
+    "copied": "Copié !",
+    "refresh": "Actualiser"
   },
   "updater": {
     "available_title": "Mise à jour disponible",
