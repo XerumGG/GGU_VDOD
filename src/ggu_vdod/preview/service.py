@@ -3,12 +3,15 @@
 import html
 from itertools import islice
 import json
+import logging
 import os
 import re
 import urllib.parse
 import urllib.request
 
 import yt_dlp
+
+logger = logging.getLogger(__name__)
 
 from ..core.constants import APP_NAME
 from ..services.network import looks_like_bot_check, looks_like_cookie_database_error
@@ -44,8 +47,8 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
         qjs_bin = get_default_qjs_path()
         if qjs_bin and os.path.exists(qjs_bin):
             options["js_runtimes"] = {"quickjs": {"path": qjs_bin}}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("QuickJS runtime lookup failed for preview: %s", exc)
 
     options["remote_components"] = ["ejs:github"]
 
@@ -55,8 +58,8 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
         target = ImpersonateTarget.from_str("chrome")
         options["impersonate"] = target
         extractor_args["generic"] = ["impersonate"]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Browser TLS impersonation unavailable for preview: %s", exc)
     if extractor_args:
         options["extractor_args"] = extractor_args
 
@@ -74,8 +77,8 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
             ):
                 options["username"] = session["account_label"]
                 options["password"] = session["secret"]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed resolving domain session for preview: %s", exc)
 
     cookies_file = (cookies_file or "").strip()
     has_browser_cookies = bool(browser and browser not in ("None", _CUSTOM_COOKIES_LABEL))
@@ -214,8 +217,8 @@ def get_public_title_preview(url, proxy=""):
             title = str(oembed.get("title") or "").strip()
             uploader = str(oembed.get("author_name") or "").strip()
             thumbnail_url = str(oembed.get("thumbnail_url") or "").strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("YouTube oEmbed preview lookup failed for %s: %s", url, exc)
 
     if not title:
         try:
@@ -248,7 +251,8 @@ def get_public_title_preview(url, proxy=""):
                 match = re.search(r"<title[^>]*>(.*?)</title>", page, flags=re.IGNORECASE | re.DOTALL)
                 if match:
                     title = html.unescape(re.sub(r"<[^>]+>", "", match.group(1))).strip()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Public HTML title preview failed for %s: %s", url, exc)
             return None
 
     title = re.sub(r"\s+", " ", title).strip()

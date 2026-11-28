@@ -1,9 +1,12 @@
 """Pure conversion and output-file policy helpers."""
 
+import logging
 import os
 import re
 
 from ..core.constants import BITRATE_MAP, COMPRESSION_OPTIONS, VIDEO_CODEC_ARGS
+
+logger = logging.getLogger(__name__)
 
 
 def valid_bitrate(value):
@@ -89,11 +92,13 @@ def video_conversion_args(settings, target_ext):
 
     # Drop a user codec the target container cannot mux; FFmpeg would fail otherwise.
     supported = CONTAINER_SUPPORTED_VIDEO_CODECS.get(target_ext)
-    if selected_codec_args and supported is not None and codec_name not in supported:
+    incompatible_codec = bool(selected_codec_args and supported is not None and codec_name not in supported)
+    if incompatible_codec:
         selected_codec_args = []
 
     needs_reencode = (
         bool(selected_codec_args)
+        or incompatible_codec
         or resolution != "Source"
         or frame_rate != "Source"
         or bool(bitrate)
@@ -184,12 +189,42 @@ def _safe_replace_file(src, dst):
     return False
 
 
+def _available_converted_fallback_path(directory, stem, target_ext):
+    """Return a unique non-`.ggu-conv.` fallback path when replacing the target fails."""
+    candidate = os.path.join(directory, f"{stem}.converted.{target_ext}")
+    if not os.path.exists(candidate):
+        return candidate
+    index = 1
+    while True:
+        candidate = os.path.join(directory, f"{stem}.converted ({index}).{target_ext}")
+        if not os.path.exists(candidate):
+            return candidate
+        index += 1
+
+
 def _finalize_converted_output(filename, out_filename, final_filename, target_ext, info):
     """Move converted output into place and remove the replaced source file."""
     if not os.path.exists(out_filename):
         return
     if _safe_replace_file(out_filename, final_filename):
         info["filepath"] = final_filename
+    elif os.path.isfile(out_filename) and os.path.getsize(out_filename) > 0:
+        dir_name = os.path.dirname(out_filename)
+        stem = os.path.splitext(os.path.basename(filename))[0]
+        fallback_path = _available_converted_fallback_path(dir_name, stem, target_ext)
+        if _safe_replace_file(out_filename, fallback_path):
+            logger.warning(
+                "Could not replace locked output '%s'; saved converted media to '%s'.",
+                final_filename,
+                fallback_path,
+            )
+            info["filepath"] = fallback_path
+        else:
+            logger.warning(
+                "Could not rename temporary converted output '%s' after lock retries.",
+                out_filename,
+            )
+            info["filepath"] = out_filename
     else:
         info["filepath"] = out_filename
     info["ext"] = target_ext
@@ -203,8 +238,8 @@ def _finalize_converted_output(filename, out_filename, final_filename, target_ex
     ):
         try:
             os.remove(filename)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Could not remove replaced source file '%s': %s", filename, exc)
 
 
 class FFmpegCustomReencodePP(FFmpegPostProcessor):
@@ -240,6 +275,23 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
         return [], info
 
 
+def _parse_kbps(value) -> float | None:
+    """Parse numeric kbps from float/int or strings like '320k' / '128 kbps'."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        return val if val > 0 else None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:kbps|k)?", text)
+    if not match:
+        return None
+    val = float(match.group(1))
+    return val if val > 0 else None
+
+
 class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
     """Convert any supported audio target with ffmpeg, including WMA, AIFF, and OGG."""
 
@@ -255,20 +307,29 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
         self.ffmpeg_args = list(ffmpeg_args or [])
         self.trim_args = list(trim_args or [])
 
-    def _is_passthrough(self, source_ext: str) -> bool:
+    def _is_passthrough(self, source_ext: str, source_abr: float | int | None = None) -> bool:
         """True when the file already matches the target and no user override
-        (non-default bitrate, sample-rate/channels/compression, trim, or explicit codec demand)
+        (bitrate mismatch/upgrade, sample-rate/channels/compression, trim, or explicit codec demand)
         requires a re-encode."""
         if source_ext != self.target_ext:
             return False
         if self.trim_args:
             return False
         args = self.ffmpeg_args
+        src_kbps = _parse_kbps(source_abr)
         for idx, flag in enumerate(args):
             if flag not in self._OVERRIDE_FLAGS:
                 continue
             if flag == "-b:a":
                 bitrate = str(args[idx + 1]).lower() if idx + 1 < len(args) else ""
+                req_kbps = _parse_kbps(bitrate)
+                if src_kbps is not None and req_kbps is not None:
+                    if bitrate in self._DEFAULT_AUDIO_BITRATES:
+                        if src_kbps >= req_kbps:
+                            continue
+                    elif abs(src_kbps - req_kbps) <= 1.0:
+                        continue
+                    return False
                 if bitrate in self._DEFAULT_AUDIO_BITRATES:
                     continue
             return False
@@ -286,7 +347,13 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
         dir_name, base_name = os.path.split(filename)
         stem = os.path.splitext(base_name)[0]
         source_ext = os.path.splitext(base_name)[1][1:].lower()
-        if self._is_passthrough(source_ext):
+        source_abr = info.get("abr") or info.get("tbr")
+        if source_abr is None:
+            for item in info.get("requested_downloads") or []:
+                if isinstance(item, dict) and (item.get("abr") or item.get("tbr")):
+                    source_abr = item.get("abr") or item.get("tbr")
+                    break
+        if self._is_passthrough(source_ext, source_abr=source_abr):
             self.to_screen(f"[FFmpeg] {self.target_ext.upper()} already matches the selected output; keeping the original file.")
             return [], info
 
@@ -321,10 +388,19 @@ def _available_final_path(directory, stem, target_ext, source_filename):
         index += 1
 
 
-def clean_video_sidecars(output_dir, started_at=0, target_ext=""):
+def clean_video_sidecars(output_dir, started_at=0, target_ext="", protected_paths=None):
     """Keep the requested media file and remove matching temporary sidecars and stream fragments."""
     if not output_dir or not os.path.isdir(output_dir):
         return 0
+
+    protected_set = {
+        os.path.normcase(os.path.abspath(p))
+        for p in (protected_paths or ())
+        if isinstance(p, str) and p
+    }
+
+    def _is_protected(path):
+        return os.path.normcase(os.path.abspath(path)) in protected_set
 
     def _is_recent(path):
         if started_at == 0:
@@ -354,7 +430,7 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext=""):
                 or ".ytdl" in cf
                 or ".ggu-conv." in cf
                 or ".ggu-converted." in cf
-            ):
+            ) and not _is_protected(path):
                 continue
             if _is_recent(path):
                 finished_media.append(name)
@@ -370,6 +446,8 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext=""):
                 or cf.endswith(".ytdl")
             ):
                 path = os.path.join(root, name)
+                if _is_protected(path):
+                    continue
                 if os.path.isfile(path) and _is_recent(path):
                     try:
                         os.remove(path)
@@ -386,7 +464,7 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext=""):
                 if name == final_name:
                     continue
                 path = os.path.join(root, name)
-                if path in removed_paths or not os.path.isfile(path):
+                if path in removed_paths or _is_protected(path) or not os.path.isfile(path):
                     continue
                 if fragment_re.match(name) and _is_recent(path):
                     try:

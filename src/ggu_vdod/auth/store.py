@@ -124,10 +124,11 @@ def save_domain_session(
     expires_at = now + (expires_in_days * 86400) if expires_in_days > 0 else 0
 
     with _STORE_LOCK:
+        cred_written = False
         # Store in Windows Credential Manager if available
         if secret and sys.platform == "win32":
-            cred_ok = write_windows_credential(domain_key, account_label.strip(), secret)
-            if not cred_ok:
+            cred_written = bool(write_windows_credential(domain_key, account_label.strip(), secret))
+            if not cred_written:
                 logger.warning(
                     "CredWriteW failed for domain '%s'; falling back to DPAPI encrypted_secret.",
                     domain_key,
@@ -135,17 +136,35 @@ def save_domain_session(
         elif not secret and sys.platform == "win32":
             delete_windows_credential(domain_key)
 
-        sessions = load_auth_sessions()
-        sessions[domain_key] = {
-            "domain": domain_key,
-            "account_label": account_label.strip(),
-            "encrypted_secret": encrypt_string(secret) if secret else "",
-            "auth_mode": auth_mode,
-            "created_at": now,
-            "expires_at": expires_at,
-        }
-        save_auth_sessions(sessions)
-        return sessions[domain_key]
+        try:
+            encrypted_secret = encrypt_string(secret) if secret else ""
+            sessions = load_auth_sessions()
+            sessions[domain_key] = {
+                "domain": domain_key,
+                "account_label": account_label.strip(),
+                "encrypted_secret": encrypted_secret,
+                "auth_mode": auth_mode,
+                "created_at": now,
+                "expires_at": expires_at,
+            }
+            save_auth_sessions(sessions)
+            return sessions[domain_key]
+        except Exception as exc:
+            if cred_written and sys.platform == "win32":
+                try:
+                    delete_windows_credential(domain_key)
+                    logger.warning(
+                        "Rolled back CredMan credential for domain '%s' after save failure: %s",
+                        domain_key,
+                        exc,
+                    )
+                except Exception as rollback_exc:
+                    logger.error(
+                        "Failed rolling back CredMan credential for domain '%s': %s",
+                        domain_key,
+                        rollback_exc,
+                    )
+            raise
 
 
 def get_domain_session(domain: str) -> dict | None:
@@ -173,7 +192,11 @@ def get_domain_session(domain: str) -> dict | None:
 
     # Fallback to DPAPI decrypted string if Credential Manager did not return secret
     if not secret and entry.get("encrypted_secret"):
-        secret = decrypt_string(entry.get("encrypted_secret", ""))
+        try:
+            secret = decrypt_string(entry.get("encrypted_secret", ""))
+        except Exception as exc:
+            logger.warning("Failed to decrypt stored secret for domain '%s': %s", domain_key, exc)
+            secret = ""
 
     return {
         "domain": entry.get("domain", domain_key),

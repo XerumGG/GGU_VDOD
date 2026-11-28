@@ -32,6 +32,10 @@ class DownloadJob:
     output_dir: str = ""
     status: JobStatus = JobStatus.QUEUED
     error: str = ""
+    error_code: str = ""
+    error_title: str = ""
+    error_recommendation: str = ""
+    error_action_type: str = ""
     progress: float = 0.0  # percent 0-100
     speed: str = "0 B/s"
     eta: str = "—"
@@ -51,6 +55,10 @@ class DownloadJob:
             "output_dir": self.output_dir,
             "status": self.status.value if isinstance(self.status, JobStatus) else str(self.status),
             "error": self.error,
+            "error_code": self.error_code,
+            "error_title": self.error_title,
+            "error_recommendation": self.error_recommendation,
+            "error_action_type": self.error_action_type,
             "progress": self.progress,
             "speed": self.speed,
             "eta": self.eta,
@@ -68,6 +76,10 @@ class DownloadJob:
         self.status = JobStatus.DOWNLOADING
         self.attempt = max(1, int(attempt))
         self.error = ""
+        self.error_code = ""
+        self.error_title = ""
+        self.error_recommendation = ""
+        self.error_action_type = ""
 
     def mark_processing(self) -> None:
         """Transition job into post-processing state."""
@@ -78,6 +90,10 @@ class DownloadJob:
         self.status = JobStatus.COMPLETED
         self.progress = 100.0
         self.error = ""
+        self.error_code = ""
+        self.error_title = ""
+        self.error_recommendation = ""
+        self.error_action_type = ""
         if title:
             self.title = title
         if output_dir:
@@ -85,15 +101,30 @@ class DownloadJob:
         if final_file:
             self.final_file = final_file
 
-    def mark_failed(self, error: str = "") -> None:
-        """Finalize job as failed while preserving the error message."""
+    def mark_failed(
+        self,
+        error: str = "",
+        error_code: str = "",
+        error_title: str = "",
+        error_recommendation: str = "",
+        error_action_type: str = "",
+    ) -> None:
+        """Finalize job as failed while preserving the error message and classified details."""
         self.status = JobStatus.FAILED
         self.error = str(error or "")
+        self.error_code = str(error_code or "")
+        self.error_title = str(error_title or "")
+        self.error_recommendation = str(error_recommendation or "")
+        self.error_action_type = str(error_action_type or "")
 
     def mark_cancelled(self, error: str = "Cancelled by user") -> None:
         """Finalize job as cancelled."""
         self.status = JobStatus.CANCELLED
         self.error = str(error or "")
+        self.error_code = ""
+        self.error_title = ""
+        self.error_recommendation = ""
+        self.error_action_type = ""
 
 
 def make_job(url: str, settings: dict, title: str = "") -> DownloadJob:

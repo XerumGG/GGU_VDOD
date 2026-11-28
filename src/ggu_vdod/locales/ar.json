@@ -233,6 +233,31 @@
     "ok": "موافق",
     "cancel": "إلغاء",
     "close": "إغلاق",
-    "rebuild_exe": "إعادة بناء البرنامج الآن"
+    "rebuild_exe": "إعادة بناء البرنامج الآن",
+    "alert_prefix": "تنبيه",
+    "show_details": "إظهار التفاصيل التقنية",
+    "hide_details": "إخفاء التفاصيل التقنية",
+    "copy_details": "نسخ التفاصيل",
+    "copied": "تم النسخ!"
+  },
+  "updater": {
+    "available_title": "يتوفر تحديث",
+    "available_tag": "يتوفر تحديث: {tag}",
+    "available_msg": "يتوفر إصدار أحدث من GGU_VDOD. هل تريد تنزيله وتثبيته الآن؟",
+    "waiting": "في الانتظار...",
+    "downloading_title": "جارٍ تنزيل التحديث {tag}...",
+    "connecting": "جارٍ الاتصال...",
+    "ready_title": "جاهز للتثبيت",
+    "ready_msg": "اكتمل التنزيل. سيتم إغلاق التطبيق أثناء تشغيل برنامج التثبيت.",
+    "failed_title": "فشل التحديث",
+    "error_prefix": "خطأ",
+    "download_btn": "تنزيل الآن",
+    "install_btn": "تثبيت وإعادة التشغيل",
+    "retry_btn": "إعادة المحاولة",
+    "dismiss_btn": "تجاهل",
+    "details_btn": "التفاصيل",
+    "releases_btn": "صفحة الإصدارات",
+    "details_title": "تفاصيل خطأ التحديث",
+    "details_desc": "تفاصيل تشخيصية منقّاة لفشل هذا التحديث:"
   }
 }

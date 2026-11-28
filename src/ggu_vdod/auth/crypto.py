@@ -1,12 +1,16 @@
 """DPAPI & PBKDF2 HMAC-SHA256 salted encryption for GGU_VDOD."""
 
 import base64
+import binascii
 import ctypes
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sys
+
+logger = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     import ctypes.wintypes
@@ -71,8 +75,11 @@ def protect_bytes(raw_data: bytes, description: str = "GGU_VDOD_DPAPI") -> bytes
                 protected = bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
                 ctypes.windll.kernel32.LocalFree(out_blob.pbData)
                 return protected
-        except Exception:
-            pass
+            last_err = ctypes.GetLastError()
+            logger.error("Windows DPAPI CryptProtectData returned False (last_error=%s).", last_err)
+        except Exception as exc:
+            logger.error("Windows DPAPI CryptProtectData failed: %s", exc)
+            raise DPAPIError("Windows DPAPI encryption failed; refusing to store secrets with a weak fallback.") from exc
         raise DPAPIError("Windows DPAPI encryption failed; refusing to store secrets with a weak fallback.")
     # Obfuscation-only fallback for non-Windows development platforms.
     salt = secrets.token_bytes(16)
@@ -102,18 +109,27 @@ def unprotect_bytes(protected_data: bytes) -> bytes:
                 unprotected = bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
                 ctypes.windll.kernel32.LocalFree(out_blob.pbData)
                 return unprotected
-        except Exception:
-            pass
-        return b""
+            last_err = ctypes.GetLastError()
+            logger.warning("Windows DPAPI CryptUnprotectData failed (last_error=%s).", last_err)
+            raise DPAPIError(f"Windows DPAPI decryption failed (error={last_err}).")
+        except DPAPIError:
+            raise
+        except Exception as exc:
+            logger.warning("Windows DPAPI CryptUnprotectData raised an exception: %s", exc)
+            raise DPAPIError(f"Windows DPAPI decryption failed: {exc}") from exc
     try:
-        if len(protected_data) > 16:
-            salt = protected_data[:16]
-            cipher = protected_data[16:]
-            key = hashlib.pbkdf2_hmac("sha256", b"GGU_VDOD_LOCAL_SECRET", salt, 100000)
-            return bytes([b ^ key[i % len(key)] for i, b in enumerate(cipher)])
-    except Exception:
-        pass
-    return b""
+        if len(protected_data) <= 16:
+            logger.warning("Protected payload too short (%d bytes) to decrypt.", len(protected_data))
+            raise DPAPIError("Protected payload is truncated or invalid.")
+        salt = protected_data[:16]
+        cipher = protected_data[16:]
+        key = hashlib.pbkdf2_hmac("sha256", b"GGU_VDOD_LOCAL_SECRET", salt, 100000)
+        return bytes([b ^ key[i % len(key)] for i, b in enumerate(cipher)])
+    except DPAPIError:
+        raise
+    except Exception as exc:
+        logger.warning("Local secret decryption failed: %s", exc)
+        raise DPAPIError(f"Local secret decryption failed: {exc}") from exc
 
 
 def encrypt_string(plaintext: str) -> str:
@@ -129,11 +145,16 @@ def decrypt_string(ciphertext_b64: str) -> str:
     if not ciphertext_b64:
         return ""
     try:
-        raw_encrypted = base64.b64decode(ciphertext_b64.encode("ascii"))
-        decrypted_bytes = unprotect_bytes(raw_encrypted)
+        raw_encrypted = base64.b64decode(ciphertext_b64.encode("ascii"), validate=True)
+    except (ValueError, UnicodeEncodeError, binascii.Error) as exc:
+        logger.warning("Corrupt base64 ciphertext passed to decrypt_string: %s", exc)
+        raise DPAPIError("Stored secret is not valid base64 ciphertext.") from exc
+    decrypted_bytes = unprotect_bytes(raw_encrypted)
+    try:
         return decrypted_bytes.decode("utf-8")
-    except Exception:
-        return ""
+    except UnicodeDecodeError as exc:
+        logger.warning("Decrypted secret bytes are not valid UTF-8: %s", exc)
+        raise DPAPIError("Decrypted secret payload is not valid UTF-8.") from exc
 
 
 def derive_key(passphrase: str, salt: bytes) -> bytes:

@@ -233,6 +233,31 @@
     "ok": "OK",
     "cancel": "Cancelar",
     "close": "Fechar",
-    "rebuild_exe": "Reconstruir Executável Agora"
+    "rebuild_exe": "Reconstruir Executável Agora",
+    "alert_prefix": "Alerta",
+    "show_details": "Mostrar Detalhes Técnicos",
+    "hide_details": "Ocultar Detalhes Técnicos",
+    "copy_details": "Copiar Detalhes",
+    "copied": "Copiado!"
+  },
+  "updater": {
+    "available_title": "Atualização disponível",
+    "available_tag": "Atualização disponível: {tag}",
+    "available_msg": "Uma nova versão do GGU_VDOD está disponível. Baixar e instalar agora?",
+    "waiting": "Aguardando...",
+    "downloading_title": "Baixando atualização {tag}...",
+    "connecting": "Conectando...",
+    "ready_title": "Pronto para Instalar",
+    "ready_msg": "Download concluído. O aplicativo será fechado enquanto o instalador é executado.",
+    "failed_title": "Falha na Atualização",
+    "error_prefix": "Erro",
+    "download_btn": "Baixar Agora",
+    "install_btn": "Instalar e Reiniciar",
+    "retry_btn": "Tentar Novamente",
+    "dismiss_btn": "Dispensar",
+    "details_btn": "Detalhes",
+    "releases_btn": "Página de Lançamentos",
+    "details_title": "Detalhes do Erro de Atualização",
+    "details_desc": "Detalhes de diagnóstico higienizados para esta falha de atualização:"
   }
 }

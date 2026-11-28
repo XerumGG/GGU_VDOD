@@ -1,11 +1,14 @@
 """Pure and low-level helpers for media preview metadata."""
 
+import logging
 import os
 import re
 import urllib.parse
 import urllib.request
 
 from ..core.constants import APP_NAME
+
+logger = logging.getLogger(__name__)
 
 
 def youtube_video_id(url):
@@ -30,8 +33,8 @@ def youtube_video_id(url):
             return ""
         if host in {"youtu.be", "www.youtu.be"}:
             return parsed.path.strip("/").split("/", 1)[0]
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as exc:
+        logger.debug("Failed parsing YouTube video ID from %r: %s", url, exc)
     return ""
 
 
@@ -64,8 +67,8 @@ def best_thumbnail_url(info, proxy=""):
             with open_url(req, timeout=3, proxy=proxy) as resp:
                 if resp.status == 200:
                     return maxres_url
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("YouTube maxresdefault check failed for %s: %s", yt_id, exc)
 
     thumbnails = [item for item in (info.get("thumbnails") or []) if item.get("url")]
     if thumbnails:
@@ -78,7 +81,8 @@ def best_thumbnail_url(info, proxy=""):
                 if "maxresdefault" in url:
                     width = max(width, 1920)
                     height = max(height, 1080)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                logger.debug("Invalid thumbnail metadata dimensions: %s", exc)
                 width = height = preference = 0
             return width * height, width, height, preference
         return max(thumbnails, key=size_score).get("url")
@@ -93,7 +97,8 @@ def download_thumbnail_bytes(thumbnail_url, max_bytes=12 * 1024 * 1024, proxy=""
         request = urllib.request.Request(thumbnail_url, headers=headers)
         with open_url(request, timeout=10, proxy=proxy) as response:
             return response.read(max_bytes)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Thumbnail download failed for %s: %s", thumbnail_url, exc)
         return None
 
 
@@ -115,7 +120,8 @@ def format_duration(seconds):
         return ""
     try:
         seconds = int(seconds)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        logger.debug("Invalid preview duration %r: %s", seconds, exc)
         return ""
     hours, remainder = divmod(seconds, 3600)
     minutes, seconds = divmod(remainder, 60)

@@ -6,6 +6,7 @@ only. Dependencies point inward: config never imports UI code.
 """
 
 from copy import deepcopy
+import logging
 
 from ..core.constants import (
     DEFAULT_KEY_BINDINGS,
@@ -17,6 +18,8 @@ from ..core.constants import (
 from .paths import get_default_output_dir
 from .store import load_config, save_config
 
+logger = logging.getLogger(__name__)
+
 
 _BOOL_KEYS = frozenset({
     "single_only",
@@ -27,6 +30,7 @@ _BOOL_KEYS = frozenset({
     "embed_metadata",
     "embed_thumbnail",
     "live_start_from_beginning",
+    "audio_alerts",
 })
 
 _NON_EMPTY_STR_KEYS = frozenset({
@@ -190,6 +194,7 @@ def default_settings() -> dict:
         # App state
         "language": "en",
         "last_update_check": 0,
+        "audio_alerts": True,
     }
 
 
@@ -199,7 +204,11 @@ class SettingsManager:
     def __init__(self):
         try:
             stored = load_config()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load configuration; using defaults: %s", exc)
+            stored = {}
+        if not isinstance(stored, dict):
+            logger.warning("Invalid configuration payload type %s; using defaults", type(stored).__name__)
             stored = {}
         self._data = _normalize_settings(stored)
 
@@ -229,8 +238,8 @@ class SettingsManager:
     def save(self):
         try:
             save_config(self._data)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist settings: %s", exc)
 
 
 settings_manager = SettingsManager()

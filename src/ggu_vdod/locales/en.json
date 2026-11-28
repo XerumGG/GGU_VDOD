@@ -233,6 +233,31 @@
     "ok": "OK",
     "cancel": "Cancel",
     "close": "Close",
-    "rebuild_exe": "Rebuild Executable Now"
+    "rebuild_exe": "Rebuild Executable Now",
+    "alert_prefix": "Alert",
+    "show_details": "Show Technical Details",
+    "hide_details": "Hide Technical Details",
+    "copy_details": "Copy Details",
+    "copied": "Copied!"
+  },
+  "updater": {
+    "available_title": "Update available",
+    "available_tag": "Update available: {tag}",
+    "available_msg": "A newer version of GGU_VDOD is available. Download and install it now?",
+    "waiting": "Waiting...",
+    "downloading_title": "Downloading update {tag}...",
+    "connecting": "Connecting...",
+    "ready_title": "Ready to Install",
+    "ready_msg": "Download complete. The app will close while the setup runs.",
+    "failed_title": "Update Failed",
+    "error_prefix": "Error",
+    "download_btn": "Download Now",
+    "install_btn": "Install & Restart",
+    "retry_btn": "Retry",
+    "dismiss_btn": "Dismiss",
+    "details_btn": "Details",
+    "releases_btn": "Releases Page",
+    "details_title": "Update Error Details",
+    "details_desc": "Sanitized diagnostic details for this update failure:"
   }
 }

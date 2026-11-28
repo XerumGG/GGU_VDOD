@@ -1,7 +1,11 @@
 """Safe local validation helpers for user-selected Netscape cookies.txt files."""
 
+import logging
 from pathlib import Path
+import shutil
+import time
 
+logger = logging.getLogger(__name__)
 
 MAX_COOKIE_FILE_SIZE = 10 * 1024 * 1024
 
@@ -19,9 +23,12 @@ def inspect_netscape_cookie_file(path):
     except OSError as error:
         raise ValueError(f"Cookie file could not be read: {error}") from error
 
+    now_ts = int(time.time())
     domains = set()
     valid_rows = 0
+    expired_rows = 0
     invalid_rows = 0
+
     for raw_line in contents.splitlines():
         line = raw_line.strip()
         if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
@@ -32,23 +39,60 @@ def inspect_netscape_cookie_file(path):
         if len(fields) != 7:
             invalid_rows += 1
             continue
+
+        # 0: domain, 1: tailmatch flag, 2: path, 3: secure, 4: expiry, 5: name, 6: value
         domain = fields[0].removeprefix("#HttpOnly_").lstrip(".").casefold()
+        flag = fields[1].strip().upper()
+        cookie_path_col = fields[2].strip()
+        secure = fields[3].strip().upper()
+        expiry_raw = fields[4].strip()
+        name = fields[5].strip()
+
         if not domain or any(char.isspace() for char in domain):
             invalid_rows += 1
             continue
+        if flag not in ("TRUE", "FALSE"):
+            invalid_rows += 1
+            continue
+        if not cookie_path_col or not cookie_path_col.startswith("/") or any(char.isspace() for char in cookie_path_col):
+            invalid_rows += 1
+            continue
+        if secure not in ("TRUE", "FALSE"):
+            invalid_rows += 1
+            continue
+        try:
+            expiry = int(expiry_raw)
+        except ValueError:
+            invalid_rows += 1
+            continue
+        if expiry < 0 or not name:
+            invalid_rows += 1
+            continue
+
         domains.add(domain)
         valid_rows += 1
+        if 0 < expiry < now_ts:
+            expired_rows += 1
 
     if not valid_rows:
         raise ValueError("This file does not contain valid Netscape-format cookie rows.")
     if invalid_rows > valid_rows:
         raise ValueError("Most entries are invalid; choose a standard Netscape-format cookies.txt file.")
-    return {"cookie_count": valid_rows, "domains": tuple(sorted(domains))}
+
+    active_rows = valid_rows - expired_rows
+    return {
+        "cookie_count": valid_rows,
+        "valid_count": active_rows,
+        "expired_count": expired_rows,
+        "invalid_count": invalid_rows,
+        "domains": tuple(sorted(domains)),
+    }
 
 
 def get_temp_cookies_dir() -> Path:
     """Return path to temporary cookie database copy folder (per-user config dir)."""
     from ..config.paths import get_config_dir
+
     tmp_dir = Path(get_config_dir()) / "temp_cookies"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     return tmp_dir
@@ -61,13 +105,14 @@ def purge_all_temporary_cookie_files() -> int:
     if tmp_dir.exists():
         for item in tmp_dir.iterdir():
             try:
-                if item.is_file():
+                if item.is_file() or item.is_symlink():
                     item.unlink()
                     count += 1
                 elif item.is_dir():
-                    import shutil
-                    shutil.rmtree(item, ignore_errors=True)
+                    shutil.rmtree(item)
                     count += 1
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning("Failed to remove temporary cookie entry %s: %s", item, exc)
+            except Exception as exc:
+                logger.warning("Unexpected error removing temporary cookie entry %s: %s", item, exc)
     return count

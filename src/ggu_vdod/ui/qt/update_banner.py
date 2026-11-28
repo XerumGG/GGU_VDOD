@@ -1,9 +1,13 @@
 import time
 from PySide6.QtCore import QEvent, Qt, Signal, QUrl
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QProgressBar, QFrame
+    QApplication, QDialog, QHBoxLayout, QVBoxLayout, QLabel, QPlainTextEdit,
+    QPushButton, QProgressBar, QFrame
 )
 from PySide6.QtGui import QColor, QDesktopServices, QPalette
+
+from ...auth.sanitizer import sanitize_log_text
+from ...services.i18n import i18n, t
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -46,10 +50,13 @@ class UpdateBanner(QFrame):
         self._last_progress_time = 0
         self._current_state = "hidden"
         self._applying_theme = False
+        self._error_summary = ""
+        self._error_raw_details = ""
 
         self.hide()
         self._build_ui()
         self._apply_theme_styles()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _resolve_theme_tokens(self):
         from .theme import BASE_FONT_SIZE, normalize_theme
@@ -167,12 +174,13 @@ class UpdateBanner(QFrame):
         mid_layout = QVBoxLayout()
         mid_layout.setSpacing(6)
 
-        self.title_label = QLabel("Update available")
+        self.title_label = QLabel(t("updater.available_title", "Update available"))
         self.title_label.setObjectName("title")
         mid_layout.addWidget(self.title_label)
 
-        self.status_label = QLabel("Waiting...")
+        self.status_label = QLabel(t("updater.waiting", "Waiting..."))
         self.status_label.setObjectName("status")
+        self.status_label.setWordWrap(True)
         mid_layout.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar()
@@ -188,18 +196,25 @@ class UpdateBanner(QFrame):
         btn_layout = QVBoxLayout()
         btn_layout.setSpacing(8)
 
-        self.primary_btn = QPushButton("Download Now")
+        self.primary_btn = QPushButton(t("updater.download_btn", "Download Now"))
         self.primary_btn.setObjectName("primary")
         self.primary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.primary_btn.clicked.connect(self._on_primary_clicked)
         btn_layout.addWidget(self.primary_btn)
 
-        self.secondary_btn = QPushButton("Dismiss")
+        self.secondary_btn = QPushButton(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.secondary_btn.clicked.connect(self._on_secondary_clicked)
         btn_layout.addWidget(self.secondary_btn)
 
-        self.release_link_btn = QPushButton("Releases Page")
+        self.details_btn = QPushButton(t("updater.details_btn", "Details"))
+        self.details_btn.setObjectName("detailsBtn")
+        self.details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.details_btn.clicked.connect(self._show_error_details)
+        self.details_btn.hide()
+        btn_layout.addWidget(self.details_btn)
+
+        self.release_link_btn = QPushButton(t("updater.releases_btn", "Releases Page"))
         self.release_link_btn.setObjectName("releaseLink")
         self.release_link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.release_link_btn.setFlat(True)
@@ -238,77 +253,162 @@ class UpdateBanner(QFrame):
             self.hide()
             self._current_state = "hidden"
             
+    def _show_error_details(self):
+        """Show sanitized updater error details with a one-click Copy button."""
+        details_text = self._error_raw_details or self._error_summary or "No additional details available."
+        dlg = QDialog(self)
+        dlg.setWindowTitle(t("updater.details_title", "Update Error Details"))
+        dlg.resize(540, 280)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        info_lbl = QLabel(t("updater.details_desc", "Sanitized diagnostic details for this update failure:"), dlg)
+        info_lbl.setWordWrap(True)
+        layout.addWidget(info_lbl)
+
+        text_box = QPlainTextEdit(dlg)
+        text_box.setObjectName("logBox")
+        text_box.setReadOnly(True)
+        text_box.setPlainText(details_text)
+        layout.addWidget(text_box, 1)
+
+        btn_row = QHBoxLayout()
+        copy_btn = QPushButton(t("dialogs.copy_details", "Copy Details"), dlg)
+
+        def _copy():
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(details_text)
+            copy_btn.setText(t("dialogs.copied", "Copied!"))
+
+        copy_btn.clicked.connect(_copy)
+        btn_row.addWidget(copy_btn)
+        btn_row.addStretch(1)
+
+        close_btn = QPushButton(t("dialogs.close", "Close"), dlg)
+        close_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+        dlg.exec()
+
     def show_available(self, release):
         self.release_info = release
         self._current_state = "available"
+        self._error_summary = ""
+        self._error_raw_details = ""
         tag = release.get("tag_name", "unknown")
-        self.title_label.setText(f"Update available: {tag}")
-        self.status_label.setText("A newer version of GGU_VDOD is available. Download and install it now?")
+        self.title_label.setText(t("updater.available_tag", f"Update available: {tag}", tag=tag))
+        self.status_label.setText(
+            t("updater.available_msg", "A newer version of GGU_VDOD is available. Download and install it now?")
+        )
         self.status_label.show()
         self.progress_bar.hide()
-        
-        self.primary_btn.setText("Download Now")
+        self.details_btn.hide()
+
+        self.primary_btn.setText(t("updater.download_btn", "Download Now"))
         self.primary_btn.show()
-        self.secondary_btn.setText("Dismiss")
+        self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.show()
-        
+
         self.show()
-        
+
     def show_downloading(self):
         self._current_state = "downloading"
+        self._error_summary = ""
+        self._error_raw_details = ""
         tag = self.release_info.get("tag_name", "unknown") if self.release_info else ""
-        self.title_label.setText(f"Downloading update {tag}...")
-        self.status_label.setText("Connecting...")
+        self.title_label.setText(t("updater.downloading_title", f"Downloading update {tag}...", tag=tag))
+        self.status_label.setText(t("updater.connecting", "Connecting..."))
         self.progress_bar.setValue(0)
         self.progress_bar.show()
-        
-        self.primary_btn.setText("Cancel")
+        self.details_btn.hide()
+
+        self.primary_btn.setText(t("dialogs.cancel", "Cancel"))
         self.secondary_btn.hide()
-        
+
         self.show()
-        
+
     def update_progress(self, done, total, speed_bps):
         now = time.monotonic()
         if now - self._last_progress_time < 0.1 and done < total:
             return
         self._last_progress_time = now
-        
+
         pct = int(done * 100 / total) if total else 0
         self.progress_bar.setValue(pct)
-        
+
         done_mb = done / (1024 * 1024)
         total_mb = total / (1024 * 1024) if total else 0
         speed_mb = speed_bps / (1024 * 1024)
-        
+
         eta_str = ""
         if speed_bps > 0 and total > done:
             eta_s = int((total - done) / speed_bps)
             eta_str = f" · ~{eta_s}s left"
-            
+
         if total > 0:
             self.status_label.setText(f"{pct}% · {done_mb:.1f} / {total_mb:.1f} MB · {speed_mb:.1f} MB/s{eta_str}")
         else:
             self.status_label.setText(f"{done_mb:.1f} MB downloaded · {speed_mb:.1f} MB/s")
-            
+
     def show_ready(self, installer_path):
         self._current_state = "ready"
+        self._error_summary = ""
+        self._error_raw_details = ""
         self.installer_path = installer_path
-        self.title_label.setText("Ready to Install")
-        self.status_label.setText("Download complete. The app will close while the setup runs.")
+        self.title_label.setText(t("updater.ready_title", "Ready to Install"))
+        self.status_label.setText(
+            t("updater.ready_msg", "Download complete. The app will close while the setup runs.")
+        )
         self.progress_bar.hide()
-        
-        self.primary_btn.setText("Install & Restart")
-        self.secondary_btn.setText("Dismiss")
+        self.details_btn.hide()
+
+        self.primary_btn.setText(t("updater.install_btn", "Install & Restart"))
+        self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.show()
         self.show()
-        
-    def show_error(self, error_msg):
+
+    def show_error(self, error_msg, raw_details: str = ""):
         self._current_state = "error"
-        self.title_label.setText("Update Failed")
-        self.status_label.setText(f"Error: {error_msg}")
+        self._error_summary = sanitize_log_text(str(error_msg or "Unknown update error")).strip()
+        self._error_raw_details = sanitize_log_text(str(raw_details or error_msg or "")).strip()
+        self.title_label.setText(t("updater.failed_title", "Update Failed"))
+        self.status_label.setText(f"{t('updater.error_prefix', 'Error')}: {self._error_summary}")
         self.progress_bar.hide()
-        
-        self.primary_btn.setText("Retry")
-        self.secondary_btn.setText("Dismiss")
+
+        self.primary_btn.setText(t("updater.retry_btn", "Retry"))
+        self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.show()
+        self.details_btn.setText(t("updater.details_btn", "Details"))
+        self.details_btn.setVisible(bool(self._error_raw_details))
         self.show()
+
+    def retranslate_ui(self, _lang_code=None):
+        """Refresh banner labels when the active UI language changes."""
+        self.release_link_btn.setText(t("updater.releases_btn", "Releases Page"))
+        self.details_btn.setText(t("updater.details_btn", "Details"))
+        if self._current_state == "available" and self.release_info:
+            tag = self.release_info.get("tag_name", "unknown")
+            self.title_label.setText(t("updater.available_tag", f"Update available: {tag}", tag=tag))
+            self.status_label.setText(
+                t("updater.available_msg", "A newer version of GGU_VDOD is available. Download and install it now?")
+            )
+            self.primary_btn.setText(t("updater.download_btn", "Download Now"))
+            self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
+        elif self._current_state == "downloading":
+            tag = self.release_info.get("tag_name", "unknown") if self.release_info else ""
+            self.title_label.setText(t("updater.downloading_title", f"Downloading update {tag}...", tag=tag))
+            self.primary_btn.setText(t("dialogs.cancel", "Cancel"))
+        elif self._current_state == "ready":
+            self.title_label.setText(t("updater.ready_title", "Ready to Install"))
+            self.status_label.setText(
+                t("updater.ready_msg", "Download complete. The app will close while the setup runs.")
+            )
+            self.primary_btn.setText(t("updater.install_btn", "Install & Restart"))
+            self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
+        elif self._current_state == "error":
+            self.title_label.setText(t("updater.failed_title", "Update Failed"))
+            self.status_label.setText(f"{t('updater.error_prefix', 'Error')}: {self._error_summary}")
+            self.primary_btn.setText(t("updater.retry_btn", "Retry"))
+            self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))

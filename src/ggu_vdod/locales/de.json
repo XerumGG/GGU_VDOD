@@ -233,6 +233,31 @@
     "ok": "OK",
     "cancel": "Abbrechen",
     "close": "Schließen",
-    "rebuild_exe": "Executable jetzt neu erstellen"
+    "rebuild_exe": "Executable jetzt neu erstellen",
+    "alert_prefix": "Hinweis",
+    "show_details": "Technische Details anzeigen",
+    "hide_details": "Technische Details ausblenden",
+    "copy_details": "Details kopieren",
+    "copied": "Kopiert!"
+  },
+  "updater": {
+    "available_title": "Update verfügbar",
+    "available_tag": "Update verfügbar: {tag}",
+    "available_msg": "Eine neuere Version von GGU_VDOD ist verfügbar. Jetzt herunterladen und installieren?",
+    "waiting": "Warten...",
+    "downloading_title": "Update {tag} wird heruntergeladen...",
+    "connecting": "Verbindung wird hergestellt...",
+    "ready_title": "Bereit zur Installation",
+    "ready_msg": "Download abgeschlossen. Die App wird geschlossen, während das Setup ausgeführt wird.",
+    "failed_title": "Update fehlgeschlagen",
+    "error_prefix": "Fehler",
+    "download_btn": "Jetzt herunterladen",
+    "install_btn": "Installieren & Neu starten",
+    "retry_btn": "Erneut versuchen",
+    "dismiss_btn": "Verwerfen",
+    "details_btn": "Details",
+    "releases_btn": "Releases-Seite",
+    "details_title": "Update-Fehlerdetails",
+    "details_desc": "Bereinigte Diagnosedetails für diesen Update-Fehler:"
   }
 }

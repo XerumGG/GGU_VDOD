@@ -3,12 +3,15 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import socket
 import struct
 import urllib.parse
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 RELEASES_API = "https://api.github.com/repos/XerumGG/GGU_VDOD/releases/latest"
 RELEASES_PAGE = "https://github.com/XerumGG/GGU_VDOD/releases/latest"
@@ -112,8 +115,12 @@ def _fetch_via_releases_page(timeout):
         if asset_match:
             href = asset_match.group(1)
             installer_url = "https://github.com" + href if href.startswith("/") else href
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(
+            "Failed to scrape installer asset URL from %s: %s",
+            EXPANDED_ASSETS.format(tag=encoded_tag),
+            exc,
+        )
 
     return {
         "tag_name": tag,
@@ -132,29 +139,37 @@ def is_newer(latest_tuple):
 MIN_INSTALLER_BYTES = 5 * 1024 * 1024
 
 
-def verify_installer_file(path, expected_sha256: str = "", min_bytes: int = MIN_INSTALLER_BYTES):
-    """True only if path is a valid PE executable above min_bytes (and matches expected_sha256 if given)."""
+def verify_installer_detailed(
+    path, expected_sha256: str = "", min_bytes: int = MIN_INSTALLER_BYTES
+) -> tuple[bool, str]:
+    """Verify installer PE executable and return (ok, human_readable_reason)."""
     try:
         if not path or not os.path.isfile(path):
-            return False
+            return False, f"Installer file is missing or not a regular file: {path or '(empty path)'}"
         size = os.path.getsize(path)
         if size < min_bytes or size < 0x40:
-            return False
+            return (
+                False,
+                f"Installer file is too small ({size} bytes; expected at least {max(min_bytes, 0x40)} bytes).",
+            )
 
         with open(path, "rb") as f:
             dos_header = f.read(0x40)
             if len(dos_header) < 0x40 or dos_header[:2] != b"MZ":
-                return False
+                return (
+                    False,
+                    "Installer file is missing a valid MZ executable header (may be corrupt or an HTML error page).",
+                )
             e_lfanew = struct.unpack("<I", dos_header[0x3C:0x40])[0]
             if e_lfanew < 0x40 or e_lfanew + 4 > size:
-                return False
+                return False, "Installer file has an invalid PE header offset (corrupt or truncated executable)."
             f.seek(e_lfanew)
             if f.read(4) != b"PE\x00\x00":
-                return False
+                return False, "Installer file is missing a valid PE signature (not a valid Windows executable)."
 
             expected_hex = _extract_sha256_digest(expected_sha256)
             if str(expected_sha256 or "").strip() and not expected_hex:
-                return False
+                return False, "Expected SHA-256 checksum is malformed."
             if expected_hex:
                 f.seek(0)
                 hasher = hashlib.sha256()
@@ -163,11 +178,21 @@ def verify_installer_file(path, expected_sha256: str = "", min_bytes: int = MIN_
                     if not chunk:
                         break
                     hasher.update(chunk)
-                if not hmac.compare_digest(hasher.hexdigest().lower(), expected_hex):
-                    return False
-        return True
-    except OSError:
-        return False
+                actual_hex = hasher.hexdigest().lower()
+                if not hmac.compare_digest(actual_hex, expected_hex):
+                    return (
+                        False,
+                        f"Installer SHA-256 mismatch (expected {expected_hex[:12]}..., got {actual_hex[:12]}...).",
+                    )
+        return True, "Installer verified."
+    except OSError as exc:
+        return False, f"Could not read installer file for verification: {exc}"
+
+
+def verify_installer_file(path, expected_sha256: str = "", min_bytes: int = MIN_INSTALLER_BYTES):
+    """True only if path is a valid PE executable above min_bytes (and matches expected_sha256 if given)."""
+    ok, _reason = verify_installer_detailed(path, expected_sha256=expected_sha256, min_bytes=min_bytes)
+    return ok
 
 
 def download_installer(url, dest_path, progress_cb=None, timeout=30,
@@ -195,13 +220,18 @@ def download_installer(url, dest_path, progress_cb=None, timeout=30,
             if final_scheme and final_scheme != "https":
                 raise ValueError(f"Redirected installer URL must use https:// (got {final_url!r})")
 
-        total = int(response.headers.get("Content-Length") or 0)
         done = 0
         start_time = _time.monotonic()
         last_activity = start_time
         window_start = start_time
         window_bytes = 0
         try:
+            raw_len = str(response.headers.get("Content-Length") or "").strip()
+            try:
+                total = max(0, int(raw_len)) if raw_len else 0
+            except (TypeError, ValueError) as exc:
+                logger.warning("Ignoring invalid Content-Length header %r: %s", raw_len, exc)
+                total = 0
             with open(dest_path, "wb") as f:
                 while True:
                     if should_stop is not None and should_stop():

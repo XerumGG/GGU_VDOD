@@ -5,6 +5,7 @@ from email.parser import BytesParser
 import fnmatch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import re
 import socketserver
 import threading
@@ -12,6 +13,8 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MAILPIT_URL = "http://127.0.0.1:8025"
 DEFAULT_TEST_DOMAIN_ALLOWLIST = ["localhost", "127.0.0.1", "*.local", "*.test", "*.staging", "*.dev"]
@@ -266,7 +269,8 @@ class _EmbeddedSMTPHandler(socketserver.StreamRequestHandler):
                 ctype = part.get_content_type()
                 try:
                     content = part.get_content()
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Email multipart decode fallback: %s", exc)
                     payload = part.get_payload(decode=True) or b""
                     content = payload.decode("utf-8", errors="replace")
                 if not isinstance(content, str):
@@ -279,7 +283,8 @@ class _EmbeddedSMTPHandler(socketserver.StreamRequestHandler):
             ctype = parsed.get_content_type()
             try:
                 content = parsed.get_content()
-            except Exception:
+            except Exception as exc:
+                logger.debug("Email single-part decode fallback: %s", exc)
                 payload = parsed.get_payload(decode=True) or b""
                 content = payload.decode("utf-8", errors="replace")
             if isinstance(content, str):
@@ -454,7 +459,8 @@ class EmbeddedMailpitServer:
                 cls._server_thread.start()
                 cls._start_smtp_listener(smtp_port)
                 return True
-            except Exception:
+            except Exception as exc:
+                logger.warning("Failed to start embedded Mailpit server on port %s: %s", port, exc)
                 cls.stop()
                 return False
 
@@ -468,7 +474,8 @@ class EmbeddedMailpitServer:
                 cls._smtp_thread = threading.Thread(target=cls._smtpd.serve_forever, daemon=True)
                 cls._smtp_thread.start()
                 return True
-            except OSError:
+            except OSError as exc:
+                logger.debug("Embedded SMTP listener bind failed on port %s: %s", candidate_port, exc)
                 cls._smtpd = None
                 cls.smtp_port = None
         return False
@@ -481,8 +488,8 @@ class EmbeddedMailpitServer:
                 try:
                     cls._httpd.shutdown()
                     cls._httpd.server_close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Error shutting down embedded Mailpit HTTP server: %s", exc)
                 cls._httpd = None
                 cls._server_thread = None
                 cls.http_port = None
@@ -490,8 +497,8 @@ class EmbeddedMailpitServer:
                 try:
                     cls._smtpd.shutdown()
                     cls._smtpd.server_close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Error shutting down embedded Mailpit SMTP server: %s", exc)
                 cls._smtpd = None
                 cls._smtp_thread = None
                 cls.smtp_port = None
@@ -563,7 +570,8 @@ class MailpitClient:
                             self.last_info = info
                             self.smtp_port = info.get("smtp_port")
                         return True
-            except Exception:
+            except Exception as exc:
+                logger.debug("Mailpit server probe failed for %s: %s", candidate, exc)
                 continue
 
         if allow_embedded_fallback and EmbeddedMailpitServer.start_if_needed(8025):
@@ -584,8 +592,8 @@ class MailpitClient:
                 if resp.status == 200:
                     data = json.loads(resp.read().decode("utf-8"))
                     return data.get("messages", [])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Mailpit list_messages failed for %s: %s", self.base_url, exc)
         return []
 
     def get_message(self, message_id: str) -> dict | None:
@@ -599,8 +607,8 @@ class MailpitClient:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 if resp.status == 200:
                     return json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Mailpit get_message(%s) failed: %s", message_id, exc)
         return None
 
     @staticmethod
@@ -648,8 +656,8 @@ class MailpitClient:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 if resp.status in (200, 201):
                     return json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Mailpit send_message failed for %s: %s", self.base_url, exc)
         return None
 
     def delete_message(self, message_id: str) -> bool:
@@ -663,7 +671,8 @@ class MailpitClient:
             )
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status in (200, 204)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Mailpit delete_message(%s) failed: %s", message_id, exc)
             return False
 
     def delete_all_messages(self) -> bool:
@@ -672,5 +681,6 @@ class MailpitClient:
             req = urllib.request.Request(f"{self.base_url}/api/v1/messages", method="DELETE", headers={"User-Agent": "GGU_VDOD/0.1"})
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status in (200, 204)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Mailpit delete_all_messages failed: %s", exc)
             return False

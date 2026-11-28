@@ -1,8 +1,18 @@
 """Unit test suite for ErrorClassifier, ErrorDetails, and Error System in GGU_VDOD."""
 
 import unittest
-from src.ggu_vdod.services.errors import classify_error, ErrorDetails
-from src.ggu_vdod.services.audio import play_error_sound, play_success_sound, sound_pattern_for
+from src.ggu_vdod.services.errors import (
+    classify_error,
+    build_batch_recovery_report,
+    format_batch_recovery_text,
+    ErrorDetails,
+)
+from src.ggu_vdod.services.audio import (
+    _ERROR_SOUND_PATTERNS,
+    play_error_sound,
+    play_success_sound,
+    sound_pattern_for,
+)
 
 
 class TestErrorClassification(unittest.TestCase):
@@ -192,6 +202,48 @@ class TestErrorClassification(unittest.TestCase):
             sound_pattern_for("MB_ICONEXCLAMATION", "ERR_RATE_LIMITED_429"),
             sound_pattern_for("MB_ICONASTERISK", "ERR_AGE_RESTRICTED"),
         )
+        patterns = list(_ERROR_SOUND_PATTERNS.values())
+        self.assertEqual(len(patterns), len(set(patterns)))
+
+    def test_url_numbers_in_context_do_not_trigger_false_http_codes(self):
+        details = classify_error(
+            RuntimeError("unexpected glitch"),
+            context="https://example.com/403/404/429/500?id=410",
+        )
+        self.assertEqual(details.code, "ERR_UNHANDLED_EXCEPTION")
+
+    def test_geoblock_not_shadowed_by_video_unavailable(self):
+        details = classify_error(
+            "ERROR: [youtube] Video unavailable. The uploader has not made this video available in your country"
+        )
+        self.assertEqual(details.code, "ERR_GEOBLOCKED")
+
+    def test_new_e1_categories_and_batch_report(self):
+        cases = [
+            ("HTTP Error 401: Unauthorized", "ERR_UNAUTHORIZED"),
+            ("HTTP Error 410: Gone", "ERR_VIDEO_GONE_410"),
+            ("HTTP Error 502: Bad Gateway", "ERR_SERVER_5XX"),
+            ("SSLCertVerificationError: certificate verify failed", "ERR_SSL_ERROR"),
+            ("PermissionError: [WinError 32] The process cannot access the file because it is being used by another process", "ERR_FILE_LOCKED"),
+            ("UnsupportedError: Unsupported URL: https://example.com/page", "ERR_UNSUPPORTED_URL"),
+            ("ExtractorError: Unable to extract video data; JSONDecodeError", "ERR_EXTRACTOR_FAILED"),
+            ("ERROR: This video is DRM protected (Widevine)", "ERR_DRM_PROTECTED"),
+            ("ERROR: This live event will begin in 2 hours", "ERR_LIVE_OFFLINE"),
+            ("ERROR: Unknown encoder 'libbad'", "ERR_POSTPROCESS_FAILED"),
+        ]
+        for msg, expected_code in cases:
+            with self.subTest(msg=msg):
+                self.assertEqual(classify_error(msg).code, expected_code)
+
+        report = build_batch_recovery_report([
+            ("https://example.com/1", "HTTP Error 401: Unauthorized"),
+            ("https://example.com/2", "HTTP Error 503: Service Unavailable"),
+        ])
+        self.assertEqual(report["total_failed"], 2)
+        self.assertEqual(report["by_code"], {"ERR_UNAUTHORIZED": 1, "ERR_SERVER_5XX": 1})
+        text = format_batch_recovery_text(report)
+        self.assertIn("ERR_UNAUTHORIZED", text)
+        self.assertIn("ERR_SERVER_5XX", text)
 
 
 if __name__ == "__main__":

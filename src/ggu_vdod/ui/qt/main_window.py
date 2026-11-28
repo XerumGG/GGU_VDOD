@@ -46,10 +46,11 @@ from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
 from .mailpit_inbox import MailpitTestInboxWidget
 from .dialogs import (
-    AboutDialog, DeepMediaInspectorDialog,
+    AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog,
     ErrorAlertDialog, FontPreferencesDialog, HelpCenterDialog, KeyBindingsDialog, LibraryDialog,
     LinkHistoryDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
     ThemePreferencesDialog, UpdateCheckDialog,
+    _build_batch_recovery_report_compat, _format_batch_recovery_text_compat,
 )
 from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
 from .theme import BASE_FONT_SIZE, apply_theme, normalize_theme
@@ -87,10 +88,14 @@ class PreviewWorker(QThread):
         self.proxy = proxy
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
+
         try:
             preview = fetch_preview(self.url, self.browser, self.cookies_file, self.proxy)
+            if not isinstance(preview, dict) or not preview:
+                raise RuntimeError("Preview extractor returned no metadata.")
         except Exception as error:
-            self.preview_failed.emit(self.token, str(error))
+            self.preview_failed.emit(self.token, sanitize_log_text(str(error) or type(error).__name__))
         else:
             self.preview_ready.emit(self.token, preview)
 
@@ -107,6 +112,8 @@ class ThumbnailDownloadWorker(QThread):
         self.output_dir = output_dir
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
+
         try:
             raw_bytes = download_thumbnail_bytes(self.thumbnail_url)
             if not raw_bytes:
@@ -125,6 +132,7 @@ class ThumbnailDownloadWorker(QThread):
                 *(f"{name}{i}" for name in ("COM", "LPT") for i in range(1, 10)),
             }:
                 safe_title = "thumbnail"
+            os.makedirs(self.output_dir, exist_ok=True)
             save_path = os.path.join(self.output_dir, f"{safe_title}_HQ{ext}")
             index = 1
             while os.path.exists(save_path):
@@ -136,7 +144,7 @@ class ThumbnailDownloadWorker(QThread):
 
             self.thumbnail_saved.emit(save_path)
         except Exception as err:
-            self.thumbnail_failed.emit(str(err))
+            self.thumbnail_failed.emit(sanitize_log_text(str(err) or type(err).__name__))
 
 
 class FormatListWorker(QThread):
@@ -153,9 +161,11 @@ class FormatListWorker(QThread):
         self.proxy = proxy
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
+
         try:
-            yt_dlp = _load_yt_dlp()
-            if not yt_dlp:
+            yt_dlp_mod = _load_yt_dlp()
+            if not yt_dlp_mod:
                 raise RuntimeError("yt-dlp library is missing.")
             options = {
                 "quiet": True,
@@ -170,16 +180,42 @@ class FormatListWorker(QThread):
                     options["js_runtimes"] = {"quickjs": {"path": qjs_bin}}
             except Exception:
                 pass
+            try:
+                from yt_dlp.networking.impersonate import ImpersonateTarget
+                options["impersonate"] = ImpersonateTarget.from_str("chrome")
+                options.setdefault("extractor_args", {})["generic"] = ["impersonate"]
+            except Exception:
+                pass
+            try:
+                from ...download.engine import _inject_domain_auth
+                _inject_domain_auth(options, self.url)
+            except Exception:
+                pass
             if self.cookies_file and os.path.exists(self.cookies_file):
                 options["cookiefile"] = self.cookies_file
             elif self.browser and self.browser not in ("None", "Custom cookies.txt file..."):
                 options["cookiesfrombrowser"] = (self.browser.lower(),)
             if self.proxy:
                 options["proxy"] = self.proxy
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(self.url, download=False)
+
+            try:
+                with yt_dlp_mod.YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(self.url, download=False)
+            except Exception as first_err:
+                if "impersonate" in options:
+                    fallback_opts = dict(options)
+                    fallback_opts.pop("impersonate", None)
+                    fallback_opts.pop("extractor_args", None)
+                    with yt_dlp_mod.YoutubeDL(fallback_opts) as ydl:
+                        info = ydl.extract_info(self.url, download=False)
+                else:
+                    raise first_err
+
+            if not isinstance(info, dict):
+                raise RuntimeError("Extractor returned no format metadata for this URL.")
+
             rows = []
-            for item in info.get("formats", []):
+            for item in info.get("formats") or []:
                 rows.append({
                     "id": item.get("format_id", "?"),
                     "ext": item.get("ext", "?"),
@@ -190,7 +226,7 @@ class FormatListWorker(QThread):
                 })
             self.formats_ready.emit(rows)
         except Exception as error:
-            self.formats_failed.emit(str(error))
+            self.formats_failed.emit(sanitize_log_text(str(error) or type(error).__name__))
 
 
 
@@ -388,6 +424,9 @@ class QtMainWindow(QMainWindow):
         self._pending_error_alerts = []
         self._active_error_alert = None
         self._failed_this_run = []
+        self._failed_by_url = {}
+        self._suppressed_error_alerts = 0
+        self._error_overflow_notified = False
         self._queue_rows = {}
         self._active_queue_url = ""
         self._current_preview_data = None
@@ -506,6 +545,13 @@ class QtMainWindow(QMainWindow):
         self.pref_theme_act = QAction(t("menu.pref_theme", "Preferences - Themes and colors..."), self)
         self.pref_theme_act.triggered.connect(self._show_theme_dialog)
         self.edit_menu.addAction(self.pref_theme_act)
+
+        self.audio_alerts_act = QAction(t("settings.audio_alerts", "Audio Error & Completion Alerts"), self)
+        self.audio_alerts_act.setCheckable(True)
+        self.audio_alerts_act.setChecked(bool(self._config.get("audio_alerts", True)))
+        self.audio_alerts_act.setToolTip("Play audible error cues and completion notification chimes.")
+        self.audio_alerts_act.toggled.connect(self._on_audio_alerts_toggled)
+        self.edit_menu.addAction(self.audio_alerts_act)
 
         self.edit_menu.addSeparator()
         self.restart_act = QAction(t("menu.restart", "Force restart application (reboot)"), self)
@@ -1100,6 +1146,11 @@ class QtMainWindow(QMainWindow):
         self.queue_title_lbl = QLabel(t("home.queue_title", "Download Queue"))
         queue_hdr.addWidget(self.queue_title_lbl)
         queue_hdr.addStretch(1)
+        self.queue_recovery_btn = QPushButton("Recovery Report")
+        self.queue_recovery_btn.setEnabled(False)
+        self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
+        self.queue_recovery_btn.clicked.connect(self._show_batch_recovery_dialog)
+        queue_hdr.addWidget(self.queue_recovery_btn)
         self.queue_retry_btn = QPushButton("Retry Failed")
         self.queue_retry_btn.setObjectName("primary")
         self.queue_retry_btn.setEnabled(False)
@@ -1111,6 +1162,30 @@ class QtMainWindow(QMainWindow):
         self.queue_clear_btn.clicked.connect(self._clear_queue_view)
         queue_hdr.addWidget(self.queue_clear_btn)
         queue_layout.addLayout(queue_hdr)
+
+        self.recovery_banner = QFrame()
+        self.recovery_banner.setObjectName("panel")
+        rec_row = QHBoxLayout(self.recovery_banner)
+        rec_row.setContentsMargins(10, 6, 10, 6)
+        rec_row.setSpacing(8)
+        self.recovery_banner_lbl = QLabel("")
+        self.recovery_banner_lbl.setWordWrap(True)
+        rec_row.addWidget(self.recovery_banner_lbl, 1)
+        self.recovery_view_btn = QPushButton("View Recovery Report")
+        self.recovery_view_btn.setObjectName("primary")
+        self.recovery_view_btn.clicked.connect(self._show_batch_recovery_dialog)
+        rec_row.addWidget(self.recovery_view_btn)
+        self.recovery_retry_btn = QPushButton("Retry All Failed")
+        self.recovery_retry_btn.clicked.connect(self._retry_failed_from_queue)
+        rec_row.addWidget(self.recovery_retry_btn)
+        self.recovery_export_btn = QPushButton("Export Report")
+        self.recovery_export_btn.clicked.connect(self._export_failed_links)
+        rec_row.addWidget(self.recovery_export_btn)
+        self.recovery_dismiss_btn = QPushButton("Dismiss")
+        self.recovery_dismiss_btn.clicked.connect(self.recovery_banner.hide)
+        rec_row.addWidget(self.recovery_dismiss_btn)
+        self.recovery_banner.hide()
+        queue_layout.addWidget(self.recovery_banner)
 
         self.queue_table = QTableWidget()
         self.queue_table.setColumnCount(6)
@@ -1218,6 +1293,10 @@ class QtMainWindow(QMainWindow):
         self.end_time_input.setText(self._config.get("end_time", ""))
         self.pattern_input.setText(self._config.get("filename_pattern", ""))
         self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
+        if hasattr(self, "audio_alerts_act"):
+            self.audio_alerts_act.blockSignals(True)
+            self.audio_alerts_act.setChecked(bool(self._config.get("audio_alerts", True)))
+            self.audio_alerts_act.blockSignals(False)
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
@@ -1253,13 +1332,26 @@ class QtMainWindow(QMainWindow):
         from .dialogs import UpdateCheckWorker
         self._scheduled_update_worker = UpdateCheckWorker(self)
         self._scheduled_update_worker.results_ready.connect(self._on_scheduled_update_results)
+        self._scheduled_update_worker.failed.connect(self._on_scheduled_update_check_failed)
         self._scheduled_update_worker.start()
+
+    def _on_scheduled_update_check_failed(self, error):
+        from ...services.errors import classify_error
+        details = classify_error(error, context="update check")
+        self.log_box.appendPlainText(
+            f"[WARNING] Scheduled component update check failed [{details.code}]: {details.title} — {details.simple_message}"
+        )
 
     def _on_scheduled_update_results(self, results):
         updates = [f"{name} (Installed: {inst}, Latest: {lat})" for name, ctype, inst, lat, status in results if status == "Update available"]
+        failed_items = [name for name, _ctype, _inst, _lat, status in results if str(status).startswith("Check failed")]
         if updates:
             msg = f"[NOTICE] Scheduled 24-hr update check: {len(updates)} component update(s) available -> " + ", ".join(updates)
             self.log_box.appendPlainText(msg)
+        elif failed_items:
+            self.log_box.appendPlainText(
+                f"[WARNING] Scheduled 24-hr update check could not verify: {', '.join(failed_items)}."
+            )
         else:
             self.log_box.appendPlainText("[INFO] Scheduled 24-hr update check complete: All frameworks, libraries, and binaries are up to date.")
 
@@ -1320,12 +1412,23 @@ class QtMainWindow(QMainWindow):
             self,
         )
         worker.formats_ready.connect(self._show_format_list)
-        worker.formats_failed.connect(lambda error: self.log_box.appendPlainText(f"[ERROR] Failed to fetch formats: {error}"))
+        worker.formats_failed.connect(lambda error, u=url: self._on_format_list_failed(u, error))
         worker.finished.connect(lambda: self.list_formats_btn.setEnabled(True))
         worker.finished.connect(lambda: self._format_workers.discard(worker))
         worker.finished.connect(worker.deleteLater)
         self._format_workers.add(worker)
         worker.start()
+
+    def _on_format_list_failed(self, url: str, error: str):
+        from ...services.errors import classify_error
+
+        details = classify_error(error, context=url)
+        self.log_box.appendPlainText(
+            f"[ERROR] Failed to fetch formats [{details.code}] {details.title}: {details.simple_message}"
+        )
+        dlg = ErrorAlertDialog(details, self, url=url)
+        result = dlg.exec()
+        self._handle_error_alert_action(result, source="format")
 
     def _show_format_list(self, formats):
         self.log_box.appendPlainText(f"\nAvailable Formats ({len(formats)}):")
@@ -1420,8 +1523,20 @@ class QtMainWindow(QMainWindow):
             "theme_name": self._config.get("theme_name", "Dark"),
             "theme_colors": normalize_theme(self._config.get("theme_colors")),
             "language": language,
+            "audio_alerts": self._is_audio_alerts_enabled(),
             "last_update_check": last_update_check,
         }
+
+    def _is_audio_alerts_enabled(self) -> bool:
+        if hasattr(self, "audio_alerts_act"):
+            return bool(self.audio_alerts_act.isChecked())
+        return bool(self._config.get("audio_alerts", True))
+
+    def _on_audio_alerts_toggled(self, checked: bool):
+        self._config["audio_alerts"] = bool(checked)
+        self._save_settings()
+        state = "enabled" if checked else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Audio error & completion alerts {state}.")
 
     def _save_settings(self):
         if not self._persist_settings:
@@ -1551,8 +1666,19 @@ class QtMainWindow(QMainWindow):
 
     def _open_output_folder(self):
         folder = self.output_path.text().strip() or get_default_output_dir()
-        os.makedirs(folder, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+                raise RuntimeError(f"Could not open save folder in file manager: {folder}")
+        except Exception as err:
+            from ...services.errors import classify_error
+            details = classify_error(err, context=folder)
+            self.log_box.appendPlainText(
+                f"[ERROR] Could not open save folder [{details.code}]: {details.simple_message}"
+            )
+            dlg = ErrorAlertDialog(details, self)
+            result = dlg.exec()
+            self._handle_error_alert_action(result, source="folder")
 
     def _edit_focused(self, action):
         widget = QApplication.focusWidget()
@@ -1735,12 +1861,20 @@ class QtMainWindow(QMainWindow):
     def _apply_preview_error(self, token, error):
         if token != self._preview_token:
             return
+        from ...services.errors import classify_error
+
         self._ghost_timer.stop()
         self._current_preview_data = None
+        url = self._current_preview_url()
+        details = classify_error(error, context=url)
         self.preview_title.setText("Preview unavailable")
         self.preview_source.setText("Source: unavailable")
-        self.preview_details.setText("No public metadata could be loaded for this link.")
-        self.preview_status.setText(f"Preview unavailable: {explain_download_error(error)}")
+        self.preview_details.setText(details.simple_message)
+        self.preview_status.setText(f"Preview unavailable [{details.code}]: {details.title}")
+        self.preview_status.setToolTip(f"{details.recommendation}\n\n{details.raw_log}")
+        self.log_box.appendPlainText(
+            f"[WARNING] Preview unavailable [{details.code}] {details.title}: {details.simple_message}"
+        )
         self.download_thumbnail_btn.setEnabled(False)
         self.preview_image.setPixmap(QPixmap())
         self.preview_image.setText("Thumbnail unavailable")
@@ -1774,18 +1908,41 @@ class QtMainWindow(QMainWindow):
             return
 
         out_dir = self.output_path.text().strip() or get_default_output_dir()
-        os.makedirs(out_dir, exist_ok=True)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except Exception as err:
+            from ...services.errors import classify_error
+            details = classify_error(err, context=out_dir)
+            self.log_box.appendPlainText(
+                f"[ERROR] Could not prepare thumbnail folder [{details.code}]: {details.simple_message}"
+            )
+            dlg = ErrorAlertDialog(details, self)
+            result = dlg.exec()
+            self._handle_error_alert_action(result, source="thumbnail")
+            return
+
         url = self._current_preview_data["thumbnail_url"]
         title = self._current_preview_data.get("title", "thumbnail")
 
         self.log_box.appendPlainText(f"[INFO] Downloading thumbnail HQ for '{title}'...")
         worker = ThumbnailDownloadWorker(url, title, out_dir, self)
         worker.thumbnail_saved.connect(lambda path: self.log_box.appendPlainText(f"[SUCCESS] Thumbnail saved: {path}"))
-        worker.thumbnail_failed.connect(lambda err: self.log_box.appendPlainText(f"[ERROR] Failed to save thumbnail: {err}"))
+        worker.thumbnail_failed.connect(lambda err, u=url: self._on_thumbnail_failed(u, err))
         worker.finished.connect(lambda w=worker: self._thumbnail_workers.discard(w))
         worker.finished.connect(worker.deleteLater)
         self._thumbnail_workers.add(worker)
         worker.start()
+
+    def _on_thumbnail_failed(self, url: str, err: str):
+        from ...services.errors import classify_error
+
+        details = classify_error(err, context=url)
+        self.log_box.appendPlainText(
+            f"[ERROR] Failed to save thumbnail [{details.code}] {details.title}: {details.simple_message}"
+        )
+        dlg = ErrorAlertDialog(details, self, url=url)
+        result = dlg.exec()
+        self._handle_error_alert_action(result, source="thumbnail")
 
 
     def _start_download(self):
@@ -1902,6 +2059,12 @@ class QtMainWindow(QMainWindow):
             self.cancel_button.setEnabled(True)
             self.log_box.appendPlainText(f"\n=== Starting Download Operation for {len(urls)} item(s) ===")
             self._failed_this_run = []
+            self._failed_by_url = {}
+            self._pending_error_alerts.clear()
+            self._suppressed_error_alerts = 0
+            self._error_overflow_notified = False
+            self.recovery_banner.hide()
+            self.queue_recovery_btn.setEnabled(False)
             self._queue_reset([("", u) for u in urls])
 
             old_worker = self._download_worker
@@ -2043,6 +2206,24 @@ class QtMainWindow(QMainWindow):
         self.queue_table.item(row, 4).setText(data.get("download_rate") or "\u2014")
         self.queue_table.item(row, 5).setText(data.get("eta") or "\u2014")
 
+    def _apply_queue_failure_details(self, url: str, details):
+        row = self._queue_row_for_url(url)
+        if row is None or details is None:
+            return
+        item = self.queue_table.item(row, 2)
+        if item is None:
+            return
+        label = f"Failed [{details.code}]: {details.title}"
+        if len(label) > 52:
+            label = label[:49] + "…"
+        item.setText(label)
+        item.setForeground(QColor("#ff6b6b"))
+        item.setToolTip(
+            f"[{details.code}] {details.title}\n"
+            f"{details.simple_message}\n"
+            f"Recommended Action: {details.recommendation}"
+        )
+
     def _on_queue_item_finished(self, url, succeeded, _format_type, result=None):
         row = self._queue_row_for_url(url)
         if row is not None:
@@ -2056,7 +2237,14 @@ class QtMainWindow(QMainWindow):
         if succeeded:
             self._queue_set_status(url, "Completed", "#57c26a")
         else:
-            self._queue_set_status(url, "Failed", "#ff6b6b")
+            details = self._failed_by_url.get(url)
+            if details is None and isinstance(result, dict) and (result.get("error") or result.get("error_code")):
+                from ...services.errors import classify_error
+                details = classify_error(result.get("error") or result.get("error_code"), context=url)
+            if details is not None:
+                self._apply_queue_failure_details(url, details)
+            else:
+                self._queue_set_status(url, "Failed", "#ff6b6b")
 
     def _on_queue_completed(self, _success_count, _failure_count):
         # Anything still marked queued was skipped (cancel or duplicate skip).
@@ -2065,10 +2253,11 @@ class QtMainWindow(QMainWindow):
             if item and item.text() == "Queued":
                 item.setText("Skipped")
         has_failures = any(
-            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text() == "Failed"
+            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text().startswith("Failed")
             for r in range(self.queue_table.rowCount())
-        )
+        ) or bool(self._failed_this_run)
         self.queue_retry_btn.setEnabled(has_failures)
+        self.queue_recovery_btn.setEnabled(bool(self._failed_this_run))
 
     def _clear_queue_view(self):
         self._queue_rows = {}
@@ -2080,11 +2269,17 @@ class QtMainWindow(QMainWindow):
         failed = []
         for row in range(self.queue_table.rowCount()):
             status = self.queue_table.item(row, 2)
-            if status and status.text() == "Failed":
+            if status and status.text().startswith("Failed"):
                 title_item = self.queue_table.item(row, 1)
                 url = title_item.data(Qt.ItemDataRole.UserRole) if title_item else ""
                 if url and url not in failed:
                     failed.append(url)
+        if not failed and self._failed_this_run:
+            for item in self._failed_this_run:
+                url = item.get("url", "") if isinstance(item, dict) else (item[0] if isinstance(item, (tuple, list)) and item else "")
+                cleaned = str(url or "").strip()
+                if cleaned and cleaned != "(Queue Worker)" and cleaned not in failed:
+                    failed.append(cleaned)
         if not failed:
             QMessageBox.information(self, "Nothing to retry", "No failed items in the current queue.")
             return
@@ -2121,7 +2316,16 @@ class QtMainWindow(QMainWindow):
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
         except Exception as err:
-            QMessageBox.warning(self, "Import failed", f"Could not read the file:\n{err}")
+            from ...services.errors import classify_error
+            details = classify_error(err, context=path)
+            self.log_box.appendPlainText(
+                f"[ERROR] Failed to import links [{details.code}]: {details.simple_message}"
+            )
+            QMessageBox.warning(
+                self,
+                f"Import failed: {details.title}",
+                f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
+            )
             return
         urls = self._extract_urls_from_text(content)
         if not urls:
@@ -2138,73 +2342,150 @@ class QtMainWindow(QMainWindow):
         self._append_urls_to_box(urls)
         QMessageBox.information(self, "Links imported", f"{len(urls)} link(s) added to the download box.")
 
-    def _export_failed_links(self):
+    def _collect_failures_for_recovery(self):
         failed = list(self._failed_this_run)
         if not failed:
             from ...config.store import load_history as _load_history
             failed = [
-                (h.get("url", ""), "from history")
+                (h.get("url", ""), "Failed in previous run (from history)")
                 for h in _load_history()
                 if str(h.get("status", "")).startswith("Failed")
             ]
-        urls = []
-        seen = set()
-        for url, _reason in failed:
-            cleaned = (url or "").strip()
-            if cleaned and cleaned not in seen:
-                seen.add(cleaned)
-                urls.append(cleaned)
-        if not urls:
+        return failed
+
+    def _show_batch_recovery_dialog(self):
+        failures = self._collect_failures_for_recovery()
+        if not failures:
+            QMessageBox.information(self, "No failures recorded", "No failed downloads recorded for this run or in history.")
+            return
+        dlg = BatchRecoveryDialog(
+            failures,
+            self,
+            suppressed_count=getattr(self, "_suppressed_error_alerts", 0),
+        )
+        result = dlg.exec()
+        if result == BatchRecoveryDialog.RESULT_RETRY_FAILED and dlg.retry_urls:
+            self.url_text.setPlainText("\n".join(dlg.retry_urls))
+            self._start_download()
+
+    def _export_failed_links(self):
+        failed = self._collect_failures_for_recovery()
+        report = _build_batch_recovery_report_compat(failed)
+        items = report.get("items") or []
+        if not items:
             QMessageBox.information(self, "Nothing to export", "No failed downloads recorded.")
             return
-        default_name = time.strftime("GGU_VDOD_failed_links_%Y%m%d_%H%M%S.txt")
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Export failed links", default_name, "Text files (*.txt);;All files (*.*)",
+        default_name = time.strftime("GGU_VDOD_recovery_report_%Y%m%d_%H%M%S.txt")
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export failed links & recovery report",
+            default_name,
+            "Recovery Report (*.txt);;JSON Recovery Report (*.json);;Plain URL List (*.txt);;All files (*.*)",
         )
         if not path:
             return
         try:
+            parent_dir = os.path.dirname(path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            filter_lower = (selected_filter or "").lower()
+            if path.lower().endswith(".json") or "json" in filter_lower:
+                content = json.dumps(report, indent=2, ensure_ascii=False)
+            elif "plain url" in filter_lower:
+                urls = []
+                seen = set()
+                for item in items:
+                    u = str(item.get("url") or "").strip()
+                    if u and u != "(Queue Worker)" and u not in seen:
+                        seen.add(u)
+                        urls.append(u)
+                content = "\n".join(urls) + ("\n" if urls else "")
+            else:
+                content = _format_batch_recovery_text_compat(report)
             with open(path, "w", encoding="utf-8") as f:
-                for url in urls:
-                    f.write(f"{url}\n")
+                f.write(content)
         except Exception as err:
-            QMessageBox.warning(self, "Export failed", f"Could not write the file:\n{err}")
+            from ...services.errors import classify_error
+            details = classify_error(err, context=path)
+            self.log_box.appendPlainText(
+                f"[ERROR] Failed to export recovery report [{details.code}]: {details.simple_message}"
+            )
+            QMessageBox.warning(
+                self,
+                f"Export failed: {details.title}",
+                f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
+            )
             return
-        QMessageBox.information(self, "Exported", f"{len(urls)} failed link(s) written to:\n{path}")
+        QMessageBox.information(
+            self,
+            "Exported",
+            f"Recovery report ({len(items)} failed item(s)) written to:\n{path}",
+        )
 
     def _play_notification_sound(self):
-        """Play Windows default notification sound chime when a download finishes."""
-        if sys.platform == "win32":
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
-            except Exception:
-                pass
+        """Play completion sound chime if audio alerts are enabled."""
+        if not self._is_audio_alerts_enabled():
+            return
+        import inspect
+        from ...services.audio import play_success_sound
+
+        sig = inspect.signature(play_success_sound)
+        if "enabled" in sig.parameters:
+            play_success_sound(enabled=True)
+        else:
+            play_success_sound()
 
     def _on_download_complete(self, success_count, failure_count):
         self.download_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.queue_clear_btn.setEnabled(True)
+        self.queue_recovery_btn.setEnabled(bool(self._failed_this_run) or failure_count > 0)
         self.log_box.appendPlainText(f"\n[FINISHED] Queue finished: {success_count} succeeded, {failure_count} failed.")
-        if failure_count > 0:
+        if failure_count > 0 or self._failed_this_run:
+            total_failed = max(int(failure_count or 0), len(self._failed_this_run))
             self.transfer_status.status_label.setText(
-                f"Status: Downloaded {success_count}; failed {failure_count}."
+                f"Status: Downloaded {success_count}; failed {total_failed}."
             )
+            banner_msg = f"{total_failed} item(s) failed in this batch."
+            if self._suppressed_error_alerts > 0:
+                banner_msg += f" ({self._suppressed_error_alerts} alert modal(s) suppressed; all failures captured.)"
+            self.recovery_banner_lbl.setText(banner_msg)
+            self.recovery_banner.show()
         else:
+            self.recovery_banner.hide()
             self.transfer_status.status_label.setText(f"Status: Downloaded {success_count}; no failures.")
-            from ...services.audio import play_success_sound
-            play_success_sound()
+            if success_count > 0:
+                self._play_notification_sound()
 
     def _queue_error_alert(self, url, error_message):
-        """Show the original classified failure on the UI thread, one alert at a time."""
+        """Always record every failure and show classified alerts up to the modal cap."""
         from ...services.errors import classify_error
 
-        if len(self._pending_error_alerts) >= 25:
-            return
-        if url:
-            self._failed_this_run.append((url, str(error_message)))
         details = classify_error(error_message, context=url)
-        self._pending_error_alerts.append(details)
+        self._failed_this_run.append({
+            "url": str(url or ""),
+            "code": details.code,
+            "title": details.title,
+            "message": details.simple_message,
+            "recommendation": details.recommendation,
+            "action_type": details.action_type,
+            "raw_log": details.raw_log,
+        })
+        if url:
+            self._failed_by_url[url] = details
+            self._apply_queue_failure_details(url, details)
+        self.queue_recovery_btn.setEnabled(True)
+
+        if len(self._pending_error_alerts) >= 25:
+            self._suppressed_error_alerts += 1
+            if not self._error_overflow_notified:
+                self._error_overflow_notified = True
+                self.log_box.appendPlainText(
+                    "[WARNING] More than 25 errors occurred; remaining modal alerts suppressed to prevent dialog storm. "
+                    "All failures are recorded in the Batch Recovery Report."
+                )
+            return
+        self._pending_error_alerts.append((details, str(url or "")))
         self._show_next_error_alert()
 
     def _show_next_error_alert(self):
@@ -2213,7 +2494,13 @@ class QtMainWindow(QMainWindow):
         if not self._pending_error_alerts:
             return
 
-        dialog = ErrorAlertDialog(self._pending_error_alerts.pop(0), self)
+        entry = self._pending_error_alerts.pop(0)
+        if isinstance(entry, tuple) and len(entry) == 2:
+            details, url = entry
+        else:
+            details, url = entry, ""
+
+        dialog = ErrorAlertDialog(details, self, url=url)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
         self._active_error_alert = dialog
@@ -2224,11 +2511,17 @@ class QtMainWindow(QMainWindow):
 
     def _retry_queue_after_alert(self):
         if self._download_worker and self._download_worker.isRunning():
+            self._download_worker.wait(100)
+        if self._download_worker and self._download_worker.isRunning():
+            self.log_box.appendPlainText(
+                "[INFO] Download queue is still active; click 'Retry Failed' after the batch finishes."
+            )
             return
+        self._pending_error_alerts.clear()
         has_failed = any(
-            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text() == "Failed"
+            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text().startswith("Failed")
             for r in range(self.queue_table.rowCount())
-        )
+        ) or bool(self._failed_this_run)
         if has_failed:
             self._retry_failed_from_queue()
         elif self.url_text.toPlainText().strip():
@@ -2277,7 +2570,7 @@ class QtMainWindow(QMainWindow):
             output_dir=output_dir,
             final_file=final_file,
         )
-        if succeeded:
+        if succeeded and self.queue_table.rowCount() > 1:
             self._play_notification_sound()
 
     def closeEvent(self, event):
@@ -2468,12 +2761,20 @@ class QtMainWindow(QMainWindow):
     def _on_update_check_done(self, release):
         from ...services import updates
         from ...core.version import DEVELOPMENT_BUILD_LABEL
-        latest = updates.is_newer(release["version_tuple"])
+        if not isinstance(release, dict):
+            self.log_box.appendPlainText("[WARNING] Update check returned malformed release data.")
+            self.update_banner.show_error(
+                "GitHub update check returned unexpected metadata.",
+                raw_details=f"Expected release dict, got: {type(release).__name__}",
+            )
+            return
+        tag_name = release.get("tag_name") or "unknown"
+        latest = updates.is_newer(release.get("version_tuple", ()))
         if not latest:
             QMessageBox.information(
                 self, "Up to date",
                 f"This app: {DEVELOPMENT_BUILD_LABEL}\n"
-                f"Latest GitHub release: {release['tag_name'] or 'unknown'}\n\n"
+                f"Latest GitHub release: {tag_name}\n\n"
                 "You are running the newest published release."
             )
             return
@@ -2484,7 +2785,7 @@ class QtMainWindow(QMainWindow):
                 self,
                 "Update available",
                 f"This app: {DEVELOPMENT_BUILD_LABEL}\n"
-                f"Latest release: {release['tag_name']}\n\n"
+                f"Latest release: {tag_name}\n\n"
                 "A newer version is available, but no direct installer asset was found.\n"
                 "Open the GitHub Releases page to download it manually?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -2499,17 +2800,30 @@ class QtMainWindow(QMainWindow):
     def _start_update_download(self):
         import tempfile
         release = self.update_banner.release_info
-        if not release:
+        if not isinstance(release, dict) or not release:
             return
-            
+
+        existing_dl = getattr(self, "_update_dl_worker", None)
+        if existing_dl is not None:
+            if hasattr(existing_dl, "cancel"):
+                existing_dl.cancel()
+            detach_running_worker(existing_dl, grace_ms=400)
+
         installer_url = release.get("installer_url")
+        if not installer_url:
+            self.update_banner.show_error(
+                "No installer download URL is available for this release.",
+                raw_details="Missing installer_url in release metadata.",
+            )
+            return
         expected_sha256 = str(release.get("sha256") or "")
         self._pending_update_sha256 = expected_sha256
-        dest = os.path.join(tempfile.gettempdir(), f"GGU_VDOD-setup-{release['tag_name']}.exe")
+        tag_name = release.get("tag_name") or "latest"
+        dest = os.path.join(tempfile.gettempdir(), f"GGU_VDOD-setup-{tag_name}.exe")
         self.log_box.appendPlainText(
-            f"[UPDATE] Downloading {release['tag_name']} — the app will close when the setup launches."
+            f"[UPDATE] Downloading {tag_name} — the app will close when the setup launches."
         )
-        
+
         self.update_banner.show_downloading()
 
         self._update_dl_worker = UpdateDownloadWorker(
@@ -2529,8 +2843,18 @@ class QtMainWindow(QMainWindow):
         self.update_banner.show_ready(dest)
 
     def _on_update_download_failed(self, error):
-        self.log_box.appendPlainText(f"[UPDATE] Download failed: {error}")
-        self.update_banner.show_error(error)
+        from ...services.errors import classify_error
+
+        details = classify_error(error, context="update download")
+        summary = f"{details.title} — {details.simple_message}"
+        raw_details = (
+            f"[{details.code}] {details.title}\n"
+            f"{details.simple_message}\n\n"
+            f"Recommended Action: {details.recommendation}\n\n"
+            f"{details.raw_log}"
+        )
+        self.log_box.appendPlainText(f"[UPDATE] Download failed [{details.code}]: {summary}")
+        self.update_banner.show_error(summary, raw_details=raw_details)
 
     def _launch_update(self, path):
         from ...services import updates
@@ -2538,16 +2862,29 @@ class QtMainWindow(QMainWindow):
         expected_sha256 = str(
             getattr(self, "_pending_update_sha256", "") or release.get("sha256") or ""
         )
-        if not path or not updates.verify_installer_file(
-            path, expected_sha256=expected_sha256
-        ):
+        if not path:
+            self.log_box.appendPlainText("[UPDATE] No installer path was provided; verification skipped.")
+            self.update_banner.show_error("No installer path was provided for verification.")
+            return
+
+        if hasattr(updates, "verify_installer_detailed"):
+            ok, reason = updates.verify_installer_detailed(path, expected_sha256=expected_sha256)
+        else:
+            ok = updates.verify_installer_file(path, expected_sha256=expected_sha256)
+            reason = "" if ok else "Downloaded file failed installer verification (invalid PE or SHA-256 mismatch)."
+
+        if not ok:
             try:
-                if path and os.path.exists(path):
+                if os.path.exists(path):
                     os.remove(path)
-            except Exception:
-                pass
-            self.log_box.appendPlainText("[UPDATE] Downloaded file failed verification; deleted.")
-            self.update_banner.show_error("Downloaded file failed verification.")
+            except Exception as rm_err:
+                self.log_box.appendPlainText(f"[WARNING] Could not remove invalid installer '{path}': {rm_err}")
+            display_reason = reason or "Downloaded file failed verification."
+            self.log_box.appendPlainText(f"[UPDATE] {display_reason}; deleted.")
+            self.update_banner.show_error(
+                display_reason,
+                raw_details=f"Installer Verification Failed\nPath: {path}\nReason: {display_reason}",
+            )
             return
 
         self.log_box.appendPlainText(f"[UPDATE] Launching installer: {path}")
@@ -2671,6 +3008,8 @@ class QtMainWindow(QMainWindow):
             self.pref_font_act.setText(t("menu.pref_font", "Preferences - UI Font panel..."))
         if hasattr(self, "pref_theme_act"):
             self.pref_theme_act.setText(t("menu.pref_theme", "Preferences - Themes and colors..."))
+        if hasattr(self, "audio_alerts_act"):
+            self.audio_alerts_act.setText(t("settings.audio_alerts", "Audio Error & Completion Alerts"))
         if hasattr(self, "restart_act"):
             self.restart_act.setText(t("menu.restart", "Force restart application (reboot)"))
         if hasattr(self, "library_act"):
@@ -2811,6 +3150,10 @@ class QtMainWindow(QMainWindow):
             self.log_title_lbl.setText(t("home.log_title", "Log Stream"))
         if hasattr(self, "clear_log_btn"):
             self.clear_log_btn.setText(t("home.clear_log", "Clear Log"))
+        if hasattr(self, "queue_title_lbl"):
+            self.queue_title_lbl.setText(t("home.queue_title", "Download Queue"))
+        if hasattr(self, "update_banner") and hasattr(self.update_banner, "retranslate_ui"):
+            self.update_banner.retranslate_ui()
 
         # Navigation Tabs
         if hasattr(self, "main_tab_widget"):

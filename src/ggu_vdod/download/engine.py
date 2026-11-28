@@ -6,6 +6,7 @@ the download pipeline testable and reusable without a running Qt loop.
 """
 
 import inspect
+import logging
 import os
 import re
 import signal
@@ -17,6 +18,7 @@ import urllib.parse
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 os.environ.setdefault("PYTHONUTF8", "1")
 
+from ..auth.sanitizer import sanitize_log_text
 from ..config.paths import (
     get_default_ffmpeg_dir, get_default_ffmpeg_path,
     get_default_output_dir, get_default_qjs_path,
@@ -31,11 +33,14 @@ from ..core.constants import (
 )
 from ..core.formatting import format_bytes, format_rate
 from ..services import network as network_service
+from ..services.errors import classify_error
 from ..services.network import (
     explain_download_error, looks_like_bot_check, looks_like_connection_error,
     looks_like_cookie_database_error, looks_like_subtitle_rate_limit,
 )
 from .model import DownloadJob, JobStatus, make_job
+
+logger = logging.getLogger(__name__)
 
 
 class DownloadCancelled(Exception):
@@ -165,17 +170,17 @@ def kill_own_ffmpeg_children():
             for pid in pids:
                 try:
                     _terminate_win32_pid(pid)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as exc:
+                    logger.debug("Failed terminating ffmpeg PID %s: %s", pid, exc)
+        except Exception as exc:
+            logger.warning("Failed enumerating child ffmpeg PIDs on win32: %s", exc)
         return
 
     for pid in tracked:
         try:
             os.kill(pid, signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed sending SIGTERM to ffmpeg PID %s: %s", pid, exc)
 
 
 def format_eta_clean(eta_seconds) -> str:
@@ -232,8 +237,8 @@ def _collect_js_runtimes() -> dict:
             if rt_path:
                 key = "quickjs" if rt == "qjs" else rt
                 js_runtimes[key] = {"path": rt_path}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed collecting JS runtimes: %s", exc)
     return js_runtimes
 
 
@@ -244,8 +249,8 @@ def _apply_impersonate_opts(ydl_opts: dict) -> None:
         target = ImpersonateTarget.from_str("chrome")
         ydl_opts["impersonate"] = target
         ydl_opts.setdefault("extractor_args", {})["generic"] = ["impersonate"]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Browser TLS impersonation unavailable: %s", exc)
 
 
 def _apply_cookies_and_proxy(ydl_opts: dict, settings: dict) -> None:
@@ -275,21 +280,16 @@ def _is_credential_auth_mode(auth_mode) -> bool:
 def _resolve_domain_session_for_url(url: str) -> tuple[str, dict | None]:
     """Resolve an active AuthManager session by walking exact host then parent domains."""
     try:
-        from ..auth.manager import AuthManager
+        from ..auth.manager import AuthManager, domain_lookup_candidates
         host = AuthManager.extract_domain(url)
         if not host:
             return "", None
-        parts = host.split(".")
-        if len(parts) <= 2:
-            candidates = [host]
-        else:
-            candidates = [".".join(parts[i:]) for i in range(len(parts) - 1)]
-        for candidate in candidates:
+        for candidate in domain_lookup_candidates(host):
             session = AuthManager.resolve_domain_session(candidate)
             if session:
-                return candidate, session
-    except Exception:
-        pass
+                return (session.get("domain") or candidate), session
+    except Exception as exc:
+        logger.warning("Failed resolving domain session for %s: %s", url, exc)
     return "", None
 
 
@@ -345,7 +345,6 @@ def _resolve_entry_url(entry: dict, playlist_url: str) -> str:
         if candidate.startswith(("/", "./", "../")) or (
             ("/" in candidate or "." in candidate)
             and not any(ch.isspace() for ch in candidate)
-            and candidate != "wrong"
         ):
             joined = urllib.parse.urljoin(playlist_url, candidate)
             if joined.lower().startswith(("http://", "https://")):
@@ -418,7 +417,10 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, setti
                     expanded.append(("", url))
             else:
                 expanded.append(("", url))
-    except Exception:
+    except Exception as exc:
+        logger.warning("Playlist expansion failed; falling back to raw URLs: %s", exc)
+        if log:
+            log(f"[WARNING] Playlist expansion failed; using raw URLs: {exc}")
         return [("", u) for u in urls]
 
     # Deduplicate identical media URLs while keeping the first title.
@@ -433,7 +435,19 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, setti
 
 
 class YTDLPEventLogger:
-    """Forward yt-dlp messages into a sink callable, throttled every 10 seconds."""
+    """Forward yt-dlp messages into a sink callable, preserving phase diagnostics."""
+
+    _PHASE_DIAGNOSTIC_PREFIXES = (
+        "[merger]",
+        "[ffmpeg]",
+        "[extractaudio]",
+        "[metadata]",
+        "[embedthumbnail]",
+    )
+    _FRAGMENT_PROGRESS_RE = re.compile(
+        r"\b(?:downloading|skipping)\s+fragment\s+\d+|\bfrag(?:ment)?\s+\d+\s*(?:/|of)\s*\d+",
+        re.IGNORECASE,
+    )
 
     def __init__(self, emit):
         self._emit = emit
@@ -443,12 +457,16 @@ class YTDLPEventLogger:
         if not message:
             return
         text = str(message).strip()
-        if text.startswith("[download]") or text.startswith("[debug]") or "frag" in text.lower():
+        lower = text.lower()
+        if lower.startswith("[download]") or lower.startswith("[debug]") or self._FRAGMENT_PROGRESS_RE.search(text):
+            return
+        clean_msg = re.sub(r"^\[[^\]]+\]\s*", "", text)
+        if lower.startswith(self._PHASE_DIAGNOSTIC_PREFIXES):
+            self._emit(f"[STATUS] {clean_msg or text}")
             return
         now = time.time()
         if now - self._last_log_time >= 10.0:
             self._last_log_time = now
-            clean_msg = re.sub(r"^\[[^\]]+\]\s*", "", text)
             self._emit(f"[STATUS] {clean_msg}")
 
     def warning(self, message):
@@ -570,8 +588,8 @@ class DownloadEngine:
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             ):
                 return get_ffprobe_binary_path(custom_ffmpeg_path=custom)
-        except (ValueError, TypeError):
-            pass
+        except (ValueError, TypeError) as exc:
+            logger.debug("Could not inspect get_ffprobe_binary_path signature: %s", exc)
         return get_ffprobe_binary_path()
 
     @staticmethod
@@ -665,8 +683,8 @@ class DownloadEngine:
                         recent_outputs.append(path)
             if recent_outputs:
                 return max(recent_outputs, key=os.path.getmtime)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Failed scanning output directory %s for final file: %s", output_dir, exc)
         return ""
 
     def run_queue(self, urls):
@@ -705,6 +723,10 @@ class DownloadEngine:
                     "output_dir": base_res.get("output_dir") or job.output_dir,
                     "final_file": base_res.get("final_file") or job.final_file,
                     "error": "",
+                    "error_code": "",
+                    "error_title": "",
+                    "error_recommendation": "",
+                    "error_action_type": "",
                     "job": job.snapshot(),
                 }
             else:
@@ -713,6 +735,10 @@ class DownloadEngine:
                     "output_dir": job.output_dir,
                     "final_file": job.final_file,
                     "error": job.error,
+                    "error_code": job.error_code,
+                    "error_title": job.error_title,
+                    "error_recommendation": job.error_recommendation,
+                    "error_action_type": job.error_action_type,
                     "job": job.snapshot(),
                 }
 
@@ -845,9 +871,19 @@ class DownloadEngine:
                 break
 
         err_msg = str(last_error) if last_error is not None else "Download failed"
-        job.mark_failed(err_msg)
+        err_details = classify_error(last_error if last_error is not None else err_msg, context=url)
+        job.mark_failed(
+            err_msg,
+            error_code=err_details.code,
+            error_title=err_details.title,
+            error_recommendation=err_details.recommendation,
+            error_action_type=err_details.action_type or "",
+        )
         self.last_result = {}
-        self._log(f"[ERROR] Failed {url}: {explain_download_error(last_error or err_msg)}")
+        self._log(
+            f"[ERROR] [{err_details.code}] Failed {url}: "
+            f"{sanitize_log_text(explain_download_error(last_error or err_msg))}"
+        )
         self._error(url, err_msg)
         return False
 
@@ -868,7 +904,7 @@ class DownloadEngine:
 
         job = self.current_job if (self.current_job is not None and self.current_job.url == url) else None
         last_emit = [0.0]
-        disk_state = {"checked": False}
+        disk_state = {"checked": False, "needs_conversion": False}
 
         def progress_hook(d):
             if self.cancelled():
@@ -884,16 +920,19 @@ class DownloadEngine:
                 if total and not disk_state["checked"]:
                     # First time the real size is known: compare against free space.
                     disk_state["checked"] = True
+                    multiplier = 2.15 if disk_state["needs_conversion"] else 1.15
+                    required_bytes = int(total * multiplier) + (64 << 20)
+                    free = None
                     try:
                         import shutil
                         free = shutil.disk_usage(output_dir).free
-                        msg = self._disk_guard_message(free, int(total * 1.05) + (64 << 20))
+                    except Exception as disk_err:
+                        logger.warning("Disk pre-flight check failed for %s: %s", output_dir, disk_err)
+                        self._log(f"[WARNING] Disk pre-flight check failed: {disk_err}")
+                    if free is not None:
+                        msg = self._disk_guard_message(free, required_bytes)
                         if msg:
                             raise OSError(msg)
-                    except OSError:
-                        raise
-                    except Exception:
-                        pass
                 downloaded = d.get("downloaded_bytes") or 0
                 speed = d.get("speed") or 0
                 eta = d.get("eta") or 0
@@ -1004,9 +1043,21 @@ class DownloadEngine:
         # postprocessors are never given -ss/-to, and never double-trim custom PPs.
         start_time_str = settings.get("start_time")
         end_time_str = settings.get("end_time")
+        raw_start = str(start_time_str).strip() if start_time_str is not None else ""
+        raw_end = str(end_time_str).strip() if end_time_str is not None else ""
         from ..services.probe import parse_time_str_to_seconds
-        start_sec = parse_time_str_to_seconds(start_time_str)
-        end_sec = parse_time_str_to_seconds(end_time_str)
+        start_sec = parse_time_str_to_seconds(raw_start) if raw_start else None
+        end_sec = parse_time_str_to_seconds(raw_end) if raw_end else None
+        if raw_start and start_sec is None:
+            raise ValueError(
+                f"Invalid Timestamp Cutter start time '{raw_start}'. "
+                "Use formats like '00:10', '1:30', or '90s'."
+            )
+        if raw_end and end_sec is None:
+            raise ValueError(
+                f"Invalid Timestamp Cutter end time '{raw_end}'. "
+                "Use formats like '00:25', '2:00', or '120s'."
+            )
         trim_args: list[str] = []
         if start_sec is not None or end_sec is not None:
             s_val = start_sec if start_sec is not None else 0.0
@@ -1070,12 +1121,13 @@ class DownloadEngine:
         else:
             video_args = video_conversion_args(settings, target_ext)
             ydl_opts["merge_output_format"] = (
-                target_ext if target_ext in ("mp4", "mkv", "webm", "ogv", "flv", "avi", "mov", "m4v", "ts", "3gp") else "mkv"
+                target_ext if target_ext in ("mp4", "mkv", "webm", "ogv", "flv", "avi", "mpeg", "mov", "m4v", "ts", "3gp") else "mkv"
             )
             if not video_args and not trim_args:
                 # No custom re-encode or PP-level trim requested: let yt-dlp remux/recode directly.
                 ydl_opts["recode_video"] = target_ext
 
+        disk_state["needs_conversion"] = bool(is_audio or video_args or trim_args)
         started_at = time.time()
         with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
             if is_audio:
@@ -1087,7 +1139,19 @@ class DownloadEngine:
             info = ydl.extract_info(url, download=True)
 
         if settings.get("clean_sidecars", True):
-            clean_video_sidecars(output_dir, started_at, target_ext)
+            protected_paths = []
+            if isinstance(info, dict):
+                fp = info.get("filepath")
+                if isinstance(fp, str) and fp and os.path.isfile(fp):
+                    protected_paths.append(fp)
+            try:
+                sig = inspect.signature(clean_video_sidecars)
+                if "protected_paths" in sig.parameters:
+                    clean_video_sidecars(output_dir, started_at, target_ext, protected_paths=protected_paths)
+                else:
+                    clean_video_sidecars(output_dir, started_at, target_ext)
+            except (ValueError, TypeError):
+                clean_video_sidecars(output_dir, started_at, target_ext)
         final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
         self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
 
@@ -1171,5 +1235,6 @@ class DownloadEngine:
                     ac = probe.get("audio_codec") or (a_streams[0].get("codec_name") if a_streams else None)
                     if w and h:
                         self._log(f"[FORMAT] Verified output file on disk: {w}x{h} ({h}p), video={vc}, audio={ac}")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Could not probe final output %s: %s", final_file, exc)
+                self._log(f"[WARNING] Could not probe final output metadata: {exc}")

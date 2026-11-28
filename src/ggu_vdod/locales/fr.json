@@ -233,6 +233,31 @@
     "ok": "OK",
     "cancel": "Annuler",
     "close": "Fermer",
-    "rebuild_exe": "Reconstruire l'exécutable maintenant"
+    "rebuild_exe": "Reconstruire l'exécutable maintenant",
+    "alert_prefix": "Alerte",
+    "show_details": "Afficher les détails techniques",
+    "hide_details": "Masquer les détails techniques",
+    "copy_details": "Copier les détails",
+    "copied": "Copié !"
+  },
+  "updater": {
+    "available_title": "Mise à jour disponible",
+    "available_tag": "Mise à jour disponible : {tag}",
+    "available_msg": "Une nouvelle version de GGU_VDOD est disponible. Télécharger et installer maintenant ?",
+    "waiting": "En attente...",
+    "downloading_title": "Téléchargement de la mise à jour {tag}...",
+    "connecting": "Connexion...",
+    "ready_title": "Prêt à installer",
+    "ready_msg": "Téléchargement terminé. L'application va se fermer pendant l'installation.",
+    "failed_title": "Échec de la mise à jour",
+    "error_prefix": "Erreur",
+    "download_btn": "Télécharger maintenant",
+    "install_btn": "Installer et redémarrer",
+    "retry_btn": "Réessayer",
+    "dismiss_btn": "Ignorer",
+    "details_btn": "Détails",
+    "releases_btn": "Page des versions",
+    "details_title": "Détails de l'erreur de mise à jour",
+    "details_desc": "Détails de diagnostic nettoyés pour cet échec de mise à jour :"
   }
 }

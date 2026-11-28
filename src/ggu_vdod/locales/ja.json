@@ -233,6 +233,31 @@
     "ok": "OK",
     "cancel": "キャンセル",
     "close": "閉じる",
-    "rebuild_exe": "今すぐ実行ファイルを再ビルド"
+    "rebuild_exe": "今すぐ実行ファイルを再ビルド",
+    "alert_prefix": "警告",
+    "show_details": "技術的な詳細を表示",
+    "hide_details": "技術的な詳細を非表示",
+    "copy_details": "詳細をコピー",
+    "copied": "コピーしました！"
+  },
+  "updater": {
+    "available_title": "アップデートが利用可能です",
+    "available_tag": "アップデートが利用可能です: {tag}",
+    "available_msg": "新しいバージョンの GGU_VDOD が利用可能です。今すぐダウンロードしてインストールしますか？",
+    "waiting": "待機中...",
+    "downloading_title": "アップデート {tag} をダウンロード中...",
+    "connecting": "接続中...",
+    "ready_title": "インストールの準備完了",
+    "ready_msg": "ダウンロードが完了しました。セットアップ実行中にアプリは終了します。",
+    "failed_title": "アップデートに失敗しました",
+    "error_prefix": "エラー",
+    "download_btn": "今すぐダウンロード",
+    "install_btn": "インストールして再起動",
+    "retry_btn": "再試行",
+    "dismiss_btn": "閉じる",
+    "details_btn": "詳細",
+    "releases_btn": "リリースページ",
+    "details_title": "アップデートエラーの詳細",
+    "details_desc": "このアップデート失敗のサニタイズ済み診断詳細："
   }
 }

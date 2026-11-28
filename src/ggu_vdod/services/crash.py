@@ -1,11 +1,16 @@
 """Crash report writer: app version, OS, last action, sanitized settings, traceback."""
 
+from datetime import datetime
+import json as _json
+import logging
 import os
 import platform
 import sys
 import threading
 import time
 import traceback
+
+logger = logging.getLogger(__name__)
 
 _last_action: str = ""
 
@@ -23,6 +28,7 @@ def get_last_action() -> str:
 
 def _crash_dir():
     from ..config.paths import get_config_dir
+
     path = os.path.join(get_config_dir(), "crashes")
     os.makedirs(path, exist_ok=True)
     return path
@@ -31,15 +37,16 @@ def _crash_dir():
 def write_crash_report(exc_type, exc_value, exc_tb, last_action: str | None = None):
     try:
         from ..core.version import DEVELOPMENT_BUILD_LABEL
-        from ..auth.sanitizer import sanitize_log_text
+        from ..auth.sanitizer import sanitize_dict, sanitize_log_text
 
         settings_json = "{}"
         try:
             from ..config.manager import settings_manager
-            import json as _json
-            settings_json = sanitize_log_text(_json.dumps(settings_manager.snapshot(), default=str))
-        except Exception:
-            pass
+
+            sanitized_settings = sanitize_dict(settings_manager.snapshot())
+            settings_json = sanitize_log_text(_json.dumps(sanitized_settings, default=str))
+        except Exception as exc:
+            logger.warning("Failed to capture sanitized settings in crash report: %s", exc)
 
         raw_action = last_action if last_action is not None else _last_action
         action_text = sanitize_log_text(str(raw_action)) if raw_action else "(none)"
@@ -60,20 +67,39 @@ def write_crash_report(exc_type, exc_value, exc_tb, last_action: str | None = No
         ])
 
         crash_dir = _crash_dir()
-        name = time.strftime("crash_%Y%m%d_%H%M%S") + ".txt"
-        report_path = os.path.join(crash_dir, name)
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write(body)
+        stamp = datetime.now().strftime("crash_%Y%m%d_%H%M%S_%f")
+        report_path = None
+        for suffix in ("", f"_{os.getpid()}_{threading.get_ident()}"):
+            candidate = os.path.join(crash_dir, f"{stamp}{suffix}.txt")
+            try:
+                with open(candidate, "x", encoding="utf-8") as f:
+                    f.write(body)
+                report_path = candidate
+                break
+            except FileExistsError:
+                continue
+        if report_path is None:
+            counter = 1
+            while True:
+                candidate = os.path.join(crash_dir, f"{stamp}_{counter}.txt")
+                try:
+                    with open(candidate, "x", encoding="utf-8") as f:
+                        f.write(body)
+                    report_path = candidate
+                    break
+                except FileExistsError:
+                    counter += 1
 
         # Keep the newest 20 reports.
         files = sorted(f for f in os.listdir(crash_dir) if f.startswith("crash_"))
         for old in files[:-20]:
             try:
                 os.remove(os.path.join(crash_dir, old))
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.warning("Failed to prune old crash report %s: %s", old, exc)
         return report_path
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to write crash report: %s", exc)
         return None
 
 

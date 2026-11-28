@@ -139,22 +139,27 @@ class KeyBindingsDialog(QDialog):
 class SupportedPlatformsWorker(QThread):
     """Background worker to extract supported yt-dlp extractors."""
     loaded = Signal(list)
+    failed = Signal(str)
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
+
         extractors = []
         try:
             import yt_dlp
-        except ImportError:
-            yt_dlp = None
-        if yt_dlp:
-            try:
-                for ie in yt_dlp.list_extractors():
-                    name = ie.IE_NAME if hasattr(ie, "IE_NAME") else str(ie)
-                    desc = ie.description() if hasattr(ie, "description") and callable(ie.description) else ""
-                    extractors.append((name, desc or "Supported media extractor"))
-            except Exception:
-                pass
-        extractors.sort(key=lambda x: x[0].lower())
+        except ImportError as err:
+            self.failed.emit(sanitize_log_text(f"yt-dlp library is missing: {err}"))
+            return
+
+        try:
+            for ie in yt_dlp.list_extractors():
+                name = ie.IE_NAME if hasattr(ie, "IE_NAME") else str(ie)
+                desc = ie.description() if hasattr(ie, "description") and callable(ie.description) else ""
+                extractors.append((name, desc or "Supported media extractor"))
+            extractors.sort(key=lambda x: x[0].lower())
+        except Exception as err:
+            self.failed.emit(sanitize_log_text(str(err) or type(err).__name__))
+            return
         self.loaded.emit(extractors)
 
 
@@ -216,12 +221,25 @@ class SupportedPlatformsDialog(QDialog):
     def _start_loading(self):
         self.worker = SupportedPlatformsWorker(self)
         self.worker.loaded.connect(self._on_extractors_loaded)
+        self.worker.failed.connect(self._on_extractors_failed)
         self.worker.start()
 
     def _on_extractors_loaded(self, extractors):
         self.all_extractors = extractors
         self.count_label.setText(f"Loaded {len(extractors)} supported platform extractors.")
+        self.count_label.setToolTip("")
         self._filter_table(self.search_input.text())
+
+    def _on_extractors_failed(self, err_msg):
+        from ...services.errors import classify_error
+
+        details = classify_error(err_msg, context="supported platforms")
+        self.all_extractors = []
+        self.table.setRowCount(0)
+        self.count_label.setText(
+            f"Failed to load extractors [{details.code}]: {details.title} — {details.simple_message}"
+        )
+        self.count_label.setToolTip(f"{details.recommendation}\n\n{details.raw_log}")
 
     def closeEvent(self, event):
         detach_running_worker(getattr(self, "worker", None))
@@ -292,9 +310,13 @@ def get_installed_component_version(name: str, module_name: str) -> str:
 class UpdateCheckWorker(QThread):
     """Check installed package versions against PyPI in the background."""
     results_ready = Signal(list)
+    failed = Signal(str)
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
+
         results = []
+        failed_errors = []
         for name, module_name, component_type in UPDATE_COMPONENTS:
             installed = get_installed_component_version(name, module_name)
             latest = "—"
@@ -307,20 +329,26 @@ class UpdateCheckWorker(QThread):
                         headers={"User-Agent": f"{APP_NAME}/{installed}"},
                     )
                     with urllib.request.urlopen(request, timeout=8) as response:
-                        latest = str(json.load(response)["info"]["version"])
+                        payload = json.load(response)
+                    latest = str(payload["info"]["version"])
                     if name == "curl_cffi" and self._version_key(latest) > (0, 15, 0):
                         latest = "0.15.0 (Max for yt-dlp)"
                         status = "Up to date"
                     else:
                         status = "Update available" if self._version_key(installed) < self._version_key(latest) else "Up to date"
-                except Exception:
-                    status = "Up to date"
+                except Exception as exc:
+                    clean_err = sanitize_log_text(str(exc) or type(exc).__name__)
+                    latest = "Check failed"
+                    status = f"Check failed ({type(exc).__name__})"
+                    failed_errors.append(f"{name}: {clean_err}")
             elif installed != "Not installed":
                 latest = "Latest Build"
                 status = "Ready"
 
             results.append((name, component_type, installed, latest, status))
         self.results_ready.emit(results)
+        if failed_errors:
+            self.failed.emit("\n".join(failed_errors))
 
     @staticmethod
     def _version_key(version):
@@ -385,7 +413,9 @@ class PackageUpdateWorker(QThread):
                     timeout=180,
                     creationflags=creation_flags,
                 )
-                output = (result.stdout or result.stderr or "Package installer returned no details.").strip()
+                output_parts = [part.strip() for part in (result.stdout, result.stderr) if part and part.strip()]
+                from ...auth.sanitizer import sanitize_log_text
+                output = sanitize_log_text("\n".join(output_parts) or "Package installer returned no details.")
                 if result.returncode == 0:
                     succeeded += 1
                     self.package_completed.emit(package, True, output)
@@ -393,8 +423,9 @@ class PackageUpdateWorker(QThread):
                     failed += 1
                     self.package_completed.emit(package, False, output)
             except Exception as error:
+                from ...auth.sanitizer import sanitize_log_text
                 failed += 1
-                self.package_completed.emit(package, False, str(error))
+                self.package_completed.emit(package, False, sanitize_log_text(str(error) or type(error).__name__))
         self.all_completed.emit(succeeded, failed)
 
 
@@ -409,6 +440,7 @@ class UpdateCheckDialog(QDialog):
         self._results = []
         self._row_for_component = {}
         self._update_worker = None
+        self._update_failures = []
 
         self._build_ui()
         self._check_versions()
@@ -458,27 +490,46 @@ class UpdateCheckDialog(QDialog):
         self.refresh_btn.setEnabled(False)
         self.worker = UpdateCheckWorker(self)
         self.worker.results_ready.connect(self._populate_results)
+        self.worker.failed.connect(self._on_check_failed)
         self.worker.start()
+
+    def _on_check_failed(self, error_text: str):
+        from ...services.errors import classify_error
+
+        details = classify_error(error_text, context="update check")
+        self.update_note.setText(
+            f"Update check warning [{details.code}]: {details.title} — {details.simple_message} {details.recommendation}"
+        )
+        self.update_note.setToolTip(details.raw_log)
+        self.refresh_btn.setEnabled(True)
 
     def _populate_results(self, results):
         self._results = list(results)
         self._row_for_component = {}
         self.table.setRowCount(len(results))
+        has_check_failures = False
         for row, (name, comp_type, installed, latest, status) in enumerate(results):
             self._row_for_component[name] = row
             self.table.setItem(row, 0, QTableWidgetItem(name))
             self.table.setItem(row, 1, QTableWidgetItem(comp_type))
             self.table.setItem(row, 2, QTableWidgetItem(installed))
             self.table.setItem(row, 3, QTableWidgetItem(latest))
-            self.table.setItem(row, 4, QTableWidgetItem(status))
+            status_item = QTableWidgetItem(status)
+            if str(status).startswith("Check failed"):
+                has_check_failures = True
+                status_item.setToolTip("PyPI query failed; check network connection or proxy settings.")
+            self.table.setItem(row, 4, status_item)
         available = [
             name for name, _kind, _installed, _latest, status in results
             if status == "Update available" and name in UPDATEABLE_PACKAGES and name != "PySide6"
         ]
         self.update_btn.setEnabled(bool(available))
-        self.update_btn.setText(
-            f"Update {len(available)} available component(s)" if available else "Everything is up to date"
-        )
+        if available:
+            self.update_btn.setText(f"Update {len(available)} available component(s)")
+        elif has_check_failures:
+            self.update_btn.setText("Update check incomplete")
+        else:
+            self.update_btn.setText("Everything is up to date")
         self.refresh_btn.setEnabled(True)
 
     def _update_available_components(self):
@@ -518,6 +569,7 @@ class UpdateCheckDialog(QDialog):
                 if row is not None:
                     self.table.setItem(row, 4, QTableWidgetItem("Updating..."))
 
+        self._update_failures = []
         self._update_worker = PackageUpdateWorker(packages, self)
         self._update_worker.package_completed.connect(self._on_package_updated)
         self._update_worker.all_completed.connect(self._on_updates_completed)
@@ -527,21 +579,42 @@ class UpdateCheckDialog(QDialog):
         component = next((name for name, pip_name in UPDATEABLE_PACKAGES.items() if pip_name == package), package)
         row = self._row_for_component.get(component)
         if row is not None:
-            self.table.setItem(row, 4, QTableWidgetItem("Updated - rebuild required" if succeeded else "Update failed"))
-        if output:
-            self.update_note.setText(
-                f"{component}: {'updated successfully' if succeeded else 'update failed'}. "
-                f"{output.splitlines()[-1]}"
-            )
+            status_item = QTableWidgetItem("Updated - rebuild required" if succeeded else "Update failed")
+            if output:
+                status_item.setToolTip(output)
+            self.table.setItem(row, 4, status_item)
+        if not succeeded:
+            detail_text = output or "Package installer returned no details."
+            self._update_failures.append((component, detail_text))
+            self.update_note.setText(f"{component}: update failed.\n{detail_text}")
+            self.update_note.setToolTip(detail_text)
+        elif output:
+            self.update_note.setText(f"{component}: updated successfully. {output.splitlines()[-1]}")
+            self.update_note.setToolTip(output)
 
     def _on_updates_completed(self, succeeded, failed):
         self.refresh_btn.setEnabled(True)
         self.update_btn.setEnabled(False)
-        QMessageBox.information(
-            self,
-            "Component updates finished",
-            f"Updated: {succeeded}\nFailed: {failed}\n\nRebuild GGU_VDOD to bundle successful updates into the EXE.",
-        )
+        if failed > 0 and self._update_failures:
+            failure_details = "\n\n".join(
+                f"=== {comp} ===\n{err}" for comp, err in self._update_failures
+            )
+            box = QMessageBox(
+                QMessageBox.Icon.Warning,
+                "Component updates finished with errors",
+                f"Updated: {succeeded}\nFailed: {failed}\n\n"
+                "Expand Details below for full pip output.",
+                QMessageBox.StandardButton.Ok,
+                self,
+            )
+            box.setDetailedText(failure_details)
+            box.exec()
+        else:
+            QMessageBox.information(
+                self,
+                "Component updates finished",
+                f"Updated: {succeeded}\nFailed: {failed}\n\nRebuild GGU_VDOD to bundle successful updates into the EXE.",
+            )
         self._check_versions()
 
     def closeEvent(self, event):
@@ -572,15 +645,23 @@ def _dialog_palette():
 class MediaProbeWorker(QThread):
     """Background worker executing ffprobe.exe stream analysis."""
     probe_completed = Signal(dict)
+    failed = Signal(str)
 
     def __init__(self, target_path_or_url: str, parent=None):
         super().__init__(parent)
         self.target = target_path_or_url
 
     def run(self):
+        from ...auth.sanitizer import sanitize_log_text
         from ...services.probe import probe_media_file
-        res = probe_media_file(self.target, timeout=12)
-        self.probe_completed.emit(res)
+
+        try:
+            res = probe_media_file(self.target, timeout=12)
+            if not isinstance(res, dict):
+                raise RuntimeError("Media probe returned an invalid result.")
+            self.probe_completed.emit(res)
+        except Exception as err:
+            self.failed.emit(sanitize_log_text(str(err) or type(err).__name__))
 
 
 class DeepMediaInspectorDialog(QDialog):
@@ -696,26 +777,49 @@ class DeepMediaInspectorDialog(QDialog):
     def _start_probe(self):
         self.worker = MediaProbeWorker(self.target, self)
         self.worker.probe_completed.connect(self._on_probe_completed)
+        self.worker.failed.connect(self._on_probe_failed)
         self.worker.start()
+
+    def _render_probe_failure(self, error_text: str):
+        from ...services.errors import classify_error
+
+        pal = _dialog_palette()
+        is_light = QColor(pal["window"]).lightness() > 128
+        err_bg = "#fdecea" if is_light else "#4a1c1c"
+        err_fg = "#b71c1c" if is_light else "#ff9999"
+
+        details = classify_error(error_text, context=self.target)
+        self.title_lbl.setText(f"Inspection Failed: {details.title}")
+        self.health_badge.setText("PROBE FAILED")
+        self.health_badge.setStyleSheet(
+            f"background: {err_bg}; color: {err_fg}; border: 1px solid {err_fg};"
+            " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
+        )
+        title_esc = html.escape(details.title)
+        code_esc = html.escape(details.code)
+        msg_esc = html.escape(details.simple_message)
+        rec_esc = html.escape(details.recommendation)
+        raw_esc = html.escape(details.raw_log or "")
+        self.summary_text.setHtml(
+            f"<div style='font-family: \"Segoe UI\", system-ui, sans-serif; line-height: 1.5; color: {pal['text']};'>"
+            f"<p style='color: {err_fg};'><b>[{code_esc}] {title_esc}</b></p>"
+            f"<p>{msg_esc}</p>"
+            f"<p style='color: {pal['muted']};'><b>Recommended Action:</b> {rec_esc}</p>"
+            f"<pre style='white-space: pre-wrap; color: {pal['muted']};'>{raw_esc}</pre>"
+            "</div>"
+        )
+
+    def _on_probe_failed(self, error_text: str):
+        self._render_probe_failure(error_text or "Unexpected probe failure")
 
     def _on_probe_completed(self, res: dict):
         pal = _dialog_palette()
-        is_light = QColor(pal["window"]).lightness() > 128
 
         if not res.get("success"):
-            err_bg = "#fdecea" if is_light else "#4a1c1c"
-            err_fg = "#b71c1c" if is_light else "#ff9999"
-            self.health_badge.setText("PROBE FAILED")
-            self.health_badge.setStyleSheet(
-                f"background: {err_bg}; color: {err_fg}; border: 1px solid {err_fg};"
-                " font-weight: 700; border-radius: 4px; padding: 6px 12px;"
-            )
-            err_msg = html.escape(str(res.get("error", "Unknown error inspecting media file")))
-            self.summary_text.setHtml(
-                f"<p style='color: {err_fg};'><b>FFprobe Inspection Failed:</b> {err_msg}</p>"
-            )
+            self._render_probe_failure(str(res.get("error", "Unknown error inspecting media file")))
             return
 
+        self.title_lbl.setText(str(res.get("filename") or os.path.basename(self.target) or "Media Stream Overview"))
         is_healthy = res.get("is_healthy", True)
         if is_healthy:
             self.health_badge.setText("HEALTHY STREAM")
@@ -784,21 +888,33 @@ class DeepMediaInspectorDialog(QDialog):
         self.json_edit.setPlainText(self._raw_json_text)
 
     def _copy_json(self):
-        if self._raw_json_text:
-            QApplication.clipboard().setText(self._raw_json_text)
-            QMessageBox.information(self, "Copied", "FFprobe JSON report copied to clipboard.")
+        if not self._raw_json_text:
+            QMessageBox.information(self, "No Report Data", "Wait for media inspection to complete before copying JSON.")
+            return
+        QApplication.clipboard().setText(self._raw_json_text)
+        QMessageBox.information(self, "Copied", "FFprobe JSON report copied to clipboard.")
 
     def _save_json(self):
         if not self._raw_json_text:
+            QMessageBox.information(self, "No Report Data", "Wait for media inspection to complete before saving JSON.")
             return
         save_path, _ = QFileDialog.getSaveFileName(self, "Save FFprobe Report", f"{os.path.basename(self.target)}_probe.json", "JSON files (*.json)")
         if save_path:
             try:
+                parent_dir = os.path.dirname(save_path)
+                if parent_dir:
+                    os.makedirs(parent_dir, exist_ok=True)
                 with open(save_path, "w", encoding="utf-8") as f:
                     f.write(self._raw_json_text)
                 QMessageBox.information(self, "Saved", f"FFprobe report saved to:\n{save_path}")
             except Exception as err:
-                QMessageBox.critical(self, "Error", f"Failed to save JSON report:\n{err}")
+                from ...services.errors import classify_error
+                details = classify_error(err, context=save_path)
+                QMessageBox.critical(
+                    self,
+                    details.title,
+                    f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
+                )
 
     def closeEvent(self, event):
         detach_running_worker(getattr(self, "worker", None))
@@ -1293,14 +1409,24 @@ class LibraryScanWorker(QThread):
     """Scan the media library off the UI loop so large folders never freeze it."""
 
     scanned = Signal(list, list, list)
+    failed = Signal(str)
 
     def __init__(self, output_dir, parent=None):
         super().__init__(parent)
         self.output_dir = output_dir
 
     def run(self):
-        videos, audios, images = scan_library_files(self.output_dir)
-        self.scanned.emit(videos, audios, images)
+        from ...auth.sanitizer import sanitize_log_text
+
+        try:
+            if not self.output_dir or not os.path.exists(self.output_dir):
+                raise FileNotFoundError(f"Library folder does not exist: {self.output_dir}")
+            if not os.path.isdir(self.output_dir):
+                raise NotADirectoryError(f"Library path is not a directory: {self.output_dir}")
+            videos, audios, images = scan_library_files(self.output_dir)
+            self.scanned.emit(videos, audios, images)
+        except Exception as err:
+            self.failed.emit(sanitize_log_text(str(err) or type(err).__name__))
 
 
 class LibraryDialog(QDialog):
@@ -1353,6 +1479,9 @@ class LibraryDialog(QDialog):
         btn_row.addWidget(probe_btn)
 
         btn_row.addStretch(1)
+        self.status_label = QLabel("Scanning library…")
+        self.status_label.setObjectName("muted")
+        btn_row.addWidget(self.status_label)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.close)
         btn_row.addWidget(close_btn)
@@ -1372,8 +1501,11 @@ class LibraryDialog(QDialog):
     def _scan_files(self):
         if getattr(self, "_scan_worker", None) and self._scan_worker.isRunning():
             return
+        self.status_label.setText("Scanning library…")
+        self.status_label.setToolTip("")
         self._scan_worker = LibraryScanWorker(self.output_dir, self)
         self._scan_worker.scanned.connect(self._on_library_scanned)
+        self._scan_worker.failed.connect(self._on_library_scan_failed)
         self._scan_worker.finished.connect(
             lambda w=self._scan_worker: setattr(self, "_scan_worker", None)
         )
@@ -1383,6 +1515,22 @@ class LibraryDialog(QDialog):
         self._populate_table(self.video_table, videos)
         self._populate_table(self.audio_table, audios)
         self._populate_table(self.image_table, images)
+        self.status_label.setText(
+            f"Loaded {len(videos)} video(s), {len(audios)} audio(s), {len(images)} thumbnail(s)."
+        )
+        self.status_label.setToolTip("")
+
+    def _on_library_scan_failed(self, err_msg: str):
+        from ...services.errors import classify_error
+
+        details = classify_error(err_msg, context=self.output_dir)
+        self._populate_table(self.video_table, [])
+        self._populate_table(self.audio_table, [])
+        self._populate_table(self.image_table, [])
+        self.status_label.setText(
+            f"Scan failed [{details.code}]: {details.title} — {details.simple_message}"
+        )
+        self.status_label.setToolTip(f"{details.recommendation}\n\n{details.raw_log}")
 
     def _populate_table(self, table, items):
         table.setRowCount(len(items))
@@ -1429,6 +1577,112 @@ class LibraryDialog(QDialog):
         super().closeEvent(event)
 
 
+def _should_play_audio_alerts(parent) -> bool:
+    """Resolve whether audio alert sounds are enabled from parent window or settings."""
+    if parent is not None and hasattr(parent, "_is_audio_alerts_enabled"):
+        try:
+            return bool(parent._is_audio_alerts_enabled())
+        except Exception:
+            pass
+    if parent is not None and isinstance(getattr(parent, "_config", None), dict):
+        return bool(parent._config.get("audio_alerts", True))
+    try:
+        from ...config.manager import settings_manager
+        return bool(settings_manager.get("audio_alerts", True))
+    except Exception:
+        return True
+
+
+def _build_batch_recovery_report_compat(failures: list) -> dict:
+    """Delegate to services.errors.build_batch_recovery_report with a contract-safe fallback."""
+    from ...services import errors as errors_svc
+
+    builder = getattr(errors_svc, "build_batch_recovery_report", None)
+    if callable(builder):
+        return builder(failures)
+
+    by_code = {}
+    items = []
+    for entry in failures or []:
+        if isinstance(entry, dict):
+            url = str(entry.get("url") or "")
+            raw = entry.get("raw_log") or entry.get("message") or entry.get("error") or ""
+            if entry.get("code") and entry.get("title") and entry.get("recommendation"):
+                item = {
+                    "url": url,
+                    "code": str(entry["code"]),
+                    "title": str(entry["title"]),
+                    "message": str(entry.get("message") or ""),
+                    "recommendation": str(entry["recommendation"]),
+                    "action_type": entry.get("action_type"),
+                    "raw_log": str(entry.get("raw_log") or ""),
+                }
+            else:
+                details = errors_svc.classify_error(raw, context=url)
+                item = {
+                    "url": url,
+                    "code": details.code,
+                    "title": details.title,
+                    "message": details.simple_message,
+                    "recommendation": details.recommendation,
+                    "action_type": details.action_type,
+                    "raw_log": details.raw_log,
+                }
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            url = str(entry[0] or "")
+            details = errors_svc.classify_error(entry[1], context=url)
+            item = {
+                "url": url,
+                "code": details.code,
+                "title": details.title,
+                "message": details.simple_message,
+                "recommendation": details.recommendation,
+                "action_type": details.action_type,
+                "raw_log": details.raw_log,
+            }
+        else:
+            details = errors_svc.classify_error(str(entry))
+            item = {
+                "url": "",
+                "code": details.code,
+                "title": details.title,
+                "message": details.simple_message,
+                "recommendation": details.recommendation,
+                "action_type": details.action_type,
+                "raw_log": details.raw_log,
+            }
+        by_code[item["code"]] = by_code.get(item["code"], 0) + 1
+        items.append(item)
+
+    total = len(items)
+    summary = f"{total} failed item(s) across {len(by_code)} error category(ies)." if total else "No failures recorded."
+    return {"total_failed": total, "by_code": by_code, "items": items, "summary": summary}
+
+
+def _format_batch_recovery_text_compat(report: dict) -> str:
+    """Delegate to services.errors.format_batch_recovery_text with a contract-safe fallback."""
+    from ...services import errors as errors_svc
+
+    formatter = getattr(errors_svc, "format_batch_recovery_text", None)
+    if callable(formatter):
+        return formatter(report)
+
+    lines = [report.get("summary") or f"{report.get('total_failed', 0)} failed item(s)"]
+    by_code = report.get("by_code") or {}
+    if by_code:
+        lines.append("Breakdown: " + ", ".join(f"{code}={cnt}" for code, cnt in sorted(by_code.items())))
+    lines.append("")
+    for idx, item in enumerate(report.get("items") or [], 1):
+        lines.append(f"{idx}. [{item.get('code', 'ERR')}] {item.get('title', 'Failure')}")
+        if item.get("url"):
+            lines.append(f"   URL: {item['url']}")
+        if item.get("message"):
+            lines.append(f"   Reason: {item['message']}")
+        if item.get("recommendation"):
+            lines.append(f"   Next Action: {item['recommendation']}")
+    return "\n".join(lines)
+
+
 class ErrorAlertDialog(QDialog):
     """Actionable failure alert displaying summary, recommendation, copyable details, and sanitized logs."""
 
@@ -1447,16 +1701,30 @@ class ErrorAlertDialog(QDialog):
         "change_quality": ("Change Quality", RESULT_CHANGE_QUALITY),
     }
 
-    def __init__(self, error_details, parent=None):
+    def __init__(self, error_details, parent=None, url: str = ""):
         super().__init__(parent)
+        from ...auth.sanitizer import sanitize_log_text
         from ...services.errors import ErrorDetails
+        from ...services.i18n import t
+
         self.details: ErrorDetails = error_details
-        self.setWindowTitle(f"Alert: {self.details.title}")
-        self.resize(520, 240)
+        self.url: str = sanitize_log_text(str(url or getattr(error_details, "url", "") or "")).strip()
+        prefix = t("dialogs.alert_prefix", "Alert")
+        self.setWindowTitle(f"{prefix}: {self.details.title}")
+        self.resize(540, 260)
         self.setMinimumSize(420, 180)
 
-        from ...services.audio import play_error_sound
-        play_error_sound(self.details.sound_type, self.details.code)
+        if _should_play_audio_alerts(parent):
+            import inspect
+            from ...services.audio import play_error_sound
+
+            sig = inspect.signature(play_error_sound)
+            params = list(sig.parameters)
+            kwargs = {"enabled": True} if "enabled" in sig.parameters else {}
+            if "sound_type" in params:
+                play_error_sound(self.details.sound_type, self.details.code, **kwargs)
+            else:
+                play_error_sound(self.details.code, **kwargs)
 
         self._build_ui()
 
@@ -1465,10 +1733,10 @@ class ErrorAlertDialog(QDialog):
         return sanitize_log_text(self.details.raw_log or "").strip()
 
     def _formatted_details(self) -> str:
-        parts = [
-            f"[{self.details.code}] {self.details.title}",
-            f"Summary: {self.details.simple_message}",
-        ]
+        parts = [f"[{self.details.code}] {self.details.title}"]
+        if self.url:
+            parts.append(f"URL: {self.url}")
+        parts.append(f"Summary: {self.details.simple_message}")
         if self.details.recommendation:
             parts.append(f"Recommendation: {self.details.recommendation}")
         raw = self._sanitized_raw_log()
@@ -1477,6 +1745,8 @@ class ErrorAlertDialog(QDialog):
         return "\n\n".join(parts)
 
     def _build_ui(self):
+        from ...services.i18n import t
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
@@ -1484,6 +1754,14 @@ class ErrorAlertDialog(QDialog):
         self.title_lbl = QLabel(self.details.title, self)
         self.title_lbl.setObjectName("sectionTitle")
         layout.addWidget(self.title_lbl)
+
+        self.url_lbl = None
+        if self.url:
+            self.url_lbl = QLabel(f"URL: {self.url}", self)
+            self.url_lbl.setObjectName("muted")
+            self.url_lbl.setWordWrap(True)
+            self.url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(self.url_lbl)
 
         self.outcome_lbl = QLabel(f"Not downloaded. {self.details.simple_message}", self)
         self.outcome_lbl.setWordWrap(True)
@@ -1497,7 +1775,7 @@ class ErrorAlertDialog(QDialog):
             layout.addWidget(self.recommendation_lbl)
 
         sanitized_log = self._sanitized_raw_log()
-        self.details_toggle_btn = QPushButton("Show Technical Details", self)
+        self.details_toggle_btn = QPushButton(t("dialogs.show_details", "Show Technical Details"), self)
         self.details_toggle_btn.setCheckable(True)
         self.details_toggle_btn.toggled.connect(self._toggle_raw_log)
         self.details_toggle_btn.setVisible(bool(sanitized_log))
@@ -1516,7 +1794,7 @@ class ErrorAlertDialog(QDialog):
         if sanitized_log:
             btn_row.addWidget(self.details_toggle_btn)
 
-        self.copy_btn = QPushButton("Copy Details", self)
+        self.copy_btn = QPushButton(t("dialogs.copy_details", "Copy Details"), self)
         self.copy_btn.clicked.connect(self._copy_details)
         btn_row.addWidget(self.copy_btn)
 
@@ -1531,22 +1809,173 @@ class ErrorAlertDialog(QDialog):
             self.action_btn.clicked.connect(lambda _checked=False, code=result_code: self.done(code))
             btn_row.addWidget(self.action_btn)
 
-        self.close_btn = QPushButton("Close", self)
+        self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
         self.close_btn.clicked.connect(self.accept)
         btn_row.addWidget(self.close_btn)
 
         layout.addLayout(btn_row)
 
     def _toggle_raw_log(self, expanded: bool):
+        from ...services.i18n import t
+
         self.raw_log_box.setVisible(expanded)
-        self.details_toggle_btn.setText("Hide Technical Details" if expanded else "Show Technical Details")
+        self.details_toggle_btn.setText(
+            t("dialogs.hide_details", "Hide Technical Details")
+            if expanded
+            else t("dialogs.show_details", "Show Technical Details")
+        )
         self.adjustSize()
 
     def _copy_details(self):
+        from ...services.i18n import t
+
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(self._formatted_details())
+        self.copy_btn.setText(t("dialogs.copied", "Copied!"))
+
+
+class BatchRecoveryDialog(QDialog):
+    """Structured batch-failure recovery dialog with per-item error codes, reasons, next actions, and export."""
+
+    RESULT_RETRY_FAILED = 2
+
+    def __init__(self, failures: list, parent=None, suppressed_count: int = 0):
+        super().__init__(parent)
+        self.failures = list(failures or [])
+        self.suppressed_count = max(0, int(suppressed_count or 0))
+        self.report = _build_batch_recovery_report_compat(self.failures)
+        self.report_text = _format_batch_recovery_text_compat(self.report)
+        self.retry_urls = self._collect_retry_urls()
+
+        self.setWindowTitle("Batch Failure Recovery Report")
+        self.resize(860, 500)
+        self.setMinimumSize(680, 380)
+        self._build_ui()
+
+    def _collect_retry_urls(self) -> list[str]:
+        urls = []
+        seen = set()
+        for item in self.report.get("items") or []:
+            u = str(item.get("url") or "").strip()
+            if u and u != "(Queue Worker)" and u not in seen:
+                seen.add(u)
+                urls.append(u)
+        return urls
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        summary_text = self.report.get("summary") or f"{self.report.get('total_failed', 0)} failed item(s)"
+        if self.suppressed_count > 0:
+            summary_text += f" ({self.suppressed_count} modal alert(s) suppressed after the 25-alert cap.)"
+        self.summary_lbl = QLabel(summary_text, self)
+        self.summary_lbl.setObjectName("sectionTitle")
+        self.summary_lbl.setWordWrap(True)
+        layout.addWidget(self.summary_lbl)
+
+        self.table = QTableWidget(self)
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(["URL", "Code", "Reason", "Recommended Action"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 220)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+
+        items = self.report.get("items") or []
+        self.table.setRowCount(len(items))
+        for row, item in enumerate(items):
+            url = str(item.get("url") or "(Queue Worker)")
+            code = str(item.get("code") or "ERR_UNHANDLED_EXCEPTION")
+            title = str(item.get("title") or "")
+            msg = str(item.get("message") or "")
+            reason = f"{title}: {msg}" if title and msg else (title or msg)
+            rec = str(item.get("recommendation") or "")
+            raw_log = str(item.get("raw_log") or "")
+
+            url_item = QTableWidgetItem(url)
+            url_item.setToolTip(url)
+            code_item = QTableWidgetItem(code)
+            reason_item = QTableWidgetItem(reason)
+            if raw_log:
+                reason_item.setToolTip(raw_log)
+            rec_item = QTableWidgetItem(rec)
+            rec_item.setToolTip(rec)
+
+            self.table.setItem(row, 0, url_item)
+            self.table.setItem(row, 1, code_item)
+            self.table.setItem(row, 2, reason_item)
+            self.table.setItem(row, 3, rec_item)
+
+        layout.addWidget(self.table, 1)
+
+        btn_row = QHBoxLayout()
+        self.copy_btn = QPushButton("Copy Report", self)
+        self.copy_btn.clicked.connect(self._copy_report)
+        btn_row.addWidget(self.copy_btn)
+
+        self.export_btn = QPushButton("Export Report…", self)
+        self.export_btn.clicked.connect(self._export_report)
+        btn_row.addWidget(self.export_btn)
+
+        btn_row.addStretch(1)
+
+        self.retry_btn = QPushButton("Retry All Failed", self)
+        self.retry_btn.setObjectName("primary")
+        self.retry_btn.setEnabled(bool(self.retry_urls))
+        self.retry_btn.clicked.connect(lambda: self.done(self.RESULT_RETRY_FAILED))
+        btn_row.addWidget(self.retry_btn)
+
+        self.close_btn = QPushButton("Close", self)
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
+        layout.addLayout(btn_row)
+
+    def _copy_report(self):
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.report_text)
         self.copy_btn.setText("Copied!")
+
+    def _export_report(self):
+        import time as _time
+
+        default_name = _time.strftime("GGU_VDOD_recovery_report_%Y%m%d_%H%M%S.txt")
+        save_path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Batch Recovery Report",
+            default_name,
+            "Recovery Report (*.txt);;JSON Recovery Report (*.json);;All files (*.*)",
+        )
+        if not save_path:
+            return
+        try:
+            parent_dir = os.path.dirname(save_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            is_json = save_path.lower().endswith(".json") or "json" in (selected_filter or "").lower()
+            payload = (
+                json.dumps(self.report, indent=2, ensure_ascii=False)
+                if is_json
+                else self.report_text
+            )
+            with open(save_path, "w", encoding="utf-8") as f:
+                f.write(payload)
+            QMessageBox.information(self, "Exported", f"Recovery report saved to:\n{save_path}")
+        except Exception as err:
+            from ...services.errors import classify_error
+            details = classify_error(err, context=save_path)
+            QMessageBox.critical(
+                self,
+                details.title,
+                f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
+            )
 
 
 COMMON_SUBTITLE_LANGUAGES = [

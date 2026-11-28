@@ -233,6 +233,31 @@
     "ok": "确定",
     "cancel": "取消",
     "close": "关闭",
-    "rebuild_exe": "立即重新构建可执行文件"
+    "rebuild_exe": "立即重新构建可执行文件",
+    "alert_prefix": "警告",
+    "show_details": "显示技术详情",
+    "hide_details": "隐藏技术详情",
+    "copy_details": "复制详情",
+    "copied": "已复制！"
+  },
+  "updater": {
+    "available_title": "有可用更新",
+    "available_tag": "有可用更新：{tag}",
+    "available_msg": "有新版本的 GGU_VDOD 可用。是否立即下载并安装？",
+    "waiting": "等待中...",
+    "downloading_title": "正在下载更新 {tag}...",
+    "connecting": "正在连接...",
+    "ready_title": "准备安装",
+    "ready_msg": "下载完成。运行安装程序时应用程序将关闭。",
+    "failed_title": "更新失败",
+    "error_prefix": "错误",
+    "download_btn": "立即下载",
+    "install_btn": "安装并重启",
+    "retry_btn": "重试",
+    "dismiss_btn": "关闭",
+    "details_btn": "详情",
+    "releases_btn": "发布页面",
+    "details_title": "更新错误详情",
+    "details_desc": "此次更新失败的脱敏诊断详情："
   }
 }

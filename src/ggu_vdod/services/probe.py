@@ -7,6 +7,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..auth.sanitizer import sanitize_log_text
 from ..config.paths import get_default_ffprobe_path
 
 MediaProbeResult = Dict[str, Any]
@@ -159,7 +160,7 @@ def probe_media_file(
         )
         if res.returncode != 0:
             err_msg = res.stderr.strip() or f"ffprobe exited with code {res.returncode}"
-            return {"success": False, "error": err_msg}
+            return {"success": False, "error": sanitize_log_text(err_msg)}
 
         raw_data = json.loads(res.stdout)
         format_obj = raw_data.get("format", {})
@@ -245,4 +246,4 @@ def probe_media_file(
             "raw_json": raw_data,
         }
     except Exception as err:
-        return {"success": False, "error": str(err)}
+        return {"success": False, "error": sanitize_log_text(str(err))}

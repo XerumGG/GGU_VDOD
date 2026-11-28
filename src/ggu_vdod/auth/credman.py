@@ -1,7 +1,10 @@
 """Native Windows Credential Manager (advapi32.dll) wrapper for GGU_VDOD."""
 
 import ctypes
+import logging
 import sys
+
+logger = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -64,7 +67,8 @@ def write_windows_credential(domain: str, username: str, secret: str) -> bool:
         )
         res = ctypes.windll.advapi32.CredWriteW(ctypes.byref(cred), 0)
         return bool(res)
-    except Exception:
+    except Exception as exc:
+        logger.warning("CredWriteW raised an exception for domain '%s': %s", domain, exc)
         return False
 
 
@@ -88,8 +92,8 @@ def read_windows_credential(domain: str) -> tuple[str, str] | None:
             return username, secret
         finally:
             ctypes.windll.advapi32.CredFree(cred_ptr)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("CredReadW failed for domain '%s': %s", domain, exc)
     return None
 
 
@@ -101,5 +105,6 @@ def delete_windows_credential(domain: str) -> bool:
         target_name = build_target_name(domain)
         res = ctypes.windll.advapi32.CredDeleteW(target_name, CRED_TYPE_GENERIC, 0)
         return bool(res)
-    except Exception:
+    except Exception as exc:
+        logger.warning("CredDeleteW failed for domain '%s': %s", domain, exc)
         return False
