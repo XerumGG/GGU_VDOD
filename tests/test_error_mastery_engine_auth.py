@@ -160,16 +160,17 @@ def test_incompatible_container_codecs_preserve_reencode_and_mpeg_merge_format(t
     orig = engine_module.yt_dlp
     engine_module.yt_dlp = FakeYTDLP
     try:
-        engine = DownloadEngine({})
-        engine.process_url(
-            "https://example.invalid/v",
-            {
-                "format": "video",
-                "output_format": "MPEG",
-                "output_dir": str(tmp_path),
-                "clean_sidecars": False,
-            },
-        )
+        with mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None):
+            engine = DownloadEngine({})
+            engine.process_url(
+                "https://example.invalid/v",
+                {
+                    "format": "video",
+                    "output_format": "MPEG",
+                    "output_dir": str(tmp_path),
+                    "clean_sidecars": False,
+                },
+            )
         assert captured[0].options["merge_output_format"] == "mpeg"
     finally:
         engine_module.yt_dlp = orig
@@ -239,7 +240,8 @@ def test_disk_preflight_accounts_for_conversion_headroom_and_logs_errors(tmp_pat
     orig = engine_module.yt_dlp
     try:
         fake_usage = mock.Mock(free=free_bytes)
-        with mock.patch("shutil.disk_usage", return_value=fake_usage):
+        with mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None), \
+                mock.patch("shutil.disk_usage", return_value=fake_usage):
             engine_module.yt_dlp = make_fake_ytdlp("plain.mp4")
             engine = DownloadEngine({})
             engine.process_url(
@@ -264,7 +266,9 @@ def test_disk_preflight_accounts_for_conversion_headroom_and_logs_errors(tmp_pat
         logs = []
         engine_module.yt_dlp = make_fake_ytdlp("logged.mp4")
         engine_logged = DownloadEngine({}, log=logs.append)
-        with caplog.at_level(logging.WARNING), mock.patch("shutil.disk_usage", side_effect=RuntimeError("unc-stat-error")):
+        with caplog.at_level(logging.WARNING), \
+                mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None), \
+                mock.patch("shutil.disk_usage", side_effect=RuntimeError("unc-stat-error")):
             engine_logged.process_url(
                 "https://example.invalid/v",
                 {"format": "video", "output_format": "MP4", "output_dir": str(tmp_path), "clean_sidecars": False},

@@ -136,7 +136,8 @@ class TimestampCutterTests(unittest.TestCase):
         original_ytdlp = engine_module.yt_dlp
         engine_module.yt_dlp = FakeYTDLP
         try:
-            with tempfile.TemporaryDirectory() as output_dir:
+            with tempfile.TemporaryDirectory() as output_dir, \
+                    mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None):
                 engine = DownloadEngine({})
                 settings = {
                     "format": "video",
@@ -186,6 +187,7 @@ class TimestampCutterTests(unittest.TestCase):
         engine_module.yt_dlp = FakeYTDLP
         try:
             with tempfile.TemporaryDirectory() as output_dir, \
+                    mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None), \
                     mock.patch.object(engine_module, "FFmpegCustomReencodePP", side_effect=fake_reencode_pp):
                 engine = DownloadEngine({})
                 settings = {
@@ -229,7 +231,8 @@ class FormatFallbackOrderTests(unittest.TestCase):
         original_ytdlp = engine_module.yt_dlp
         engine_module.yt_dlp = FakeYTDLP
         try:
-            with tempfile.TemporaryDirectory() as output_dir:
+            with tempfile.TemporaryDirectory() as output_dir, \
+                    mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None):
                 engine = DownloadEngine({})
                 engine.process_url("https://example.com/v", {
                     "format": "video",
@@ -426,7 +429,8 @@ class EngineHardeningTests(unittest.TestCase):
                         }
                     return None
 
-                with mock.patch("ggu_vdod.auth.manager.AuthManager.resolve_domain_session", side_effect=resolve_cookie_session):
+                with mock.patch("ggu_vdod.auth.manager.AuthManager.resolve_domain_session", side_effect=resolve_cookie_session), \
+                        mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None):
                     engine = DownloadEngine({})
                     engine.process_url("https://sub.example.com/watch/1", {
                         "format": "video",
@@ -451,7 +455,8 @@ class EngineHardeningTests(unittest.TestCase):
                         }
                     return None
 
-                with mock.patch("ggu_vdod.auth.manager.AuthManager.resolve_domain_session", side_effect=resolve_cred_session):
+                with mock.patch("ggu_vdod.auth.manager.AuthManager.resolve_domain_session", side_effect=resolve_cred_session), \
+                        mock.patch.object(DownloadEngine, "_resolve_ffprobe_path", return_value=None):
                     engine = DownloadEngine({})
                     engine.process_url("https://media.sub.example.com/watch/2", {
                         "format": "video",

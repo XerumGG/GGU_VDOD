@@ -39,6 +39,7 @@ class QtDownloadOptionTests(unittest.TestCase):
             patch("ggu_vdod.config.store.CONFIG_DIR", cfg_dir),
             patch("ggu_vdod.config.store.CONFIG_FILE", cfg_file),
             patch("ggu_vdod.config.store.HISTORY_FILE", hist_file),
+            patch("ggu_vdod.download.engine.DownloadEngine._resolve_ffprobe_path", return_value=None),
         ]
         for p in self._patches:
             p.start()

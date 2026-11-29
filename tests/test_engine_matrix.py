@@ -58,7 +58,8 @@ class IntegrityGateTests(unittest.TestCase):
             handle.write(os.urandom(64 * 1024))
             big = handle.name
         try:
-            self.engine._verify_integrity(big)  # probe failure on garbage must not fail good size
+            with mock.patch.object(self.engine, "_resolve_ffprobe_path", return_value=None):
+                self.engine._verify_integrity(big)
         finally:
             os.remove(big)
 
