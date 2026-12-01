@@ -428,7 +428,10 @@ def test_main_window_enqueue_external_urls_bring_to_front_and_pid_paths(
     from PySide6.QtCore import QEvent
     from ggu_vdod.ui.qt.main_window import QtMainWindow
 
-    with patch.object(QtMainWindow, "_run_scheduled_update_check", lambda _self: None):
+    with (
+        patch.object(QtMainWindow, "_run_scheduled_update_check", lambda _self: None),
+        patch.object(QtMainWindow, "_start_preview", lambda _self: None),
+    ):
         window = QtMainWindow(
             settings={"last_update_check": int(time.time())},
             persist_settings=False,
@@ -451,6 +454,7 @@ def test_main_window_enqueue_external_urls_bring_to_front_and_pid_paths(
             "https://new.example/1",
             "https://new.example/2",
         ])
+        assert window._preview_timer.isActive() is True
         qt_app.processEvents()
 
         assert added == ["https://new.example/1", "https://new.example/2"]
@@ -460,7 +464,6 @@ def test_main_window_enqueue_external_urls_bring_to_front_and_pid_paths(
             "https://new.example/2",
         ]
         assert window.main_tab_widget.currentIndex() == 0
-        assert window._preview_timer.isActive() is True
         assert window._batch_urls == [
             "https://existing.example/0",
             "https://new.example/1",

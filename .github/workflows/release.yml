@@ -63,7 +63,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          $tagVersion = $tag.TrimStart('v')
+          if ($tag -notmatch '^v(?<version>\d+\.\d+\.\d+)(?:\.(?<candidate>\d+))?$') {
+            Write-Host "::error::Release tag '$tag' must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.N"
+            exit 1
+          }
+          $tagVersion = $Matches.version
+          $isPrerelease = $Matches.candidate -ne ''
           $pkgVersion = (python -c "import sys; sys.path.insert(0, 'src'); from ggu_vdod.core.version import PACKAGE_VERSION; print(PACKAGE_VERSION)").Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($tagVersion -ne $pkgVersion) {
@@ -72,6 +77,7 @@ jobs:
           }
           Write-Host "Verified tag $tag matches PACKAGE_VERSION=$pkgVersion"
           echo "version=$pkgVersion" >> $env:GITHUB_OUTPUT
+          echo "prerelease=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
       - name: Install dependencies
         run: |
@@ -161,4 +167,4 @@ jobs:
             installer_output/GGU_VDOD-setup-*.exe
             GGU_VDOD-windows-portable.zip
           generate_release_notes: true
-          prerelease: false
+          prerelease: ${{ steps.version.outputs.prerelease }}

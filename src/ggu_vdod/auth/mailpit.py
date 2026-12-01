@@ -17,6 +17,7 @@ import urllib.request
 import uuid
 
 logger = logging.getLogger(__name__)
+_RLock = type(threading.RLock())
 
 DEFAULT_MAILPIT_URL = "http://127.0.0.1:8025"
 DEFAULT_TEST_DOMAIN_ALLOWLIST = ["localhost", "127.0.0.1", "*.local", "*.test", "*.staging", "*.dev"]
@@ -189,10 +190,10 @@ class _MailboxState:
     def __init__(
         self,
         messages: list[dict] | None = None,
-        lock: threading.RLock | None = None,
+        lock: _RLock | None = None,
     ):
         self.messages: list[dict] = messages if messages is not None else []
-        self.lock: threading.RLock = lock if lock is not None else threading.RLock()
+        self.lock: _RLock = lock if lock is not None else threading.RLock()
         self.http_port: int | None = None
         self.smtp_port: int | None = None
 
@@ -344,7 +345,7 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # Silent server logging
 
-    def _mailbox(self) -> tuple[list[dict], threading.RLock]:
+    def _mailbox(self) -> tuple[list[dict], _RLock]:
         state = getattr(self.server, "mail_state", None)
         if state is not None:
             return state.messages, state.lock
