@@ -179,6 +179,8 @@ class PackagingAndVersionTests(unittest.TestCase):
         self.assertIn("3.12", workflow_text)
         self.assertIn("pytest", workflow_text)
         self.assertIn("PACKAGE_VERSION", workflow_text)
+        self.assertIn("$tagMatch.Groups['candidate'].Success", workflow_text)
+        self.assertNotIn("$Matches.candidate -ne ''", workflow_text)
         self.assertIn("GGU_VDOD.spec", workflow_text)
 
 

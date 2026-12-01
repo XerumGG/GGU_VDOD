@@ -63,12 +63,13 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if ($tag -notmatch '^v(?<version>\d+\.\d+\.\d+)(?:\.(?<candidate>\d+))?$') {
+          $tagMatch = [regex]::Match($tag, '^v(?<version>\d+\.\d+\.\d+)(?:\.(?<candidate>\d+))?$')
+          if (!$tagMatch.Success) {
             Write-Host "::error::Release tag '$tag' must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.N"
             exit 1
           }
-          $tagVersion = $Matches.version
-          $isPrerelease = $Matches.candidate -ne ''
+          $tagVersion = $tagMatch.Groups['version'].Value
+          $isPrerelease = $tagMatch.Groups['candidate'].Success
           $pkgVersion = (python -c "import sys; sys.path.insert(0, 'src'); from ggu_vdod.core.version import PACKAGE_VERSION; print(PACKAGE_VERSION)").Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($tagVersion -ne $pkgVersion) {
