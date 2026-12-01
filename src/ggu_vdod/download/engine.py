@@ -5,15 +5,19 @@ through plain callables (log/status/progress/error/item events). This keeps
 the download pipeline testable and reusable without a running Qt loop.
 """
 
+import contextlib
 import inspect
 import logging
 import os
 import re
+import shlex
+import shutil
 import signal
 import sys
 import threading
 import time
 import urllib.parse
+import uuid
 
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 os.environ.setdefault("PYTHONUTF8", "1")
@@ -24,8 +28,8 @@ from ..config.paths import (
     get_default_output_dir, get_default_qjs_path,
 )
 from ..conversion.options import (
-    FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, audio_conversion_args,
-    clean_video_sidecars, output_template, video_conversion_args,
+    FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, _extract_sidecar_stem,
+    audio_conversion_args, clean_video_sidecars, output_template, video_conversion_args,
 )
 from ..core.constants import (
     AUDIO_FORMAT_EXTENSIONS, HEIGHT_MAP, MAX_RETRIES, RETRY_WAIT_SECONDS,
@@ -48,23 +52,183 @@ class DownloadCancelled(Exception):
 
 
 _TRACKED_FFMPEG_PIDS: set[int] = set()
+_TRACKED_FFMPEG_JOBS: dict[int, str] = {}
 _TRACKED_PIDS_LOCK = threading.Lock()
+_ACTIVE_JOB_ID_TLS = threading.local()
+_YTDLP_POPEN_HOOK_LOCK = threading.Lock()
+_YTDLP_POPEN_HOOK_STATE: dict[str, object] = {
+    "depth": 0,
+    "cls": None,
+    "orig_init": None,
+    "orig_wait": None,
+    "orig_communicate": None,
+    "orig_poll": None,
+    "orig_exit": None,
+}
 _CREDENTIAL_AUTH_MODES = frozenset({"credentials", "credential", "password", "basic", "local_test"})
 _NON_CREDENTIAL_COOKIE_MODES = frozenset({"browser_cookie", "imported_cookies", "cookies", "cookie", "cookie_only"})
 _RATE_LIMIT_HINTS = ("429", "too many requests", "rate limit", "ratelimit")
 
 
-def register_ffmpeg_pid(pid: int) -> None:
+def register_ffmpeg_pid(pid: int, job_id: str | None = None) -> None:
     """Register an ffmpeg/ffprobe child PID for fast cleanup on cancellation."""
-    if isinstance(pid, int) and pid > 0:
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        resolved_job = job_id if job_id is not None else getattr(_ACTIVE_JOB_ID_TLS, "job_id", None)
         with _TRACKED_PIDS_LOCK:
             _TRACKED_FFMPEG_PIDS.add(pid)
+            if resolved_job:
+                _TRACKED_FFMPEG_JOBS[pid] = str(resolved_job)
 
 
 def unregister_ffmpeg_pid(pid: int) -> None:
     """Unregister a finished ffmpeg/ffprobe child PID."""
     with _TRACKED_PIDS_LOCK:
         _TRACKED_FFMPEG_PIDS.discard(pid)
+        _TRACKED_FFMPEG_JOBS.pop(pid, None)
+
+
+def _clear_job_ffmpeg_pids(job_id: str | None) -> None:
+    """Discard any tracked PID associations left behind by a finished job."""
+    if not job_id:
+        return
+    key = str(job_id)
+    with _TRACKED_PIDS_LOCK:
+        stale = [pid for pid, jid in _TRACKED_FFMPEG_JOBS.items() if jid == key]
+        for pid in stale:
+            _TRACKED_FFMPEG_JOBS.pop(pid, None)
+            _TRACKED_FFMPEG_PIDS.discard(pid)
+
+
+def _extract_cmd_basename(args) -> str:
+    """Return lowercase executable basename from subprocess args (list or command string)."""
+    cmd0 = ""
+    if isinstance(args, (list, tuple)):
+        cmd0 = os.fspath(args[0]) if args else ""
+    elif isinstance(args, os.PathLike):
+        cmd0 = os.fspath(args)
+    elif isinstance(args, str):
+        text = args.strip()
+        if text:
+            try:
+                parts = shlex.split(text, posix=(sys.platform != "win32"))
+                cmd0 = parts[0] if parts else ""
+            except ValueError:
+                cmd0 = text.split()[0]
+    if not cmd0:
+        return ""
+    return os.path.basename(cmd0).strip("'\"").lower()
+
+
+def _is_ffmpeg_or_ffprobe_args(args) -> bool:
+    """Return True when subprocess args invoke ffmpeg or ffprobe."""
+    exe = _extract_cmd_basename(args)
+    return exe in ("ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe")
+
+
+@contextlib.contextmanager
+def _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_id: str, cancel_check=None):
+    """Track ffmpeg/ffprobe child PIDs spawned via yt_dlp.utils.Popen for this job."""
+    prev_job_id = getattr(_ACTIVE_JOB_ID_TLS, "job_id", None)
+    _ACTIVE_JOB_ID_TLS.job_id = job_id
+
+    popen_cls = getattr(getattr(yt_dlp_mod, "utils", None), "Popen", None)
+    hooked = False
+    if isinstance(popen_cls, type) and hasattr(popen_cls, "__init__"):
+        with _YTDLP_POPEN_HOOK_LOCK:
+            if _YTDLP_POPEN_HOOK_STATE["depth"] == 0:
+                orig_init = popen_cls.__init__
+                orig_wait = getattr(popen_cls, "wait", None)
+                orig_communicate = getattr(popen_cls, "communicate", None)
+                orig_poll = getattr(popen_cls, "poll", None)
+                orig_exit = getattr(popen_cls, "__exit__", None)
+
+                def _untrack_if_done(proc, force: bool = False):
+                    pid = getattr(proc, "_ggu_tracked_ffmpeg_pid", None)
+                    if pid and (force or getattr(proc, "returncode", None) is not None):
+                        unregister_ffmpeg_pid(pid)
+                        proc._ggu_tracked_ffmpeg_pid = None
+
+                def _wrapped_init(self_proc, args, *remaining, **kwargs):
+                    orig_init(self_proc, args, *remaining, **kwargs)
+                    if _is_ffmpeg_or_ffprobe_args(args):
+                        pid = getattr(self_proc, "pid", None)
+                        if isinstance(pid, int) and pid > 0:
+                            self_proc._ggu_tracked_ffmpeg_pid = pid
+                            register_ffmpeg_pid(pid)
+
+                def _wrapped_wait(self_proc, *a, **kw):
+                    try:
+                        return orig_wait(self_proc, *a, **kw)
+                    finally:
+                        _untrack_if_done(self_proc)
+
+                def _wrapped_communicate(self_proc, *a, **kw):
+                    try:
+                        return orig_communicate(self_proc, *a, **kw)
+                    finally:
+                        _untrack_if_done(self_proc)
+
+                def _wrapped_poll(self_proc, *a, **kw):
+                    res = orig_poll(self_proc, *a, **kw)
+                    if res is not None:
+                        _untrack_if_done(self_proc, force=True)
+                    return res
+
+                def _wrapped_exit(self_proc, *a, **kw):
+                    try:
+                        return orig_exit(self_proc, *a, **kw)
+                    finally:
+                        _untrack_if_done(self_proc, force=True)
+
+                _YTDLP_POPEN_HOOK_STATE.update({
+                    "cls": popen_cls,
+                    "orig_init": orig_init,
+                    "orig_wait": orig_wait,
+                    "orig_communicate": orig_communicate,
+                    "orig_poll": orig_poll,
+                    "orig_exit": orig_exit,
+                })
+                popen_cls.__init__ = _wrapped_init
+                if callable(orig_wait):
+                    popen_cls.wait = _wrapped_wait
+                if callable(orig_communicate):
+                    popen_cls.communicate = _wrapped_communicate
+                if callable(orig_poll):
+                    popen_cls.poll = _wrapped_poll
+                if callable(orig_exit):
+                    popen_cls.__exit__ = _wrapped_exit
+
+            if _YTDLP_POPEN_HOOK_STATE["cls"] is popen_cls:
+                _YTDLP_POPEN_HOOK_STATE["depth"] = int(_YTDLP_POPEN_HOOK_STATE["depth"]) + 1
+                hooked = True
+
+    errored = False
+    try:
+        yield
+    except BaseException:
+        errored = True
+        raise
+    finally:
+        _ACTIVE_JOB_ID_TLS.job_id = prev_job_id
+        if hooked:
+            with _YTDLP_POPEN_HOOK_LOCK:
+                depth = max(0, int(_YTDLP_POPEN_HOOK_STATE["depth"]) - 1)
+                _YTDLP_POPEN_HOOK_STATE["depth"] = depth
+                if depth == 0 and _YTDLP_POPEN_HOOK_STATE["cls"] is popen_cls:
+                    popen_cls.__init__ = _YTDLP_POPEN_HOOK_STATE["orig_init"]
+                    if _YTDLP_POPEN_HOOK_STATE["orig_wait"] is not None:
+                        popen_cls.wait = _YTDLP_POPEN_HOOK_STATE["orig_wait"]
+                    if _YTDLP_POPEN_HOOK_STATE["orig_communicate"] is not None:
+                        popen_cls.communicate = _YTDLP_POPEN_HOOK_STATE["orig_communicate"]
+                    if _YTDLP_POPEN_HOOK_STATE["orig_poll"] is not None:
+                        popen_cls.poll = _YTDLP_POPEN_HOOK_STATE["orig_poll"]
+                    if _YTDLP_POPEN_HOOK_STATE["orig_exit"] is not None:
+                        popen_cls.__exit__ = _YTDLP_POPEN_HOOK_STATE["orig_exit"]
+                    _YTDLP_POPEN_HOOK_STATE["cls"] = None
+        if errored or (callable(cancel_check) and cancel_check()):
+            kill_own_ffmpeg_children(job_id=job_id, only_tracked=True)
+        else:
+            _clear_job_ffmpeg_pids(job_id)
 
 
 def _win32_child_ffmpeg_pids(root_pid: int) -> list[int]:
@@ -133,7 +297,50 @@ def _win32_child_ffmpeg_pids(root_pid: int) -> list[int]:
     return targets
 
 
-def _terminate_win32_pid(pid: int) -> None:
+def _posix_child_ffmpeg_pids(root_pid: int) -> list[int]:
+    """Enumerate ffmpeg / ffprobe descendants of ``root_pid`` via /proc without subprocesses."""
+    if not os.path.isdir("/proc"):
+        return []
+    children_by_parent: dict[int, list[tuple[int, str]]] = {}
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+                    stat_text = f.read()
+                rparen = stat_text.rfind(")")
+                if rparen < 0:
+                    continue
+                fields = stat_text[rparen + 2:].split()
+                if len(fields) < 2:
+                    continue
+                ppid = int(fields[1])
+                with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as f:
+                    comm = f.read().strip().lower()
+                children_by_parent.setdefault(ppid, []).append((pid, comm))
+            except OSError:
+                continue
+    except OSError:
+        return []
+
+    targets: list[int] = []
+    queue = [root_pid]
+    visited = {root_pid}
+    while queue:
+        parent = queue.pop(0)
+        for pid, comm in children_by_parent.get(parent, ()):
+            if pid in visited:
+                continue
+            visited.add(pid)
+            queue.append(pid)
+            if comm in ("ffmpeg", "ffprobe"):
+                targets.append(pid)
+    return targets
+
+
+def _terminate_win32_pid(pid: int) -> bool:
     """Terminate a single Windows process handle immediately."""
     import ctypes
     from ctypes import wintypes
@@ -149,38 +356,96 @@ def _terminate_win32_pid(pid: int) -> None:
 
     handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
     if not handle:
-        return
+        return False
     try:
-        kernel32.TerminateProcess(handle, 1)
+        return bool(kernel32.TerminateProcess(handle, 1))
     finally:
         kernel32.CloseHandle(handle)
 
 
-def kill_own_ffmpeg_children():
-    """Terminate only ffmpeg/ffprobe processes spawned by this application,
-    never unrelated system-wide instances owned by other programs."""
-    with _TRACKED_PIDS_LOCK:
-        tracked = list(_TRACKED_FFMPEG_PIDS)
-        _TRACKED_FFMPEG_PIDS.clear()
-
+def _terminate_pid(pid: int) -> bool:
+    """Terminate a single PID cleanly across Windows and POSIX."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
     if sys.platform == "win32":
-        try:
-            pids = set(tracked)
-            pids.update(_win32_child_ffmpeg_pids(os.getpid()))
-            for pid in pids:
-                try:
-                    _terminate_win32_pid(pid)
-                except Exception as exc:
-                    logger.debug("Failed terminating ffmpeg PID %s: %s", pid, exc)
-        except Exception as exc:
-            logger.warning("Failed enumerating child ffmpeg PIDs on win32: %s", exc)
-        return
+        res = _terminate_win32_pid(pid)
+        return True if res is None else bool(res)
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except ProcessLookupError:
+        return False
 
-    for pid in tracked:
+
+def kill_own_ffmpeg_children(
+    job_pid: int | None = None,
+    only_tracked: bool = False,
+    job_id: str | None = None,
+) -> int:
+    """Terminate tracked or owned ffmpeg/ffprobe child processes safely.
+
+    When ``only_tracked=True`` or scoped to a ``job_pid`` / ``job_id``,
+    unrelated processes such as DeepMediaInspectorDialog probes are untouched.
+    """
+    with _TRACKED_PIDS_LOCK:
+        if job_id is not None:
+            key = str(job_id)
+            tracked = [pid for pid, jid in _TRACKED_FFMPEG_JOBS.items() if jid == key]
+            for pid in tracked:
+                _TRACKED_FFMPEG_PIDS.discard(pid)
+                _TRACKED_FFMPEG_JOBS.pop(pid, None)
+        elif job_pid is not None:
+            if job_pid == os.getpid():
+                tracked = list(_TRACKED_FFMPEG_PIDS)
+                _TRACKED_FFMPEG_PIDS.clear()
+                _TRACKED_FFMPEG_JOBS.clear()
+            elif job_pid in _TRACKED_FFMPEG_PIDS:
+                tracked = [job_pid]
+                _TRACKED_FFMPEG_PIDS.discard(job_pid)
+                _TRACKED_FFMPEG_JOBS.pop(job_pid, None)
+            else:
+                tracked = []
+        else:
+            tracked = list(_TRACKED_FFMPEG_PIDS)
+            _TRACKED_FFMPEG_PIDS.clear()
+            _TRACKED_FFMPEG_JOBS.clear()
+
+    pids: set[int] = set(tracked)
+    if job_id is None and not only_tracked:
+        if job_pid is not None and job_pid != os.getpid():
+            if isinstance(job_pid, int) and not isinstance(job_pid, bool) and job_pid > 0:
+                pids.add(job_pid)
+                try:
+                    if sys.platform == "win32":
+                        pids.update(_win32_child_ffmpeg_pids(job_pid))
+                    else:
+                        pids.update(_posix_child_ffmpeg_pids(job_pid))
+                except Exception as exc:
+                    logger.warning("Failed enumerating child ffmpeg PIDs for %s: %s", job_pid, exc)
+        else:
+            root_pid = job_pid if job_pid is not None else os.getpid()
+            try:
+                if sys.platform == "win32":
+                    pids.update(_win32_child_ffmpeg_pids(root_pid))
+                else:
+                    pids.update(_posix_child_ffmpeg_pids(root_pid))
+            except Exception as exc:
+                logger.warning("Failed enumerating child ffmpeg PIDs: %s", exc)
+
+    killed = 0
+    own_pid = os.getpid()
+    for pid in pids:
+        if pid == own_pid:
+            continue
+        with _TRACKED_PIDS_LOCK:
+            _TRACKED_FFMPEG_PIDS.discard(pid)
+            _TRACKED_FFMPEG_JOBS.pop(pid, None)
         try:
-            os.kill(pid, signal.SIGTERM)
+            if _terminate_pid(pid):
+                killed += 1
         except Exception as exc:
-            logger.debug("Failed sending SIGTERM to ffmpeg PID %s: %s", pid, exc)
+            logger.debug("Failed terminating ffmpeg PID %s: %s", pid, exc)
+    return killed
 
 
 def format_eta_clean(eta_seconds) -> str:
@@ -471,7 +736,11 @@ class YTDLPEventLogger:
 
     def warning(self, message):
         text = str(message or "").strip()
-        if "No supported JavaScript runtime could be found" in text or "JavaScript runtime has been deprecated" in text:
+        if (
+            "No supported JavaScript runtime could be found" in text
+            or "JavaScript runtime has been deprecated" in text
+            or "--paths is ignored since an absolute path is given in output template" in text
+        ):
             return
         clean_msg = re.sub(r"^\[[^\]]+\]\s*", "", text)
         self._emit(f"[WARNING] {clean_msg}")
@@ -665,7 +934,8 @@ class DownloadEngine:
 
         try:
             recent_outputs = []
-            for root, _dirs, files in os.walk(output_dir):
+            for root, dirs, files in os.walk(output_dir):
+                dirs[:] = [d for d in dirs if not d.startswith(".ggu_work_")]
                 for name in files:
                     path = os.path.join(root, name)
                     lower_name = name.lower()
@@ -959,6 +1229,14 @@ class DownloadEngine:
                     job.mark_processing()
                 self._log("[INFO] Primary download complete. Finalizing media file...")
 
+        job_temp_dir = ""
+        if output_dir and os.path.isdir(output_dir):
+            job_temp_dir = os.path.join(
+                output_dir,
+                f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}",
+            )
+            os.makedirs(job_temp_dir, exist_ok=True)
+
         ydl_opts = {
             "outtmpl": output_template(settings, output_dir, target_ext),
             "progress_hooks": [progress_hook],
@@ -973,6 +1251,8 @@ class DownloadEngine:
             "concurrent_fragment_downloads": 4,
             "postprocessors": [],
         }
+        if job_temp_dir:
+            ydl_opts["paths"] = {"home": output_dir, "temp": job_temp_dir}
 
         js_runtimes = _collect_js_runtimes()
         if js_runtimes:
@@ -1129,46 +1409,88 @@ class DownloadEngine:
 
         disk_state["needs_conversion"] = bool(is_audio or video_args or trim_args)
         started_at = time.time()
-        with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
-            if is_audio:
-                pp_kwargs = {"trim_args": trim_args} if trim_args else {}
-                ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
-            elif video_args or trim_args:
-                pp_kwargs = {"trim_args": trim_args} if trim_args else {}
-                ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
-            info = ydl.extract_info(url, download=True)
+        job_track_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        try:
+            with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
+                with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
+                    if is_audio:
+                        pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                        ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
+                    elif video_args or trim_args:
+                        pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                        ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
+                    info = ydl.extract_info(url, download=True)
 
-        if settings.get("clean_sidecars", True):
-            protected_paths = []
+            protected_paths: list[str] = []
+            job_stems: set[str] = set()
+
+            def _record_job_path(candidate):
+                if not isinstance(candidate, str) or not candidate:
+                    return
+                base = os.path.basename(candidate)
+                if base:
+                    raw_stem = os.path.splitext(base)[0].casefold()
+                    if raw_stem:
+                        job_stems.add(raw_stem)
+                    norm_stem = _extract_sidecar_stem(base)
+                    if norm_stem:
+                        job_stems.add(norm_stem)
+                if os.path.isfile(candidate) and candidate not in protected_paths:
+                    protected_paths.append(candidate)
+
             if isinstance(info, dict):
-                fp = info.get("filepath")
-                if isinstance(fp, str) and fp and os.path.isfile(fp):
-                    protected_paths.append(fp)
-            try:
-                sig = inspect.signature(clean_video_sidecars)
-                if "protected_paths" in sig.parameters:
-                    clean_video_sidecars(output_dir, started_at, target_ext, protected_paths=protected_paths)
-                else:
+                for key in ("filepath", "_filename"):
+                    _record_job_path(info.get(key))
+                for item in info.get("requested_downloads") or []:
+                    if isinstance(item, dict):
+                        _record_job_path(item.get("filepath"))
+                        _record_job_path(item.get("_filename"))
+                for source, destination in (info.get("__files_to_move") or {}).items():
+                    _record_job_path(destination)
+                    _record_job_path(source)
+
+            final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
+            if final_file:
+                _record_job_path(final_file)
+
+            if settings.get("clean_sidecars", True):
+                try:
+                    sig = inspect.signature(clean_video_sidecars)
+                    params = sig.parameters
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    clean_kwargs = {}
+                    if "protected_paths" in params or has_varkw:
+                        clean_kwargs["protected_paths"] = protected_paths
+                    if "allowed_stems" in params or has_varkw:
+                        clean_kwargs["allowed_stems"] = job_stems
+                    if "include_active_parts" in params or has_varkw:
+                        clean_kwargs["include_active_parts"] = bool(job_stems)
+                    if "owner_pid" in params or has_varkw:
+                        clean_kwargs["owner_pid"] = os.getpid()
+                    clean_video_sidecars(output_dir, started_at, target_ext, **clean_kwargs)
+                except (ValueError, TypeError):
                     clean_video_sidecars(output_dir, started_at, target_ext)
-            except (ValueError, TypeError):
-                clean_video_sidecars(output_dir, started_at, target_ext)
-        final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
-        self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
 
-        resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
-        if job is not None:
-            job.title = resolved_title or job.title
-            job.output_dir = output_dir
-            job.final_file = final_file or ""
-        self.last_result = {
-            "title": resolved_title,
-            "output_dir": output_dir,
-            "final_file": final_file or "",
-            "job": job.snapshot() if job is not None else make_job(url, settings, title=resolved_title).snapshot(),
-        }
+            self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
 
-        self._report_selected_format(info, settings, target_ext, final_file)
-        self._log(f"[SUCCESS] Successfully processed: {url}")
+            resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
+            if job is not None:
+                job.title = resolved_title or job.title
+                job.output_dir = output_dir
+                job.final_file = final_file or ""
+            self.last_result = {
+                "title": resolved_title,
+                "output_dir": output_dir,
+                "final_file": final_file or "",
+                "job": job.snapshot() if job is not None else make_job(url, settings, title=resolved_title).snapshot(),
+            }
+
+            self._report_selected_format(info, settings, target_ext, final_file)
+            self._log(f"[SUCCESS] Successfully processed: {url}")
+        finally:
+            _clear_job_ffmpeg_pids(job_track_id)
+            if job_temp_dir and os.path.isdir(job_temp_dir):
+                shutil.rmtree(job_temp_dir, ignore_errors=True)
 
     def _report_selected_format(self, info, settings, target_ext, final_file=""):
         """Make actual source and final conversion choices visible in the log."""

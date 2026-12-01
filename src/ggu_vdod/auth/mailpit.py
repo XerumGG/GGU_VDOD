@@ -8,8 +8,10 @@ import json
 import logging
 import re
 import socketserver
+import sys
 import threading
 import time
+import types
 import urllib.parse
 import urllib.request
 import uuid
@@ -181,13 +183,28 @@ def _format_detail(msg: dict) -> dict:
     return summary
 
 
+class _MailboxState:
+    """Isolated in-memory mailbox and port metadata for an embedded Mailpit server."""
+
+    def __init__(
+        self,
+        messages: list[dict] | None = None,
+        lock: threading.RLock | None = None,
+    ):
+        self.messages: list[dict] = messages if messages is not None else []
+        self.lock: threading.RLock = lock if lock is not None else threading.RLock()
+        self.http_port: int | None = None
+        self.smtp_port: int | None = None
+
+
 class _ThreadingMailpitHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # On Windows, SO_REUSEADDR allows dual-binding the same active port without raising OSError.
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
 
 class _EmbeddedSMTPServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
 
@@ -234,7 +251,12 @@ class _EmbeddedSMTPHandler(socketserver.StreamRequestHandler):
                     if chunk.startswith(b".."):
                         chunk = chunk[1:]
                     data_chunks.append(chunk)
-                self._store_raw_email(b"".join(data_chunks), mail_from, rcpt_to)
+                self._store_raw_email(
+                    b"".join(data_chunks),
+                    mail_from,
+                    rcpt_to,
+                    mail_state=getattr(self.server, "mail_state", None),
+                )
                 mail_from = ""
                 rcpt_to = []
                 self.wfile.write(b"250 OK\r\n")
@@ -253,7 +275,12 @@ class _EmbeddedSMTPHandler(socketserver.StreamRequestHandler):
             self.wfile.flush()
 
     @staticmethod
-    def _store_raw_email(raw_bytes: bytes, envelope_from: str, envelope_to: list[str]) -> None:
+    def _store_raw_email(
+        raw_bytes: bytes,
+        envelope_from: str,
+        envelope_to: list[str],
+        mail_state: _MailboxState | None = None,
+    ) -> None:
         parsed = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
         from_hdr = str(parsed.get("From") or envelope_from or "test@local")
         to_hdr = parsed.get_all("To", [])
@@ -300,8 +327,12 @@ class _EmbeddedSMTPHandler(socketserver.StreamRequestHandler):
             text="\n".join(text_parts),
             html="\n".join(html_parts),
         )
-        with _EmbeddedMailpitHandler._messages_lock:
-            _EmbeddedMailpitHandler.captured_messages.append(record)
+        if mail_state is not None:
+            with mail_state.lock:
+                mail_state.messages.append(record)
+        else:
+            with _EmbeddedMailpitHandler._messages_lock:
+                _EmbeddedMailpitHandler.captured_messages.append(record)
 
 
 class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
@@ -313,16 +344,30 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # Silent server logging
 
+    def _mailbox(self) -> tuple[list[dict], threading.RLock]:
+        state = getattr(self.server, "mail_state", None)
+        if state is not None:
+            return state.messages, state.lock
+        return self.captured_messages, self._messages_lock
+
+    def _ports(self) -> tuple[int, int | None]:
+        state = getattr(self.server, "mail_state", None)
+        if state is not None:
+            http_port = state.http_port or self.server.server_address[1]
+            return http_port, state.smtp_port
+        http_port = EmbeddedMailpitServer.http_port or self.server.server_address[1]
+        return http_port, EmbeddedMailpitServer.smtp_port
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        messages, msg_lock = self._mailbox()
+        http_port, smtp_port = self._ports()
 
         if path in ("/", "/index.html"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            http_port = EmbeddedMailpitServer.http_port or self.server.server_address[1]
-            smtp_port = EmbeddedMailpitServer.smtp_port
             status_text = f"Local Capture Running (127.0.0.1:{http_port}"
             if smtp_port:
                 status_text += f", SMTP :{smtp_port}"
@@ -330,15 +375,15 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
             html = MAILPIT_HTML_WEB_UI.replace("__STATUS_TEXT__", status_text)
             self.wfile.write(html.encode("utf-8"))
         elif path == "/api/v1/info":
-            with self._messages_lock:
-                msg_count = len(self.captured_messages)
+            with msg_lock:
+                msg_count = len(messages)
             self._send_json(200, {
                 "v": "v1.2.0-embedded",
                 "messages": msg_count,
                 "unread": msg_count,
                 "tags": ["GGU_VDOD"],
-                "http_port": EmbeddedMailpitServer.http_port or self.server.server_address[1],
-                "smtp_port": EmbeddedMailpitServer.smtp_port,
+                "http_port": http_port,
+                "smtp_port": smtp_port,
             })
         elif path == "/api/v1/messages":
             query = urllib.parse.parse_qs(parsed.query)
@@ -346,16 +391,16 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
                 limit = max(1, int(query.get("limit", ["50"])[0]))
             except (TypeError, ValueError):
                 limit = 50
-            with self._messages_lock:
-                total = len(self.captured_messages)
-                recent = list(reversed(self.captured_messages))[:limit]
+            with msg_lock:
+                total = len(messages)
+                recent = list(reversed(messages))[:limit]
             msg_list = [_format_summary(msg) for msg in recent]
             self._send_json(200, {"messages": msg_list, "total": total})
         elif path.startswith("/api/v1/message/"):
             raw_id = path[len("/api/v1/message/"):]
             msg_id = urllib.parse.unquote(raw_id)
-            with self._messages_lock:
-                found = next((m for m in self.captured_messages if m["ID"] == msg_id), None)
+            with msg_lock:
+                found = next((m for m in messages if m["ID"] == msg_id), None)
             if found:
                 self._send_json(200, _format_detail(found))
             else:
@@ -405,22 +450,24 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
             html=str(html or ""),
             msg_id=str(custom_id) if custom_id else None,
         )
-        with self._messages_lock:
-            self.captured_messages.append(record)
+        messages, msg_lock = self._mailbox()
+        with msg_lock:
+            messages.append(record)
         self._send_json(200, {"ID": record["ID"], "status": "ok"})
 
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        messages, msg_lock = self._mailbox()
         if path == "/api/v1/messages":
-            with self._messages_lock:
-                self.captured_messages.clear()
+            with msg_lock:
+                messages.clear()
             self._send_json(200, {"status": "ok"})
         elif path.startswith("/api/v1/message/"):
             raw_id = path[len("/api/v1/message/"):]
             msg_id = urllib.parse.unquote(raw_id)
-            with self._messages_lock:
-                self.captured_messages[:] = [m for m in self.captured_messages if m["ID"] != msg_id]
+            with msg_lock:
+                messages[:] = [m for m in messages if m["ID"] != msg_id]
             self._send_json(200, {"status": "ok"})
         else:
             self._send_json(404, {"error": "Not Found"})
@@ -428,10 +475,21 @@ class _EmbeddedMailpitHandler(BaseHTTPRequestHandler):
     def _send_json(self, status_code, data):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
-        http_port = EmbeddedMailpitServer.http_port or self.server.server_address[1]
+        http_port, _ = self._ports()
         self.send_header("Access-Control-Allow-Origin", f"http://127.0.0.1:{http_port}")
         self.end_headers()
         self.wfile.write(json.dumps(data).encode("utf-8"))
+
+
+class _ClassOrInstanceMethod:
+    """Descriptor binding methods to either the EmbeddedMailpitServer class or an instance."""
+
+    def __init__(self, func):
+        self._func = func
+
+    def __get__(self, instance, owner=None):
+        target = instance if instance is not None else owner
+        return types.MethodType(self._func, target)
 
 
 class EmbeddedMailpitServer:
@@ -442,70 +500,161 @@ class EmbeddedMailpitServer:
     _smtp_thread = None
     _smtpd = None
     _lifecycle_lock = threading.RLock()
+    _mail_state: _MailboxState | None = None
+    _default_port: int = 8025
+    _default_smtp_port: int = 1025
+    _default_allow_ephemeral: bool = False
     http_port: int | None = None
     smtp_port: int | None = None
+    server_url: str | None = None
 
-    @classmethod
-    def start_if_needed(cls, port: int = 8025, smtp_port: int = 1025) -> bool:
-        with cls._lifecycle_lock:
-            if cls._httpd is not None:
-                if cls._smtpd is None:
-                    cls._start_smtp_listener(smtp_port)
-                return True
-            try:
-                cls._httpd = _ThreadingMailpitHTTPServer(("127.0.0.1", port), _EmbeddedMailpitHandler)
-                cls.http_port = cls._httpd.server_address[1]
-                cls._server_thread = threading.Thread(target=cls._httpd.serve_forever, daemon=True)
-                cls._server_thread.start()
-                cls._start_smtp_listener(smtp_port)
-                return True
-            except Exception as exc:
-                logger.warning("Failed to start embedded Mailpit server on port %s: %s", port, exc)
-                cls.stop()
-                return False
+    def __init__(
+        self,
+        port: int = 8025,
+        smtp_port: int = 1025,
+        allow_ephemeral: bool = False,
+    ):
+        self._default_port = int(port)
+        self._default_smtp_port = int(smtp_port)
+        self._default_allow_ephemeral = bool(allow_ephemeral)
+        self._server_thread = None
+        self._httpd = None
+        self._smtp_thread = None
+        self._smtpd = None
+        self._lifecycle_lock = threading.RLock()
+        self._mail_state = _MailboxState()
+        self.http_port: int | None = None
+        self.smtp_port: int | None = None
+        self.server_url: str | None = None
 
-    @classmethod
-    def _start_smtp_listener(cls, smtp_port: int = 1025) -> bool:
+    def __enter__(self):
+        self.start_if_needed()
+        return self
+
+    def __exit__(self, *_args):
+        self.stop()
+        return False
+
+    @property
+    def captured_messages(self) -> list[dict]:
+        return self._mail_state.messages
+
+    @staticmethod
+    def _ensure_mail_state(target) -> _MailboxState:
+        if target._mail_state is None:
+            if target is EmbeddedMailpitServer:
+                target._mail_state = _MailboxState(
+                    messages=_EmbeddedMailpitHandler.captured_messages,
+                    lock=_EmbeddedMailpitHandler._messages_lock,
+                )
+            else:
+                target._mail_state = _MailboxState()
+        return target._mail_state
+
+    @_ClassOrInstanceMethod
+    def start_if_needed(
+        target,
+        port: int | None = None,
+        smtp_port: int | None = None,
+        allow_ephemeral: bool | None = None,
+    ) -> bool:
+        req_port = target._default_port if port is None else int(port)
+        req_smtp = target._default_smtp_port if smtp_port is None else int(smtp_port)
+        ephemeral = target._default_allow_ephemeral if allow_ephemeral is None else bool(allow_ephemeral)
+
+        with target._lifecycle_lock:
+            state = EmbeddedMailpitServer._ensure_mail_state(target)
+            if target._httpd is not None:
+                if target._smtpd is None:
+                    target._start_smtp_listener(req_smtp)
+                return True
+
+            candidates = (req_port, 0) if (ephemeral and req_port != 0) else (req_port,)
+            last_exc: Exception | None = None
+            for candidate_port in candidates:
+                try:
+                    httpd = _ThreadingMailpitHTTPServer(("127.0.0.1", candidate_port), _EmbeddedMailpitHandler)
+                    httpd.mail_state = state
+                    target._httpd = httpd
+                    target.http_port = httpd.server_address[1]
+                    target.server_url = f"http://127.0.0.1:{target.http_port}"
+                    state.http_port = target.http_port
+                    target._server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                    target._server_thread.start()
+                    target._start_smtp_listener(req_smtp)
+                    return True
+                except Exception as exc:
+                    last_exc = exc
+                    logger.debug("Embedded Mailpit HTTP bind failed on port %s: %s", candidate_port, exc)
+                    target._httpd = None
+
+            logger.warning("Failed to start embedded Mailpit server on port %s: %s", req_port, last_exc)
+            target.stop()
+            return False
+
+    @_ClassOrInstanceMethod
+    def start(
+        target,
+        port: int | None = None,
+        smtp_port: int | None = None,
+        allow_ephemeral: bool | None = None,
+    ) -> bool:
+        """Alias for ``start_if_needed`` for convenience on instances or class."""
+        return target.start_if_needed(port=port, smtp_port=smtp_port, allow_ephemeral=allow_ephemeral)
+
+    @_ClassOrInstanceMethod
+    def _start_smtp_listener(target, smtp_port: int = 1025) -> bool:
         """Start lightweight local SMTP listener, falling back to an ephemeral port if needed."""
+        state = EmbeddedMailpitServer._ensure_mail_state(target)
         for candidate_port in (smtp_port, 0) if smtp_port != 0 else (0,):
             try:
-                cls._smtpd = _EmbeddedSMTPServer(("127.0.0.1", candidate_port), _EmbeddedSMTPHandler)
-                cls.smtp_port = cls._smtpd.server_address[1]
-                cls._smtp_thread = threading.Thread(target=cls._smtpd.serve_forever, daemon=True)
-                cls._smtp_thread.start()
+                smtpd = _EmbeddedSMTPServer(("127.0.0.1", candidate_port), _EmbeddedSMTPHandler)
+                smtpd.mail_state = state
+                target._smtpd = smtpd
+                target.smtp_port = smtpd.server_address[1]
+                state.smtp_port = target.smtp_port
+                target._smtp_thread = threading.Thread(target=smtpd.serve_forever, daemon=True)
+                target._smtp_thread.start()
                 return True
             except OSError as exc:
                 logger.debug("Embedded SMTP listener bind failed on port %s: %s", candidate_port, exc)
-                cls._smtpd = None
-                cls.smtp_port = None
+                target._smtpd = None
+                target.smtp_port = None
+                state.smtp_port = None
         return False
 
-    @classmethod
-    def stop(cls) -> None:
+    @_ClassOrInstanceMethod
+    def stop(target) -> None:
         """Shut down embedded HTTP and SMTP servers cleanly."""
-        with cls._lifecycle_lock:
-            if cls._httpd is not None:
+        with target._lifecycle_lock:
+            state = target._mail_state
+            if target._httpd is not None:
                 try:
-                    cls._httpd.shutdown()
-                    cls._httpd.server_close()
+                    target._httpd.shutdown()
+                    target._httpd.server_close()
                 except Exception as exc:
                     logger.warning("Error shutting down embedded Mailpit HTTP server: %s", exc)
-                cls._httpd = None
-                cls._server_thread = None
-                cls.http_port = None
-            if cls._smtpd is not None:
+                target._httpd = None
+                target._server_thread = None
+                target.http_port = None
+                target.server_url = None
+                if state is not None:
+                    state.http_port = None
+            if target._smtpd is not None:
                 try:
-                    cls._smtpd.shutdown()
-                    cls._smtpd.server_close()
+                    target._smtpd.shutdown()
+                    target._smtpd.server_close()
                 except Exception as exc:
                     logger.warning("Error shutting down embedded Mailpit SMTP server: %s", exc)
-                cls._smtpd = None
-                cls._smtp_thread = None
-                cls.smtp_port = None
+                target._smtpd = None
+                target._smtp_thread = None
+                target.smtp_port = None
+                if state is not None:
+                    state.smtp_port = None
 
-    @classmethod
+    @_ClassOrInstanceMethod
     def add_sample_test_message(
-        cls,
+        target,
         subject="Local Staging Account Verification",
         from_addr="auth@staging.local",
         to_addr="test@local",
@@ -518,18 +667,46 @@ class EmbeddedMailpitServer:
             text=body,
             html=f"<p>{body}</p>",
         )
-        with _EmbeddedMailpitHandler._messages_lock:
-            _EmbeddedMailpitHandler.captured_messages.append(msg)
+        state = EmbeddedMailpitServer._ensure_mail_state(target)
+        with state.lock:
+            state.messages.append(msg)
         return msg
 
 
 class MailpitClient:
     """HTTP REST API client for local Mailpit capture server."""
 
-    def __init__(self, base_url: str = DEFAULT_MAILPIT_URL):
+    def __init__(self, base_url: str = DEFAULT_MAILPIT_URL, isolated: bool | None = None):
         self.base_url = (base_url or "").rstrip("/")
         self.smtp_port: int | None = None
         self.last_info: dict = {}
+        self._isolated = isolated
+        self._isolated_server: EmbeddedMailpitServer | None = None
+
+    def close(self) -> None:
+        """Stop any isolated embedded Mailpit server owned by this client."""
+        if self._isolated_server is not None:
+            self._isolated_server.stop()
+            self._isolated_server = None
+
+    @staticmethod
+    def _has_active_isolated_profile() -> bool:
+        """Return True when an explicit --profile or --config-dir instance is active."""
+        try:
+            from ..config import paths as config_paths
+            get_profile = getattr(config_paths, "get_active_profile", None)
+            if callable(get_profile) and bool(get_profile()):
+                return True
+            if getattr(config_paths, "_ACTIVE_CONFIG_DIR", None):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _should_isolate(self) -> bool:
+        if self._isolated is not None:
+            return bool(self._isolated)
+        return self._has_active_isolated_profile()
 
     @staticmethod
     def _is_localhost_url(url: str) -> tuple[bool, int | None]:
@@ -540,9 +717,39 @@ class MailpitClient:
         except ValueError:
             return False, None
 
+    @staticmethod
+    def _probe_url(url: str) -> dict | None:
+        try:
+            clean_url = url.rstrip("/")
+            req = urllib.request.Request(f"{clean_url}/api/v1/info", headers={"User-Agent": "GGU_VDOD/0.1"})
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            logger.debug("Mailpit server probe failed for %s: %s", url, exc)
+        return None
+
     def is_server_running(self) -> bool:
-        """Check if Mailpit is running; only auto-start embedded fallback for default local URLs."""
+        """Check if Mailpit is running; isolate embedded server for secondary profiles."""
         is_local, port = self._is_localhost_url(self.base_url)
+
+        if self._should_isolate() and (not self.base_url or (is_local and port in (None, 8025))):
+            if self._isolated_server is None:
+                self._isolated_server = EmbeddedMailpitServer(port=0, smtp_port=0, allow_ephemeral=True)
+            if not self._isolated_server.server_url:
+                if not self._isolated_server.start_if_needed():
+                    return False
+            url = self._isolated_server.server_url or ""
+            info = self._probe_url(url) if url else None
+            if info is not None or self._isolated_server.http_port:
+                self.base_url = url
+                if isinstance(info, dict):
+                    self.last_info = info
+                    self.smtp_port = info.get("smtp_port") or self._isolated_server.smtp_port
+                else:
+                    self.smtp_port = self._isolated_server.smtp_port
+                return True
+            return False
 
         if self.base_url and not is_local:
             # Custom non-localhost URL: probe ONLY that URL and never start local 8025.
@@ -559,23 +766,20 @@ class MailpitClient:
         for candidate in candidates:
             if not candidate:
                 continue
-            try:
-                url = candidate.rstrip("/")
-                req = urllib.request.Request(f"{url}/api/v1/info", headers={"User-Agent": "GGU_VDOD/0.1"})
-                with urllib.request.urlopen(req, timeout=1.2) as resp:
-                    if resp.status == 200:
-                        info = json.loads(resp.read().decode("utf-8"))
-                        self.base_url = url
-                        if isinstance(info, dict):
-                            self.last_info = info
-                            self.smtp_port = info.get("smtp_port")
-                        return True
-            except Exception as exc:
-                logger.debug("Mailpit server probe failed for %s: %s", candidate, exc)
-                continue
+            url = candidate.rstrip("/")
+            info = self._probe_url(url)
+            if info is not None:
+                self.base_url = url
+                if isinstance(info, dict):
+                    self.last_info = info
+                    self.smtp_port = info.get("smtp_port")
+                return True
 
-        if allow_embedded_fallback and EmbeddedMailpitServer.start_if_needed(8025):
-            self.base_url = f"http://127.0.0.1:{EmbeddedMailpitServer.http_port or 8025}"
+        if allow_embedded_fallback and EmbeddedMailpitServer.start_if_needed(8025, allow_ephemeral=True):
+            self.base_url = (
+                EmbeddedMailpitServer.server_url
+                or f"http://127.0.0.1:{EmbeddedMailpitServer.http_port or 8025}"
+            )
             self.smtp_port = EmbeddedMailpitServer.smtp_port
             return True
 

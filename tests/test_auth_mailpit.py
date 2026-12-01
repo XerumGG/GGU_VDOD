@@ -33,6 +33,28 @@ from ggu_vdod.ui.qt.main_window import QtMainWindow
 app = QApplication.instance() or QApplication(sys.argv)
 
 
+def _close_qt_widget(widget):
+    if widget is None:
+        return
+    qt_app = QApplication.instance()
+    try:
+        scheduled_timer = getattr(widget, "_scheduled_update_timer", None)
+        if scheduled_timer is not None:
+            scheduled_timer.stop()
+        if qt_app is not None:
+            qt_app.removeEventFilter(widget)
+        if hasattr(widget, "shutdown"):
+            widget.shutdown()
+        widget.close()
+        widget.deleteLater()
+    except RuntimeError:
+        pass
+    if qt_app is not None:
+        qt_app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        qt_app.processEvents()
+        qt_app.processEvents()
+
+
 class MailpitIntegrationTests(unittest.TestCase):
     def setUp(self):
         EmbeddedMailpitServer.stop()
@@ -147,7 +169,8 @@ class MailpitIntegrationTests(unittest.TestCase):
                 {"ID": "id-2", "From": {"Address": "b@staging.local"}, "To": [{"Address": "u@local"}], "Subject": "Second", "Created": "2026-01-01T00:01:00Z"},
             ]
             widget._on_poll_completed(True, msgs_v1)
-            widget.table.selectRow(1)
+            with mock.patch.object(widget, "_start_detail_fetch"):
+                widget.table.selectRow(1)
             self.assertEqual(widget._selected_message_id(), "id-2")
 
             msgs_v2 = [
@@ -199,7 +222,7 @@ class MailpitIntegrationTests(unittest.TestCase):
                 widget._clear_mailbox()
                 clear_inst.start.assert_called_once()
         finally:
-            widget.close()
+            _close_qt_widget(widget)
 
     def test_main_window_has_three_tabs(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir, \
@@ -212,7 +235,59 @@ class MailpitIntegrationTests(unittest.TestCase):
                 self.assertTrue(hasattr(window, "test_inbox_widget"))
                 self.assertEqual(window.main_tab_widget.count(), 3)
             finally:
-                window.close()
+                _close_qt_widget(window)
+
+    def test_mailpit_inbox_and_account_panel_teardown_disconnects_i18n_and_detaches_threads(self):
+        import threading
+        from ggu_vdod.services.i18n import i18n
+
+        gate = threading.Event()
+        inbox_calls = []
+        acc_calls = []
+        orig_inbox_retranslate = MailpitTestInboxWidget._retranslate_ui
+        orig_acc_retranslate = AccountSessionWidget._retranslate_ui
+
+        def _spy_inbox(widget_self):
+            inbox_calls.append(widget_self)
+            return orig_inbox_retranslate(widget_self)
+
+        def _spy_acc(widget_self):
+            acc_calls.append(widget_self)
+            return orig_acc_retranslate(widget_self)
+
+        prev_lang = i18n.get_active_language()
+        inbox = None
+        account = None
+        try:
+            with mock.patch.object(MailpitTestInboxWidget, "_retranslate_ui", _spy_inbox), \
+                    mock.patch.object(AccountSessionWidget, "_retranslate_ui", _spy_acc):
+                inbox = MailpitTestInboxWidget()
+                account = AccountSessionWidget()
+
+                inbox.client = mock.MagicMock()
+                inbox.client.get_message.side_effect = lambda _mid: (gate.wait(0.25), {})[1]
+                inbox.client.extract_links_from_message.return_value = []
+                inbox._start_detail_fetch("id-orphan")
+                # Simulate a replaced thread pointer leaving a running QThread child on the widget
+                inbox._active_detail_thread = None
+
+                _close_qt_widget(inbox)
+                _close_qt_widget(account)
+                self.assertFalse(inbox._i18n_connected)
+                self.assertFalse(account._i18n_connected)
+
+                i18n.set_language("fr" if prev_lang != "fr" else "es", save_pref=False)
+                self.assertEqual(inbox_calls, [])
+                self.assertEqual(acc_calls, [])
+
+                # Direct call on a destroyed/shut-down widget stays a safe no-op via shiboken6.isValid guard
+                orig_inbox_retranslate(inbox)
+                orig_acc_retranslate(account)
+        finally:
+            gate.set()
+            i18n.set_language(prev_lang, save_pref=False)
+            _close_qt_widget(inbox)
+            _close_qt_widget(account)
 
 
 class AuthHardeningTests(unittest.TestCase):
@@ -300,7 +375,7 @@ class AuthHardeningTests(unittest.TestCase):
             self.assertEqual(widget.table.rowCount(), 1)
             self.assertEqual(widget.table.item(0, 0).text(), "panel.staging.local")
         finally:
-            widget.close()
+            _close_qt_widget(widget)
 
 
 if __name__ == "__main__":

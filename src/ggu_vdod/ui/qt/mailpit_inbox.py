@@ -15,6 +15,12 @@ from ...auth.manager import extract_domain
 from .theme import normalize_theme
 from .widgets import detach_running_worker
 
+try:
+    from shiboken6 import isValid as _is_qt_valid
+except ImportError:  # pragma: no cover - fallback when shiboken6 is unavailable
+    def _is_qt_valid(_obj) -> bool:
+        return True
+
 
 class MailpitPollThread(QThread):
     """Background worker to check Mailpit status and messages off the UI loop."""
@@ -78,18 +84,55 @@ class MailpitTestInboxWidget(QWidget):
         self._status_state = "checking"
         self._status_endpoint = ""
         self._status_smtp_port = None
+        self._shutting_down = False
+        self._i18n_connected = False
         self._init_ui()
 
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self.trigger_poll)
         self._poll_timer.start(15000)
 
+    def _disconnect_i18n(self):
+        if not getattr(self, "_i18n_connected", False):
+            return
+        from ...services.i18n import i18n
+
+        try:
+            i18n.language_changed.disconnect(self._retranslate_ui)
+        except (RuntimeError, TypeError):
+            pass
+        self._i18n_connected = False
+
+    def _clear_worker_ref(self, attr_name: str, expected):
+        if getattr(self, attr_name, None) is expected:
+            setattr(self, attr_name, None)
+
     def shutdown(self):
-        if hasattr(self, "_poll_timer"):
+        self._shutting_down = True
+        self._disconnect_i18n()
+        if hasattr(self, "_poll_timer") and _is_qt_valid(self._poll_timer):
             self._poll_timer.stop()
-        detach_running_worker(self._active_poll_thread)
-        detach_running_worker(self._active_detail_thread)
-        detach_running_worker(self._active_clear_thread)
+        threads = []
+        seen_ids = set()
+        for worker in (
+            self._active_poll_thread,
+            self._active_detail_thread,
+            self._active_clear_thread,
+        ):
+            if worker is not None and id(worker) not in seen_ids:
+                seen_ids.add(id(worker))
+                threads.append(worker)
+        if _is_qt_valid(self):
+            for child_thread in self.findChildren(QThread):
+                if id(child_thread) not in seen_ids:
+                    seen_ids.add(id(child_thread))
+                    threads.append(child_thread)
+        for worker in threads:
+            detach_running_worker(worker)
+        self._active_poll_thread = None
+        self._active_detail_thread = None
+        self._active_clear_thread = None
+        self._pending_detail_id = None
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -212,6 +255,7 @@ class MailpitTestInboxWidget(QWidget):
         layout.addLayout(toolbar)
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
+        self._i18n_connected = True
 
     def _update_status_label(self):
         from ...services.i18n import t
@@ -235,6 +279,11 @@ class MailpitTestInboxWidget(QWidget):
         self.status_label.setText(text)
 
     def _retranslate_ui(self):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            self._disconnect_i18n()
+            return
+        if not _is_qt_valid(getattr(self, "title_label", None)):
+            return
         from ...services.i18n import t
         self.title_label.setText(t("mailpit.title", "Local Test Inbox (Mailpit - Owned Staging Only)"))
         self.sub_label.setText(t("mailpit.subtitle", "Captures local test verification emails for user-owned staging sites (localhost, *.local, *.test). Never used for external public sites."))
@@ -263,16 +312,17 @@ class MailpitTestInboxWidget(QWidget):
 
     def trigger_poll(self):
         """Poll Mailpit asynchronously off the UI thread."""
-        if not self.isVisible():
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self) or not self.isVisible():
             return
         if self._active_poll_thread and self._active_poll_thread.isRunning():
             return
-        self._active_poll_thread = MailpitPollThread(self.client, self)
-        self._active_poll_thread.poll_completed.connect(self._on_poll_completed)
-        self._active_poll_thread.finished.connect(
-            lambda t=self._active_poll_thread: setattr(self, "_active_poll_thread", None)
+        worker = MailpitPollThread(self.client, self)
+        self._active_poll_thread = worker
+        worker.poll_completed.connect(self._on_poll_completed)
+        worker.finished.connect(
+            lambda t=worker: self._clear_worker_ref("_active_poll_thread", t)
         )
-        self._active_poll_thread.start()
+        worker.start()
 
     def _selected_message_id(self) -> str | None:
         selected_rows = self.table.selectionModel().selectedRows()
@@ -289,6 +339,8 @@ class MailpitTestInboxWidget(QWidget):
         self.open_link_btn.setEnabled(False)
 
     def _on_poll_completed(self, is_running: bool, messages: list):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            return
         endpoint = urllib.parse.urlparse(self.client.base_url).netloc or self.client.base_url
         self._status_endpoint = endpoint
         if not is_running:
@@ -345,16 +397,23 @@ class MailpitTestInboxWidget(QWidget):
             self._clear_preview_state()
 
     def _start_detail_fetch(self, msg_id: str):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            return
         if self._active_detail_thread and self._active_detail_thread.isRunning():
             self._pending_detail_id = msg_id
             return
         self._pending_detail_id = None
-        self._active_detail_thread = MailpitMessageDetailThread(self.client, msg_id, self)
-        self._active_detail_thread.detail_ready.connect(self._on_message_detail)
-        self._active_detail_thread.finished.connect(self._on_detail_thread_finished)
-        self._active_detail_thread.start()
+        worker = MailpitMessageDetailThread(self.client, msg_id, self)
+        self._active_detail_thread = worker
+        worker.detail_ready.connect(self._on_message_detail)
+        worker.finished.connect(self._on_detail_thread_finished)
+        worker.start()
 
     def _on_detail_thread_finished(self):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            self._active_detail_thread = None
+            self._pending_detail_id = None
+            return
         self._active_detail_thread = None
         next_id = self._pending_detail_id
         self._pending_detail_id = None
@@ -382,6 +441,8 @@ class MailpitTestInboxWidget(QWidget):
         self._start_detail_fetch(msg_id)
 
     def _on_message_detail(self, msg_id, detail, links):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            return
         if msg_id != self._current_message_id:
             return
         self._extracted_links = links
@@ -438,14 +499,17 @@ class MailpitTestInboxWidget(QWidget):
         if self._active_clear_thread and self._active_clear_thread.isRunning():
             return
         self.clear_btn.setEnabled(False)
-        self._active_clear_thread = MailpitClearThread(self.client, self)
-        self._active_clear_thread.clear_completed.connect(self._on_clear_completed)
-        self._active_clear_thread.finished.connect(
-            lambda t=self._active_clear_thread: setattr(self, "_active_clear_thread", None)
+        worker = MailpitClearThread(self.client, self)
+        self._active_clear_thread = worker
+        worker.clear_completed.connect(self._on_clear_completed)
+        worker.finished.connect(
+            lambda t=worker: self._clear_worker_ref("_active_clear_thread", t)
         )
-        self._active_clear_thread.start()
+        worker.start()
 
     def _on_clear_completed(self, _ok: bool):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            return
         self.clear_btn.setEnabled(True)
         self._clear_preview_state()
         self.trigger_poll()

@@ -12,6 +12,12 @@ from ...auth.manager import AuthManager
 from ...auth.sanitizer import sanitize_log_text
 from .theme import normalize_theme
 
+try:
+    from shiboken6 import isValid as _is_qt_valid
+except ImportError:  # pragma: no cover - fallback when shiboken6 is unavailable
+    def _is_qt_valid(_obj) -> bool:
+        return True
+
 
 class AddCredentialDialog(QDialog):
     """Dialog to manually register domain credentials."""
@@ -51,20 +57,32 @@ class AddCredentialDialog(QDialog):
         btn_box.addWidget(self.cancel_btn)
 
         layout.addRow(btn_box)
+        self._i18n_connected = False
         self._retranslate_ui()
 
         from ...services.i18n import i18n
         i18n.language_changed.connect(self._retranslate_ui)
+        self._i18n_connected = True
         self.finished.connect(self._disconnect_i18n)
 
     def _disconnect_i18n(self):
+        if not getattr(self, "_i18n_connected", False):
+            return
         from ...services.i18n import i18n
         try:
             i18n.language_changed.disconnect(self._retranslate_ui)
         except (RuntimeError, TypeError):
             pass
+        self._i18n_connected = False
+
+    def closeEvent(self, event):
+        self._disconnect_i18n()
+        super().closeEvent(event)
 
     def _retranslate_ui(self):
+        if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "domain_lbl", None)):
+            self._disconnect_i18n()
+            return
         from ...services.i18n import t
         self.setWindowTitle(t("auth.add_dialog_title", "Add Domain Credential"))
         self.domain_lbl.setText(t("auth.field_domain", "Domain / URL:"))
@@ -90,12 +108,26 @@ class AccountSessionWidget(QWidget):
     """Account and active domain session management panel."""
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._shutting_down = False
+        self._i18n_connected = False
         self._init_ui()
 
+    def _disconnect_i18n(self):
+        if not getattr(self, "_i18n_connected", False):
+            return
+        from ...services.i18n import i18n
+        try:
+            i18n.language_changed.disconnect(self._retranslate_ui)
+        except (RuntimeError, TypeError):
+            pass
+        self._i18n_connected = False
+
     def shutdown(self):
-        pass
+        self._shutting_down = True
+        self._disconnect_i18n()
 
     def closeEvent(self, event):
+        self.shutdown()
         super().closeEvent(event)
 
     def showEvent(self, event):
@@ -173,9 +205,15 @@ class AccountSessionWidget(QWidget):
         layout.addLayout(toolbar)
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
+        self._i18n_connected = True
         self.refresh_sessions()
 
     def _retranslate_ui(self):
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            self._disconnect_i18n()
+            return
+        if not _is_qt_valid(getattr(self, "title_label", None)):
+            return
         from ...services.i18n import t
         self.title_label.setText(t("auth.title", "Active Domain Sessions & Security Controls"))
         self.sub_label.setText(t("auth.subtitle", "Credentials are encrypted with Windows DPAPI / Windows Credential Manager. Plaintext passwords are never stored."))
@@ -209,6 +247,8 @@ class AccountSessionWidget(QWidget):
 
     def refresh_sessions(self, force: bool = False):
         """Reload active sessions into table widget."""
+        if getattr(self, "_shutting_down", False) or not _is_qt_valid(self):
+            return
         if not force and not self.isVisible():
             return
         from ...auth.store import list_active_sessions

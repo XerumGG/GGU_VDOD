@@ -1,20 +1,78 @@
 """Filesystem locations used by the application."""
 
 import os
+import re
 import sys
 
 from ..core.constants import APP_NAME
 
+_ACTIVE_CONFIG_DIR: str | None = None
+_ACTIVE_PROFILE: str = ""
+
+
+def _sanitize_profile_name(profile: str | None) -> str:
+    """Restrict profile names to safe alphanumeric, underscore, and hyphen chars."""
+    if profile is None:
+        return ""
+    raw = str(profile).strip()
+    if not raw:
+        return ""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw)
+    if not re.search(r"[A-Za-z0-9]", cleaned):
+        return ""
+    if re.search(r"[^A-Za-z0-9_-]", raw):
+        cleaned = cleaned.strip("_")
+    return cleaned[:128]
+
+
+def _base_config_dir() -> str:
+    if sys.platform == "win32":
+        return os.getenv("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support")
+    return os.getenv("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+
+
+def _sync_config_globals() -> str:
+    global CONFIG_DIR, CONFIG_FILE
+    resolved = get_config_dir()
+    CONFIG_DIR = resolved
+    CONFIG_FILE = os.path.join(resolved, "config.json")
+    return resolved
+
+
+def set_active_config_dir(path: str | None) -> str:
+    """Set an explicit configuration directory override, or reset when None/empty."""
+    global _ACTIVE_CONFIG_DIR
+    if path is None:
+        _ACTIVE_CONFIG_DIR = None
+    else:
+        raw = os.fspath(path).strip()
+        _ACTIVE_CONFIG_DIR = os.path.abspath(os.path.expanduser(raw)) if raw else None
+    return _sync_config_globals()
+
+
+def set_active_profile(profile: str | None) -> str:
+    """Set the active profile name (sanitized), or reset to default when None/empty."""
+    global _ACTIVE_PROFILE
+    _ACTIVE_PROFILE = _sanitize_profile_name(profile)
+    _sync_config_globals()
+    return _ACTIVE_PROFILE
+
+
+def get_active_profile() -> str:
+    """Return the active sanitized profile name, or '' for the default profile."""
+    return _ACTIVE_PROFILE
+
 
 def get_config_dir():
     """Return a per-user configuration directory on the current OS."""
-    if sys.platform == "win32":
-        base = os.getenv("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
-    elif sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Application Support")
-    else:
-        base = os.getenv("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, APP_NAME)
+    if _ACTIVE_CONFIG_DIR:
+        return _ACTIVE_CONFIG_DIR
+    base_app_dir = os.path.join(_base_config_dir(), APP_NAME)
+    if _ACTIVE_PROFILE:
+        return os.path.join(base_app_dir, "profiles", _ACTIVE_PROFILE)
+    return base_app_dir
 
 
 def get_default_output_dir():

@@ -115,7 +115,6 @@ from PySide6.QtWidgets import (
     QInputDialog, QMessageBox, QProgressDialog,
 )
 
-from .main_window import QtMainWindow
 from .theme import apply_dark_theme
 from .tooltip import install_animated_tooltips
 
@@ -178,9 +177,57 @@ def create_qt_application(arguments=None):
     return application
 
 
-def run_qt_application(arguments=None):
-    """Create the shared Qt application, show the main window, and run the event loop."""
-    application = create_qt_application(arguments)
+def run_qt_application(
+    argv=None,
+    *,
+    arguments=None,
+    parsed_args=None,
+    qt_arguments=None,
+):
+    """Create the shared Qt application, enforce single-instance IPC, show the main window, and run the event loop."""
+    if parsed_args is None:
+        from ...app import apply_cli_profile_args, parse_cli_args
+
+        raw_argv = argv if argv is not None else arguments
+        parsed_args, unknown_args = parse_cli_args(raw_argv)
+        apply_cli_profile_args(parsed_args)
+    else:
+        unknown_args = list(qt_arguments or [])
+
+    prog_name = sys.argv[0] if sys.argv else "ggu-vdod"
+    qt_argv = [prog_name, *unknown_args]
+    application = create_qt_application(qt_argv)
+
+    cli_urls = list(getattr(parsed_args, "urls", None) or [])
+    guard = None
+    if not getattr(parsed_args, "multi_instance", False):
+        from ...config.paths import get_config_dir
+        from ...ipc.single_instance import (
+            SingleInstanceGuard,
+            compute_instance_socket_name,
+        )
+
+        socket_name = compute_instance_socket_name(get_config_dir())
+        guard = SingleInstanceGuard(socket_name, parent=application)
+        if not guard.try_acquire_or_forward(cli_urls, focus=True):
+            guard.close()
+            guard.deleteLater()
+            return 0
+
+    from .main_window import QtMainWindow
+
     window = QtMainWindow()
+    if guard is not None:
+        guard.urls_received.connect(window.enqueue_external_urls)
+        guard.focus_requested.connect(window.bring_to_front)
+        application.aboutToQuit.connect(guard.close)
+
     window.show()
-    return application.exec()
+    if cli_urls:
+        window.enqueue_external_urls(cli_urls)
+
+    try:
+        return application.exec()
+    finally:
+        if guard is not None:
+            guard.close()

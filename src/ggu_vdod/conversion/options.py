@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import uuid
 
 from ..core.constants import BITRATE_MAP, COMPRESSION_OPTIONS, VIDEO_CODEC_ARGS
 
@@ -242,6 +243,14 @@ def _finalize_converted_output(filename, out_filename, final_filename, target_ex
             logger.warning("Could not remove replaced source file '%s': %s", filename, exc)
 
 
+def _temp_conv_filename(dir_name: str, stem: str, target_ext: str) -> str:
+    """Build a process- and job-unique temporary conversion filename."""
+    return os.path.join(
+        dir_name,
+        f"{stem}.{os.getpid()}.{uuid.uuid4().hex[:6]}.ggu-conv.{target_ext}",
+    )
+
+
 class FFmpegCustomReencodePP(FFmpegPostProcessor):
     """Convert a video file locally when advanced conversion options are used."""
 
@@ -257,7 +266,7 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
             return [], info
         dir_name, base_name = os.path.split(filename)
         stem = os.path.splitext(base_name)[0]
-        out_filename = os.path.join(dir_name, f"{stem}.ggu-conv.{self.target_ext}")
+        out_filename = _temp_conv_filename(dir_name, stem, self.target_ext)
         self.to_screen(f"[FFmpeg] Re-encoding media to {self.target_ext} with custom parameters...")
         run_args = list(self.ffmpeg_args) + list(self.trim_args)
         try:
@@ -357,7 +366,7 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
             self.to_screen(f"[FFmpeg] {self.target_ext.upper()} already matches the selected output; keeping the original file.")
             return [], info
 
-        out_filename = os.path.join(dir_name, f"{stem}.ggu-conv.{self.target_ext}")
+        out_filename = _temp_conv_filename(dir_name, stem, self.target_ext)
         final_filename = _available_final_path(dir_name, stem, self.target_ext, filename)
         self.to_screen(f"[FFmpeg] Converting audio to {self.target_ext}...")
         run_args = list(self.ffmpeg_args) + list(self.trim_args)
@@ -388,7 +397,33 @@ def _available_final_path(directory, stem, target_ext, source_filename):
         index += 1
 
 
-def clean_video_sidecars(output_dir, started_at=0, target_ext="", protected_paths=None):
+_PID_CONV_MARKER_RE = re.compile(r"\.(\d+)\.[0-9a-f]{6}\.ggu-conv\.", re.IGNORECASE)
+
+
+def _extract_sidecar_stem(name: str) -> str:
+    """Return the normalized base stem for sidecar/part/fragment matching."""
+    base = re.sub(r"\.part-frag\d+\.part$", "", name, flags=re.IGNORECASE)
+    lower = base.casefold()
+    if lower.endswith(".part") or lower.endswith(".ytdl"):
+        base = base[:-5]
+    stem = os.path.splitext(base)[0]
+    stem = re.sub(r"(?:\.\d+\.[0-9a-f]{6})?\.ggu-conv$", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"\.ggu-converted$", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"\.temp$", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"\.f\d+$", "", stem, flags=re.IGNORECASE)
+    return stem.casefold()
+
+
+def clean_video_sidecars(
+    output_dir,
+    started_at=0,
+    target_ext="",
+    protected_paths=None,
+    *,
+    allowed_stems=None,
+    include_active_parts: bool = True,
+    owner_pid: int | None = None,
+):
     """Keep the requested media file and remove matching temporary sidecars and stream fragments."""
     if not output_dir or not os.path.isdir(output_dir):
         return 0
@@ -398,9 +433,25 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext="", protected_path
         for p in (protected_paths or ())
         if isinstance(p, str) and p
     }
+    protected_stems = {
+        _extract_sidecar_stem(os.path.basename(p))
+        for p in (protected_paths or ())
+        if isinstance(p, str) and p
+    }
+    normalized_allowed = (
+        {str(s).casefold() for s in allowed_stems if s}
+        if allowed_stems is not None
+        else None
+    )
 
     def _is_protected(path):
         return os.path.normcase(os.path.abspath(path)) in protected_set
+
+    def _is_foreign_pid_conv(name):
+        if owner_pid is None:
+            return False
+        match = _PID_CONV_MARKER_RE.search(name)
+        return bool(match and int(match.group(1)) != int(owner_pid))
 
     def _is_recent(path):
         if started_at == 0:
@@ -414,7 +465,10 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext="", protected_path
     removed = 0
     removed_paths = set()
 
-    for root, _dirs, names in os.walk(output_dir):
+    for root, dirs, names in os.walk(output_dir):
+        # Never enter another job's isolated .ggu_work_* staging directory.
+        dirs[:] = [d for d in dirs if not d.startswith(".ggu_work_")]
+
         finished_media = []
         for name in names:
             path = os.path.join(root, name)
@@ -435,30 +489,46 @@ def clean_video_sidecars(output_dir, started_at=0, target_ext="", protected_path
             if _is_recent(path):
                 finished_media.append(name)
 
+        part_stems = (
+            normalized_allowed
+            if normalized_allowed is not None
+            else ({os.path.splitext(fn)[0].casefold() for fn in finished_media} | protected_stems)
+        )
+
         # 1. Clean explicit temporary sidecar markers (.ggu-conv, .ggu-converted, .temp, .part, .ytdl)
         for name in names:
             cf = name.casefold()
-            if (
+            is_part_marker = cf.endswith(".part") or cf.endswith(".ytdl")
+            is_conv_or_temp = (
                 ".ggu-conv." in cf
                 or ".ggu-converted." in cf
                 or ".temp." in cf
-                or cf.endswith(".part")
-                or cf.endswith(".ytdl")
-            ):
-                path = os.path.join(root, name)
-                if _is_protected(path):
+            )
+            if not (is_part_marker or is_conv_or_temp):
+                continue
+            if _is_foreign_pid_conv(name):
+                continue
+            if is_part_marker:
+                if not include_active_parts or _extract_sidecar_stem(name) not in part_stems:
                     continue
-                if os.path.isfile(path) and _is_recent(path):
-                    try:
-                        os.remove(path)
-                        removed_paths.add(path)
-                        removed += 1
-                    except OSError:
-                        pass
+            elif normalized_allowed is not None and _extract_sidecar_stem(name) not in normalized_allowed:
+                continue
+            path = os.path.join(root, name)
+            if _is_protected(path):
+                continue
+            if os.path.isfile(path) and _is_recent(path):
+                try:
+                    os.remove(path)
+                    removed_paths.add(path)
+                    removed += 1
+                except OSError:
+                    pass
 
         # 2. Clean matching stream format fragments (.f251, .f398, etc.) for finished files
         for final_name in finished_media:
             stem = os.path.splitext(final_name)[0]
+            if normalized_allowed is not None and stem.casefold() not in normalized_allowed:
+                continue
             fragment_re = re.compile(rf"^{re.escape(stem)}\.f\d+\.", re.IGNORECASE)
             for name in names:
                 if name == final_name:

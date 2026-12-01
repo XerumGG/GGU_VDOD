@@ -7,6 +7,7 @@ only. Dependencies point inward: config never imports UI code.
 
 from copy import deepcopy
 import logging
+import threading
 
 from ..core.constants import (
     DEFAULT_KEY_BINDINGS,
@@ -16,7 +17,7 @@ from ..core.constants import (
     clamp_zoom_percent,
 )
 from .paths import get_default_output_dir
-from .store import load_config, save_config
+from .store import config_lock, get_config_file, load_config, save_config
 
 logger = logging.getLogger(__name__)
 
@@ -201,45 +202,105 @@ def default_settings() -> dict:
 class SettingsManager:
     """Loads user settings over the defaults and persists changes atomically."""
 
-    def __init__(self):
-        try:
-            stored = load_config()
-        except Exception as exc:
-            logger.warning("Failed to load configuration; using defaults: %s", exc)
-            stored = {}
-        if not isinstance(stored, dict):
-            logger.warning("Invalid configuration payload type %s; using defaults", type(stored).__name__)
-            stored = {}
-        self._data = _normalize_settings(stored)
+    def __init__(self, defer_load: bool = False):
+        self._lock = threading.RLock()
+        self._data: dict = {}
+        self._baseline: dict = {}
+        self._dirty_keys: set[str] = set()
+        self._loaded_source: str | None = None
+        self._loaded = False
+        if not defer_load:
+            self.reload()
+
+    def reload(self) -> None:
+        """Reload settings from disk and reset dirty key tracking."""
+        with self._lock:
+            source = get_config_file()
+            try:
+                stored = load_config()
+            except Exception as exc:
+                logger.warning("Failed to load configuration; using defaults: %s", exc)
+                stored = {}
+            if not isinstance(stored, dict):
+                logger.warning("Invalid configuration payload type %s; using defaults", type(stored).__name__)
+                stored = {}
+            normalized = _normalize_settings(stored)
+            self._data = normalized
+            self._baseline = deepcopy(normalized)
+            self._dirty_keys.clear()
+            self._loaded_source = source
+            self._loaded = True
+
+    def _ensure_loaded(self) -> None:
+        with self._lock:
+            current_source = get_config_file()
+            if not self._loaded:
+                self.reload()
+            elif not self._dirty_keys and current_source != self._loaded_source:
+                self.reload()
 
     def get(self, key, default=None):
         """Return a setting value; falls back to the canonical default."""
-        if key in self._data:
-            value = self._data[key]
-            return deepcopy(value) if isinstance(value, dict) else value
-        return default_settings().get(key, default)
+        with self._lock:
+            self._ensure_loaded()
+            if key in self._data:
+                value = self._data[key]
+                return deepcopy(value) if isinstance(value, dict) else value
+            return default_settings().get(key, default)
 
     def set(self, key, value):
-        self._data = _normalize_settings({**self._data, key: value})
+        with self._lock:
+            self._ensure_loaded()
+            self._dirty_keys.add(key)
+            self._data = _normalize_settings({**self._data, key: value})
 
     def update(self, values: dict):
         if isinstance(values, dict):
-            self._data = _normalize_settings({**self._data, **values})
+            with self._lock:
+                self._ensure_loaded()
+                self._dirty_keys.update(values.keys())
+                self._data = _normalize_settings({**self._data, **values})
 
     def snapshot(self) -> dict:
         """Deep copy safe to hand to UI code that mutates it."""
-        return deepcopy(self._data)
+        with self._lock:
+            self._ensure_loaded()
+            return deepcopy(self._data)
 
     def replace(self, data: dict):
         """Adopt a full settings dict (merged/validated over defaults) and persist it."""
-        self._data = _normalize_settings(data)
-        self.save()
+        with self._lock:
+            self._ensure_loaded()
+            incoming = _normalize_settings(data)
+            changed = {
+                k
+                for k in (set(incoming) | set(self._baseline))
+                if incoming.get(k) != self._baseline.get(k)
+            }
+            self._dirty_keys.update(changed)
+            self._data = incoming
+            self.save()
 
     def save(self):
-        try:
-            save_config(self._data)
-        except Exception as exc:
-            logger.warning("Failed to persist settings: %s", exc)
+        with self._lock:
+            self._ensure_loaded()
+            try:
+                with config_lock():
+                    latest = load_config()
+                    if isinstance(latest, dict) and latest:
+                        merged = _normalize_settings(latest)
+                        for key in self._dirty_keys:
+                            if key in self._data:
+                                merged[key] = deepcopy(self._data[key])
+                    else:
+                        merged = deepcopy(self._data)
+                    save_config(merged)
+                    self._data = merged
+                    self._baseline = deepcopy(merged)
+                    self._dirty_keys.clear()
+                    self._loaded_source = get_config_file()
+            except Exception as exc:
+                logger.warning("Failed to persist settings: %s", exc)
 
 
-settings_manager = SettingsManager()
+settings_manager = SettingsManager(defer_load=True)

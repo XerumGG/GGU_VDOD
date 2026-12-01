@@ -37,18 +37,34 @@ if sys.platform == "win32":
     CRED_PERSIST_LOCAL_MACHINE = 2
 
 
-def build_target_name(domain: str) -> str:
-    """Format domain name into GGU_VDOD target key."""
+def get_credential_service_prefix(service_prefix: str = "") -> str:
+    """Return explicit service prefix or derive profile-scoped GGU_VDOD prefix."""
+    if service_prefix and service_prefix.strip():
+        return service_prefix.strip()
+    from ..config.paths import get_active_profile
+
+    profile = get_active_profile()
+    return f"GGU_VDOD[{profile}]" if profile else "GGU_VDOD"
+
+
+def build_target_name(domain: str, service_prefix: str = "") -> str:
+    """Format domain name into profile-scoped GGU_VDOD target key."""
     clean_domain = domain.strip().lower()
-    return f"GGU_VDOD:{clean_domain}"
+    prefix = get_credential_service_prefix(service_prefix)
+    return f"{prefix}:{clean_domain}"
 
 
-def write_windows_credential(domain: str, username: str, secret: str) -> bool:
+def write_windows_credential(
+    domain: str,
+    username: str,
+    secret: str,
+    service_prefix: str = "",
+) -> bool:
     """Store domain credential in Windows Credential Manager."""
     if sys.platform != "win32" or not domain or not secret:
         return False
     try:
-        target_name = build_target_name(domain)
+        target_name = build_target_name(domain, service_prefix=service_prefix)
         secret_bytes = secret.encode("utf-16le")
         blob = (ctypes.c_byte * len(secret_bytes)).from_buffer_copy(secret_bytes)
 
@@ -72,12 +88,12 @@ def write_windows_credential(domain: str, username: str, secret: str) -> bool:
         return False
 
 
-def read_windows_credential(domain: str) -> tuple[str, str] | None:
+def read_windows_credential(domain: str, service_prefix: str = "") -> tuple[str, str] | None:
     """Retrieve username and secret from Windows Credential Manager."""
     if sys.platform != "win32" or not domain:
         return None
     try:
-        target_name = build_target_name(domain)
+        target_name = build_target_name(domain, service_prefix=service_prefix)
         cred_ptr = ctypes.POINTER(CREDENTIAL)()
         res = ctypes.windll.advapi32.CredReadW(
             target_name, CRED_TYPE_GENERIC, 0, ctypes.byref(cred_ptr)
@@ -97,12 +113,12 @@ def read_windows_credential(domain: str) -> tuple[str, str] | None:
     return None
 
 
-def delete_windows_credential(domain: str) -> bool:
+def delete_windows_credential(domain: str, service_prefix: str = "") -> bool:
     """Delete domain credential from Windows Credential Manager."""
     if sys.platform != "win32" or not domain:
         return False
     try:
-        target_name = build_target_name(domain)
+        target_name = build_target_name(domain, service_prefix=service_prefix)
         res = ctypes.windll.advapi32.CredDeleteW(target_name, CRED_TYPE_GENERIC, 0)
         return bool(res)
     except Exception as exc:

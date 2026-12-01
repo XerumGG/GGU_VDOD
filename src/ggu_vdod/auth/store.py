@@ -1,14 +1,17 @@
 """Domain session registry with Windows Credential Manager & DPAPI integration."""
 
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 
 from ..config.paths import get_app_dir
+from ..storage.filelock import CrossProcessFileLock
 from .credman import (
     delete_windows_credential, read_windows_credential, write_windows_credential,
 )
@@ -18,6 +21,17 @@ logger = logging.getLogger(__name__)
 _STORE_LOCK = threading.RLock()
 
 
+def _lock_path_for(store_path: Path) -> Path:
+    norm = os.path.normcase(os.path.abspath(os.fspath(store_path)))
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+    return Path(tempfile.gettempdir()) / "ggu_vdod_locks" / f"{digest}.lock"
+
+
+def _auth_lock(store_path: Path | None = None) -> CrossProcessFileLock:
+    target = store_path if store_path is not None else get_auth_store_path()
+    return CrossProcessFileLock(_lock_path_for(target))
+
+
 def get_auth_store_path() -> Path:
     """Return path to auth_sessions.json inside the per-user config directory.
 
@@ -25,11 +39,17 @@ def get_auth_store_path() -> Path:
     installed to Program Files; legacy files next to the exe are migrated once.
     """
     from ..config.paths import get_config_dir
+
     with _STORE_LOCK:
         config_dir = Path(get_config_dir())
         store_path = config_dir / "auth_sessions.json"
         if not store_path.is_file():
-            _migrate_legacy_store(config_dir)
+            legacy = _legacy_store_path()
+            legacy_dat = Path(get_app_dir()) / "auth_sessions.dat"
+            if legacy.is_file() or legacy_dat.is_file():
+                with _auth_lock(store_path):
+                    if not store_path.is_file():
+                        _migrate_legacy_store(config_dir)
         return store_path
 
 
@@ -46,7 +66,7 @@ def _migrate_legacy_store(config_dir: Path) -> None:
             config_dir.mkdir(parents=True, exist_ok=True)
             data = json.loads(legacy.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                _atomic_write_text(target, json.dumps(data, indent=2))
         legacy_dat = Path(get_app_dir()) / "auth_sessions.dat"
         target_dat = config_dir / "auth_sessions.dat"
         if legacy_dat.is_file() and not target_dat.is_file():
@@ -58,7 +78,7 @@ def _migrate_legacy_store(config_dir: Path) -> None:
 
 def load_auth_sessions() -> dict:
     """Load all saved domain sessions from auth_sessions.json (or dat fallback)."""
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         store_path = get_auth_store_path()
         dat_path = store_path.with_suffix(".dat")
 
@@ -87,18 +107,36 @@ def load_auth_sessions() -> dict:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Write text via a temp file + os.replace so crashes never corrupt the store."""
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, path)
+    """Write text via a unique temp file + os.replace so crashes never corrupt the store."""
+    path = Path(path)
+    os.makedirs(path.parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.tmp_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def save_auth_sessions(sessions: dict) -> None:
     """Persist domain sessions to auth_sessions.json."""
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         store_path = get_auth_store_path()
         try:
             os.makedirs(store_path.parent, exist_ok=True)
@@ -123,7 +161,7 @@ def save_domain_session(
     now = int(time.time())
     expires_at = now + (expires_in_days * 86400) if expires_in_days > 0 else 0
 
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         cred_written = False
         # Store in Windows Credential Manager if available
         if secret and sys.platform == "win32":
@@ -170,7 +208,7 @@ def save_domain_session(
 def get_domain_session(domain: str) -> dict | None:
     """Retrieve session metadata and secret from Windows Credential Manager / DPAPI."""
     domain_key = domain.strip().lower()
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         sessions = load_auth_sessions()
         entry = sessions.get(domain_key)
     if not entry:
@@ -211,7 +249,7 @@ def get_domain_session(domain: str) -> dict | None:
 
 def list_active_sessions() -> list[dict]:
     """Return summary list of all stored domain sessions without decrypted secrets."""
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         sessions = load_auth_sessions()
     now = int(time.time())
     result = []
@@ -231,7 +269,7 @@ def list_active_sessions() -> list[dict]:
 def forget_domain_session(domain: str) -> bool:
     """Delete session entry from Windows Credential Manager and local store."""
     domain_key = domain.strip().lower()
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         if sys.platform == "win32":
             delete_windows_credential(domain_key)
 
@@ -245,7 +283,7 @@ def forget_domain_session(domain: str) -> bool:
 
 def purge_expired_sessions() -> int:
     """Delete all expired domain sessions, persisting the store at most once."""
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         sessions = load_auth_sessions()
         now = int(time.time())
         expired_domains = [
@@ -265,7 +303,7 @@ def purge_expired_sessions() -> int:
 
 def clear_all_sessions() -> int:
     """Delete all stored domain sessions from Windows Credential Manager and store."""
-    with _STORE_LOCK:
+    with _STORE_LOCK, _auth_lock():
         sessions = load_auth_sessions()
         count = len(sessions)
         if sys.platform == "win32":

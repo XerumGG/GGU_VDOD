@@ -4,6 +4,12 @@ See [Releases](../../releases) for the full, per-version notes — every release
 
 Highlights:
 
+- **v0.2.43 #099** — Step 1 multi-instance safety, profile isolation & teardown hardening:
+  - **Profiles, Cross-Process Locks & Isolated Storage:** Added `--profile`, `--config-dir`, and `--multi-instance` CLI options with dynamic `config/paths.py` resolution, `CrossProcessFileLock` (`storage/filelock.py`) protecting `config.json`/`history.json`/`auth_sessions.json`, unique `NamedTemporaryFile` writes in `auth/store.py`, profile-scoped Credential Manager targets (`auth/credman.py`), and PID-scoped temporary cookie cleanup (`purge_process_temporary_cookie_files`).
+  - **Single-Instance IPC & Window Forwarding:** Added `SingleInstanceGuard` (`ipc/single_instance.py`) backed by `QLocalServer`/`QLocalSocket` per active config directory to forward CLI URLs and focus requests to the active window, plus PID-scoped update installer filenames.
+  - **Engine, FFmpeg & Mailpit Isolation:** Added process/job-unique conversion filenames (`.ggu-conv.`), per-job download staging directories (`.ggu_work_*`) with scoped sidecar cleanup, cross-platform FFmpeg/FFprobe PID tracking (`register_ffmpeg_pid`/`kill_own_ffmpeg_children`), and isolated ephemeral `EmbeddedMailpitServer` instances for non-default profiles.
+  - **UI Signal & Thread Teardown:** Disconnected `i18n.language_changed` cleanly in `MailpitTestInboxWidget` and `AccountSessionWidget` `shutdown()`/`closeEvent()`, added `shiboken6.isValid` guards and child `QThread` detachment, and added `ggu_vdod.storage` and `ggu_vdod.ipc` modules to `GGU_VDOD.spec`.
+
 - **v0.2.42 #098** — Phase E1 & E2 error handling mastery, UI polish & performance:
   - **Error Handling Mastery (E1):** Added structured error classification, `BatchRecoveryDialog` with grouped recovery/retry/export actions, worker error signals on `DownloadJob`, atomic persistence backups, audio alert preference toggle, installer SHA-256/PE verification details, DPAPI/Credential Manager rollback & logging, and two-label SLD auth domain guard (`_TWO_LABEL_SLDS`).
   - **UI Polish, Localization & Performance (E2):** Completed `_retranslate_ui()` coverage across main window, menus, queue, `MailpitInboxWidget`, and `AccountPanel`; updated `PopupWindowPolicy` for compact dialogs; polished `KeyBindingsDialog`, `LinkHistoryDialog`, `LibraryDialog`, and `DeepMediaInspectorDialog` with theme tokens; batched `history.json` writes and moved blocking update/restart/uninstall work off the UI thread.

@@ -2466,11 +2466,45 @@ class QtMainWindow(QMainWindow):
                 cleaned.append(url)
         return cleaned
 
-    def _append_urls_to_box(self, urls):
+    def _append_urls_to_box(self, urls, log_prefix="Imported"):
         existing = [line.strip() for line in self.url_text.toPlainText().splitlines() if line.strip()]
-        merged = existing + [u for u in urls if u not in existing]
-        self.url_text.setPlainText("\n".join(merged))
-        self.log_box.appendPlainText(f"[INFO] Imported {len(urls)} link(s) into the download box.")
+        seen = set(existing)
+        added = []
+        for raw_url in urls or ():
+            cleaned = str(raw_url or "").strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                added.append(cleaned)
+        if added:
+            self.url_text.setPlainText("\n".join(existing + added))
+            self.log_box.appendPlainText(f"[INFO] {log_prefix} {len(added)} link(s) into the download box.")
+        return added
+
+    def bring_to_front(self) -> None:
+        """Restore the window from minimized or hidden state and bring it to foreground focus."""
+        state = self.windowState()
+        if state & Qt.WindowState.WindowMinimized:
+            if state & Qt.WindowState.WindowMaximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def enqueue_external_urls(self, urls: list[str]) -> list[str]:
+        """Append unique non-empty URLs without losing existing text, focus Downloader tab, and preview."""
+        cleaned_urls = [str(u).strip() for u in (urls or []) if str(u or "").strip()]
+        if not cleaned_urls:
+            return []
+        added = self._append_urls_to_box(cleaned_urls, log_prefix="Received")
+        if hasattr(self, "main_tab_widget"):
+            self.main_tab_widget.setCurrentIndex(0)
+        if added and not self._preview_timer.isActive():
+            self._schedule_preview()
+        self.bring_to_front()
+        return added
 
     def _import_links_from_file(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -2786,9 +2820,9 @@ class QtMainWindow(QMainWindow):
         self._save_settings()
 
         try:
-            from ...services.cookies import purge_all_temporary_cookie_files
+            from ...services.cookies import purge_process_temporary_cookie_files
             from ...auth.manager import AuthManager
-            purge_all_temporary_cookie_files()
+            purge_process_temporary_cookie_files()
             AuthManager.purge_expired_sessions()
             _kill_own_ffmpeg_children()
         except Exception as exc:
@@ -2999,7 +3033,7 @@ class QtMainWindow(QMainWindow):
         expected_sha256 = str(release.get("sha256") or "")
         self._pending_update_sha256 = expected_sha256
         tag_name = release.get("tag_name") or "latest"
-        dest = os.path.join(tempfile.gettempdir(), f"GGU_VDOD-setup-{tag_name}.exe")
+        dest = os.path.join(tempfile.gettempdir(), f"GGU_VDOD-setup-{tag_name}-{os.getpid()}.exe")
         self.log_box.appendPlainText(
             f"[UPDATE] Downloading {tag_name} — the app will close when the setup launches."
         )

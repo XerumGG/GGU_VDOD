@@ -1,6 +1,7 @@
 """Safe local validation helpers for user-selected Netscape cookies.txt files."""
 
 import logging
+import os
 from pathlib import Path
 import shutil
 import time
@@ -89,6 +90,26 @@ def inspect_netscape_cookie_file(path):
     }
 
 
+def _purge_dir_contents(target_dir: Path) -> int:
+    """Remove all files and subdirectories directly inside ``target_dir``."""
+    count = 0
+    if not target_dir.exists():
+        return 0
+    for item in target_dir.iterdir():
+        try:
+            if item.is_file() or item.is_symlink():
+                item.unlink()
+                count += 1
+            elif item.is_dir():
+                shutil.rmtree(item)
+                count += 1
+        except OSError as exc:
+            logger.warning("Failed to remove temporary cookie entry %s: %s", item, exc)
+        except Exception as exc:
+            logger.warning("Unexpected error removing temporary cookie entry %s: %s", item, exc)
+    return count
+
+
 def get_temp_cookies_dir() -> Path:
     """Return path to temporary cookie database copy folder (per-user config dir)."""
     from ..config.paths import get_config_dir
@@ -98,21 +119,35 @@ def get_temp_cookies_dir() -> Path:
     return tmp_dir
 
 
+def get_process_temp_cookies_dir(pid: int | None = None) -> Path:
+    """Return path to a PID-scoped temporary cookie folder inside ``temp_cookies``."""
+    resolved_pid = os.getpid() if pid is None else int(pid)
+    if resolved_pid < 0:
+        raise ValueError("pid must be non-negative")
+    pid_dir = get_temp_cookies_dir() / f"pid_{resolved_pid}"
+    pid_dir.mkdir(parents=True, exist_ok=True)
+    return pid_dir
+
+
+def purge_process_temporary_cookie_files(pid: int | None = None) -> int:
+    """Purge only the specified process's temporary cookie files and folder."""
+    from ..config.paths import get_config_dir
+
+    resolved_pid = os.getpid() if pid is None else int(pid)
+    if resolved_pid < 0:
+        raise ValueError("pid must be non-negative")
+    pid_dir = Path(get_config_dir()) / "temp_cookies" / f"pid_{resolved_pid}"
+    if not pid_dir.exists():
+        return 0
+    count = _purge_dir_contents(pid_dir)
+    try:
+        if pid_dir.exists() and not any(pid_dir.iterdir()):
+            pid_dir.rmdir()
+    except OSError as exc:
+        logger.warning("Failed to remove empty process cookie dir %s: %s", pid_dir, exc)
+    return count
+
+
 def purge_all_temporary_cookie_files() -> int:
     """Purge all temporary copied cookie files and database sidecars."""
-    tmp_dir = get_temp_cookies_dir()
-    count = 0
-    if tmp_dir.exists():
-        for item in tmp_dir.iterdir():
-            try:
-                if item.is_file() or item.is_symlink():
-                    item.unlink()
-                    count += 1
-                elif item.is_dir():
-                    shutil.rmtree(item)
-                    count += 1
-            except OSError as exc:
-                logger.warning("Failed to remove temporary cookie entry %s: %s", item, exc)
-            except Exception as exc:
-                logger.warning("Unexpected error removing temporary cookie entry %s: %s", item, exc)
-    return count
+    return _purge_dir_contents(get_temp_cookies_dir())
