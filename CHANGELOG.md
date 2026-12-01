@@ -4,6 +4,11 @@ See [Releases](../../releases) for the full, per-version notes — every release
 
 Highlights:
 
+- **[v0.3.0 #102]** — Complete 34-icon vector pack, theme-aware visual system & Step 2 tray/sleep guard:
+  - **Complete 34-Icon SVG Pack & Cached Theme Rendering (`ui/qt/icons.py`):** Expanded `assets/branding/svg/icons/` from 17 to 34 monochrome `currentColor` vectors (`copy`, `cut`, `exit`, `external_link`, `font`, `globe`, `help`, `image`, `keyboard`, `redo`, `restart`, `select_all`, `trash`, `undo`, `zoom_in`, `zoom_out`, `zoom_reset` added), paired with bounded `lru_cache` SVG template reading and high-DPI pixmap rendering for zero-stale-color theme switching.
+  - **Theme-Aware Visual System & Window Integration:** Wired themed SVG icons, `app_logo`, `media_placeholder`, and Windows light/dark taskbar-aware `QSystemTrayIcon` states across `QtMainWindow` (menus, queue, logs, and icon+text `Help` button), dialogs, `UpdateBanner`, `AccountSessionWidget`, `MailpitTestInboxWidget`, and `QtApplication`.
+  - **Step 2 Tray Mode, Sleep Guard & Packaging:** Included `--minimized` startup, close-to-tray interception, tray controls/notifications (`idle`/`downloading`/`error`), `SleepInhibitor` (`SetThreadExecutionState`) during active downloads, 11-locale parity (including clean `home.help_btn` labels), and PyInstaller/Inno Setup bundling of `assets/branding/`.
+
 - **v0.2.45 #101** — Themed SVG visual asset pack, system tray mode & sleep guard:
   - **Visual Asset Pack & Theme-Aware Icons (`ui/qt/icons.py`):** Migrated the 36 branding assets (SVG app logo, media placeholder, tray status SVGs, 17 vector action/tab icons, raster/ICO/web icons) into `assets/branding/`, removed `GGU_VDOD_visual_asset_pack/`, and added `QSvgRenderer`-based dynamic token/color rendering with high-DPI pixmaps and Windows light/dark taskbar detection.
   - **Main Window, Dialogs, Panels & Packaging:** Integrated themed SVG icons, `app_logo`, `media_placeholder`, and `QSystemTrayIcon` across `QtMainWindow`, dialogs, `UpdateBanner`, `AccountSessionWidget`, `MailpitTestInboxWidget`, and `QtApplication`; updated `GGU_VDOD.spec` and `installer/GGU_VDOD.iss` to bundle `assets/branding` and `icon.ico`.

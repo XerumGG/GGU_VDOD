@@ -42,7 +42,7 @@ from ..services.network import (
     explain_download_error, looks_like_bot_check, looks_like_connection_error,
     looks_like_cookie_database_error, looks_like_subtitle_rate_limit,
 )
-from .model import DownloadJob, JobStatus, make_job
+from .model import DownloadJob, make_job
 
 logger = logging.getLogger(__name__)
 

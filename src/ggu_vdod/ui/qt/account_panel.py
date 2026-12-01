@@ -59,6 +59,7 @@ class AddCredentialDialog(QDialog):
 
         layout.addRow(btn_box)
         self._i18n_connected = False
+        self._applying_theme = False
         self._apply_theme_styles()
         self._retranslate_ui()
 
@@ -68,21 +69,26 @@ class AddCredentialDialog(QDialog):
         self.finished.connect(self._disconnect_i18n)
 
     def _apply_theme_styles(self):
-        app = QApplication.instance()
-        raw = app.property("ggu_theme") if app is not None else None
-        active_theme = normalize_theme(raw) if isinstance(raw, dict) else None
-        tokens = theme_palette_tokens(active_theme)
-        self.save_btn.setIcon(themed_icon("check", theme=active_theme, color=tokens["accent_text"], size=16))
-        self.save_btn.setIconSize(QSize(16, 16))
-        self.cancel_btn.setIcon(themed_icon("cancel", theme=active_theme, color=tokens["text"], size=16))
-        self.cancel_btn.setIconSize(QSize(16, 16))
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            app = QApplication.instance()
+            raw = app.property("ggu_theme") if app is not None else None
+            active_theme = normalize_theme(raw) if isinstance(raw, dict) else None
+            tokens = theme_palette_tokens(active_theme)
+            self.save_btn.setIcon(themed_icon("check", theme=active_theme, color=tokens["accent_text"], size=16))
+            self.save_btn.setIconSize(QSize(16, 16))
+            self.cancel_btn.setIcon(themed_icon("cancel", theme=active_theme, color=tokens["text"], size=16))
+            self.cancel_btn.setIconSize(QSize(16, 16))
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
         ):
             self._apply_theme_styles()
 
@@ -131,6 +137,7 @@ class AccountSessionWidget(QWidget):
         super().__init__(parent)
         self._shutting_down = False
         self._i18n_connected = False
+        self._applying_theme = False
         self._init_ui()
 
     def _disconnect_i18n(self):
@@ -161,38 +168,43 @@ class AccountSessionWidget(QWidget):
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
         ):
             self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        app = QApplication.instance()
-        raw_theme = app.property("ggu_theme") if app is not None else None
-        active_theme = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
-        colors = normalize_theme(active_theme)
-        tokens = theme_palette_tokens(active_theme)
-        if hasattr(self, "header_icon_lbl"):
-            pm = themed_icon("account", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
-            self.header_icon_lbl.setPixmap(pm)
-            self.header_icon_lbl.setFixedSize(20, 20)
-            self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
-        for attr, icon_name, color in (
-            ("add_btn", "account", tokens["text"]),
-            ("forget_btn", "cancel", tokens["text"]),
-            ("purge_btn", "update", tokens["text"]),
-            ("clear_btn", "cancel", colors["warning"]),
-        ):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
-                btn.setIconSize(QSize(16, 16))
-        if hasattr(self, "clear_btn"):
-            self.clear_btn.setStyleSheet(
-                f"QPushButton {{ background: {colors['panel_background']}; "
-                f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
-                f"QPushButton:hover {{ background: {colors['input_background']}; }}"
-            )
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            app = QApplication.instance()
+            raw_theme = app.property("ggu_theme") if app is not None else None
+            active_theme = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
+            colors = normalize_theme(active_theme)
+            tokens = theme_palette_tokens(active_theme)
+            if hasattr(self, "header_icon_lbl"):
+                pm = themed_icon("account", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
+                self.header_icon_lbl.setPixmap(pm)
+                self.header_icon_lbl.setFixedSize(20, 20)
+                self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
+            for attr, icon_name, color in (
+                ("add_btn", "account", tokens["text"]),
+                ("forget_btn", "trash", tokens["text"]),
+                ("purge_btn", "update", tokens["text"]),
+                ("clear_btn", "trash", colors["warning"]),
+            ):
+                btn = getattr(self, attr, None)
+                if btn is not None:
+                    btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
+                    btn.setIconSize(QSize(16, 16))
+            if hasattr(self, "clear_btn"):
+                self.clear_btn.setStyleSheet(
+                    f"QPushButton {{ background: {colors['panel_background']}; "
+                    f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
+                    f"QPushButton:hover {{ background: {colors['input_background']}; }}"
+                )
+        finally:
+            self._applying_theme = False
 
     def _init_ui(self):
         layout = QVBoxLayout(self)

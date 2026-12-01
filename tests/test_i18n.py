@@ -8,7 +8,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from src.ggu_vdod.services.i18n import (
     I18nService,
-    SUPPORTED_LANGUAGES,
     apply_layout_direction,
     i18n,
     t,

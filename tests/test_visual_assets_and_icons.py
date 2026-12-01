@@ -18,6 +18,7 @@ if str(SOURCE_ROOT) not in sys.path:
 
 import pytest
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication
 
 from ggu_vdod.core.version import PACKAGE_VERSION
@@ -31,18 +32,35 @@ EXPECTED_ICON_NAMES = (
     "audio",
     "cancel",
     "check",
+    "copy",
+    "cut",
     "download",
+    "exit",
+    "external_link",
     "folder",
+    "font",
+    "globe",
+    "help",
     "history",
+    "image",
+    "keyboard",
     "library",
     "mail",
     "paste",
     "pause",
     "preview",
+    "redo",
+    "restart",
+    "select_all",
     "settings",
     "theme",
+    "trash",
+    "undo",
     "update",
     "video",
+    "zoom_in",
+    "zoom_out",
+    "zoom_reset",
 )
 EXPECTED_ROOT_ASSETS = (
     "app_icon_1024.png",
@@ -79,9 +97,10 @@ def qt_app():
     return app
 
 
-def test_all_36_branding_assets_migrated_and_pack_removed():
+def test_all_53_branding_assets_present_and_pack_removed():
     assert not (PROJECT_ROOT / "GGU_VDOD_visual_asset_pack").exists()
     assert (BRANDING_DIR / "README.md").is_file()
+    assert len(EXPECTED_ICON_NAMES) == 34
 
     for name in EXPECTED_ROOT_ASSETS:
         assert (BRANDING_DIR / name).is_file(), f"Missing root branding asset: {name}"
@@ -93,7 +112,7 @@ def test_all_36_branding_assets_migrated_and_pack_removed():
         assert (BRANDING_DIR / "web" / name).is_file(), f"Missing web asset: {name}"
 
     non_readme = [p for p in BRANDING_DIR.rglob("*") if p.is_file() and p.name != "README.md"]
-    assert len(non_readme) == 36
+    assert len(non_readme) == 53
 
 
 def test_branding_dir_resolution_source_and_frozen(tmp_path):
@@ -336,3 +355,63 @@ def test_spec_and_iss_bundle_visual_assets_and_version():
     iss_text = (PROJECT_ROOT / "installer" / "GGU_VDOD.iss").read_text(encoding="utf-8")
     assert f'#define AppVersion "{PACKAGE_VERSION}"' in iss_text
     assert r"SetupIconFile=..\assets\branding\icon.ico" in iss_text
+
+
+def test_svg_template_and_pixmap_caching_theme_switch_and_copy_safety():
+    icons_mod.clear_icon_caches()
+    assert icons_mod._render_svg_pixmap_cached.cache_info().maxsize == 512
+    assert icons_mod._read_svg_template_cached.cache_info().maxsize == 128
+
+    # First render populates template & pixmap caches; second render hits both
+    pm1 = icons_mod.render_svg_pixmap("svg/icons/copy.svg", 20, 20, theme=THEME_PRESETS["Dark"], dpr=2.0)
+    info_after_first = icons_mod._render_svg_pixmap_cached.cache_info()
+    assert info_after_first.misses == 1
+    assert info_after_first.currsize == 1
+
+    pm2 = icons_mod.render_svg_pixmap("svg/icons/copy.svg", 20, 20, theme=THEME_PRESETS["Dark"], dpr=2.0)
+    info_after_second = icons_mod._render_svg_pixmap_cached.cache_info()
+    assert info_after_second.hits == 1
+    assert pm1.toImage() == pm2.toImage()
+
+    # Mutating a returned QPixmap must never corrupt cached entries
+    orig_img = pm1.toImage()
+    pm1.setDevicePixelRatio(1.0)
+    painter = QPainter(pm1)
+    painter.fillRect(0, 0, pm1.width(), pm1.height(), QColor("#ff00ff"))
+    painter.end()
+    pm3 = icons_mod.render_svg_pixmap("svg/icons/copy.svg", 20, 20, theme=THEME_PRESETS["Dark"], dpr=2.0)
+    assert pm3.devicePixelRatio() == pytest.approx(2.0)
+    assert pm3.toImage() == orig_img
+
+    # Switching theme or explicit color must produce distinct pixmaps (zero stale colors)
+    pm_white = icons_mod.render_svg_pixmap("svg/icons/copy.svg", 20, 20, theme=THEME_PRESETS["White"], dpr=2.0)
+    pm_custom = icons_mod.render_svg_pixmap(
+        "svg/icons/copy.svg",
+        20,
+        20,
+        theme=THEME_PRESETS["Dark"],
+        color="#42a5f5",
+        dpr=2.0,
+    )
+    assert pm_white.toImage() != orig_img
+    assert pm_custom.toImage() != orig_img
+    assert pm_custom.toImage() != pm_white.toImage()
+
+    logo_dark = icons_mod.app_logo_pixmap(48, theme=THEME_PRESETS["Dark"])
+    logo_rose = icons_mod.app_logo_pixmap(48, theme=THEME_PRESETS["Soft Rose"])
+    assert logo_dark.toImage() != logo_rose.toImage()
+
+    # Fallback errors (e.g. invalid SVG) must skip caching and fall back cleanly
+    before_err = icons_mod._render_svg_pixmap_cached.cache_info().currsize
+
+    class _InvalidRenderer:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def isValid(self):
+            return False
+
+    with patch.object(icons_mod, "QSvgRenderer", _InvalidRenderer):
+        fallback_tray = icons_mod.render_svg_pixmap("svg/tray_idle.svg", 16, 16, light_taskbar=False)
+        assert not fallback_tray.isNull()
+    assert icons_mod._render_svg_pixmap_cached.cache_info().currsize == before_err

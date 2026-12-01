@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import logging
 import os
 from pathlib import Path
@@ -119,6 +120,72 @@ def theme_svg_replacements(
     }
 
 
+class _SvgRenderFallback(Exception):
+    """Internal signal to fall back to raster assets without caching errors."""
+
+
+def _apply_svg_replacements(
+    svg_text: str,
+    replacements: dict[str, str] | tuple[tuple[str, str], ...],
+) -> str:
+    items = replacements.items() if isinstance(replacements, dict) else replacements
+    for token, value in items:
+        if token in svg_text:
+            svg_text = svg_text.replace(token, value)
+    return svg_text
+
+
+@lru_cache(maxsize=128)
+def _read_svg_template_cached(path_str: str) -> str:
+    return Path(path_str).read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=512)
+def _render_svg_pixmap_cached(
+    rel_path: str,
+    asset_path_str: str,
+    width: int,
+    height: int,
+    dpr_key: float,
+    repl_key: tuple[tuple[str, str], ...],
+) -> QPixmap:
+    if QSvgRenderer is None:
+        raise _SvgRenderFallback
+    try:
+        raw_svg = _read_svg_template_cached(asset_path_str)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Failed to read SVG asset %s: %s", asset_path_str, exc)
+        raise _SvgRenderFallback from exc
+
+    svg_text = _apply_svg_replacements(raw_svg, repl_key)
+    if not svg_text:
+        raise _SvgRenderFallback
+
+    renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
+    if not renderer.isValid():
+        raise _SvgRenderFallback
+
+    px_w = max(1, round(width * dpr_key))
+    px_h = max(1, round(height * dpr_key))
+    pixmap = QPixmap(px_w, px_h)
+    if pixmap.isNull():
+        raise _SvgRenderFallback
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    renderer.render(painter)
+    painter.end()
+    pixmap.setDevicePixelRatio(dpr_key)
+    return pixmap
+
+
+def clear_icon_caches() -> None:
+    """Clear cached SVG templates and rendered pixmaps."""
+    _read_svg_template_cached.cache_clear()
+    _render_svg_pixmap_cached.cache_clear()
+
+
 def render_svg_string(
     rel_path: str,
     *,
@@ -131,15 +198,13 @@ def render_svg_string(
     if asset_path is None:
         return ""
     try:
-        svg_text = asset_path.read_text(encoding="utf-8")
+        svg_text = _read_svg_template_cached(str(asset_path))
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Failed to read SVG asset %s: %s", asset_path, exc)
         return ""
 
     replacements = theme_svg_replacements(theme, color=color, light_taskbar=light_taskbar)
-    for token, value in replacements.items():
-        svg_text = svg_text.replace(token, value)
-    return svg_text
+    return _apply_svg_replacements(svg_text, replacements)
 
 
 def _raster_fallback_candidates(rel_path: str, light_taskbar: bool) -> tuple[str, ...]:
@@ -198,26 +263,27 @@ def render_svg_pixmap(
     resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
 
     if QSvgRenderer is not None:
-        svg_text = render_svg_string(
-            rel_path,
-            theme=theme,
-            color=color,
-            light_taskbar=resolved_light,
-        )
-        if svg_text:
-            renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
-            if renderer.isValid():
-                px_w = max(1, round(target_w * scale))
-                px_h = max(1, round(target_h * scale))
-                pixmap = QPixmap(px_w, px_h)
-                pixmap.fill(Qt.GlobalColor.transparent)
-                painter = QPainter(pixmap)
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                renderer.render(painter)
-                painter.end()
-                pixmap.setDevicePixelRatio(scale)
-                return pixmap
+        asset_path = get_asset_path(rel_path)
+        if asset_path is not None:
+            norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
+            replacements = theme_svg_replacements(
+                theme,
+                color=color,
+                light_taskbar=resolved_light,
+            )
+            repl_key = tuple(sorted(replacements.items()))
+            try:
+                cached = _render_svg_pixmap_cached(
+                    norm_rel,
+                    str(asset_path),
+                    target_w,
+                    target_h,
+                    round(scale, 4),
+                    repl_key,
+                )
+                return QPixmap(cached)
+            except _SvgRenderFallback:
+                pass
 
     return _load_raster_pixmap(
         _raster_fallback_candidates(rel_path, resolved_light),
@@ -357,6 +423,7 @@ def tray_status_icon(
 __all__ = [
     "app_logo_pixmap",
     "app_window_icon",
+    "clear_icon_caches",
     "get_asset_path",
     "get_branding_dir",
     "is_os_light_taskbar",

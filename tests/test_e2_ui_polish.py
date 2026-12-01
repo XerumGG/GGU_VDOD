@@ -1,7 +1,6 @@
 """Phase E2 regression tests: PopupWindowPolicy, full _retranslate_ui, dialog fixes, theme tokens, and perf."""
 
 import inspect
-import json
 import os
 from pathlib import Path
 import re
@@ -519,6 +518,25 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
                 self.assertEqual(add_dlg.cancel_btn.text(), "CANCELAR")
         finally:
             self._close_widget(add_dlg)
+
+    def test_transfer_status_bar_teardown_disconnects_i18n_safely(self):
+        from PySide6.QtCore import QEvent
+        from ggu_vdod.services.i18n import i18n
+        from ggu_vdod.ui.qt.widgets import TransferStatusBar
+
+        bar = TransferStatusBar()
+        self.assertTrue(bar._i18n_connected)
+        bar.close()
+        bar.deleteLater()
+        self.application.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        self.application.processEvents()
+        self.assertFalse(bar._i18n_connected)
+
+        prev_lang = i18n.get_active_language()
+        try:
+            i18n.set_language("fr", save_pref=False)
+        finally:
+            i18n.set_language(prev_lang, save_pref=False)
 
 
 if __name__ == "__main__":

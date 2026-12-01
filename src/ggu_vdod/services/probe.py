@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from ..auth.sanitizer import sanitize_log_text
 from ..config.paths import get_default_ffprobe_path
@@ -179,6 +179,9 @@ def probe_media_file(
                 is_attached_pic = isinstance(disposition, dict) and bool(disposition.get("attached_pic"))
                 if is_attached_pic:
                     continue
+                raw_fps = st.get("r_frame_rate")
+                if not raw_fps or raw_fps == "0/0":
+                    raw_fps = st.get("avg_frame_rate")
                 video_streams.append({
                     "index": st.get("index"),
                     "codec_name": st.get("codec_name", "?").upper(),
@@ -187,7 +190,7 @@ def probe_media_file(
                     "width": st.get("width", 0),
                     "height": st.get("height", 0),
                     "resolution": f"{st.get('width', 0)}x{st.get('height', 0)}" if st.get("width") else "—",
-                    "fps": parse_fraction_fps(st.get("r_frame_rate") or st.get("avg_frame_rate")),
+                    "fps": parse_fraction_fps(raw_fps),
                     "pix_fmt": st.get("pix_fmt", "—"),
                     "bit_rate": st.get("bit_rate"),
                     "aspect_ratio": st.get("display_aspect_ratio") or st.get("sample_aspect_ratio") or "—",

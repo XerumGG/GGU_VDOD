@@ -6,8 +6,6 @@ from pathlib import Path
 import sys
 from unittest import mock
 
-import pytest
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = PROJECT_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
@@ -343,3 +341,46 @@ def test_explain_download_error_avoids_geo_region_false_positives():
         "This stream is region-locked",
     ):
         assert "region-restricted" in network_service.explain_download_error(real_geo).lower()
+
+
+def test_probe_media_file_falls_back_to_avg_frame_rate_when_r_frame_rate_is_zero(tmp_path, monkeypatch):
+    ffprobe_name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+    custom_probe = tmp_path / ffprobe_name
+    custom_probe.write_bytes(b"stub")
+
+    payload = {
+        "format": {"duration": "15.0", "size": "2048", "format_name": "matroska,webm"},
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "video",
+                "codec_name": "vp9",
+                "width": 1280,
+                "height": 720,
+                "r_frame_rate": "0/0",
+                "avg_frame_rate": "30000/1001",
+            }
+        ],
+        "chapters": [],
+    }
+    monkeypatch.setattr(
+        probe_service.subprocess,
+        "run",
+        lambda *_a, **_kw: mock.Mock(returncode=0, stdout=json.dumps(payload), stderr=""),
+    )
+
+    res = probe_service.probe_media_file(str(tmp_path / "clip.webm"), ffprobe_path=str(custom_probe))
+    assert res["success"] is True
+    assert res["video_streams"][0]["fps"] == "29.97"
+
+
+def test_available_final_path_matches_source_case_insensitively(tmp_path):
+    from ggu_vdod.conversion.options import _available_final_path
+
+    source = tmp_path / "Sample.MP4"
+    source.write_bytes(b"media")
+    resolved = _available_final_path(str(tmp_path), "Sample", "mp4", str(source))
+    if sys.platform == "win32":
+        assert os.path.normcase(os.path.abspath(resolved)) == os.path.normcase(os.path.abspath(source))
+    else:
+        assert resolved == str(tmp_path / "Sample.mp4")

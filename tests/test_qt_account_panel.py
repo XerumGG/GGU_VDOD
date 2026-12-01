@@ -16,7 +16,7 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from PySide6.QtWidgets import QApplication
-from ggu_vdod.ui.qt.account_panel import AccountSessionWidget, AddCredentialDialog
+from ggu_vdod.ui.qt.account_panel import AccountSessionWidget
 from ggu_vdod.ui.qt.main_window import QtMainWindow
 
 app = QApplication.instance() or QApplication(sys.argv)

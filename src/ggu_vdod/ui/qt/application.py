@@ -178,7 +178,6 @@ def _apply_initial_window_icon(application):
 
 def create_qt_application(arguments=None):
     """Create the shared Qt application instance and apply its base theme."""
-    from PySide6.QtCore import Qt
     from ...services.crash import install_crash_handlers
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(

@@ -87,6 +87,7 @@ class MailpitTestInboxWidget(QWidget):
         self._status_smtp_port = None
         self._shutting_down = False
         self._i18n_connected = False
+        self._applying_theme = False
         self._init_ui()
 
         self._poll_timer = QTimer(self)
@@ -144,7 +145,6 @@ class MailpitTestInboxWidget(QWidget):
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
         ):
             self._apply_theme_styles()
 
@@ -161,34 +161,40 @@ class MailpitTestInboxWidget(QWidget):
         return normalize_theme(self._active_theme())
 
     def _apply_theme_styles(self):
-        active_theme = self._active_theme()
-        colors = normalize_theme(active_theme)
-        tokens = theme_palette_tokens(active_theme)
-        if hasattr(self, "header_icon_lbl"):
-            pm = themed_icon("mail", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
-            self.header_icon_lbl.setPixmap(pm)
-            self.header_icon_lbl.setFixedSize(20, 20)
-            self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
-        if hasattr(self, "status_label"):
-            color = colors["success"] if self._status_state == "online" else colors["warning"]
-            self.status_label.setStyleSheet(f"font-weight: 600; color: {color};")
-        for attr, icon_name, color in (
-            ("open_link_btn", "check", tokens["text"]),
-            ("refresh_btn", "update", tokens["text"]),
-            ("open_webui_btn", "mail", tokens["text"]),
-            ("clear_btn", "cancel", colors["warning"]),
-        ):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
-                btn.setIconSize(QSize(16, 16))
-        if hasattr(self, "clear_btn"):
-            self.clear_btn.setStyleSheet(
-                f"QPushButton {{ background: {colors['panel_background']}; "
-                f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
-                f"QPushButton:hover {{ background: {colors['input_background']}; }}"
-            )
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = self._active_theme()
+            colors = normalize_theme(active_theme)
+            tokens = theme_palette_tokens(active_theme)
+            if hasattr(self, "header_icon_lbl"):
+                pm = themed_icon("mail", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
+                self.header_icon_lbl.setPixmap(pm)
+                self.header_icon_lbl.setFixedSize(20, 20)
+                self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
+            if hasattr(self, "status_label"):
+                color = colors["success"] if self._status_state == "online" else colors["warning"]
+                self.status_label.setStyleSheet(f"font-weight: 600; color: {color};")
+            for attr, icon_name, color in (
+                ("open_link_btn", "external_link", tokens["text"]),
+                ("refresh_btn", "update", tokens["text"]),
+                ("open_webui_btn", "external_link", tokens["text"]),
+                ("clear_btn", "trash", colors["warning"]),
+            ):
+                btn = getattr(self, attr, None)
+                if btn is not None:
+                    btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
+                    btn.setIconSize(QSize(16, 16))
+            if hasattr(self, "clear_btn"):
+                self.clear_btn.setStyleSheet(
+                    f"QPushButton {{ background: {colors['panel_background']}; "
+                    f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
+                    f"QPushButton:hover {{ background: {colors['input_background']}; }}"
+                )
+        finally:
+            self._applying_theme = False
 
     def _init_ui(self):
         layout = QVBoxLayout(self)

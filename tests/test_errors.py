@@ -5,7 +5,6 @@ from src.ggu_vdod.services.errors import (
     classify_error,
     build_batch_recovery_report,
     format_batch_recovery_text,
-    ErrorDetails,
 )
 from src.ggu_vdod.services.audio import (
     _ERROR_SOUND_PATTERNS,

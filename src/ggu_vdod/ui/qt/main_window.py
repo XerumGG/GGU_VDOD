@@ -6,26 +6,24 @@ import os
 import re
 import sys
 import time
-import urllib.parse
-import urllib.request
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
-    QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
-    QStyle, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
+    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+    QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from ...config.paths import (
-    get_default_ffmpeg_dir, get_default_ffmpeg_path, get_default_output_dir,
+    get_default_ffmpeg_path, get_default_output_dir,
 )
 from ...config.manager import settings_manager
 from ...config.store import (
-    add_history_entry, compute_settings_fingerprint, load_history,
+    compute_settings_fingerprint, load_history,
     save_history, update_history_entry,
 )
 from ...core.constants import (
@@ -33,16 +31,15 @@ from ...core.constants import (
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
     DEFAULT_KEY_BINDINGS, FRAME_RATE_OPTIONS,
     PREVIEW_HEIGHT, PREVIEW_WIDTH,
-    SAMPLE_RATE_OPTIONS, SCROLL_SPEED_DEFAULT, SCROLL_SPEED_MAX, SCROLL_SPEED_MIN,
+    SAMPLE_RATE_OPTIONS, SCROLL_SPEED_DEFAULT,
     VIDEO_CODEC_OPTIONS,
     VIDEO_OUTPUT_FORMATS, VIDEO_QUALITIES, VIDEO_RESOLUTION_OPTIONS,
-    ZOOM_DEFAULT_PERCENT, ZOOM_MAX_PERCENT,
-    ZOOM_MIN_PERCENT, ZOOM_STEP_PERCENT, clamp_scroll_speed, clamp_zoom_percent,
+    ZOOM_DEFAULT_PERCENT,
+    ZOOM_STEP_PERCENT, clamp_scroll_speed, clamp_zoom_percent,
 )
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...preview.metadata import download_thumbnail_bytes
 from ...preview.service import fetch_preview
-from ...services.network import explain_download_error
 from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
 from .mailpit_inbox import MailpitTestInboxWidget
@@ -236,7 +233,6 @@ class FormatListWorker(QThread):
 
 
 from ...download.engine import (
-    DownloadCancelled,
     DownloadEngine,
     expand_playlist_urls,
     kill_own_ffmpeg_children as _kill_own_ffmpeg_children,
@@ -542,6 +538,12 @@ class QtMainWindow(QMainWindow):
         self._restore_settings()
         self._connect_ui()
         self._apply_preferences()
+        self._i18n_connected = False
+        try:
+            i18n.language_changed.connect(self._retranslate_ui)
+            self._i18n_connected = True
+        except Exception as exc:
+            logger.debug("Could not connect QtMainWindow i18n signal: %s", exc)
 
     def _build_menu(self):
         menubar = self.menuBar()
@@ -949,7 +951,8 @@ class QtMainWindow(QMainWindow):
         self.advanced_toggle.setToolTip("Expand or collapse advanced FFmpeg, cookie, proxy, subtitle, and codec settings.")
 
         self.complex_help_btn = QToolButton(self)
-        self.complex_help_btn.setText("Help [?]")
+        self.complex_help_btn.setText(t("home.help_btn", "Help"))
+        self.complex_help_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.complex_help_btn.setObjectName("primary")
         self.complex_help_btn.setToolTip("Click to view detailed explanations for all complex video, audio, codec, and network options.")
         self.complex_help_btn.clicked.connect(self._show_complex_options_help)
@@ -1784,9 +1787,10 @@ class QtMainWindow(QMainWindow):
             ("browse_btn", "folder", tokens["text"]),
             ("ffmpeg_browse_btn", "folder", tokens["text"]),
             ("cookie_browse_btn", "folder", tokens["text"]),
-            ("download_thumbnail_btn", "preview", tokens["text"]),
-            ("clear_log_btn", "cancel", tokens["text"]),
-            ("queue_clear_btn", "cancel", tokens["text"]),
+            ("download_thumbnail_btn", "image", tokens["text"]),
+            ("complex_help_btn", "help", tokens["accent_text"]),
+            ("clear_log_btn", "trash", tokens["text"]),
+            ("queue_clear_btn", "trash", tokens["text"]),
             ("queue_recovery_btn", "alert", tokens["text"]),
             ("queue_retry_btn", "history", tokens["accent_text"]),
             ("update_btn", "update", tokens["info"]),
@@ -1813,23 +1817,40 @@ class QtMainWindow(QMainWindow):
                 radio.setIcon(themed_icon(icon_name, theme=resolved_theme, color=tokens["text"]))
 
         action_specs = (
-            ("new_list_act", "paste"),
-            ("open_folder_act", "folder"),
-            ("import_file_act", "folder"),
-            ("import_clip_act", "paste"),
-            ("export_failed_act", "alert"),
-            ("history_act", "history"),
-            ("paste_act", "paste"),
-            ("pref_theme_act", "theme"),
-            ("library_act", "library"),
-            ("inspect_act", "preview"),
-            ("updates_act", "update"),
-            ("about_act", "settings"),
+            ("new_list_act", "paste", tokens["text"]),
+            ("open_folder_act", "folder", tokens["text"]),
+            ("import_file_act", "folder", tokens["text"]),
+            ("import_clip_act", "paste", tokens["text"]),
+            ("export_failed_act", "alert", tokens["text"]),
+            ("history_act", "history", tokens["text"]),
+            ("exit_act", "exit", tokens["warning"]),
+            ("undo_act", "undo", tokens["text"]),
+            ("redo_act", "redo", tokens["text"]),
+            ("cut_act", "cut", tokens["text"]),
+            ("copy_act", "copy", tokens["text"]),
+            ("paste_act", "paste", tokens["text"]),
+            ("select_all_act", "select_all", tokens["text"]),
+            ("pref_bindings_act", "keyboard", tokens["text"]),
+            ("pref_font_act", "font", tokens["text"]),
+            ("pref_theme_act", "theme", tokens["text"]),
+            ("restart_act", "restart", tokens["warning"]),
+            ("library_act", "library", tokens["text"]),
+            ("inspect_act", "preview", tokens["text"]),
+            ("zoom_in_act", "zoom_in", tokens["text"]),
+            ("zoom_out_act", "zoom_out", tokens["text"]),
+            ("zoom_reset_act", "zoom_reset", tokens["text"]),
+            ("help_center_act", "help", tokens["text"]),
+            ("platforms_act", "globe", tokens["text"]),
+            ("updates_act", "update", tokens["text"]),
+            ("about_act", "settings", tokens["text"]),
+            ("_tray_cancel_act", "cancel", tokens["text"]),
+            ("_tray_open_folder_act", "folder", tokens["text"]),
+            ("_tray_quit_act", "exit", tokens["warning"]),
         )
-        for attr_name, icon_name in action_specs:
+        for attr_name, icon_name, icon_color in action_specs:
             act = getattr(self, attr_name, None)
             if act is not None:
-                act.setIcon(themed_icon(icon_name, theme=resolved_theme))
+                act.setIcon(themed_icon(icon_name, theme=resolved_theme, color=icon_color))
 
         if hasattr(self, "minimize_to_tray_menu_act"):
             tray_menu_icon = tray_status_icon(self._tray_state, theme=resolved_theme)
@@ -2332,7 +2353,11 @@ class QtMainWindow(QMainWindow):
                 btn_skip = box.addButton("Skip existing", QMessageBox.ButtonRole.DestructiveRole)
                 box.setDefaultButton(btn_skip)
                 box.exec()
-                if box.clickedButton() is btn_skip:
+                clicked = box.clickedButton()
+                if clicked not in (btn_anyway, btn_skip):
+                    self.log_box.appendPlainText("[INFO] Download cancelled at duplicate check.")
+                    return
+                if clicked is btn_skip:
                     urls = [u for u in urls if u not in set(duplicates)]
                     self.log_box.appendPlainText(
                         f"[INFO] Skipping {len(duplicates)} already-downloaded item(s)."
@@ -2359,29 +2384,25 @@ class QtMainWindow(QMainWindow):
             self.queue_recovery_btn.setEnabled(False)
             self._queue_reset([("", u) for u in urls])
 
-            old_worker = self._download_worker
-            if old_worker is not None:
-                try:
-                    old_worker.deleteLater()
-                except Exception as exc:
-                    logger.debug("Could not schedule old download worker deletion: %s", exc)
-            self._download_worker = QtDownloadWorker(urls, settings, self)
-            self._download_worker.finished.connect(self._download_worker.deleteLater)
-            self._download_worker.log_emitted.connect(self.log_box.appendPlainText)
-            self._download_worker.progress_updated.connect(self._on_progress_update)
-            self._download_worker.progress_updated.connect(self._on_queue_progress)
-            self._download_worker.status_updated.connect(self._on_status_update)
-            self._download_worker.items_planned.connect(self._on_queue_items_planned)
-            self._download_worker.item_started.connect(self._on_queue_item_started)
-            self._download_worker.item_finished.connect(self._on_queue_item_finished)
-            self._download_worker.queue_completed.connect(self._on_queue_completed)
-            self._download_worker.item_finished.connect(self._on_item_finished)
-            self._download_worker.error_occurred.connect(self._queue_error_alert)
-            self._download_worker.queue_completed.connect(self._on_download_complete)
+            worker = QtDownloadWorker(urls, settings, self)
+            self._download_worker = worker
+            worker.finished.connect(lambda w=worker: self._clear_download_worker(w))
+            worker.finished.connect(worker.deleteLater)
+            worker.log_emitted.connect(self.log_box.appendPlainText)
+            worker.progress_updated.connect(self._on_progress_update)
+            worker.progress_updated.connect(self._on_queue_progress)
+            worker.status_updated.connect(self._on_status_update)
+            worker.items_planned.connect(self._on_queue_items_planned)
+            worker.item_started.connect(self._on_queue_item_started)
+            worker.item_finished.connect(self._on_queue_item_finished)
+            worker.queue_completed.connect(self._on_queue_completed)
+            worker.item_finished.connect(self._on_item_finished)
+            worker.error_occurred.connect(self._queue_error_alert)
+            worker.queue_completed.connect(self._on_download_complete)
             if self._is_prevent_sleep_enabled():
                 self._sleep_inhibitor.acquire("Active download queue")
             self._set_tray_state("downloading")
-            self._download_worker.start()
+            worker.start()
         except Exception as err:
             self._sleep_inhibitor.release("Active download queue")
             self._set_tray_state("error")
@@ -2393,6 +2414,11 @@ class QtMainWindow(QMainWindow):
             dlg = ErrorAlertDialog(err_details, self)
             dlg.exec()
 
+    def _clear_download_worker(self, worker):
+        """Clear ``_download_worker`` when the matching worker finishes."""
+        if getattr(self, "_download_worker", None) is worker:
+            self._download_worker = None
+
     def _cancel_download(self):
         if self._download_worker:
             self._download_worker.cancel()
@@ -2401,6 +2427,7 @@ class QtMainWindow(QMainWindow):
             import threading
             threading.Thread(
                 target=_kill_own_ffmpeg_children,
+                kwargs={"only_tracked": True},
                 name="ggu-cancel-ffmpeg",
                 daemon=True,
             ).start()
@@ -3214,10 +3241,23 @@ class QtMainWindow(QMainWindow):
                 logger.debug("Could not close active error alert on shutdown: %s", exc)
             self._active_error_alert = None
 
-        for child_name in ("account_widget", "test_inbox_widget"):
+        for child_name in ("account_widget", "test_inbox_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
+        if getattr(self, "_i18n_connected", False):
+            self._i18n_connected = False
+            try:
+                i18n.language_changed.disconnect(self._retranslate_ui)
+            except (RuntimeError, TypeError):
+                pass
+        banner = getattr(self, "update_banner", None)
+        if banner is not None and not getattr(self, "_update_banner_i18n_disconnected", False):
+            self._update_banner_i18n_disconnected = True
+            try:
+                i18n.language_changed.disconnect(banner.retranslate_ui)
+            except (RuntimeError, TypeError):
+                pass
         if self._download_worker and self._download_worker.isRunning():
             self._download_worker.cancel()
             detach_running_worker(self._download_worker, grace_ms=2500)
@@ -3603,7 +3643,7 @@ class QtMainWindow(QMainWindow):
             box.setDefaultButton(cancel_btn)
             box.exec()
             clicked = box.clickedButton()
-            if clicked is cancel_btn:
+            if clicked not in (wipe_btn, keep_btn):
                 return
             wipe = clicked is wipe_btn
         else:
@@ -3829,7 +3869,7 @@ class QtMainWindow(QMainWindow):
                 else t("home.expand_advanced", "Expand [+]")
             )
         if hasattr(self, "complex_help_btn"):
-            self.complex_help_btn.setText(t("home.help_btn", "Help [?]"))
+            self.complex_help_btn.setText(t("home.help_btn", "Help"))
         if hasattr(self, "ffmpeg_box"):
             self.ffmpeg_box.setTitle(t("advanced.ffmpeg_group", "FFmpeg location (auto-detected - change only if needed)"))
         if hasattr(self, "ffmpeg_browse_btn"):

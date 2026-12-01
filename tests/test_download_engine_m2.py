@@ -15,7 +15,7 @@ if str(SOURCE_ROOT) not in sys.path:
 
 import ggu_vdod.download.engine as engine_module  # noqa: E402
 from ggu_vdod.download.engine import DownloadEngine, expand_playlist_urls, kill_own_ffmpeg_children  # noqa: E402
-from ggu_vdod.download.model import DownloadJob, JobStatus, make_job  # noqa: E402
+from ggu_vdod.download.model import JobStatus  # noqa: E402
 
 
 class _FakeYDLBase:

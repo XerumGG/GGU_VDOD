@@ -387,7 +387,11 @@ class FFmpegCustomAudioConvertPP(FFmpegPostProcessor):
 def _available_final_path(directory, stem, target_ext, source_filename):
     """Avoid replacing a completed file that happens to share the target name."""
     candidate = os.path.join(directory, f"{stem}.{target_ext}")
-    if candidate == source_filename or not os.path.exists(candidate):
+    if (
+        os.path.normcase(os.path.abspath(candidate))
+        == os.path.normcase(os.path.abspath(source_filename))
+        or not os.path.exists(candidate)
+    ):
         return candidate
     index = 1
     while True:

@@ -13,7 +13,7 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from ggu_vdod.auth import credman, store
-from ggu_vdod.auth.crypto import decrypt_string, encrypt_string, protect_bytes, unprotect_bytes
+from ggu_vdod.auth.crypto import decrypt_string, encrypt_string
 from ggu_vdod.auth.sanitizer import sanitize_log_text
 from ggu_vdod.auth.store import (
     clear_all_sessions, forget_domain_session, get_domain_session,

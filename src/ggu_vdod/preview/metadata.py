@@ -1,12 +1,9 @@
 """Pure and low-level helpers for media preview metadata."""
 
 import logging
-import os
 import re
 import urllib.parse
 import urllib.request
-
-from ..core.constants import APP_NAME
 
 logger = logging.getLogger(__name__)
 

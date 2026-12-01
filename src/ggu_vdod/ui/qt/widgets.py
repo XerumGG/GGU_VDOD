@@ -4,6 +4,7 @@ import logging
 
 from PySide6.QtCore import QThread, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar
+from shiboken6 import isValid as _is_qt_valid
 
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...services.i18n import i18n, t
@@ -69,7 +70,31 @@ class TransferStatusBar(QFrame):
         layout.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        i18n.language_changed.connect(self._retranslate_ui)
+        self._i18n_connected = False
+        try:
+            i18n.language_changed.connect(self._retranslate_ui)
+            self._i18n_connected = True
+        except Exception as exc:
+            logger.debug("Could not connect TransferStatusBar i18n signal: %s", exc)
+        self.destroyed.connect(self._disconnect_i18n)
+
+    def _disconnect_i18n(self, *_args):
+        """Disconnect the global i18n signal when shutting down or destroyed."""
+        if not getattr(self, "_i18n_connected", False):
+            return
+        self._i18n_connected = False
+        try:
+            i18n.language_changed.disconnect(self._retranslate_ui)
+        except (RuntimeError, TypeError):
+            pass
+
+    def shutdown(self):
+        """Detach global signals prior to widget destruction."""
+        self._disconnect_i18n()
+
+    def closeEvent(self, event):
+        self.shutdown()
+        super().closeEvent(event)
 
     def set_transfer_state(self, status, download_rate="0 B/s", upload_rate="0 B/s", transferred="0 B", eta="—", progress=0):
         self._last_status = status
@@ -81,6 +106,17 @@ class TransferStatusBar(QFrame):
         self.progress.setValue(max(0, min(100, int(progress))))
 
     def _update_text(self):
+        if not (
+            _is_qt_valid(self)
+            and _is_qt_valid(self.status_label)
+            and _is_qt_valid(self.download_rate_label)
+            and _is_qt_valid(self.upload_rate_label)
+            and _is_qt_valid(self.transferred_label)
+            and _is_qt_valid(self.eta_label)
+            and _is_qt_valid(self.version_label)
+        ):
+            self._disconnect_i18n()
+            return
         st = t("home.status_idle", "Ready") if self._last_status == "Ready" else self._last_status
         self.status_label.setText(st)
         self.download_rate_label.setText(f"↓ {t('status.download', 'Download')}: {self._last_dl}")

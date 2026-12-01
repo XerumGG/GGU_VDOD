@@ -207,13 +207,17 @@ class UpdateBanner(QFrame):
                 themed_icon("alert", theme=active_theme, color=resolved["text"], size=16)
             )
             self.details_btn.setIconSize(QSize(16, 16))
+        if hasattr(self, "release_link_btn"):
+            self.release_link_btn.setIcon(
+                themed_icon("external_link", theme=active_theme, color=resolved["link"], size=14)
+            )
+            self.release_link_btn.setIconSize(QSize(14, 14))
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
             QEvent.Type.FontChange,
         ):
             self._apply_theme_styles()

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#101 开发版本 : v0.2.45",
+    "dev_build": "#102 开发版本 : v0.3.0",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -65,7 +65,7 @@
     "single_only": "仅下载单个视频（忽略播放列表）",
     "adv_title": "复杂与高级转换选项",
     "advanced_options": "高级下载与转换选项",
-    "help_btn": "帮助 [?]",
+    "help_btn": "帮助",
     "preview_title": "视频预览",
     "no_preview": "无预览",
     "no_preview_desc": "粘贴链接以预览视频",

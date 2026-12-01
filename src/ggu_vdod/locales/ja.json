@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#101 開発ビルド : v0.2.45",
+    "dev_build": "#102 開発ビルド : v0.3.0",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -65,7 +65,7 @@
     "single_only": "単一の動画のみダウンロード（再生リストを無視）",
     "adv_title": "高度な変換オプション",
     "advanced_options": "高度なダウンロード・変換設定",
-    "help_btn": "ヘルプ [?]",
+    "help_btn": "ヘルプ",
     "preview_title": "動画プレビュー",
     "no_preview": "プレビューなし",
     "no_preview_desc": "URLを貼り付けてプレビューを表示",

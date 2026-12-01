@@ -4,9 +4,7 @@ import base64
 import binascii
 import ctypes
 import hashlib
-import hmac
 import logging
-import os
 import secrets
 import sys
 

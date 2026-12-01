@@ -20,7 +20,7 @@ if str(SOURCE_ROOT) not in sys.path:
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QMessageBox, QSystemTrayIcon
 
 
 @pytest.fixture
@@ -131,6 +131,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.ffmpeg_browse_btn,
             window.cookie_browse_btn,
             window.download_thumbnail_btn,
+            window.complex_help_btn,
             window.clear_log_btn,
             window.queue_clear_btn,
             window.queue_recovery_btn,
@@ -145,6 +146,9 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         for widget in icon_widgets:
             assert not widget.icon().isNull(), f"Expected icon on {widget}"
 
+        assert "[?]" not in window.complex_help_btn.text()
+        assert window.complex_help_btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
             assert "&" not in window.main_tab_widget.tabText(idx)
@@ -156,16 +160,48 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.import_clip_act,
             window.export_failed_act,
             window.history_act,
+            window.exit_act,
+            window.undo_act,
+            window.redo_act,
+            window.cut_act,
+            window.copy_act,
             window.paste_act,
+            window.select_all_act,
+            window.pref_bindings_act,
+            window.pref_font_act,
             window.pref_theme_act,
+            window.restart_act,
             window.library_act,
             window.inspect_act,
+            window.zoom_in_act,
+            window.zoom_out_act,
+            window.zoom_reset_act,
+            window.help_center_act,
+            window.platforms_act,
             window.updates_act,
             window.about_act,
             window.minimize_to_tray_menu_act,
+            window._tray_cancel_act,
+            window._tray_open_folder_act,
+            window._tray_quit_act,
         )
         for act in icon_actions:
             assert not act.icon().isNull(), f"Expected icon on action {act.text()}"
+
+        # Retranslate fallback for complex_help_btn drops [?] cleanly
+        from ggu_vdod.services.i18n import i18n
+
+        home_dict = i18n._translations.get("home", {})
+        had_help_btn = "help_btn" in home_dict
+        prev_help_btn = home_dict.pop("help_btn", None)
+        try:
+            window._retranslate_ui()
+            assert window.complex_help_btn.text() == "Help"
+            assert "[?]" not in window.complex_help_btn.text()
+        finally:
+            if had_help_btn:
+                home_dict["help_btn"] = prev_help_btn
+            window._retranslate_ui()
 
         # Initial placeholder state
         assert window._showing_preview_placeholder is True
@@ -461,3 +497,114 @@ def test_tray_and_sleep_preferences_persist_in_isolated_config_without_leaking(q
     assert persisted["minimize_to_tray"] is True
     assert persisted["tray_notifications"] is False
     assert persisted["prevent_sleep"] is False
+
+
+def test_run_uninstall_flow_esc_none_and_cancel_safety(qt_app, isolated_env):
+    with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+        window = _make_window()
+    try:
+        for uninstaller_path in ("C:/Apps/GGU_VDOD/unins000.exe", ""):
+            with patch("ggu_vdod.services.updates.find_installed_uninstaller", return_value=uninstaller_path), \
+                    patch.object(QMessageBox, "exec", return_value=0), \
+                    patch.object(QMessageBox, "clickedButton", return_value=None), \
+                    patch("ggu_vdod.ui.qt.main_window.UninstallWipeWorker") as wipe_cls, \
+                    patch.object(window, "_launch_uninstaller_and_quit") as launch_mock:
+                window._run_uninstall_flow()
+                wipe_cls.assert_not_called()
+                launch_mock.assert_not_called()
+    finally:
+        window.force_close()
+        qt_app.processEvents()
+
+
+def test_duplicate_esc_cancel_only_tracked_and_shutdown_i18n_disconnect(qt_app, isolated_env):
+    from ggu_vdod.config.store import compute_settings_fingerprint, save_history
+    from ggu_vdod.services.i18n import i18n
+
+    with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True):
+        window = _make_window({"minimize_to_tray": True, "prevent_sleep": False})
+        try:
+            test_url = "https://example.com/watch?v=dup1"
+            window.url_text.setPlainText(test_url)
+            settings = window._settings_from_ui()
+            fp = compute_settings_fingerprint(
+                {
+                    "format": settings["format"],
+                    "quality": settings["quality"],
+                    "output_format": settings["output_format"],
+                    "output_dir": window.output_path.text().strip(),
+                    "ffmpeg_path": window.ffmpeg_path_input.text().strip(),
+                    "single_only": settings["single_only"],
+                    "filename_pattern": settings["filename_pattern"],
+                    "cookies_browser": settings["cookies_browser"],
+                    "cookies_file": settings["cookies_file"],
+                    "proxy": settings["proxy"],
+                    "embed_subtitles": settings["embed_subtitles"],
+                    "auto_subtitles": settings["auto_subtitles"],
+                    "subtitle_langs": settings["subtitle_langs"],
+                    "embed_metadata": settings["embed_metadata"],
+                    "embed_thumbnail": settings["embed_thumbnail"],
+                    "live_start_from_beginning": settings["live_start_from_beginning"],
+                    "exact_format_id": settings["exact_format_id"],
+                    "video_codec": settings["video_codec"],
+                    "video_bitrate": settings["video_bitrate"],
+                    "conversion_resolution": settings["conversion_resolution"],
+                    "frame_rate": settings["frame_rate"],
+                    "sample_rate": settings["sample_rate"],
+                    "channels": settings["channels"],
+                    "compression_level": settings["compression_level"],
+                    "start_time": settings["start_time"],
+                    "end_time": settings["end_time"],
+                    "clean_sidecars": settings["clean_sidecars"],
+                }
+            )
+            save_history([{"url": test_url, "status": "Completed", "fingerprint": fp}])
+
+            # Closing duplicate QMessageBox via Esc/X (clickedButton() -> None) aborts cleanly
+            with patch.object(QMessageBox, "exec", return_value=0), \
+                    patch.object(QMessageBox, "clickedButton", return_value=None), \
+                    patch("ggu_vdod.ui.qt.main_window.QtDownloadWorker") as worker_cls:
+                window._start_download()
+                worker_cls.assert_not_called()
+
+            # _cancel_download forwards only_tracked=True so FFprobe jobs remain untouched
+            fake_worker = MagicMock()
+            window._download_worker = fake_worker
+            with patch("ggu_vdod.ui.qt.main_window._kill_own_ffmpeg_children") as kill_mock:
+                window._cancel_download()
+                qt_app.processEvents()
+                deadline = time.monotonic() + 2.0
+                while kill_mock.call_count == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                kill_mock.assert_called_once_with(only_tracked=True)
+
+            # _clear_download_worker clears only the matching worker reference
+            other_worker = object()
+            window._download_worker = fake_worker
+            window._clear_download_worker(other_worker)
+            assert window._download_worker is fake_worker
+            window._clear_download_worker(fake_worker)
+            assert window._download_worker is None
+
+            # Minimizing to tray keeps i18n listeners connected; actual shutdown disconnects them
+            window.show()
+            qt_app.processEvents()
+            assert window._i18n_connected is True
+            assert window.transfer_status._i18n_connected is True
+
+            window.close()
+            qt_app.processEvents()
+            assert window.isVisible() is False
+            assert window._i18n_connected is True
+            assert window.transfer_status._i18n_connected is True
+
+            window.force_close()
+            qt_app.processEvents()
+            assert window._i18n_connected is False
+            assert window.transfer_status._i18n_connected is False
+            window.file_menu.setTitle("SENTINEL")
+            i18n.set_language("fr", save_pref=False)
+            assert window.file_menu.title() == "SENTINEL"
+        finally:
+            window.force_close()
+            qt_app.processEvents()

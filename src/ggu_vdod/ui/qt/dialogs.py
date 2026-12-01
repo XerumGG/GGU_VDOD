@@ -8,14 +8,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
 import urllib.parse
 import urllib.request
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, Signal, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
+    QApplication, QAbstractItemView, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -47,6 +46,7 @@ def _apply_button_icon(
     *,
     theme=None,
     tokens: dict | None = None,
+    color: str | None = None,
     size: int = 16,
 ) -> None:
     """Attach a contrast-safe themed SVG icon to *button*."""
@@ -54,8 +54,12 @@ def _apply_button_icon(
         return
     resolved_theme = _active_qt_theme() if theme is None else theme
     resolved_tokens = tokens if tokens is not None else theme_palette_tokens(resolved_theme)
-    color = resolved_tokens["accent_text"] if button.objectName() == "primary" else resolved_tokens["text"]
-    button.setIcon(themed_icon(icon_name, theme=resolved_theme, color=color, size=size))
+    resolved_color = (
+        color
+        if color is not None
+        else (resolved_tokens["accent_text"] if button.objectName() == "primary" else resolved_tokens["text"])
+    )
+    button.setIcon(themed_icon(icon_name, theme=resolved_theme, color=resolved_color, size=size))
     button.setIconSize(QSize(size, size))
 
 
@@ -82,7 +86,6 @@ def _is_theme_change_event(event) -> bool:
     return event is not None and event.type() in (
         QEvent.Type.PaletteChange,
         QEvent.Type.ApplicationPaletteChange,
-        QEvent.Type.StyleChange,
     )
 
 
@@ -182,9 +185,14 @@ class KeyBindingsDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(14)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        title_row.addWidget(self.header_icon_lbl)
         title = QLabel("Key Bindings & Scroll Speed")
         title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: bold;")
-        layout.addWidget(title)
+        title_row.addWidget(title, 1)
+        layout.addLayout(title_row)
 
         form = QFormLayout()
         form.setSpacing(10)
@@ -228,20 +236,35 @@ class KeyBindingsDialog(QDialog):
         btn_box = QHBoxLayout()
         btn_box.addStretch(1)
 
-        reset_btn = QPushButton("Restore Defaults")
-        reset_btn.clicked.connect(self._reset_defaults)
-        btn_box.addWidget(reset_btn)
+        self.reset_btn = QPushButton("Restore Defaults")
+        self.reset_btn.clicked.connect(self._reset_defaults)
+        btn_box.addWidget(self.reset_btn)
 
-        save_btn = QPushButton("Save")
-        save_btn.setObjectName("primary")
-        save_btn.clicked.connect(self._accept_bindings)
-        btn_box.addWidget(save_btn)
+        self.save_btn = QPushButton("Save")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.clicked.connect(self._accept_bindings)
+        btn_box.addWidget(self.save_btn)
 
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        btn_box.addWidget(cancel_btn)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_box.addWidget(self.cancel_btn)
 
         layout.addLayout(btn_box)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        self.setWindowIcon(themed_icon("keyboard", theme=active_theme, color=tokens["info"], size=20))
+        _set_label_themed_icon(self.header_icon_lbl, "keyboard", theme=active_theme, color=tokens["info"], size=20)
+        _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _accept_bindings(self):
         seen_choices = {}
@@ -383,7 +406,7 @@ class SupportedPlatformsDialog(QDialog):
     def _apply_theme_styles(self):
         active_theme = _active_qt_theme()
         tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "library", theme=active_theme, color=tokens["info"], size=18)
+        _set_label_themed_icon(self.header_icon_lbl, "globe", theme=active_theme, color=tokens["info"], size=18)
         _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
 
     def changeEvent(self, event):
@@ -392,6 +415,17 @@ class SupportedPlatformsDialog(QDialog):
             self._apply_theme_styles()
 
     def _start_loading(self):
+        prev = getattr(self, "worker", None)
+        if prev is not None and prev.isRunning():
+            for sig, slot in (
+                (prev.loaded, self._on_extractors_loaded),
+                (prev.failed, self._on_extractors_failed),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            detach_running_worker(prev, grace_ms=0)
         self.worker = SupportedPlatformsWorker(self)
         self.worker.loaded.connect(self._on_extractors_loaded)
         self.worker.failed.connect(self._on_extractors_failed)
@@ -414,8 +448,15 @@ class SupportedPlatformsDialog(QDialog):
         )
         self.count_label.setToolTip(f"{details.recommendation}\n\n{details.raw_log}")
 
-    def closeEvent(self, event):
+    def _cleanup_workers(self):
         detach_running_worker(getattr(self, "worker", None))
+
+    def done(self, r):
+        self._cleanup_workers()
+        super().done(r)
+
+    def closeEvent(self, event):
+        self._cleanup_workers()
         super().closeEvent(event)
 
     def _filter_table(self, query):
@@ -678,8 +719,17 @@ class UpdateCheckDialog(QDialog):
             self._apply_theme_styles()
 
     def _check_versions(self):
-        if hasattr(self, "worker") and self.worker.isRunning():
-            return
+        prev = getattr(self, "worker", None)
+        if prev is not None and prev.isRunning():
+            for sig, slot in (
+                (prev.results_ready, self._populate_results),
+                (prev.failed, self._on_check_failed),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            detach_running_worker(prev, grace_ms=0)
         self.refresh_btn.setEnabled(False)
         self.worker = UpdateCheckWorker(self)
         self.worker.results_ready.connect(self._populate_results)
@@ -763,6 +813,17 @@ class UpdateCheckDialog(QDialog):
                     self.table.setItem(row, 4, QTableWidgetItem("Updating..."))
 
         self._update_failures = []
+        prev_upd = getattr(self, "_update_worker", None)
+        if prev_upd is not None and prev_upd.isRunning():
+            for sig, slot in (
+                (prev_upd.package_completed, self._on_package_updated),
+                (prev_upd.all_completed, self._on_updates_completed),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            detach_running_worker(prev_upd, grace_ms=0)
         self._update_worker = PackageUpdateWorker(packages, self)
         self._update_worker.package_completed.connect(self._on_package_updated)
         self._update_worker.all_completed.connect(self._on_updates_completed)
@@ -810,9 +871,16 @@ class UpdateCheckDialog(QDialog):
             )
         self._check_versions()
 
-    def closeEvent(self, event):
+    def _cleanup_workers(self):
         detach_running_worker(getattr(self, "worker", None))
-        detach_running_worker(self._update_worker)
+        detach_running_worker(getattr(self, "_update_worker", None))
+
+    def done(self, r):
+        self._cleanup_workers()
+        super().done(r)
+
+    def closeEvent(self, event):
+        self._cleanup_workers()
         super().closeEvent(event)
 
 
@@ -1030,7 +1098,7 @@ class DeepMediaInspectorDialog(QDialog):
         self.tabs.setTabIcon(1, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
         self.tabs.setTabIcon(2, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
         _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.copy_json_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_json_btn, "copy", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
 
@@ -1040,8 +1108,17 @@ class DeepMediaInspectorDialog(QDialog):
             self._apply_theme_styles()
 
     def _start_probe(self):
-        if getattr(self, "worker", None) and self.worker.isRunning():
-            return
+        prev = getattr(self, "worker", None)
+        if prev is not None and prev.isRunning():
+            for sig, slot in (
+                (prev.probe_completed, self._on_probe_completed),
+                (prev.failed, self._on_probe_failed),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            detach_running_worker(prev, grace_ms=0)
         pal = _dialog_palette()
         ft = app_font_tokens()
         self._raw_json_text = ""
@@ -1053,11 +1130,18 @@ class DeepMediaInspectorDialog(QDialog):
         )
         if hasattr(self, "refresh_btn"):
             self.refresh_btn.setEnabled(False)
-        self.worker = MediaProbeWorker(self.target, self)
-        self.worker.probe_completed.connect(self._on_probe_completed)
-        self.worker.failed.connect(self._on_probe_failed)
-        self.worker.finished.connect(lambda: hasattr(self, "refresh_btn") and self.refresh_btn.setEnabled(True))
-        self.worker.start()
+        worker = MediaProbeWorker(self.target, self)
+        self.worker = worker
+        worker.probe_completed.connect(self._on_probe_completed)
+        worker.failed.connect(self._on_probe_failed)
+        worker.finished.connect(
+            lambda w=worker: (
+                self.refresh_btn.setEnabled(True)
+                if hasattr(self, "refresh_btn") and getattr(self, "worker", None) is w
+                else None
+            )
+        )
+        worker.start()
 
     def _render_probe_failure(self, error_text: str):
         from ...services.errors import classify_error
@@ -1225,8 +1309,15 @@ class DeepMediaInspectorDialog(QDialog):
                     f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
                 )
 
-    def closeEvent(self, event):
+    def _cleanup_workers(self):
         detach_running_worker(getattr(self, "worker", None))
+
+    def done(self, r):
+        self._cleanup_workers()
+        super().done(r)
+
+    def closeEvent(self, event):
+        self._cleanup_workers()
         super().closeEvent(event)
 
 
@@ -1442,7 +1533,7 @@ class HelpCenterDialog(QDialog):
         active_theme = _active_qt_theme()
         tokens = theme_palette_tokens(active_theme)
         self.setWindowIcon(app_window_icon(active_theme))
-        _set_label_themed_icon(self.header_icon_lbl, "preview", theme=active_theme, color=tokens["info"], size=22)
+        _set_label_themed_icon(self.header_icon_lbl, "help", theme=active_theme, color=tokens["info"], size=22)
         _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
 
     def changeEvent(self, event):
@@ -1684,8 +1775,8 @@ class LinkHistoryDialog(QDialog):
         active_theme = _active_qt_theme()
         tokens = theme_palette_tokens(active_theme)
         _set_label_themed_icon(self.header_icon_lbl, "history", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.clear_btn, "cancel", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.clear_btn, "trash", theme=active_theme, tokens=tokens, color=tokens["warning"])
+        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.open_file_btn, "preview", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.open_folder_btn, "folder", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.retry_sel_btn, "download", theme=active_theme, tokens=tokens)
@@ -1981,17 +2072,31 @@ class LibraryDialog(QDialog):
         return table
 
     def _scan_files(self):
-        if getattr(self, "_scan_worker", None) and self._scan_worker.isRunning():
-            return
+        prev = getattr(self, "_scan_worker", None)
+        if prev is not None and prev.isRunning():
+            for sig, slot in (
+                (prev.scanned, self._on_library_scanned),
+                (prev.failed, self._on_library_scan_failed),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            detach_running_worker(prev, grace_ms=0)
         self.status_label.setText("Scanning library…")
         self.status_label.setToolTip("")
-        self._scan_worker = LibraryScanWorker(self.output_dir, self)
-        self._scan_worker.scanned.connect(self._on_library_scanned)
-        self._scan_worker.failed.connect(self._on_library_scan_failed)
-        self._scan_worker.finished.connect(
-            lambda w=self._scan_worker: setattr(self, "_scan_worker", None)
+        worker = LibraryScanWorker(self.output_dir, self)
+        self._scan_worker = worker
+        worker.scanned.connect(self._on_library_scanned)
+        worker.failed.connect(self._on_library_scan_failed)
+        worker.finished.connect(
+            lambda w=worker: (
+                setattr(self, "_scan_worker", None)
+                if getattr(self, "_scan_worker", None) is w
+                else None
+            )
         )
-        self._scan_worker.start()
+        worker.start()
 
     def _on_library_scanned(self, videos, audios, images):
         self._populate_table(self.video_table, videos)
@@ -2077,8 +2182,15 @@ class LibraryDialog(QDialog):
         else:
             QMessageBox.warning(self, "File Missing", f"The selected file does not exist:\n{path}")
 
-    def closeEvent(self, event):
+    def _cleanup_workers(self):
         detach_running_worker(getattr(self, "_scan_worker", None))
+
+    def done(self, r):
+        self._cleanup_workers()
+        super().done(r)
+
+    def closeEvent(self, event):
+        self._cleanup_workers()
         super().closeEvent(event)
 
 
@@ -2342,7 +2454,7 @@ class ErrorAlertDialog(QDialog):
         tokens = theme_palette_tokens(active_theme)
         _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
         _apply_button_icon(self.details_toggle_btn, "preview", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
         if self.action_btn is not None:
             _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
@@ -2484,7 +2596,7 @@ class BatchRecoveryDialog(QDialog):
         active_theme = _active_qt_theme()
         tokens = theme_palette_tokens(active_theme)
         _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
-        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.export_btn, "folder", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.retry_btn, "history", theme=active_theme, tokens=tokens)
         _apply_button_icon(self.close_btn, "cancel", theme=active_theme, tokens=tokens)
@@ -2680,8 +2792,19 @@ class FontPreferencesDialog(QDialog):
         self._build_ui()
 
     def _build_ui(self):
+        ft = app_font_tokens()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        title_row.addWidget(self.header_icon_lbl)
+        title = QLabel("UI Font & Size")
+        title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: bold;")
+        title_row.addWidget(title, 1)
+        layout.addLayout(title_row)
 
         form = QFormLayout()
 
@@ -2701,15 +2824,29 @@ class FontPreferencesDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        save_btn = QPushButton("Save Font")
-        save_btn.setObjectName("primary")
-        save_btn.clicked.connect(self.accept)
-        btn_row.addWidget(save_btn)
+        self.save_btn = QPushButton("Save Font")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.save_btn)
 
-        close_btn = QPushButton("Cancel")
-        close_btn.clicked.connect(self.reject)
-        btn_row.addWidget(close_btn)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(self.cancel_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        self.setWindowIcon(themed_icon("font", theme=active_theme, color=tokens["info"], size=20))
+        _set_label_themed_icon(self.header_icon_lbl, "font", theme=active_theme, color=tokens["info"], size=20)
+        _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     @staticmethod
     def _font_choices():

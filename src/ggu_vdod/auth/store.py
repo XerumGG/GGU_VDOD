@@ -15,7 +15,7 @@ from ..storage.filelock import CrossProcessFileLock
 from .credman import (
     delete_windows_credential, read_windows_credential, write_windows_credential,
 )
-from .crypto import decrypt_string, encrypt_string, protect_bytes, unprotect_bytes
+from .crypto import decrypt_string, encrypt_string, unprotect_bytes
 
 logger = logging.getLogger(__name__)
 _STORE_LOCK = threading.RLock()

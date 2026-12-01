@@ -1,6 +1,0 @@
-NEXT UP (in order)
-1. Pause/resume partial downloads where yt-dlp supports it. #Feat
-2. Duplicate upgrade: skip / overwrite / rename / better-quality-only. #Feat
-3. Broken-link pre-check for pasted batches. #Feat
-4. Speed limit option. #Feat
-5. Auto action after queue (nothing/sleep/shutdown/open folder). #Feat

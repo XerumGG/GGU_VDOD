@@ -29,7 +29,7 @@ Rendered dynamically at runtime via `ggu_vdod.ui.qt.icons` with palette tokens f
 - `svg/app_logo.svg` — Theme-aware window/logo vector (`{{PANEL_BG}}`, `{{ACCENT}}`, `{{TEXT}}`).
 - `svg/media_placeholder.svg` — 16:9 preview card placeholder (`{{MEDIA_BG}}`, `{{BORDER}}`, `{{MUTED_TEXT}}`, `{{ACCENT}}`).
 - `svg/tray_idle.svg`, `svg/tray_downloading.svg`, `svg/tray_error.svg` — High-contrast tray vectors (`{{FG}}`, `{{ACCENT}}`, `{{SUCCESS}}`, `{{WARNING}}`).
-- `svg/icons/*.svg` — 17 UI action & navigation icons (`account`, `alert`, `audio`, `cancel`, `check`, `download`, `folder`, `history`, `library`, `mail`, `paste`, `pause`, `preview`, `settings`, `theme`, `update`, `video`) using `currentColor`.
+- `svg/icons/*.svg` — 34 UI action & navigation icons (`account`, `alert`, `audio`, `cancel`, `check`, `copy`, `cut`, `download`, `exit`, `external_link`, `folder`, `font`, `globe`, `help`, `history`, `image`, `keyboard`, `library`, `mail`, `paste`, `pause`, `preview`, `redo`, `restart`, `select_all`, `settings`, `theme`, `trash`, `undo`, `update`, `video`, `zoom_in`, `zoom_out`, `zoom_reset`) using `currentColor`.
 
 ## Web Icons (`web/`)
 

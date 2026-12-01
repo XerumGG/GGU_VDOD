@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#101 Versión de desarrollo : v0.2.45",
+    "dev_build": "#102 Versión de desarrollo : v0.3.0",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -65,7 +65,7 @@
     "single_only": "Descargar solo un video (ignorar lista)",
     "adv_title": "Opciones complejas y avanzadas de conversión",
     "advanced_options": "Opciones avanzadas de descarga y conversión",
-    "help_btn": "Ayuda [?]",
+    "help_btn": "Ayuda",
     "preview_title": "Vista previa de video",
     "no_preview": "Sin vista previa",
     "no_preview_desc": "Pegue un enlace para vista previa",
