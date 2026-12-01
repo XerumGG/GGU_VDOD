@@ -32,6 +32,9 @@ _BOOL_KEYS = frozenset({
     "embed_thumbnail",
     "live_start_from_beginning",
     "audio_alerts",
+    "minimize_to_tray",
+    "tray_notifications",
+    "prevent_sleep",
 })
 
 _NON_EMPTY_STR_KEYS = frozenset({
@@ -196,6 +199,9 @@ def default_settings() -> dict:
         "language": "en",
         "last_update_check": 0,
         "audio_alerts": True,
+        "minimize_to_tray": False,
+        "tray_notifications": True,
+        "prevent_sleep": True,
     }
 
 

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#100 开发版本 : v0.2.44",
+    "dev_build": "#101 开发版本 : v0.2.45",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "从文件导入链接列表...",
     "import_clip": "从剪贴板导入链接",
     "export_failed": "导出失败的链接...",
-    "zoom_reset": "重置缩放"
+    "zoom_reset": "重置缩放",
+    "minimize_to_tray": "隐藏到系统托盘",
+    "tray_mode_toggle": "关闭时最小化到托盘",
+    "tray_notifications_toggle": "托盘完成通知",
+    "prevent_sleep_toggle": "下载时防止系统休眠"
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -294,5 +298,21 @@
     "releases_btn": "发布页面",
     "details_title": "更新错误详情",
     "details_desc": "此次更新失败的脱敏诊断详情："
+  },
+  "tray": {
+    "show_window": "显示窗口",
+    "hide_window": "隐藏到托盘",
+    "cancel_queue": "取消活动队列",
+    "open_folder": "打开保存文件夹",
+    "quit": "退出 GGU_VDOD",
+    "status_idle": "GGU_VDOD — 空闲",
+    "status_downloading": "GGU_VDOD — 正在下载 ({active})",
+    "status_error": "GGU_VDOD — 需要注意",
+    "hidden_title": "GGU_VDOD 正在后台运行",
+    "hidden_body": "已最小化到系统托盘。点击托盘图标以恢复窗口。",
+    "completed_title": "下载队列已完成",
+    "completed_body": "已成功下载 {succeeded} 个项目。",
+    "failed_title": "下载队列完成但存在错误",
+    "failed_body": "{succeeded} 个成功，{failed} 个失败。"
   }
 }

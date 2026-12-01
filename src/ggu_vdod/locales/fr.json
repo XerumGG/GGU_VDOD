@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#100 Version de développement : v0.2.44",
+    "dev_build": "#101 Version de développement : v0.2.45",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "Importer une liste de liens depuis un fichier...",
     "import_clip": "Importer des liens depuis le presse-papiers",
     "export_failed": "Exporter les liens échoués...",
-    "zoom_reset": "Réinitialiser le zoom"
+    "zoom_reset": "Réinitialiser le zoom",
+    "minimize_to_tray": "Masquer dans la zone de notification",
+    "tray_mode_toggle": "Réduire dans la zone de notification à la fermeture",
+    "tray_notifications_toggle": "Notifications de fin dans la zone de notification",
+    "prevent_sleep_toggle": "Empêcher la mise en veille pendant les téléchargements"
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -294,5 +298,21 @@
     "releases_btn": "Page des versions",
     "details_title": "Détails de l'erreur de mise à jour",
     "details_desc": "Détails de diagnostic nettoyés pour cet échec de mise à jour :"
+  },
+  "tray": {
+    "show_window": "Afficher la fenêtre",
+    "hide_window": "Masquer dans la zone de notification",
+    "cancel_queue": "Annuler la file active",
+    "open_folder": "Ouvrir le dossier d’enregistrement",
+    "quit": "Quitter GGU_VDOD",
+    "status_idle": "GGU_VDOD — Inactif",
+    "status_downloading": "GGU_VDOD — Téléchargement ({active})",
+    "status_error": "GGU_VDOD — Attention requise",
+    "hidden_title": "GGU_VDOD s’exécute en arrière-plan",
+    "hidden_body": "Réduit dans la zone de notification. Cliquez sur l’icône pour restaurer.",
+    "completed_title": "File de téléchargement terminée",
+    "completed_body": "{succeeded} élément(s) téléchargé(s) avec succès.",
+    "failed_title": "File de téléchargement terminée avec des erreurs",
+    "failed_body": "{succeeded} réussi(s), {failed} échoué(s)."
   }
 }

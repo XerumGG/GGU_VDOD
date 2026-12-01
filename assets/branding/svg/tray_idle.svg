@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Outer rounded media frame -->
+  <rect x="6" y="6" width="52" height="52" rx="13" stroke="{{FG}}" stroke-width="5"/>
+  <!-- Minimalist play + download fusion legible at 16x16 -->
+  <polygon points="18,19 32,27 18,35" fill="{{FG}}"/>
+  <line x1="41" y1="18" x2="41" y2="41" stroke="{{FG}}" stroke-width="5.5" stroke-linecap="round"/>
+  <polyline points="33,34 41,42 49,34" fill="none" stroke="{{FG}}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="17" y1="48" x2="47" y2="48" stroke="{{FG}}" stroke-width="5" stroke-linecap="round"/>
+</svg>

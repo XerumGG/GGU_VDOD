@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#100 Versão de desenvolvimento : v0.2.44",
+    "dev_build": "#101 Versão de desenvolvimento : v0.2.45",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "Importar lista de links de arquivo...",
     "import_clip": "Importar links da área de transferência",
     "export_failed": "Exportar links com falha...",
-    "zoom_reset": "Redefinir zoom"
+    "zoom_reset": "Redefinir zoom",
+    "minimize_to_tray": "Ocultar na bandeja do sistema",
+    "tray_mode_toggle": "Minimizar para a bandeja ao fechar",
+    "tray_notifications_toggle": "Notificações de conclusão na bandeja",
+    "prevent_sleep_toggle": "Impedir suspensão do sistema durante downloads"
   },
   "home": {
     "url_label": "Insira links de vídeo ou playlist (um por linha):",
@@ -294,5 +298,21 @@
     "releases_btn": "Página de Lançamentos",
     "details_title": "Detalhes do Erro de Atualização",
     "details_desc": "Detalhes de diagnóstico higienizados para esta falha de atualização:"
+  },
+  "tray": {
+    "show_window": "Mostrar janela",
+    "hide_window": "Ocultar na bandeja",
+    "cancel_queue": "Cancelar fila ativa",
+    "open_folder": "Abrir pasta de salvamento",
+    "quit": "Sair do GGU_VDOD",
+    "status_idle": "GGU_VDOD — Inativo",
+    "status_downloading": "GGU_VDOD — Baixando ({active})",
+    "status_error": "GGU_VDOD — Atenção necessária",
+    "hidden_title": "GGU_VDOD em execução em segundo plano",
+    "hidden_body": "Minimizado para a bandeja do sistema. Clique no ícone da bandeja para restaurar.",
+    "completed_title": "Fila de downloads concluída",
+    "completed_body": "{succeeded} item(ns) baixado(s) com sucesso.",
+    "failed_title": "Fila de downloads finalizada com erros",
+    "failed_body": "{succeeded} concluído(s), {failed} falhou(aram)."
   }
 }

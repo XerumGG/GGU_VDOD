@@ -1,7 +1,7 @@
 """PySide6 Account & Session Management UI Panel for GGU_VDOD."""
 
 import time
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 
 from ...auth.manager import AuthManager
 from ...auth.sanitizer import sanitize_log_text
-from .theme import normalize_theme
+from .icons import themed_icon
+from .theme import normalize_theme, theme_palette_tokens
 
 try:
     from shiboken6 import isValid as _is_qt_valid
@@ -58,12 +59,32 @@ class AddCredentialDialog(QDialog):
 
         layout.addRow(btn_box)
         self._i18n_connected = False
+        self._apply_theme_styles()
         self._retranslate_ui()
 
         from ...services.i18n import i18n
         i18n.language_changed.connect(self._retranslate_ui)
         self._i18n_connected = True
         self.finished.connect(self._disconnect_i18n)
+
+    def _apply_theme_styles(self):
+        app = QApplication.instance()
+        raw = app.property("ggu_theme") if app is not None else None
+        active_theme = normalize_theme(raw) if isinstance(raw, dict) else None
+        tokens = theme_palette_tokens(active_theme)
+        self.save_btn.setIcon(themed_icon("check", theme=active_theme, color=tokens["accent_text"], size=16))
+        self.save_btn.setIconSize(QSize(16, 16))
+        self.cancel_btn.setIcon(themed_icon("cancel", theme=active_theme, color=tokens["text"], size=16))
+        self.cancel_btn.setIconSize(QSize(16, 16))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.StyleChange,
+        ):
+            self._apply_theme_styles()
 
     def _disconnect_i18n(self):
         if not getattr(self, "_i18n_connected", False):
@@ -137,12 +158,35 @@ class AccountSessionWidget(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.StyleChange,
+        ):
             self._apply_theme_styles()
 
     def _apply_theme_styles(self):
         app = QApplication.instance()
-        colors = normalize_theme(app.property("ggu_theme") if app else None)
+        raw_theme = app.property("ggu_theme") if app is not None else None
+        active_theme = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
+        colors = normalize_theme(active_theme)
+        tokens = theme_palette_tokens(active_theme)
+        if hasattr(self, "header_icon_lbl"):
+            pm = themed_icon("account", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
+            self.header_icon_lbl.setPixmap(pm)
+            self.header_icon_lbl.setFixedSize(20, 20)
+            self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
+        for attr, icon_name, color in (
+            ("add_btn", "account", tokens["text"]),
+            ("forget_btn", "cancel", tokens["text"]),
+            ("purge_btn", "update", tokens["text"]),
+            ("clear_btn", "cancel", colors["warning"]),
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
+                btn.setIconSize(QSize(16, 16))
         if hasattr(self, "clear_btn"):
             self.clear_btn.setStyleSheet(
                 f"QPushButton {{ background: {colors['panel_background']}; "
@@ -157,9 +201,14 @@ class AccountSessionWidget(QWidget):
 
         from ...services.i18n import i18n, t
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        title_row.addWidget(self.header_icon_lbl)
         self.title_label = QLabel(t("auth.title", "Active Domain Sessions & Security Controls"), self)
         self.title_label.setObjectName("sectionTitle")
-        layout.addWidget(self.title_label)
+        title_row.addWidget(self.title_label, 1)
+        layout.addLayout(title_row)
 
         self.sub_label = QLabel(t("auth.subtitle", "Credentials are encrypted with Windows DPAPI / Windows Credential Manager. Plaintext passwords are never stored."), self)
         self.sub_label.setObjectName("muted")

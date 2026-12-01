@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#100 Development build : v0.2.44",
+    "dev_build": "#101 Development build : v0.2.45",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "help_center": "Help center",
     "platforms": "Supported platforms and extractors...",
     "updates": "Check for updates & dependencies...",
-    "about_app": "About GGU_VDOD"
+    "about_app": "About GGU_VDOD",
+    "minimize_to_tray": "Hide to System Tray",
+    "tray_mode_toggle": "Minimize to Tray on Close",
+    "tray_notifications_toggle": "Tray Completion Notifications",
+    "prevent_sleep_toggle": "Prevent System Sleep While Downloading"
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -294,5 +298,21 @@
     "releases_btn": "Releases Page",
     "details_title": "Update Error Details",
     "details_desc": "Sanitized diagnostic details for this update failure:"
+  },
+  "tray": {
+    "show_window": "Show Window",
+    "hide_window": "Hide to Tray",
+    "cancel_queue": "Cancel Active Queue",
+    "open_folder": "Open Save Folder",
+    "quit": "Quit GGU_VDOD",
+    "status_idle": "GGU_VDOD — Idle",
+    "status_downloading": "GGU_VDOD — Downloading ({active})",
+    "status_error": "GGU_VDOD — Attention needed",
+    "hidden_title": "GGU_VDOD Running in Background",
+    "hidden_body": "Minimized to the system tray. Click the tray icon to restore.",
+    "completed_title": "Download Queue Completed",
+    "completed_body": "{succeeded} item(s) downloaded successfully.",
+    "failed_title": "Download Queue Finished with Errors",
+    "failed_body": "{succeeded} succeeded, {failed} failed."
   }
 }

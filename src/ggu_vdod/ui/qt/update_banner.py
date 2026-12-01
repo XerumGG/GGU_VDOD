@@ -1,5 +1,5 @@
 import time
-from PySide6.QtCore import QEvent, Qt, Signal, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, Signal, QUrl
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QVBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QProgressBar, QFrame
@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QPalette
 
 from ...auth.sanitizer import sanitize_log_text
 from ...services.i18n import i18n, t
+from .icons import themed_icon
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -59,7 +60,7 @@ class UpdateBanner(QFrame):
         i18n.language_changed.connect(self.retranslate_ui)
 
     def _resolve_theme_tokens(self):
-        from .theme import BASE_FONT_SIZE, normalize_theme
+        from .theme import BASE_FONT_SIZE, normalize_theme, theme_palette_tokens
 
         app = QApplication.instance()
         raw_theme = app.property("ggu_theme") if app is not None else None
@@ -70,13 +71,19 @@ class UpdateBanner(QFrame):
             base_pt = self.font().pointSize()
         base_pt = max(8, int(base_pt))
 
+        active_theme = None
         if isinstance(raw_theme, dict):
-            colors = normalize_theme(raw_theme)
-            bg = colors["panel_background"]
-            border = colors["border"]
-            text = colors["text"]
-            muted = colors["muted_text"]
-            accent = colors["accent"]
+            active_theme = normalize_theme(raw_theme)
+            palette_tokens = theme_palette_tokens(active_theme)
+            bg = active_theme["panel_background"]
+            border = active_theme["border"]
+            text = active_theme["text"]
+            muted = active_theme["muted_text"]
+            accent = active_theme["accent"]
+            accent_text = active_theme["accent_text"]
+            success = palette_tokens["success"]
+            danger = palette_tokens["danger"]
+            info = palette_tokens["info"]
         else:
             pal = app.palette() if app is not None else self.palette()
             bg_color = pal.color(QPalette.ColorRole.AlternateBase)
@@ -87,6 +94,11 @@ class UpdateBanner(QFrame):
             text = pal.color(QPalette.ColorRole.WindowText).name()
             muted = pal.color(QPalette.ColorRole.PlaceholderText).name()
             accent = pal.color(QPalette.ColorRole.Highlight).name()
+            accent_text = pal.color(QPalette.ColorRole.HighlightedText).name()
+            is_light_pal = _relative_luminance(QColor(bg)) > 0.35
+            success = "#1b5e3a" if is_light_pal else "#70d6a0"
+            danger = "#b71c1c" if is_light_pal else "#ff6b6b"
+            info = None
 
         bg_qcolor = QColor(bg)
         accent_qcolor = QColor(accent)
@@ -98,10 +110,15 @@ class UpdateBanner(QFrame):
             link_color = "#7ab8ff"
 
         return {
+            "theme": active_theme,
             "bg": bg,
             "border": border,
             "text": text,
             "muted": muted,
+            "accent_text": accent_text,
+            "success": success,
+            "danger": danger,
+            "info": info or link_color,
             "link": link_color,
             "base_pt": base_pt,
             "title_pt": base_pt + 1,
@@ -147,8 +164,49 @@ class UpdateBanner(QFrame):
                     padding: 2px 4px;
                 }}
             """)
+            self._update_state_icons(tokens)
         finally:
             self._applying_theme = False
+
+    def _update_state_icons(self, tokens: dict | None = None):
+        if not hasattr(self, "icon_label"):
+            return
+        resolved = tokens if tokens is not None else self._resolve_theme_tokens()
+        active_theme = resolved.get("theme")
+
+        if self._current_state == "ready":
+            badge_icon, badge_color = "check", resolved["success"]
+            primary_icon = "check"
+        elif self._current_state == "error":
+            badge_icon, badge_color = "alert", resolved["danger"]
+            primary_icon = "update"
+        elif self._current_state == "downloading":
+            badge_icon, badge_color = "update", resolved["info"]
+            primary_icon = "cancel"
+        else:
+            badge_icon, badge_color = "update", resolved["info"]
+            primary_icon = "download"
+
+        badge_pm = themed_icon(badge_icon, theme=active_theme, color=badge_color, size=20).pixmap(20, 20)
+        if not badge_pm.isNull():
+            self.icon_label.setText("")
+            self.icon_label.setPixmap(badge_pm)
+
+        if hasattr(self, "primary_btn"):
+            self.primary_btn.setIcon(
+                themed_icon(primary_icon, theme=active_theme, color=resolved["accent_text"], size=16)
+            )
+            self.primary_btn.setIconSize(QSize(16, 16))
+        if hasattr(self, "secondary_btn"):
+            self.secondary_btn.setIcon(
+                themed_icon("cancel", theme=active_theme, color=resolved["text"], size=16)
+            )
+            self.secondary_btn.setIconSize(QSize(16, 16))
+        if hasattr(self, "details_btn"):
+            self.details_btn.setIcon(
+                themed_icon("alert", theme=active_theme, color=resolved["text"], size=16)
+            )
+            self.details_btn.setIconSize(QSize(16, 16))
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -166,8 +224,10 @@ class UpdateBanner(QFrame):
         main_layout.setSpacing(16)
 
         # Left side: Icon
-        self.icon_label = QLabel("🔄")
+        self.icon_label = QLabel(self)
         self.icon_label.setObjectName("icon")
+        self.icon_label.setFixedSize(20, 20)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main_layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignTop)
 
         # Middle: Text and Progress
@@ -311,6 +371,7 @@ class UpdateBanner(QFrame):
         self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.show()
 
+        self._apply_theme_styles()
         self.show()
 
     def show_downloading(self):
@@ -327,6 +388,7 @@ class UpdateBanner(QFrame):
         self.primary_btn.setText(t("dialogs.cancel", "Cancel"))
         self.secondary_btn.hide()
 
+        self._apply_theme_styles()
         self.show()
 
     def update_progress(self, done, total, speed_bps):
@@ -367,6 +429,7 @@ class UpdateBanner(QFrame):
         self.primary_btn.setText(t("updater.install_btn", "Install & Restart"))
         self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
         self.secondary_btn.show()
+        self._apply_theme_styles()
         self.show()
 
     def show_error(self, error_msg, raw_details: str = ""):
@@ -382,6 +445,7 @@ class UpdateBanner(QFrame):
         self.secondary_btn.show()
         self.details_btn.setText(t("updater.details_btn", "Details"))
         self.details_btn.setVisible(bool(self._error_raw_details))
+        self._apply_theme_styles()
         self.show()
 
     def retranslate_ui(self, _lang_code=None):

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#100 開発ビルド : v0.2.44",
+    "dev_build": "#101 開発ビルド : v0.2.45",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "ファイルからリンクリストをインポート...",
     "import_clip": "クリップボードからリンクをインポート",
     "export_failed": "失敗したリンクをエクスポート...",
-    "zoom_reset": "ズームをリセット"
+    "zoom_reset": "ズームをリセット",
+    "minimize_to_tray": "システムトレイに隠す",
+    "tray_mode_toggle": "閉じる時にトレイへ最小化",
+    "tray_notifications_toggle": "トレイ完了通知",
+    "prevent_sleep_toggle": "ダウンロード中はシステムのスリープを防止"
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -294,5 +298,21 @@
     "releases_btn": "リリースページ",
     "details_title": "アップデートエラーの詳細",
     "details_desc": "このアップデート失敗のサニタイズ済み診断詳細："
+  },
+  "tray": {
+    "show_window": "ウィンドウを表示",
+    "hide_window": "トレイに隠す",
+    "cancel_queue": "実行中のキューをキャンセル",
+    "open_folder": "保存フォルダを開く",
+    "quit": "GGU_VDOD を終了",
+    "status_idle": "GGU_VDOD — 待機中",
+    "status_downloading": "GGU_VDOD — ダウンロード中 ({active})",
+    "status_error": "GGU_VDOD — 要確認",
+    "hidden_title": "GGU_VDOD はバックグラウンドで実行中",
+    "hidden_body": "システムトレイに最小化されました。トレイアイコンをクリックして復元します。",
+    "completed_title": "ダウンロードキューが完了しました",
+    "completed_body": "{succeeded} 件のアイテムが正常にダウンロードされました。",
+    "failed_title": "ダウンロードキューがエラー付きで終了しました",
+    "failed_body": "{succeeded} 件成功、{failed} 件失敗。"
   }
 }

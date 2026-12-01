@@ -1,0 +1,369 @@
+"""Theme-aware SVG icon, logo, media placeholder, and tray icon helpers."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+import sys
+
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+
+try:
+    from PySide6.QtSvg import QSvgRenderer
+except ImportError:  # pragma: no cover - fallback when QtSvg is unavailable
+    QSvgRenderer = None
+
+from ...config.paths import get_app_dir
+from .theme import _contrast_ratio, theme_palette_tokens
+
+logger = logging.getLogger(__name__)
+
+_WINDOW_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+_TRAY_ICON_SIZES = (16, 24, 32, 48)
+_VALID_TRAY_STATES = frozenset({"idle", "downloading", "error"})
+
+
+def get_branding_dir() -> Path:
+    """Resolve ``assets/branding`` in both source and frozen PyInstaller modes."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "assets" / "branding")
+        exe_dir = Path(os.path.dirname(os.path.abspath(sys.executable)))
+        candidates.append(exe_dir / "_internal" / "assets" / "branding")
+        candidates.append(exe_dir / "assets" / "branding")
+
+    candidates.append(Path(get_app_dir()) / "assets" / "branding")
+    candidates.append(Path(__file__).resolve().parents[4] / "assets" / "branding")
+
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+def get_asset_path(*parts: str) -> Path | None:
+    """Return an existing file under ``assets/branding`` or ``None`` if absent."""
+    segments: list[str] = []
+    for part in parts:
+        cleaned = str(part or "").replace("\\", "/").strip("/")
+        if not cleaned:
+            continue
+        for seg in cleaned.split("/"):
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                return None
+            segments.append(seg)
+    if not segments:
+        return None
+    candidate = get_branding_dir().joinpath(*segments)
+    return candidate if candidate.is_file() else None
+
+
+def is_os_light_taskbar() -> bool:
+    """Return ``True`` when Windows reports a light taskbar/system theme."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            for value_name in ("SystemUsesLightTheme", "AppsUseLightTheme"):
+                try:
+                    value, _ = winreg.QueryValueEx(key, value_name)
+                    return int(value) == 1
+                except OSError:
+                    continue
+    except Exception:
+        return False
+    return False
+
+
+def theme_svg_replacements(
+    theme=None,
+    *,
+    color: str | None = None,
+    light_taskbar: bool | None = None,
+) -> dict[str, str]:
+    """Return SVG placeholder and ``currentColor`` replacements for *theme*."""
+    tokens = theme_palette_tokens(theme)
+    resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
+    fg = "#1c2128" if resolved_light else "#f4f7fb"
+
+    explicit_color = str(color).strip() if color is not None else ""
+    if explicit_color:
+        effective_color = explicit_color
+    else:
+        effective_color = tokens["text"]
+        if _contrast_ratio(QColor(tokens["panel_background"]), QColor(effective_color)) < 3.0:
+            effective_color = "#17191c" if tokens["is_light"] else "#f4f7fb"
+
+    return {
+        "{{PANEL_BG}}": tokens["panel_background"],
+        "{{MEDIA_BG}}": tokens["media_background"],
+        "{{BORDER}}": tokens["border"],
+        "{{MUTED_TEXT}}": tokens["muted_text"],
+        "{{TEXT}}": tokens["text"],
+        "{{ACCENT}}": tokens["accent"],
+        "{{ACCENT_HOVER}}": tokens["accent_hover"],
+        "{{ACCENT_TEXT}}": tokens["accent_text"],
+        "{{SUCCESS}}": tokens["success"],
+        "{{WARNING}}": tokens["warning"],
+        "{{FG}}": fg,
+        "currentColor": effective_color,
+    }
+
+
+def render_svg_string(
+    rel_path: str,
+    *,
+    theme=None,
+    color: str | None = None,
+    light_taskbar: bool | None = None,
+) -> str:
+    """Load an SVG under ``assets/branding`` and apply theme token replacements."""
+    asset_path = get_asset_path(rel_path)
+    if asset_path is None:
+        return ""
+    try:
+        svg_text = asset_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Failed to read SVG asset %s: %s", asset_path, exc)
+        return ""
+
+    replacements = theme_svg_replacements(theme, color=color, light_taskbar=light_taskbar)
+    for token, value in replacements.items():
+        svg_text = svg_text.replace(token, value)
+    return svg_text
+
+
+def _raster_fallback_candidates(rel_path: str, light_taskbar: bool) -> tuple[str, ...]:
+    norm = rel_path.replace("\\", "/").lstrip("/")
+    if norm == "svg/app_logo.svg":
+        return ("logo.png", "app_icon_256.png", "app_icon_512.png", "icon.ico")
+    if norm == "svg/tray_idle.svg":
+        return ("tray_idle_light.png",) if light_taskbar else ("tray_idle_dark.png",)
+    if norm == "svg/tray_downloading.svg":
+        return ("tray_downloading.png",)
+    if norm == "svg/tray_error.svg":
+        return ("tray_error.png",)
+    return ()
+
+
+def _load_raster_pixmap(
+    candidates: tuple[str, ...],
+    width: int,
+    height: int,
+    dpr: float,
+) -> QPixmap:
+    px_w = max(1, round(width * dpr))
+    px_h = max(1, round(height * dpr))
+    for rel in candidates:
+        path = get_asset_path(rel)
+        if path is None:
+            continue
+        pm = QPixmap(str(path))
+        if pm.isNull():
+            continue
+        scaled = pm.scaled(
+            px_w,
+            px_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        return scaled
+    return QPixmap()
+
+
+def render_svg_pixmap(
+    rel_path: str,
+    width: int,
+    height: int,
+    *,
+    theme=None,
+    color: str | None = None,
+    light_taskbar: bool | None = None,
+    dpr: float = 1.0,
+) -> QPixmap:
+    """Render a themed SVG to a high-DPI ``QPixmap`` with raster fallback."""
+    target_w = max(1, int(width))
+    target_h = max(1, int(height))
+    scale = max(1.0, float(dpr or 1.0))
+    resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
+
+    if QSvgRenderer is not None:
+        svg_text = render_svg_string(
+            rel_path,
+            theme=theme,
+            color=color,
+            light_taskbar=resolved_light,
+        )
+        if svg_text:
+            renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
+            if renderer.isValid():
+                px_w = max(1, round(target_w * scale))
+                px_h = max(1, round(target_h * scale))
+                pixmap = QPixmap(px_w, px_h)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(pixmap)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                renderer.render(painter)
+                painter.end()
+                pixmap.setDevicePixelRatio(scale)
+                return pixmap
+
+    return _load_raster_pixmap(
+        _raster_fallback_candidates(rel_path, resolved_light),
+        target_w,
+        target_h,
+        scale,
+    )
+
+
+def themed_icon(
+    icon_name: str,
+    *,
+    theme=None,
+    color: str | None = None,
+    size: int = 18,
+) -> QIcon:
+    """Return a crisp high-DPI ``QIcon`` for ``svg/icons/<icon_name>.svg``."""
+    raw = str(icon_name or "").replace("\\", "/").strip()
+    if not raw:
+        return QIcon()
+    if "/" in raw:
+        rel_path = raw
+    else:
+        stem = raw[:-4] if raw.lower().endswith(".svg") else raw
+        rel_path = f"svg/icons/{stem}.svg"
+
+    icon = QIcon()
+    for dpr in (1.0, 2.0):
+        pm = render_svg_pixmap(rel_path, size, size, theme=theme, color=color, dpr=dpr)
+        if not pm.isNull():
+            icon.addPixmap(pm)
+    return icon
+
+
+def app_window_icon(theme=None) -> QIcon:
+    """Return a multi-size application ``QIcon`` with ``icon.ico``/PNG fallbacks."""
+    icon = QIcon()
+    if QSvgRenderer is not None and get_asset_path("svg", "app_logo.svg") is not None:
+        for sz in _WINDOW_ICON_SIZES:
+            pm = render_svg_pixmap("svg/app_logo.svg", sz, sz, theme=theme, dpr=1.0)
+            if not pm.isNull():
+                icon.addPixmap(pm)
+    if not icon.isNull():
+        return icon
+
+    ico_path = get_asset_path("icon.ico")
+    if ico_path is not None:
+        ico_icon = QIcon(str(ico_path))
+        if not ico_icon.isNull():
+            return ico_icon
+
+    for fallback in ("app_icon_256.png", "app_icon_512.png", "app_icon_1024.png", "logo.png"):
+        path = get_asset_path(fallback)
+        if path is not None:
+            pm = QPixmap(str(path))
+            if not pm.isNull():
+                icon.addPixmap(pm)
+                return icon
+    return icon
+
+
+def app_logo_pixmap(size: int = 64, *, theme=None, dpr: float = 1.0) -> QPixmap:
+    """Return the themed application logo pixmap with ``logo.png`` fallback."""
+    return render_svg_pixmap("svg/app_logo.svg", size, size, theme=theme, dpr=dpr)
+
+
+def media_placeholder_pixmap(
+    width: int = 320,
+    height: int = 180,
+    *,
+    theme=None,
+    dpr: float = 1.0,
+) -> QPixmap:
+    """Return the themed 16:9 media placeholder pixmap."""
+    pm = render_svg_pixmap(
+        "svg/media_placeholder.svg",
+        width,
+        height,
+        theme=theme,
+        dpr=dpr,
+    )
+    if not pm.isNull():
+        return pm
+
+    tokens = theme_palette_tokens(theme)
+    target_w = max(1, int(width))
+    target_h = max(1, int(height))
+    scale = max(1.0, float(dpr or 1.0))
+    pixmap = QPixmap(max(1, round(target_w * scale)), max(1, round(target_h * scale)))
+    pixmap.fill(QColor(tokens["media_background"]))
+    painter = QPainter(pixmap)
+    painter.setPen(QPen(QColor(tokens["border"]), max(1.0, scale)))
+    painter.drawRect(0, 0, pixmap.width() - 1, pixmap.height() - 1)
+    painter.end()
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
+
+
+def tray_status_icon(
+    state: str = "idle",
+    *,
+    theme=None,
+    light_taskbar: bool | None = None,
+) -> QIcon:
+    """Return a multi-size tray ``QIcon`` for ``idle``, ``downloading``, or ``error``."""
+    normalized = str(state or "idle").strip().lower()
+    if normalized not in _VALID_TRAY_STATES:
+        normalized = "idle"
+
+    resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
+    rel_path = f"svg/tray_{normalized}.svg"
+
+    icon = QIcon()
+    if QSvgRenderer is not None and get_asset_path(rel_path) is not None:
+        for sz in _TRAY_ICON_SIZES:
+            pm = render_svg_pixmap(
+                rel_path,
+                sz,
+                sz,
+                theme=theme,
+                light_taskbar=resolved_light,
+                dpr=1.0,
+            )
+            if not pm.isNull():
+                icon.addPixmap(pm)
+    if not icon.isNull():
+        return icon
+
+    candidates = _raster_fallback_candidates(rel_path, resolved_light)
+    for sz in _TRAY_ICON_SIZES:
+        pm = _load_raster_pixmap(candidates, sz, sz, 1.0)
+        if not pm.isNull():
+            icon.addPixmap(pm)
+    return icon
+
+
+__all__ = [
+    "app_logo_pixmap",
+    "app_window_icon",
+    "get_asset_path",
+    "get_branding_dir",
+    "is_os_light_taskbar",
+    "media_placeholder_pixmap",
+    "render_svg_pixmap",
+    "render_svg_string",
+    "theme_svg_replacements",
+    "themed_icon",
+    "tray_status_icon",
+]

@@ -53,6 +53,7 @@ hiddenimports = [
     'ggu_vdod.ui.qt.account_panel',
     'ggu_vdod.ui.qt.application',
     'ggu_vdod.ui.qt.dialogs',
+    'ggu_vdod.ui.qt.icons',
     'ggu_vdod.ui.qt.mailpit_inbox',
     'ggu_vdod.ui.qt.main_window',
     'ggu_vdod.ui.qt.theme',
@@ -71,7 +72,13 @@ qjs_path = SPEC_ROOT / 'bin' / 'qjs.exe'
 if qjs_path.is_file():
     binaries.append((str(qjs_path), 'bin'))
 
-icon_path = SPEC_ROOT / 'assets' / 'branding' / 'icon.ico'
+branding_dir = SPEC_ROOT / 'assets' / 'branding'
+if branding_dir.is_dir():
+    for asset_file in sorted(branding_dir.rglob('*')):
+        if asset_file.is_file():
+            datas.append((str(asset_file), asset_file.parent.relative_to(SPEC_ROOT).as_posix()))
+
+icon_path = branding_dir / 'icon.ico'
 exe_icon = str(icon_path) if icon_path.is_file() else None
 
 

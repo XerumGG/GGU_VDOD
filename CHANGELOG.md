@@ -4,6 +4,11 @@ See [Releases](../../releases) for the full, per-version notes — every release
 
 Highlights:
 
+- **v0.2.45 #101** — Themed SVG visual asset pack, system tray mode & sleep guard:
+  - **Visual Asset Pack & Theme-Aware Icons (`ui/qt/icons.py`):** Migrated the 36 branding assets (SVG app logo, media placeholder, tray status SVGs, 17 vector action/tab icons, raster/ICO/web icons) into `assets/branding/`, removed `GGU_VDOD_visual_asset_pack/`, and added `QSvgRenderer`-based dynamic token/color rendering with high-DPI pixmaps and Windows light/dark taskbar detection.
+  - **Main Window, Dialogs, Panels & Packaging:** Integrated themed SVG icons, `app_logo`, `media_placeholder`, and `QSystemTrayIcon` across `QtMainWindow`, dialogs, `UpdateBanner`, `AccountSessionWidget`, `MailpitTestInboxWidget`, and `QtApplication`; updated `GGU_VDOD.spec` and `installer/GGU_VDOD.iss` to bundle `assets/branding` and `icon.ico`.
+  - **System Tray Mode & Sleep Guard (`services/power.py`):** Added `--minimized` startup support, close-to-tray interception, tray context menu/notifications (`idle`/`downloading`/`error`), `SleepInhibitor` (`SetThreadExecutionState`) during active downloads, persisted tray/sleep preferences, and 11-locale translation parity.
+
 - **v0.2.43 #099** — Step 1 multi-instance safety, profile isolation & teardown hardening:
   - **Profiles, Cross-Process Locks & Isolated Storage:** Added `--profile`, `--config-dir`, and `--multi-instance` CLI options with dynamic `config/paths.py` resolution, `CrossProcessFileLock` (`storage/filelock.py`) protecting `config.json`/`history.json`/`auth_sessions.json`, unique `NamedTemporaryFile` writes in `auth/store.py`, profile-scoped Credential Manager targets (`auth/credman.py`), and PID-scoped temporary cookie cleanup (`purge_process_temporary_cookie_files`).
   - **Single-Instance IPC & Window Forwarding:** Added `SingleInstanceGuard` (`ipc/single_instance.py`) backed by `QLocalServer`/`QLocalSocket` per active config directory to forward CLI URLs and focus requests to the active window, plus PID-scoped update installer filenames.

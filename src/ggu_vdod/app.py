@@ -37,6 +37,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Allow running an independent window even if this profile already has an active instance.",
     )
     parser.add_argument(
+        "--minimized",
+        "--tray",
+        dest="minimized",
+        action="store_true",
+        default=False,
+        help="Start minimized or hidden to the system tray when tray support is available.",
+    )
+    parser.add_argument(
         "urls",
         nargs="*",
         help="Optional media or playlist URLs to enqueue on startup or forward to the running window.",

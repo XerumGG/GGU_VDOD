@@ -6,7 +6,7 @@
 ; shortcuts and a proper Windows uninstaller entry.
 ; Copyright @XerumGG
 #ifndef AppVersion
-#define AppVersion "0.2.44"
+#define AppVersion "0.2.45"
 #endif
 
 #ifndef SourceDir
@@ -30,6 +30,7 @@ Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+SetupIconFile=..\assets\branding\icon.ico
 UninstallDisplayIcon={app}\GGU_VDOD.exe
 CloseApplications=yes
 RestartApplications=no

@@ -11,7 +11,7 @@ import sys
 import threading
 import urllib.parse
 import urllib.request
-from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
@@ -26,11 +26,64 @@ from ...core.constants import (
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
+from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
     THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, is_valid_theme_color,
     normalize_theme, theme_name, theme_palette_tokens,
 )
 from .widgets import detach_running_worker
+
+
+def _active_qt_theme():
+    """Return the normalized active QApplication theme dict, or None if unset."""
+    app = QApplication.instance()
+    raw = app.property("ggu_theme") if app is not None else None
+    return normalize_theme(raw) if isinstance(raw, dict) else None
+
+
+def _apply_button_icon(
+    button: QPushButton | None,
+    icon_name: str,
+    *,
+    theme=None,
+    tokens: dict | None = None,
+    size: int = 16,
+) -> None:
+    """Attach a contrast-safe themed SVG icon to *button*."""
+    if button is None or not icon_name:
+        return
+    resolved_theme = _active_qt_theme() if theme is None else theme
+    resolved_tokens = tokens if tokens is not None else theme_palette_tokens(resolved_theme)
+    color = resolved_tokens["accent_text"] if button.objectName() == "primary" else resolved_tokens["text"]
+    button.setIcon(themed_icon(icon_name, theme=resolved_theme, color=color, size=size))
+    button.setIconSize(QSize(size, size))
+
+
+def _set_label_themed_icon(
+    label: QLabel | None,
+    icon_name: str,
+    *,
+    theme=None,
+    color: str | None = None,
+    size: int = 20,
+) -> None:
+    """Render a crisp themed SVG icon onto a QLabel."""
+    if label is None or not icon_name:
+        return
+    resolved_theme = _active_qt_theme() if theme is None else theme
+    pm = themed_icon(icon_name, theme=resolved_theme, color=color, size=size).pixmap(size, size)
+    label.setPixmap(pm)
+    label.setFixedSize(size, size)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setStyleSheet("background: transparent; border: none;")
+
+
+def _is_theme_change_event(event) -> bool:
+    return event is not None and event.type() in (
+        QEvent.Type.PaletteChange,
+        QEvent.Type.ApplicationPaletteChange,
+        QEvent.Type.StyleChange,
+    )
 
 
 _DEFAULT_MENU_SHORTCUTS = {
@@ -292,6 +345,8 @@ class SupportedPlatformsDialog(QDialog):
         layout.setSpacing(12)
 
         header = QHBoxLayout()
+        self.header_icon_lbl = QLabel(self)
+        header.addWidget(self.header_icon_lbl)
         header.addWidget(QLabel(t("platforms.search_lbl", "Search Platform / Extractor:")))
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("platforms.search_placeholder", "Filter platforms (e.g. youtube, vimeo, twitter, twitch)..."))
@@ -319,10 +374,22 @@ class SupportedPlatformsDialog(QDialog):
         self.count_label.setObjectName("muted")
         btn_row.addWidget(self.count_label)
         btn_row.addStretch(1)
-        close_btn = QPushButton(t("dialogs.close", "Close"))
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton(t("dialogs.close", "Close"))
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.header_icon_lbl, "library", theme=active_theme, color=tokens["info"], size=18)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _start_loading(self):
         self.worker = SupportedPlatformsWorker(self)
@@ -557,9 +624,14 @@ class UpdateCheckDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(14)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        title_row.addWidget(self.header_icon_lbl)
         title = QLabel("Component & Dependency Status")
         title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: bold;")
-        layout.addWidget(title)
+        title_row.addWidget(title, 1)
+        layout.addLayout(title_row)
 
         self.update_note = QLabel(
             "Updates apply to this project's Python environment. Rebuild GGU_VDOD after updating to include them in the EXE."
@@ -586,10 +658,24 @@ class UpdateCheckDialog(QDialog):
         btn_row.addWidget(self.refresh_btn)
 
         btn_row.addStretch(1)
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.header_icon_lbl, "update", theme=active_theme, color=tokens["info"], size=20)
+        _apply_button_icon(self.update_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _check_versions(self):
         if hasattr(self, "worker") and self.worker.isRunning():
@@ -815,21 +901,26 @@ class DeepMediaInspectorDialog(QDialog):
         layout.setSpacing(12)
 
         # Header Title
-        hdr_frame = QFrame()
-        hdr_frame.setObjectName("panel")
+        self.hdr_frame = QFrame()
+        self.hdr_frame.setObjectName("panel")
         pal = _dialog_palette()
-        hdr_frame.setStyleSheet(
+        self.hdr_frame.setStyleSheet(
             f"QFrame#panel {{ background: {pal['panel']};"
             f" border: 1px solid {pal['border']}; border-radius: 8px; }}"
         )
-        hdr_layout = QHBoxLayout(hdr_frame)
+        hdr_layout = QHBoxLayout(self.hdr_frame)
         hdr_layout.setContentsMargins(16, 12, 16, 12)
+        hdr_layout.setSpacing(12)
+
+        self.header_icon_lbl = QLabel(self)
+        hdr_layout.addWidget(self.header_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         hdr_info = QVBoxLayout()
         self.title_lbl = QLabel("Inspecting Media Stream…", self)
-        self.title_lbl.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {pal['text']};")
+        self.title_lbl.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {pal['text']}; background: transparent;")
         self.target_lbl = QLabel(os.path.basename(self.target) or self.target, self)
         self.target_lbl.setObjectName("muted")
+        self.target_lbl.setStyleSheet("background: transparent;")
         hdr_info.addWidget(self.title_lbl)
         hdr_info.addWidget(self.target_lbl)
         hdr_layout.addLayout(hdr_info, 1)
@@ -840,7 +931,7 @@ class DeepMediaInspectorDialog(QDialog):
             f" border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
         )
         hdr_layout.addWidget(self.health_badge)
-        layout.addWidget(hdr_frame)
+        layout.addWidget(self.hdr_frame)
 
         # Main Tab Widget
         self.tabs = QTabWidget()
@@ -908,19 +999,45 @@ class DeepMediaInspectorDialog(QDialog):
         self.refresh_btn.clicked.connect(self._start_probe)
         btn_row.addWidget(self.refresh_btn)
 
-        copy_json_btn = QPushButton("Copy JSON")
-        copy_json_btn.setToolTip("Copy complete ffprobe JSON report to clipboard.")
-        copy_json_btn.clicked.connect(self._copy_json)
-        save_json_btn = QPushButton("Save JSON Report…")
-        save_json_btn.clicked.connect(self._save_json)
-        btn_row.addWidget(copy_json_btn)
-        btn_row.addWidget(save_json_btn)
+        self.copy_json_btn = QPushButton("Copy JSON")
+        self.copy_json_btn.setToolTip("Copy complete ffprobe JSON report to clipboard.")
+        self.copy_json_btn.clicked.connect(self._copy_json)
+        self.save_json_btn = QPushButton("Save JSON Report…")
+        self.save_json_btn.clicked.connect(self._save_json)
+        btn_row.addWidget(self.copy_json_btn)
+        btn_row.addWidget(self.save_json_btn)
         btn_row.addStretch(1)
 
-        close_btn = QPushButton(t("dialogs.close", "Close"), self)
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        ft = app_font_tokens()
+        self.hdr_frame.setStyleSheet(
+            f"QFrame#panel {{ background: {tokens['panel_background']};"
+            f" border: 1px solid {tokens['border']}; border-radius: 8px; }}"
+        )
+        self.title_lbl.setStyleSheet(
+            f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']}; background: transparent;"
+        )
+        _set_label_themed_icon(self.header_icon_lbl, "video", theme=active_theme, color=tokens["info"], size=22)
+        self.tabs.setTabIcon(0, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
+        self.tabs.setTabIcon(1, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
+        self.tabs.setTabIcon(2, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
+        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_json_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _start_probe(self):
         if getattr(self, "worker", None) and self.worker.isRunning():
@@ -1122,39 +1239,56 @@ class AboutDialog(QDialog):
 
         self.setWindowTitle(t("menu.about_app", "About GGU_VDOD"))
         self.resize(650, 520)
+        self._applying_theme = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
 
-        hdr = QFrame()
-        hdr.setObjectName("panel")
-        pal = _dialog_palette()
-        ft = app_font_tokens()
-        family_esc = html.escape(ft["family"])
-        hdr.setStyleSheet(
-            f"QFrame#panel {{ background: {pal['panel']};"
-            f" border: 1px solid {pal['border']}; border-radius: 8px; }}"
-        )
-        hdr_layout = QVBoxLayout(hdr)
+        self.hdr_frame = QFrame(self)
+        self.hdr_frame.setObjectName("panel")
+        hdr_layout = QHBoxLayout(self.hdr_frame)
         hdr_layout.setContentsMargins(18, 14, 18, 14)
+        hdr_layout.setSpacing(16)
 
-        title = QLabel(APP_NAME, self)
-        title.setStyleSheet(f"font-size: {ft['pt_xl']}pt; font-weight: 700; color: {pal['accent']};")
-        sub = QLabel(f"Developer: XerumGG\n{DEVELOPMENT_BUILD_LABEL} | Version: {PACKAGE_VERSION}", self)
-        sub.setStyleSheet(f"font-size: {ft['pt_md']}pt; color: {pal['text']}; margin-top: 4px; font-weight: 500;")
-        hdr_layout.addWidget(title)
-        hdr_layout.addWidget(sub)
-        layout.addWidget(hdr)
+        self.logo_label = QLabel(self)
+        self.logo_label.setFixedSize(64, 64)
+        self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr_layout.addWidget(self.logo_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        text_edit = QTextEdit(self)
-        text_edit.setReadOnly(True)
-        about_html = f"""
-        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.6; color: {pal['text']};">
-            <h3 style="color: {pal['text']}; margin-top: 0;">{t('about.summary_header', 'Application Summary')}</h3>
+        info_layout = QVBoxLayout()
+        info_layout.setSpacing(4)
+        self.title_label = QLabel(APP_NAME, self)
+        self.sub_label = QLabel(f"Developer: XerumGG\n{DEVELOPMENT_BUILD_LABEL} | Version: {PACKAGE_VERSION}", self)
+        info_layout.addWidget(self.title_label)
+        info_layout.addWidget(self.sub_label)
+        hdr_layout.addLayout(info_layout, 1)
+        layout.addWidget(self.hdr_frame)
+
+        self.text_edit = QTextEdit(self)
+        self.text_edit.setReadOnly(True)
+        layout.addWidget(self.text_edit, 1)
+
+        btn_box = QHBoxLayout()
+        btn_box.addStretch(1)
+        self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
+        self.close_btn.clicked.connect(self.accept)
+        btn_box.addWidget(self.close_btn)
+        layout.addLayout(btn_box)
+
+        self._apply_theme_styles()
+
+    @staticmethod
+    def _build_about_html(tokens: dict, ft: dict) -> str:
+        from ...services.i18n import t
+
+        family_esc = html.escape(ft["family"])
+        return f"""
+        <div style="font-family: '{family_esc}', system-ui, sans-serif; font-size: {ft['pt']}pt; line-height: 1.6; color: {tokens['text']};">
+            <h3 style="color: {tokens['text']}; margin-top: 0;">{t('about.summary_header', 'Application Summary')}</h3>
             <p><b>{APP_NAME}</b> {t('about.summary_body', 'is a high-performance desktop media downloader, batch queue processor, and local converter designed for video/audio streams, HLS/DASH fragments, and playlists.')}</p>
             
-            <h3 style="color: {pal['text']};">{t('about.dev_header', 'Developer & License Details')}</h3>
+            <h3 style="color: {tokens['text']};">{t('about.dev_header', 'Developer & License Details')}</h3>
             <ul style="padding-left: 20px;">
                 <li><b>Developer / Maintainer:</b> XerumGG</li>
                 <li><b>License:</b> MIT License (Open Source Software)</li>
@@ -1162,7 +1296,7 @@ class AboutDialog(QDialog):
                 <li><b>Core Downloader & Muxer:</b> yt-dlp, curl_cffi, FFmpeg, & FFprobe</li>
             </ul>
 
-            <h3 style="color: {pal['text']};">{t('about.cap_header', 'Key Capabilities & Use Cases')}</h3>
+            <h3 style="color: {tokens['text']};">{t('about.cap_header', 'Key Capabilities & Use Cases')}</h3>
             <ol style="padding-left: 20px;">
                 <li><b>{t('about.cap1_title', 'High-Res Downloads & Transcoding:')}</b> {t('about.cap1_body', 'Bulk download 4K/2K/1080p videos or convert audio to MP3, WAV, FLAC, AAC, OPUS, and M4A.')}</li>
                 <li><b>{t('about.cap2_title', 'Cloudflare Anti-Bot Impersonation:')}</b> {t('about.cap2_body', 'Uses native TLS Chrome browser impersonation to bypass HTTP 403 Cloudflare challenges.')}</li>
@@ -1172,15 +1306,38 @@ class AboutDialog(QDialog):
             </ol>
         </div>
         """
-        text_edit.setHtml(about_html)
-        layout.addWidget(text_edit, 1)
 
-        btn_box = QHBoxLayout()
-        btn_box.addStretch(1)
-        close_btn = QPushButton(t("dialogs.close", "Close"), self)
-        close_btn.clicked.connect(self.accept)
-        btn_box.addWidget(close_btn)
-        layout.addLayout(btn_box)
+    def _apply_theme_styles(self):
+        if self._applying_theme:
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            ft = app_font_tokens()
+            self.setWindowIcon(app_window_icon(active_theme))
+            dpr = max(1.0, float(self.devicePixelRatioF())) if hasattr(self, "devicePixelRatioF") else 1.0
+            self.logo_label.setPixmap(app_logo_pixmap(64, theme=active_theme, dpr=dpr))
+            self.logo_label.setStyleSheet("background: transparent; border: none;")
+            self.hdr_frame.setStyleSheet(
+                f"QFrame#panel {{ background: {tokens['panel_background']};"
+                f" border: 1px solid {tokens['border']}; border-radius: 8px; }}"
+            )
+            self.title_label.setStyleSheet(
+                f"font-size: {ft['pt_xl']}pt; font-weight: 700; color: {tokens['accent']}; background: transparent;"
+            )
+            self.sub_label.setStyleSheet(
+                f"font-size: {ft['pt_md']}pt; color: {tokens['text']}; margin-top: 4px; font-weight: 500; background: transparent;"
+            )
+            self.text_edit.setHtml(self._build_about_html(tokens, ft))
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        finally:
+            self._applying_theme = False
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
 
 class HelpCenterDialog(QDialog):
@@ -1219,23 +1376,30 @@ class HelpCenterDialog(QDialog):
         layout.setSpacing(14)
 
         # Header Title Banner
-        hdr_box = QFrame()
-        hdr_box.setObjectName("panel")
-        hdr_box.setStyleSheet(
+        self.hdr_box = QFrame()
+        self.hdr_box.setObjectName("panel")
+        self.hdr_box.setStyleSheet(
             f"QFrame#panel {{ background: {self._doc['panel']};"
             f" border: 1px solid {self._doc['border']}; border-radius: 8px; }}"
         )
-        hdr_layout = QVBoxLayout(hdr_box)
+        hdr_layout = QHBoxLayout(self.hdr_box)
         hdr_layout.setContentsMargins(16, 12, 16, 12)
+        hdr_layout.setSpacing(12)
 
-        title = QLabel(t("help.doc_header", f"{APP_NAME} Documentation & User Guide"), self)
-        title.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {self._doc['text']};")
-        subtitle = QLabel(t("help.doc_subtitle", "Reference guide for account sessions, local mailpit testing, media downloads, and conversion options."), self)
-        subtitle.setStyleSheet(f"font-size: {ft['pt_sm']}pt; color: {self._doc['muted']}; margin-top: 2px;")
-        subtitle.setWordWrap(True)
-        hdr_layout.addWidget(title)
-        hdr_layout.addWidget(subtitle)
-        layout.addWidget(hdr_box)
+        self.header_icon_lbl = QLabel(self)
+        hdr_layout.addWidget(self.header_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        hdr_text = QVBoxLayout()
+        hdr_text.setSpacing(2)
+        self.title_lbl = QLabel(t("help.doc_header", f"{APP_NAME} Documentation & User Guide"), self)
+        self.title_lbl.setStyleSheet(f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {self._doc['text']}; background: transparent;")
+        self.subtitle_lbl = QLabel(t("help.doc_subtitle", "Reference guide for account sessions, local mailpit testing, media downloads, and conversion options."), self)
+        self.subtitle_lbl.setStyleSheet(f"font-size: {ft['pt_sm']}pt; color: {self._doc['muted']}; margin-top: 2px; background: transparent;")
+        self.subtitle_lbl.setWordWrap(True)
+        hdr_text.addWidget(self.title_lbl)
+        hdr_text.addWidget(self.subtitle_lbl)
+        hdr_layout.addLayout(hdr_text, 1)
+        layout.addWidget(self.hdr_box)
 
         # Main Help Tab Widget
         from PySide6.QtWidgets import QTabWidget
@@ -1266,12 +1430,25 @@ class HelpCenterDialog(QDialog):
         # Action bar
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        close_btn = QPushButton(t("dialogs.close", "Close Help"), self)
-        close_btn.setMinimumWidth(110)
-        close_btn.setMinimumHeight(34)
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton(t("dialogs.close", "Close Help"), self)
+        self.close_btn.setMinimumWidth(110)
+        self.close_btn.setMinimumHeight(34)
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        self.setWindowIcon(app_window_icon(active_theme))
+        _set_label_themed_icon(self.header_icon_lbl, "preview", theme=active_theme, color=tokens["info"], size=22)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _build_account_mailpit_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
@@ -1449,11 +1626,14 @@ class LinkHistoryDialog(QDialog):
         layout.setSpacing(12)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        hdr.addWidget(self.header_icon_lbl)
         hdr.addWidget(QLabel(t("history.title", "Media Download History")))
         hdr.addStretch(1)
-        clear_btn = QPushButton(t("history.clear_btn", "Clear History"))
-        clear_btn.clicked.connect(self._clear_history)
-        hdr.addWidget(clear_btn)
+        self.clear_btn = QPushButton(t("history.clear_btn", "Clear History"))
+        self.clear_btn.clicked.connect(self._clear_history)
+        hdr.addWidget(self.clear_btn)
         layout.addLayout(hdr)
 
         self.table = QTableWidget()
@@ -1467,37 +1647,56 @@ class LinkHistoryDialog(QDialog):
 
         btn_row = QHBoxLayout()
 
-        copy_btn = QPushButton("Copy URL")
-        copy_btn.clicked.connect(self._copy_selected)
-        btn_row.addWidget(copy_btn)
+        self.copy_btn = QPushButton("Copy URL")
+        self.copy_btn.clicked.connect(self._copy_selected)
+        btn_row.addWidget(self.copy_btn)
 
-        open_file_btn = QPushButton("Open File")
-        open_file_btn.clicked.connect(self._open_selected_file)
-        btn_row.addWidget(open_file_btn)
+        self.open_file_btn = QPushButton("Open File")
+        self.open_file_btn.clicked.connect(self._open_selected_file)
+        btn_row.addWidget(self.open_file_btn)
 
-        open_folder_btn = QPushButton(t("history.open_folder", "Open Folder"))
-        open_folder_btn.clicked.connect(self._open_selected_folder)
-        btn_row.addWidget(open_folder_btn)
+        self.open_folder_btn = QPushButton(t("history.open_folder", "Open Folder"))
+        self.open_folder_btn.clicked.connect(self._open_selected_folder)
+        btn_row.addWidget(self.open_folder_btn)
 
-        retry_sel_btn = QPushButton(t("history.retry_selected", "Retry Selected"))
-        retry_sel_btn.setObjectName("primary")
-        retry_sel_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False))
-        btn_row.addWidget(retry_sel_btn)
+        self.retry_sel_btn = QPushButton(t("history.retry_selected", "Retry Selected"))
+        self.retry_sel_btn.setObjectName("primary")
+        self.retry_sel_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False))
+        btn_row.addWidget(self.retry_sel_btn)
 
-        retry_failed_btn = QPushButton(t("history.retry_failed", "Retry All Failed"))
-        retry_failed_btn.setObjectName("primary")
-        retry_failed_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=True))
-        btn_row.addWidget(retry_failed_btn)
+        self.retry_failed_btn = QPushButton(t("history.retry_failed", "Retry All Failed"))
+        self.retry_failed_btn.setObjectName("primary")
+        self.retry_failed_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=True))
+        btn_row.addWidget(self.retry_failed_btn)
 
-        retry_cancelled_btn = QPushButton(t("history.retry_cancelled", "Retry Cancelled"))
-        retry_cancelled_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False, only_cancelled=True))
-        btn_row.addWidget(retry_cancelled_btn)
+        self.retry_cancelled_btn = QPushButton(t("history.retry_cancelled", "Retry Cancelled"))
+        self.retry_cancelled_btn.clicked.connect(lambda: self._retry_to_queue(only_failed=False, only_cancelled=True))
+        btn_row.addWidget(self.retry_cancelled_btn)
 
         btn_row.addStretch(1)
-        close_btn = QPushButton(t("dialogs.close", "Close"))
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton(t("dialogs.close", "Close"))
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.header_icon_lbl, "history", theme=active_theme, color=tokens["info"], size=20)
+        _apply_button_icon(self.clear_btn, "cancel", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.open_file_btn, "preview", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.open_folder_btn, "folder", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.retry_sel_btn, "download", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.retry_failed_btn, "download", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.retry_cancelled_btn, "history", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _load_data(self):
         from ...config.store import load_history
@@ -1706,11 +1905,14 @@ class LibraryDialog(QDialog):
         layout.setSpacing(12)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        hdr.addWidget(self.header_icon_lbl)
         hdr.addWidget(QLabel(f"Library Output: {self.output_dir}"))
         hdr.addStretch(1)
-        refresh_btn = QPushButton("Refresh")
-        refresh_btn.clicked.connect(self._scan_files)
-        hdr.addWidget(refresh_btn)
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.clicked.connect(self._scan_files)
+        hdr.addWidget(self.refresh_btn)
         layout.addLayout(hdr)
 
         self.tabs = QTabWidget()
@@ -1725,30 +1927,49 @@ class LibraryDialog(QDialog):
         layout.addWidget(self.tabs, 1)
 
         btn_row = QHBoxLayout()
-        play_btn = QPushButton("Open / Play File")
-        play_btn.setObjectName("primary")
-        play_btn.clicked.connect(self._open_selected_file)
-        btn_row.addWidget(play_btn)
+        self.play_btn = QPushButton("Open / Play File")
+        self.play_btn.setObjectName("primary")
+        self.play_btn.clicked.connect(self._open_selected_file)
+        btn_row.addWidget(self.play_btn)
 
-        folder_btn = QPushButton("Show in Folder")
-        folder_btn.clicked.connect(self._show_in_folder)
-        btn_row.addWidget(folder_btn)
+        self.folder_btn = QPushButton("Show in Folder")
+        self.folder_btn.clicked.connect(self._show_in_folder)
+        btn_row.addWidget(self.folder_btn)
 
-        probe_btn = QPushButton("Inspect Streams (FFprobe)")
-        probe_btn.setToolTip("Inspect detailed video/audio stream properties using FFprobe.")
-        probe_btn.clicked.connect(self._inspect_selected_file)
-        btn_row.addWidget(probe_btn)
+        self.probe_btn = QPushButton("Inspect Streams (FFprobe)")
+        self.probe_btn.setToolTip("Inspect detailed video/audio stream properties using FFprobe.")
+        self.probe_btn.clicked.connect(self._inspect_selected_file)
+        btn_row.addWidget(self.probe_btn)
 
         btn_row.addStretch(1)
         self.status_label = QLabel("Scanning library…")
         self.status_label.setObjectName("muted")
         btn_row.addWidget(self.status_label)
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
 
+        self._apply_theme_styles()
         self._scan_files()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.header_icon_lbl, "library", theme=active_theme, color=tokens["info"], size=20)
+        self.tabs.setTabIcon(0, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
+        self.tabs.setTabIcon(1, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
+        self.tabs.setTabIcon(2, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
+        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.play_btn, "video", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.folder_btn, "folder", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.probe_btn, "preview", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _create_table(self):
         table = QTableWidget()
@@ -1985,6 +2206,15 @@ class ErrorAlertDialog(QDialog):
         "change_quality": ("Change Quality", RESULT_CHANGE_QUALITY),
     }
 
+    _ACTION_ICONS = {
+        "retry": "download",
+        "close_browser": "history",
+        "change_dir": "folder",
+        "auth_setup": "account",
+        "ffmpeg_browse": "settings",
+        "change_quality": "settings",
+    }
+
     def __init__(self, error_details, parent=None, url: str = ""):
         super().__init__(parent)
         from ...auth.sanitizer import sanitize_log_text
@@ -2035,9 +2265,14 @@ class ErrorAlertDialog(QDialog):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.alert_icon_lbl = QLabel(self)
+        title_row.addWidget(self.alert_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         self.title_lbl = QLabel(self.details.title, self)
         self.title_lbl.setObjectName("sectionTitle")
-        layout.addWidget(self.title_lbl)
+        title_row.addWidget(self.title_lbl, 1)
+        layout.addLayout(title_row)
 
         self.url_lbl = None
         if self.url:
@@ -2085,9 +2320,11 @@ class ErrorAlertDialog(QDialog):
         btn_row.addStretch(1)
 
         self.action_btn = None
+        self._action_icon_name = None
         action_spec = self._ACTION_BUTTONS.get(self.details.action_type)
         if action_spec is not None:
             btn_label, result_code = action_spec
+            self._action_icon_name = self._ACTION_ICONS.get(self.details.action_type, "check")
             self.action_btn = QPushButton(btn_label, self)
             self.action_btn.setObjectName("primary")
             self.action_btn.clicked.connect(lambda _checked=False, code=result_code: self.done(code))
@@ -2098,6 +2335,22 @@ class ErrorAlertDialog(QDialog):
         btn_row.addWidget(self.close_btn)
 
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
+        _apply_button_icon(self.details_toggle_btn, "preview", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        if self.action_btn is not None:
+            _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _toggle_raw_log(self, expanded: bool):
         from ...services.i18n import t
@@ -2155,10 +2408,15 @@ class BatchRecoveryDialog(QDialog):
         summary_text = self.report.get("summary") or f"{self.report.get('total_failed', 0)} failed item(s)"
         if self.suppressed_count > 0:
             summary_text += f" ({self.suppressed_count} modal alert(s) suppressed after the 25-alert cap.)"
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(8)
+        self.alert_icon_lbl = QLabel(self)
+        hdr_row.addWidget(self.alert_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         self.summary_lbl = QLabel(summary_text, self)
         self.summary_lbl.setObjectName("sectionTitle")
         self.summary_lbl.setWordWrap(True)
-        layout.addWidget(self.summary_lbl)
+        hdr_row.addWidget(self.summary_lbl, 1)
+        layout.addLayout(hdr_row)
 
         self.table = QTableWidget(self)
         self.table.setColumnCount(4)
@@ -2220,6 +2478,21 @@ class BatchRecoveryDialog(QDialog):
         self.close_btn.clicked.connect(self.accept)
         btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
+        _apply_button_icon(self.copy_btn, "paste", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.export_btn, "folder", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.retry_btn, "history", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "cancel", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _copy_report(self):
         clipboard = QApplication.clipboard()
@@ -2478,9 +2751,14 @@ class ThemePreferencesDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        title_row.addWidget(self.header_icon_lbl)
         title = QLabel("Themes and colors")
         title.setStyleSheet("font-weight: 700;")
-        layout.addWidget(title)
+        title_row.addWidget(title, 1)
+        layout.addLayout(title_row)
 
         summary = QLabel(
             "Choose a preset or edit individual colors. Invalid values are rejected, and Reset restores the pitch-black Dark theme."
@@ -2496,9 +2774,9 @@ class ThemePreferencesDialog(QDialog):
         self.preset_combo.setCurrentText(theme_name(self._draft))
         self.preset_combo.currentTextChanged.connect(self._load_preset)
         preset_row.addWidget(self.preset_combo, 1)
-        reset_btn = QPushButton("Reset theme")
-        reset_btn.clicked.connect(self._reset_theme)
-        preset_row.addWidget(reset_btn)
+        self.reset_btn = QPushButton("Reset theme")
+        self.reset_btn.clicked.connect(self._reset_theme)
+        preset_row.addWidget(self.reset_btn)
         layout.addLayout(preset_row)
 
         scroll = QScrollArea()
@@ -2531,14 +2809,28 @@ class ThemePreferencesDialog(QDialog):
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        apply_btn = QPushButton("Apply and save")
-        apply_btn.setObjectName("primary")
-        apply_btn.clicked.connect(self._accept_theme)
-        button_row.addWidget(cancel_btn)
-        button_row.addWidget(apply_btn)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.reject)
+        self.apply_btn = QPushButton("Apply and save")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.clicked.connect(self._accept_theme)
+        button_row.addWidget(self.cancel_btn)
+        button_row.addWidget(self.apply_btn)
         layout.addLayout(button_row)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        _set_label_themed_icon(self.header_icon_lbl, "theme", theme=active_theme, color=tokens["info"], size=20)
+        _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.apply_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _load_preset(self, preset_name):
         if self._building or preset_name not in THEME_PRESETS:

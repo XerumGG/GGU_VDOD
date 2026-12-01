@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#100 Entwicklungs-Build : v0.2.44",
+    "dev_build": "#101 Entwicklungs-Build : v0.2.45",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "Linkliste aus Datei importieren...",
     "import_clip": "Links aus Zwischenablage importieren",
     "export_failed": "Fehlgeschlagene Links exportieren...",
-    "zoom_reset": "Zoom zurücksetzen"
+    "zoom_reset": "Zoom zurücksetzen",
+    "minimize_to_tray": "In den Systemtray ausblenden",
+    "tray_mode_toggle": "Beim Schließen in den Tray minimieren",
+    "tray_notifications_toggle": "Tray-Benachrichtigungen bei Abschluss",
+    "prevent_sleep_toggle": "Energiesparmodus während Downloads verhindern"
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -294,5 +298,21 @@
     "releases_btn": "Releases-Seite",
     "details_title": "Update-Fehlerdetails",
     "details_desc": "Bereinigte Diagnosedetails für diesen Update-Fehler:"
+  },
+  "tray": {
+    "show_window": "Fenster anzeigen",
+    "hide_window": "In den Tray ausblenden",
+    "cancel_queue": "Aktive Warteschlange abbrechen",
+    "open_folder": "Speicherordner öffnen",
+    "quit": "GGU_VDOD beenden",
+    "status_idle": "GGU_VDOD — Leerlauf",
+    "status_downloading": "GGU_VDOD — Lädt herunter ({active})",
+    "status_error": "GGU_VDOD — Aufmerksamkeit erforderlich",
+    "hidden_title": "GGU_VDOD läuft im Hintergrund",
+    "hidden_body": "In den Systemtray minimiert. Klicken Sie auf das Tray-Symbol zum Wiederherstellen.",
+    "completed_title": "Download-Warteschlange abgeschlossen",
+    "completed_body": "{succeeded} Element(e) erfolgreich heruntergeladen.",
+    "failed_title": "Download-Warteschlange mit Fehlern beendet",
+    "failed_body": "{succeeded} erfolgreich, {failed} fehlgeschlagen."
   }
 }

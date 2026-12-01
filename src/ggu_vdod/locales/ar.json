@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#100 إصدار التطوير : v0.2.44",
+    "dev_build": "#101 إصدار التطوير : v0.2.45",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "import_file": "استيراد قائمة الروابط من ملف...",
     "import_clip": "استيراد الروابط من الحافظة",
     "export_failed": "تصدير الروابط الفاشلة...",
-    "zoom_reset": "إعادة ضبط التكبير"
+    "zoom_reset": "إعادة ضبط التكبير",
+    "minimize_to_tray": "إخفاء إلى علبة النظام",
+    "tray_mode_toggle": "تصغير إلى علبة النظام عند الإغلاق",
+    "tray_notifications_toggle": "إشعارات اكتمال التنزيل في علبة النظام",
+    "prevent_sleep_toggle": "منع سكون النظام أثناء التنزيل"
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -294,5 +298,21 @@
     "releases_btn": "صفحة الإصدارات",
     "details_title": "تفاصيل خطأ التحديث",
     "details_desc": "تفاصيل تشخيصية منقّاة لفشل هذا التحديث:"
+  },
+  "tray": {
+    "show_window": "إظهار النافذة",
+    "hide_window": "إخفاء إلى علبة النظام",
+    "cancel_queue": "إلغاء قائمة الانتظار النشطة",
+    "open_folder": "فتح مجلد الحفظ",
+    "quit": "إنهاء GGU_VDOD",
+    "status_idle": "GGU_VDOD — خامل",
+    "status_downloading": "GGU_VDOD — جارٍ التنزيل ({active})",
+    "status_error": "GGU_VDOD — يتطلب الانتباه",
+    "hidden_title": "GGU_VDOD يعمل في الخلفية",
+    "hidden_body": "تم التصغير إلى علبة النظام. انقر على أيقونة العلبة للاستعادة.",
+    "completed_title": "اكتملت قائمة انتظار التنزيل",
+    "completed_body": "تم تنزيل {succeeded} عنصر بنجاح.",
+    "failed_title": "انتهت قائمة انتظار التنزيل مع أخطاء",
+    "failed_body": "نجح {succeeded}، فشل {failed}."
   }
 }

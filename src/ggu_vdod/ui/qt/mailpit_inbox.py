@@ -2,7 +2,7 @@
 
 import urllib.parse
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
 
 from ...auth.mailpit import MailpitClient, is_staging_domain
 from ...auth.manager import extract_domain
-from .theme import normalize_theme
+from .icons import themed_icon
+from .theme import normalize_theme, theme_palette_tokens
 from .widgets import detach_running_worker
 
 try:
@@ -140,22 +141,48 @@ class MailpitTestInboxWidget(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.StyleChange,
+        ):
             self._apply_theme_styles()
 
     def closeEvent(self, event):
         self.shutdown()
         super().closeEvent(event)
 
-    def _theme_colors(self) -> dict:
+    def _active_theme(self):
         app = QApplication.instance()
-        return normalize_theme(app.property("ggu_theme") if app else None)
+        raw = app.property("ggu_theme") if app is not None else None
+        return normalize_theme(raw) if isinstance(raw, dict) else None
+
+    def _theme_colors(self) -> dict:
+        return normalize_theme(self._active_theme())
 
     def _apply_theme_styles(self):
-        colors = self._theme_colors()
+        active_theme = self._active_theme()
+        colors = normalize_theme(active_theme)
+        tokens = theme_palette_tokens(active_theme)
+        if hasattr(self, "header_icon_lbl"):
+            pm = themed_icon("mail", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
+            self.header_icon_lbl.setPixmap(pm)
+            self.header_icon_lbl.setFixedSize(20, 20)
+            self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
         if hasattr(self, "status_label"):
             color = colors["success"] if self._status_state == "online" else colors["warning"]
             self.status_label.setStyleSheet(f"font-weight: 600; color: {color};")
+        for attr, icon_name, color in (
+            ("open_link_btn", "check", tokens["text"]),
+            ("refresh_btn", "update", tokens["text"]),
+            ("open_webui_btn", "mail", tokens["text"]),
+            ("clear_btn", "cancel", colors["warning"]),
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
+                btn.setIconSize(QSize(16, 16))
         if hasattr(self, "clear_btn"):
             self.clear_btn.setStyleSheet(
                 f"QPushButton {{ background: {colors['panel_background']}; "
@@ -172,6 +199,9 @@ class MailpitTestInboxWidget(QWidget):
 
         # Header Status Row
         header_row = QHBoxLayout()
+        header_row.setSpacing(8)
+        self.header_icon_lbl = QLabel(self)
+        header_row.addWidget(self.header_icon_lbl)
         self.title_label = QLabel(t("mailpit.title", "Local Test Inbox (Mailpit - Owned Staging Only)"), self)
         self.title_label.setObjectName("sectionTitle")
         header_row.addWidget(self.title_label)

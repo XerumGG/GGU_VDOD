@@ -14,9 +14,9 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeyS
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
-    QStyle, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
+    QStyle, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -54,6 +54,8 @@ from .dialogs import (
     _build_batch_recovery_report_compat, _format_batch_recovery_text_compat,
 )
 from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
+from ...services.power import SleepInhibitor
+from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import BASE_FONT_SIZE, apply_theme, normalize_theme, theme_palette_tokens
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
@@ -503,6 +505,14 @@ class QtMainWindow(QMainWindow):
         self._verify_worker = None
         self._uninstall_worker = None
         self._restart_worker = None
+        self._sleep_inhibitor = SleepInhibitor()
+        self._tray_state = "idle"
+        self._tray_icon = None
+        self._tray_menu = None
+        self._tray_hint_shown = False
+        self._saved_quit_on_last_window_closed = None
+        self._force_quit = False
+        self._showing_preview_placeholder = True
 
         self._batch_urls = []
         self._batch_previews = {}
@@ -528,6 +538,7 @@ class QtMainWindow(QMainWindow):
 
         self._build_menu()
         self._build_content()
+        self._init_tray_icon()
         self._restore_settings()
         self._connect_ui()
         self._apply_preferences()
@@ -566,9 +577,13 @@ class QtMainWindow(QMainWindow):
         self.file_menu.addAction(self.history_act)
 
         self.file_menu.addSeparator()
+        self.minimize_to_tray_menu_act = QAction(t("menu.minimize_to_tray", "Hide to System Tray"), self)
+        self.minimize_to_tray_menu_act.triggered.connect(lambda _checked=False: self.hide_to_tray(show_message=True))
+        self.file_menu.addAction(self.minimize_to_tray_menu_act)
+
         self.exit_act = QAction(t("menu.exit", "Exit"), self)
         self.exit_act.setShortcut(QKeySequence("Alt+F4"))
-        self.exit_act.triggered.connect(self.close)
+        self.exit_act.triggered.connect(lambda _checked=False: self.force_close())
         self.file_menu.addAction(self.exit_act)
 
         # Edit Menu
@@ -623,6 +638,24 @@ class QtMainWindow(QMainWindow):
         self.audio_alerts_act.setToolTip("Play audible error cues and completion notification chimes.")
         self.audio_alerts_act.toggled.connect(self._on_audio_alerts_toggled)
         self.edit_menu.addAction(self.audio_alerts_act)
+
+        self.minimize_to_tray_act = QAction(t("menu.tray_mode_toggle", "Minimize to Tray on Close"), self)
+        self.minimize_to_tray_act.setCheckable(True)
+        self.minimize_to_tray_act.setChecked(bool(self._config.get("minimize_to_tray", False)))
+        self.minimize_to_tray_act.toggled.connect(self._on_minimize_to_tray_toggled)
+        self.edit_menu.addAction(self.minimize_to_tray_act)
+
+        self.tray_notifications_act = QAction(t("menu.tray_notifications_toggle", "Tray Completion Notifications"), self)
+        self.tray_notifications_act.setCheckable(True)
+        self.tray_notifications_act.setChecked(bool(self._config.get("tray_notifications", True)))
+        self.tray_notifications_act.toggled.connect(self._on_tray_notifications_toggled)
+        self.edit_menu.addAction(self.tray_notifications_act)
+
+        self.prevent_sleep_act = QAction(t("menu.prevent_sleep_toggle", "Prevent System Sleep While Downloading"), self)
+        self.prevent_sleep_act.setCheckable(True)
+        self.prevent_sleep_act.setChecked(bool(self._config.get("prevent_sleep", True)))
+        self.prevent_sleep_act.toggled.connect(self._on_prevent_sleep_toggled)
+        self.edit_menu.addAction(self.prevent_sleep_act)
 
         self.edit_menu.addSeparator()
         self.restart_act = QAction(t("menu.restart", "Force restart application (reboot)"), self)
@@ -806,6 +839,7 @@ class QtMainWindow(QMainWindow):
         self.preview_image.setObjectName("previewImage")
         self.preview_image.setFixedSize(PREVIEW_WIDTH, PREVIEW_HEIGHT)
         self.preview_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._show_preview_placeholder()
         preview_body.addWidget(self.preview_image)
 
         preview_text_vbox = QVBoxLayout()
@@ -1368,6 +1402,16 @@ class QtMainWindow(QMainWindow):
             self.audio_alerts_act.blockSignals(True)
             self.audio_alerts_act.setChecked(bool(self._config.get("audio_alerts", True)))
             self.audio_alerts_act.blockSignals(False)
+        for act_name, cfg_key, default_val in (
+            ("minimize_to_tray_act", "minimize_to_tray", False),
+            ("tray_notifications_act", "tray_notifications", True),
+            ("prevent_sleep_act", "prevent_sleep", True),
+        ):
+            act = getattr(self, act_name, None)
+            if act is not None:
+                act.blockSignals(True)
+                act.setChecked(bool(self._config.get(cfg_key, default_val)))
+                act.blockSignals(False)
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
@@ -1595,6 +1639,9 @@ class QtMainWindow(QMainWindow):
             "theme_colors": normalize_theme(self._config.get("theme_colors")),
             "language": language,
             "audio_alerts": self._is_audio_alerts_enabled(),
+            "minimize_to_tray": self._is_minimize_to_tray_enabled(),
+            "tray_notifications": self._is_tray_notifications_enabled(),
+            "prevent_sleep": self._is_prevent_sleep_enabled(),
             "last_update_check": last_update_check,
         }
 
@@ -1608,6 +1655,54 @@ class QtMainWindow(QMainWindow):
         self._save_settings()
         state = "enabled" if checked else "disabled"
         self.log_box.appendPlainText(f"[INFO] Audio error & completion alerts {state}.")
+
+    def _is_minimize_to_tray_enabled(self) -> bool:
+        if hasattr(self, "minimize_to_tray_act"):
+            return bool(self.minimize_to_tray_act.isChecked())
+        return bool(self._config.get("minimize_to_tray", False))
+
+    def _on_minimize_to_tray_toggled(self, checked: bool):
+        self._config["minimize_to_tray"] = bool(checked)
+        self._save_settings()
+        state = "enabled" if checked else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Minimize to tray on close {state}.")
+
+    def _is_tray_notifications_enabled(self) -> bool:
+        if hasattr(self, "tray_notifications_act"):
+            return bool(self.tray_notifications_act.isChecked())
+        return bool(self._config.get("tray_notifications", True))
+
+    def _on_tray_notifications_toggled(self, checked: bool):
+        self._config["tray_notifications"] = bool(checked)
+        self._save_settings()
+        state = "enabled" if checked else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Tray completion notifications {state}.")
+
+    def _is_prevent_sleep_enabled(self) -> bool:
+        if hasattr(self, "prevent_sleep_act"):
+            return bool(self.prevent_sleep_act.isChecked())
+        return bool(self._config.get("prevent_sleep", True))
+
+    def _is_downloading(self) -> bool:
+        worker = getattr(self, "_download_worker", None)
+        try:
+            return bool(worker is not None and worker.isRunning())
+        except RuntimeError:
+            self._download_worker = None
+            return False
+
+    def _on_prevent_sleep_toggled(self, checked: bool):
+        enabled = bool(checked)
+        self._config["prevent_sleep"] = enabled
+        self._save_settings()
+        if self._is_downloading():
+            if enabled:
+                if not self._sleep_inhibitor.is_active:
+                    self._sleep_inhibitor.acquire("Active download queue")
+            else:
+                self._sleep_inhibitor.release("Active download queue")
+        state = "enabled" if enabled else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Prevent system sleep while downloading {state}.")
 
     def _save_settings(self):
         if not self._persist_settings:
@@ -1658,6 +1753,89 @@ class QtMainWindow(QMainWindow):
             )
             self.update_btn.setMinimumWidth(self.update_btn.sizeHint().width() + 16)
 
+    def _show_preview_placeholder(self, theme=None):
+        self._showing_preview_placeholder = True
+        if not hasattr(self, "preview_image"):
+            return
+        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        self.preview_image.setPixmap(
+            media_placeholder_pixmap(PREVIEW_WIDTH, PREVIEW_HEIGHT, theme=resolved_theme)
+        )
+        self.preview_image.setText("")
+
+    def _refresh_themed_icons(self, theme=None):
+        """Refresh window, button, tab, radio, and menu icons for the active theme."""
+        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        tokens = theme_palette_tokens(resolved_theme)
+
+        win_icon = app_window_icon(resolved_theme)
+        if not win_icon.isNull():
+            self.setWindowIcon(win_icon)
+            app = QApplication.instance()
+            if app is not None:
+                app.setWindowIcon(win_icon)
+
+        button_specs = (
+            ("download_button", "download", tokens["accent_text"]),
+            ("cancel_button", "cancel", tokens["text"]),
+            ("open_folder_button", "folder", tokens["text"]),
+            ("browse_button", "folder", tokens["text"]),
+            ("output_browse_btn", "folder", tokens["text"]),
+            ("browse_btn", "folder", tokens["text"]),
+            ("ffmpeg_browse_btn", "folder", tokens["text"]),
+            ("cookie_browse_btn", "folder", tokens["text"]),
+            ("download_thumbnail_btn", "preview", tokens["text"]),
+            ("clear_log_btn", "cancel", tokens["text"]),
+            ("queue_clear_btn", "cancel", tokens["text"]),
+            ("queue_recovery_btn", "alert", tokens["text"]),
+            ("queue_retry_btn", "history", tokens["accent_text"]),
+            ("update_btn", "update", tokens["info"]),
+            ("uninstall_btn", "alert", tokens["danger"]),
+            ("check_library_btn", "update", tokens["text"]),
+            ("list_formats_btn", "video", tokens["text"]),
+        )
+        for attr_name, icon_name, icon_color in button_specs:
+            widget = getattr(self, attr_name, None)
+            if widget is not None:
+                widget.setIcon(themed_icon(icon_name, theme=resolved_theme, color=icon_color))
+
+        if hasattr(self, "main_tab_widget"):
+            tab_icons = ("download", "account", "mail")
+            for idx, icon_name in enumerate(tab_icons):
+                if idx < self.main_tab_widget.count():
+                    self.main_tab_widget.setTabIcon(
+                        idx, themed_icon(icon_name, theme=resolved_theme, color=tokens["text"])
+                    )
+
+        for attr_name, icon_name in (("video_radio", "video"), ("audio_radio", "audio")):
+            radio = getattr(self, attr_name, None)
+            if radio is not None:
+                radio.setIcon(themed_icon(icon_name, theme=resolved_theme, color=tokens["text"]))
+
+        action_specs = (
+            ("new_list_act", "paste"),
+            ("open_folder_act", "folder"),
+            ("import_file_act", "folder"),
+            ("import_clip_act", "paste"),
+            ("export_failed_act", "alert"),
+            ("history_act", "history"),
+            ("paste_act", "paste"),
+            ("pref_theme_act", "theme"),
+            ("library_act", "library"),
+            ("inspect_act", "preview"),
+            ("updates_act", "update"),
+            ("about_act", "settings"),
+        )
+        for attr_name, icon_name in action_specs:
+            act = getattr(self, attr_name, None)
+            if act is not None:
+                act.setIcon(themed_icon(icon_name, theme=resolved_theme))
+
+        if hasattr(self, "minimize_to_tray_menu_act"):
+            tray_menu_icon = tray_status_icon(self._tray_state, theme=resolved_theme)
+            if not tray_menu_icon.isNull():
+                self.minimize_to_tray_menu_act.setIcon(tray_menu_icon)
+
     def _apply_ui_theme(self):
         """Apply the saved colors and one proportional font scale to all Qt widgets."""
         app = QApplication.instance()
@@ -1666,9 +1844,17 @@ class QtMainWindow(QMainWindow):
         scaled_size = self._scaled_font_size()
         font = QFont(self.font_family, scaled_size)
         app.setFont(font)
-        apply_theme(app, normalize_theme(self._config.get("theme_colors")), base_font_size=scaled_size)
+        theme = normalize_theme(self._config.get("theme_colors"))
+        apply_theme(app, theme, base_font_size=scaled_size)
         self.setFont(font)
+        self._refresh_themed_icons(theme)
         self._apply_corner_button_styles()
+        if getattr(self, "_showing_preview_placeholder", False) and hasattr(self, "preview_image"):
+            self.preview_image.setPixmap(
+                media_placeholder_pixmap(PREVIEW_WIDTH, PREVIEW_HEIGHT, theme=theme)
+            )
+            self.preview_image.setText("")
+        self._refresh_tray_appearance(theme)
         if hasattr(self, "ffmpeg_status_label"):
             self._update_ffmpeg_status_label()
         self._refresh_queue_status_colors()
@@ -1942,10 +2128,10 @@ class QtMainWindow(QMainWindow):
         self.preview_details.setText("Title, duration, uploader, and platform will appear here.")
         self.preview_status.setText("Waiting for a link")
         self.download_thumbnail_btn.setEnabled(False)
-        self.preview_image.setPixmap(QPixmap())
-        self.preview_image.setText(t("preview.no_preview", "No preview"))
+        self._show_preview_placeholder()
 
     def _set_preview_loading(self):
+        self._showing_preview_placeholder = False
         self._ghost_step = 0
         self._ghost_timer.start()
         self.preview_title.setText("Loading preview…")
@@ -1953,14 +2139,16 @@ class QtMainWindow(QMainWindow):
         self.preview_details.setText("Fetching public title, source, and thumbnail…")
         self.preview_status.setText("Waiting for typing to finish…")
         self.download_thumbnail_btn.setEnabled(False)
-        self.preview_image.setPixmap(QPixmap())
-        self.preview_image.setText("Loading thumbnail…")
+        if hasattr(self, "preview_image"):
+            self.preview_image.setPixmap(QPixmap())
+            self.preview_image.setText("Loading thumbnail…")
 
     def _apply_preview_error(self, token, error):
         if token != self._preview_token:
             return
         from ...services.errors import classify_error
 
+        self._showing_preview_placeholder = False
         self._ghost_timer.stop()
         self._current_preview_data = None
         url = self._current_preview_url()
@@ -1974,8 +2162,9 @@ class QtMainWindow(QMainWindow):
             f"[WARNING] Preview unavailable [{details.code}] {details.title}: {details.simple_message}"
         )
         self.download_thumbnail_btn.setEnabled(False)
-        self.preview_image.setPixmap(QPixmap())
-        self.preview_image.setText("Thumbnail unavailable")
+        if hasattr(self, "preview_image"):
+            self.preview_image.setPixmap(QPixmap())
+            self.preview_image.setText("Thumbnail unavailable")
 
     def _apply_preview(self, token, preview):
         if token != self._preview_token:
@@ -1993,13 +2182,14 @@ class QtMainWindow(QMainWindow):
         thumbnail_data = preview.get("thumbnail_data")
         pixmap = QPixmap()
         if thumbnail_data and pixmap.loadFromData(thumbnail_data):
-            self.preview_image.setPixmap(pixmap.scaled(
-                self.preview_image.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-            ))
-            self.preview_image.setText("")
+            self._showing_preview_placeholder = False
+            if hasattr(self, "preview_image"):
+                self.preview_image.setPixmap(pixmap.scaled(
+                    self.preview_image.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                ))
+                self.preview_image.setText("")
         else:
-            self.preview_image.setPixmap(QPixmap())
-            self.preview_image.setText("Thumbnail unavailable")
+            self._show_preview_placeholder()
 
     def _download_thumbnail_file(self):
         if not self._current_preview_data or not self._current_preview_data.get("thumbnail_url"):
@@ -2188,8 +2378,13 @@ class QtMainWindow(QMainWindow):
             self._download_worker.item_finished.connect(self._on_item_finished)
             self._download_worker.error_occurred.connect(self._queue_error_alert)
             self._download_worker.queue_completed.connect(self._on_download_complete)
+            if self._is_prevent_sleep_enabled():
+                self._sleep_inhibitor.acquire("Active download queue")
+            self._set_tray_state("downloading")
             self._download_worker.start()
         except Exception as err:
+            self._sleep_inhibitor.release("Active download queue")
+            self._set_tray_state("error")
             self.log_box.appendPlainText(f"[ERROR] Could not start download: {err}")
             self.download_button.setEnabled(True)
             self.cancel_button.setEnabled(False)
@@ -2338,6 +2533,8 @@ class QtMainWindow(QMainWindow):
                 format_type=worker.settings.get("format", "video"),
                 fingerprint=fingerprint,
             )
+        if self._tray_state == "downloading":
+            self._refresh_tray_appearance()
 
     def _on_queue_item_started(self, url, _index, _total):
         self._active_queue_url = url
@@ -2345,6 +2542,8 @@ class QtMainWindow(QMainWindow):
         row = self._queue_row_for_url(url)
         if row is not None:
             self.queue_table.item(row, 3).setText("0%")
+        if self._tray_state == "downloading":
+            self._refresh_tray_appearance()
 
     def _on_queue_progress(self, data):
         url = data.get("url")
@@ -2412,6 +2611,8 @@ class QtMainWindow(QMainWindow):
                 self._apply_queue_failure_details(url, details)
             else:
                 self._queue_set_status(url, "Failed", "failed")
+        if self._tray_state == "downloading":
+            self._refresh_tray_appearance()
 
     def _on_queue_completed(self, _success_count, _failure_count):
         # Anything still marked queued was skipped (cancel or duplicate skip).
@@ -2480,8 +2681,174 @@ class QtMainWindow(QMainWindow):
             self.log_box.appendPlainText(f"[INFO] {log_prefix} {len(added)} link(s) into the download box.")
         return added
 
+    def _init_tray_icon(self):
+        """Initialize system tray icon and context menu when supported by the OS."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray_icon = None
+            self._tray_menu = None
+            if hasattr(self, "minimize_to_tray_menu_act"):
+                self.minimize_to_tray_menu_act.setEnabled(False)
+            return
+
+        tray_icon = QSystemTrayIcon(self)
+        tray_menu = QMenu(self)
+
+        self._tray_show_act = QAction(t("tray.hide_window", "Hide to Tray"), self)
+        self._tray_show_act.triggered.connect(self._toggle_window_visibility)
+        tray_menu.addAction(self._tray_show_act)
+
+        self._tray_cancel_act = QAction(t("tray.cancel_queue", "Cancel Active Queue"), self)
+        self._tray_cancel_act.setEnabled(False)
+        self._tray_cancel_act.triggered.connect(self._cancel_download)
+        tray_menu.addAction(self._tray_cancel_act)
+
+        self._tray_open_folder_act = QAction(t("tray.open_folder", "Open Save Folder"), self)
+        self._tray_open_folder_act.triggered.connect(self._open_output_folder)
+        tray_menu.addAction(self._tray_open_folder_act)
+
+        tray_menu.addSeparator()
+
+        self._tray_quit_act = QAction(t("tray.quit", "Quit GGU_VDOD"), self)
+        self._tray_quit_act.triggered.connect(lambda _checked=False: self.force_close())
+        tray_menu.addAction(self._tray_quit_act)
+
+        tray_menu.aboutToShow.connect(self._sync_tray_menu_state)
+        tray_icon.setContextMenu(tray_menu)
+        tray_icon.activated.connect(self._on_tray_activated)
+
+        self._tray_menu = tray_menu
+        self._tray_icon = tray_icon
+        self._refresh_tray_appearance()
+        self._sync_tray_menu_state()
+        tray_icon.show()
+
+    def _active_queue_count(self) -> int:
+        active = 0
+        if hasattr(self, "queue_table"):
+            for row in range(self.queue_table.rowCount()):
+                item = self.queue_table.item(row, 2)
+                status_text = item.text() if item is not None else ""
+                if status_text in ("Queued", "Downloading"):
+                    active += 1
+        if active <= 0 and self._is_downloading():
+            active = max(1, len(getattr(self._download_worker, "urls", ()) or ()))
+        return active
+
+    def _refresh_tray_appearance(self, theme=None):
+        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        icon = tray_status_icon(self._tray_state, theme=resolved_theme)
+        if hasattr(self, "minimize_to_tray_menu_act") and not icon.isNull():
+            self.minimize_to_tray_menu_act.setIcon(icon)
+        tray_icon = getattr(self, "_tray_icon", None)
+        if tray_icon is None:
+            return
+        if not icon.isNull():
+            tray_icon.setIcon(icon)
+        if self._tray_state == "downloading":
+            tip = t(
+                "tray.status_downloading",
+                "GGU_VDOD — Downloading ({active})",
+                active=self._active_queue_count(),
+            )
+        elif self._tray_state == "error":
+            tip = t("tray.status_error", "GGU_VDOD — Attention needed")
+        else:
+            tip = t("tray.status_idle", "GGU_VDOD — Idle")
+        tray_icon.setToolTip(tip)
+
+    def _set_tray_state(self, state: str):
+        normalized = str(state or "idle").strip().lower()
+        if normalized not in ("idle", "downloading", "error"):
+            normalized = "idle"
+        self._tray_state = normalized
+        self._refresh_tray_appearance()
+        self._sync_tray_menu_state()
+
+    def _sync_tray_menu_state(self):
+        if hasattr(self, "_tray_show_act"):
+            if self.isVisible() and not self.isMinimized():
+                self._tray_show_act.setText(t("tray.hide_window", "Hide to Tray"))
+            else:
+                self._tray_show_act.setText(t("tray.show_window", "Show Window"))
+        if hasattr(self, "_tray_cancel_act"):
+            self._tray_cancel_act.setEnabled(
+                self._tray_state == "downloading" or self._is_downloading()
+            )
+
+    def _toggle_window_visibility(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide_to_tray(show_message=False)
+        else:
+            self.bring_to_front()
+
+    def _on_tray_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_window_visibility()
+
+    def _show_tray_message(
+        self,
+        title: str,
+        body: str,
+        icon: QSystemTrayIcon.MessageIcon = QSystemTrayIcon.MessageIcon.Information,
+        timeout_ms: int = 5000,
+    ):
+        tray_icon = getattr(self, "_tray_icon", None)
+        if tray_icon is None:
+            return
+        try:
+            tray_icon.showMessage(title, body, icon, timeout_ms)
+        except Exception as exc:
+            logger.debug("Tray notification showMessage failed: %s", exc)
+
+    def can_hide_to_tray(self) -> bool:
+        """Return whether a system tray icon is active and tray hiding is supported."""
+        return bool(getattr(self, "_tray_icon", None) is not None and QSystemTrayIcon.isSystemTrayAvailable())
+
+    def hide_to_tray(self, show_message: bool = True) -> bool:
+        """Hide the main window into the system tray while keeping the event loop alive."""
+        if not self.can_hide_to_tray():
+            return False
+        app = QApplication.instance()
+        if app is not None:
+            if getattr(self, "_saved_quit_on_last_window_closed", None) is None:
+                self._saved_quit_on_last_window_closed = app.quitOnLastWindowClosed()
+            app.setQuitOnLastWindowClosed(False)
+        self.hide()
+        self._sync_tray_menu_state()
+        if (
+            show_message
+            and self._is_tray_notifications_enabled()
+            and not getattr(self, "_tray_hint_shown", False)
+        ):
+            self._tray_hint_shown = True
+            self._show_tray_message(
+                t("tray.hidden_title", "GGU_VDOD Running in Background"),
+                t("tray.hidden_body", "Minimized to the system tray. Click the tray icon to restore."),
+                QSystemTrayIcon.MessageIcon.Information,
+            )
+        return True
+
+    def start_minimized_to_tray(self) -> None:
+        """Start minimized to the system tray when available, or minimized on taskbar."""
+        if not self.hide_to_tray(show_message=False):
+            self.showMinimized()
+
+    def force_close(self) -> bool:
+        """Close and terminate the application, bypassing minimize-to-tray interception."""
+        self._force_quit = True
+        return bool(self.close())
+
     def bring_to_front(self) -> None:
         """Restore the window from minimized or hidden state and bring it to foreground focus."""
+        app = QApplication.instance()
+        if app is not None:
+            saved = getattr(self, "_saved_quit_on_last_window_closed", None)
+            if saved is not None:
+                app.setQuitOnLastWindowClosed(bool(saved))
+                self._saved_quit_on_last_window_closed = None
         state = self.windowState()
         if state & Qt.WindowState.WindowMinimized:
             if state & Qt.WindowState.WindowMaximized:
@@ -2492,6 +2859,10 @@ class QtMainWindow(QMainWindow):
             self.show()
         self.raise_()
         self.activateWindow()
+        if self._tray_state == "error" and not self._is_downloading():
+            self._set_tray_state("idle")
+        else:
+            self._sync_tray_menu_state()
 
     def enqueue_external_urls(self, urls: list[str]) -> list[str]:
         """Append unique non-empty URLs without losing existing text, focus Downloader tab, and preview."""
@@ -2637,13 +3008,14 @@ class QtMainWindow(QMainWindow):
             play_success_sound()
 
     def _on_download_complete(self, success_count, failure_count):
+        self._sleep_inhibitor.release("Active download queue")
         self.download_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.queue_clear_btn.setEnabled(True)
         self.queue_recovery_btn.setEnabled(bool(self._failed_this_run) or failure_count > 0)
         self.log_box.appendPlainText(f"\n[FINISHED] Queue finished: {success_count} succeeded, {failure_count} failed.")
+        total_failed = max(int(failure_count or 0), len(self._failed_this_run))
         if failure_count > 0 or self._failed_this_run:
-            total_failed = max(int(failure_count or 0), len(self._failed_this_run))
             self.transfer_status.status_label.setText(
                 f"Status: Downloaded {success_count}; failed {total_failed}."
             )
@@ -2652,11 +3024,40 @@ class QtMainWindow(QMainWindow):
                 banner_msg += f" ({self._suppressed_error_alerts} alert modal(s) suppressed; all failures captured.)"
             self.recovery_banner_lbl.setText(banner_msg)
             self.recovery_banner.show()
+            self._set_tray_state("error")
         else:
             self.recovery_banner.hide()
             self.transfer_status.status_label.setText(f"Status: Downloaded {success_count}; no failures.")
+            self._set_tray_state("idle")
             if success_count > 0:
                 self._play_notification_sound()
+
+        if (
+            self._is_tray_notifications_enabled()
+            and getattr(self, "_tray_icon", None) is not None
+            and (not self.isVisible() or self.isMinimized())
+        ):
+            if total_failed > 0 or self._failed_this_run:
+                self._show_tray_message(
+                    t("tray.failed_title", "Download Queue Finished with Errors"),
+                    t(
+                        "tray.failed_body",
+                        "{succeeded} succeeded, {failed} failed.",
+                        succeeded=success_count,
+                        failed=total_failed,
+                    ),
+                    QSystemTrayIcon.MessageIcon.Warning,
+                )
+            else:
+                self._show_tray_message(
+                    t("tray.completed_title", "Download Queue Completed"),
+                    t(
+                        "tray.completed_body",
+                        "{succeeded} item(s) downloaded successfully.",
+                        succeeded=success_count,
+                    ),
+                    QSystemTrayIcon.MessageIcon.Information,
+                )
 
     def _queue_error_alert(self, url, error_message):
         """Always record every failure and show classified alerts up to the modal cap."""
@@ -2783,7 +3184,23 @@ class QtMainWindow(QMainWindow):
             self._play_notification_sound()
 
     def closeEvent(self, event):
-        """Stop timers, detach workers, and run cleanup before exit."""
+        """Intercept close into tray when enabled, otherwise run cleanup before exit."""
+        if (
+            self._is_minimize_to_tray_enabled()
+            and not getattr(self, "_force_quit", False)
+            and self.can_hide_to_tray()
+        ):
+            event.ignore()
+            self.hide_to_tray(show_message=True)
+            return
+
+        app = QApplication.instance()
+        if app is not None:
+            saved = getattr(self, "_saved_quit_on_last_window_closed", None)
+            if saved is not None:
+                app.setQuitOnLastWindowClosed(bool(saved))
+                self._saved_quit_on_last_window_closed = None
+
         self._ghost_timer.stop()
         self._preview_timer.stop()
         sched_timer = getattr(self, "_scheduled_update_timer", None)
@@ -2818,6 +3235,17 @@ class QtMainWindow(QMainWindow):
         for worker_attr in ("_verify_worker", "_uninstall_worker", "_restart_worker"):
             detach_running_worker(getattr(self, worker_attr, None), grace_ms=400)
         self._save_settings()
+
+        try:
+            self._sleep_inhibitor.release_all()
+        except Exception as exc:
+            logger.debug("Failed releasing sleep inhibitor during close: %s", exc)
+        tray_icon = getattr(self, "_tray_icon", None)
+        if tray_icon is not None:
+            try:
+                tray_icon.hide()
+            except Exception as exc:
+                logger.debug("Failed hiding tray icon during close: %s", exc)
 
         try:
             from ...services.cookies import purge_process_temporary_cookie_files
@@ -3225,8 +3653,19 @@ class QtMainWindow(QMainWindow):
         """Force restart application (reboot) on Ctrl+Shift+` or menu selection."""
         if getattr(self, "_restart_worker", None) and self._restart_worker.isRunning():
             return
+        self._force_quit = True
         self.log_box.appendPlainText("[INFO] Force restart requested. Terminating processes and relaunching...")
         self._save_settings()
+        try:
+            self._sleep_inhibitor.release_all()
+        except Exception as exc:
+            logger.debug("Failed releasing sleep inhibitor during restart: %s", exc)
+        tray_icon = getattr(self, "_tray_icon", None)
+        if tray_icon is not None:
+            try:
+                tray_icon.hide()
+            except Exception as exc:
+                logger.debug("Failed hiding tray icon during restart: %s", exc)
         self._restart_worker = RestartCleanupWorker(self)
         self._restart_worker.finished.connect(self._on_restart_cleanup_finished)
         self._restart_worker.start()
@@ -3272,6 +3711,8 @@ class QtMainWindow(QMainWindow):
             self.export_failed_act.setText(t("menu.export_failed", "Export failed links..."))
         if hasattr(self, "history_act"):
             self.history_act.setText(t("menu.history", "Link history..."))
+        if hasattr(self, "minimize_to_tray_menu_act"):
+            self.minimize_to_tray_menu_act.setText(t("menu.minimize_to_tray", "Hide to System Tray"))
         if hasattr(self, "exit_act"):
             self.exit_act.setText(t("menu.exit", "Exit"))
         if hasattr(self, "undo_act"):
@@ -3294,6 +3735,12 @@ class QtMainWindow(QMainWindow):
             self.pref_theme_act.setText(t("menu.pref_theme", "Preferences - Themes and colors..."))
         if hasattr(self, "audio_alerts_act"):
             self.audio_alerts_act.setText(t("settings.audio_alerts", "Audio Error & Completion Alerts"))
+        if hasattr(self, "minimize_to_tray_act"):
+            self.minimize_to_tray_act.setText(t("menu.tray_mode_toggle", "Minimize to Tray on Close"))
+        if hasattr(self, "tray_notifications_act"):
+            self.tray_notifications_act.setText(t("menu.tray_notifications_toggle", "Tray Completion Notifications"))
+        if hasattr(self, "prevent_sleep_act"):
+            self.prevent_sleep_act.setText(t("menu.prevent_sleep_toggle", "Prevent System Sleep While Downloading"))
         if hasattr(self, "restart_act"):
             self.restart_act.setText(t("menu.restart", "Force restart application (reboot)"))
         if hasattr(self, "library_act"):
@@ -3481,4 +3928,14 @@ class QtMainWindow(QMainWindow):
             self.main_tab_widget.setTabText(1, self._tab_label(t("nav.auth", "Account Sessions")))
             if self.main_tab_widget.count() > 2:
                 self.main_tab_widget.setTabText(2, self._tab_label(t("nav.mailpit", "Local Test Inbox (Mailpit)")))
+
+        # System Tray Menu & Tooltip
+        if hasattr(self, "_tray_cancel_act"):
+            self._tray_cancel_act.setText(t("tray.cancel_queue", "Cancel Active Queue"))
+        if hasattr(self, "_tray_open_folder_act"):
+            self._tray_open_folder_act.setText(t("tray.open_folder", "Open Save Folder"))
+        if hasattr(self, "_tray_quit_act"):
+            self._tray_quit_act.setText(t("tray.quit", "Quit GGU_VDOD"))
+        self._sync_tray_menu_state()
+        self._refresh_tray_appearance()
 

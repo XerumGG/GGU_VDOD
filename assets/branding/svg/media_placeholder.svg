@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none">
+  <!-- 16:9 preview card surface -->
+  <rect x="1" y="1" width="318" height="178" rx="14" fill="{{MEDIA_BG}}" stroke="{{BORDER}}" stroke-width="2"/>
+  <!-- Subtle minimal corner framing guides -->
+  <path d="M22 36 L22 22 L36 22" stroke="{{BORDER}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M284 22 L298 22 L298 36" stroke="{{BORDER}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22 144 L22 158 L36 158" stroke="{{BORDER}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M284 158 L298 158 L298 144" stroke="{{BORDER}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Center ghost media badge -->
+  <rect x="122" y="46" width="76" height="58" rx="14" fill="none" stroke="{{MUTED_TEXT}}" stroke-width="2.5"/>
+  <polygon points="151,63 173,75 151,87" fill="none" stroke="{{ACCENT}}" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Minimalist ghost metadata bars -->
+  <rect x="96" y="122" width="128" height="7" rx="3.5" fill="{{BORDER}}"/>
+  <rect x="122" y="137" width="76" height="6" rx="3" fill="{{MUTED_TEXT}}" opacity="0.45"/>
+</svg>

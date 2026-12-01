@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#100 Versión de desarrollo : v0.2.44",
+    "dev_build": "#101 Versión de desarrollo : v0.2.45",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -43,7 +43,11 @@
     "help_center": "Centro de ayuda",
     "platforms": "Plataformas compatibles...",
     "updates": "Buscar actualizaciones...",
-    "about_app": "Acerca de GGU_VDOD"
+    "about_app": "Acerca de GGU_VDOD",
+    "minimize_to_tray": "Ocultar en la bandeja del sistema",
+    "tray_mode_toggle": "Minimizar a la bandeja al cerrar",
+    "tray_notifications_toggle": "Notificaciones de finalización en la bandeja",
+    "prevent_sleep_toggle": "Evitar suspensión del sistema durante descargas"
   },
   "home": {
     "url_label": "Ingrese enlaces de video o lista de reproducción (uno por línea):",
@@ -294,5 +298,21 @@
     "releases_btn": "Página de versiones",
     "details_title": "Detalles del error de actualización",
     "details_desc": "Detalles de diagnóstico saneados para este fallo de actualización:"
+  },
+  "tray": {
+    "show_window": "Mostrar ventana",
+    "hide_window": "Ocultar en la bandeja",
+    "cancel_queue": "Cancelar cola activa",
+    "open_folder": "Abrir carpeta de guardado",
+    "quit": "Salir de GGU_VDOD",
+    "status_idle": "GGU_VDOD — Inactivo",
+    "status_downloading": "GGU_VDOD — Descargando ({active})",
+    "status_error": "GGU_VDOD — Requiere atención",
+    "hidden_title": "GGU_VDOD ejecutándose en segundo plano",
+    "hidden_body": "Minimizado en la bandeja del sistema. Haz clic en el icono de la bandeja para restaurar.",
+    "completed_title": "Cola de descargas completada",
+    "completed_body": "{succeeded} elemento(s) descargado(s) correctamente.",
+    "failed_title": "Cola de descargas finalizada con errores",
+    "failed_body": "{succeeded} completado(s), {failed} fallido(s)."
   }
 }

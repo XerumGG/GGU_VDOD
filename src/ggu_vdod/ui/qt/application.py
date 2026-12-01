@@ -160,6 +160,22 @@ def install_popup_window_policy(application):
         application.setProperty("ggu_popup_window_policy", policy)
 
 
+def _apply_initial_window_icon(application):
+    """Set the initial application window icon when the icons module is available."""
+    try:
+        from .icons import app_window_icon
+
+        icon = app_window_icon()
+        if icon is None:
+            return
+        is_null = getattr(icon, "isNull", None)
+        if callable(is_null) and is_null() is True:
+            return
+        application.setWindowIcon(icon)
+    except Exception:
+        pass
+
+
 def create_qt_application(arguments=None):
     """Create the shared Qt application instance and apply its base theme."""
     from PySide6.QtCore import Qt
@@ -174,6 +190,7 @@ def create_qt_application(arguments=None):
     apply_dark_theme(application)
     install_animated_tooltips(application)
     install_popup_window_policy(application)
+    _apply_initial_window_icon(application)
     return application
 
 
@@ -222,7 +239,15 @@ def run_qt_application(
         guard.focus_requested.connect(window.bring_to_front)
         application.aboutToQuit.connect(guard.close)
 
-    window.show()
+    if getattr(parsed_args, "minimized", False):
+        if hasattr(window, "start_minimized_to_tray"):
+            window.start_minimized_to_tray()
+        elif hasattr(window, "can_hide_to_tray") and window.can_hide_to_tray():
+            window.hide_to_tray(show_message=False)
+        else:
+            window.showMinimized()
+    else:
+        window.show()
     if cli_urls:
         window.enqueue_external_urls(cli_urls)
 
