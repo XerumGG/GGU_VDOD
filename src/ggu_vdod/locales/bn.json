@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#102 ডেভেলপমেন্ট বিল্ড : v0.3.0",
+    "dev_build": "#103 ডেভেলপমেন্ট বিল্ড : v0.3.1",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
     "home": "ডাউনলোডার এবং কিউ",
     "auth": "অ্যাকাউন্ট এবং সেশন",
-    "mailpit": "লোকাল টেস্ট ইনবক্স (Mailpit)"
+    "mailpit": "লোকাল টেস্ট ইনবক্স (Mailpit)",
+    "workspace_section": "কর্মক্ষেত্র",
+    "developer_section": "ডেভেলপার",
+    "downloader": "ডাউনলোডার",
+    "sessions": "সেশন",
+    "test_inbox": "টেস্ট ইনবক্স",
+    "advanced_options": "উন্নত",
+    "ffmpeg_ready": "FFmpeg প্রস্তুত",
+    "ffmpeg_missing": "FFmpeg অনুপস্থিত"
   },
   "menu": {
     "file": "ফাইল",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "সিস্টেম ট্রেতে লুকান",
     "tray_mode_toggle": "বন্ধ করার সময় ট্রেতে ছোট করুন",
     "tray_notifications_toggle": "ট্রে সম্পন্ন হওয়ার বিজ্ঞপ্তি",
-    "prevent_sleep_toggle": "ডাউনলোডের সময় সিস্টেম স্লিপ বন্ধ রাখুন"
+    "prevent_sleep_toggle": "ডাউনলোডের সময় সিস্টেম স্লিপ বন্ধ রাখুন",
+    "toggle_sidebar": "সাইডবার টগল করুন",
+    "open_advanced": "উন্নত বিকল্প...",
+    "focus_logs": "লগ দেখুন",
+    "uninstall_app": "GGU_VDOD আনইনস্টল করুন..."
   },
   "home": {
     "url_label": "ভিডিও বা প্লেলিস্ট লিংক প্রবেশ করান (প্রতি লাইনে একটি):",
@@ -89,7 +101,18 @@
     "queue_col_status": "অবস্থা",
     "queue_col_progress": "অগ্রগতি",
     "queue_col_speed": "গতি",
-    "queue_col_eta": "বাকি সময়"
+    "queue_col_eta": "বাকি সময়",
+    "url_card_title": "মিডিয়া URL",
+    "url_card_hint": "প্রতি লাইনে একটি URL — ভিডিও, অডিও বা প্লেলিস্ট",
+    "paste_btn": "পেস্ট করুন",
+    "clear_btn": "পরিষ্কার করুন",
+    "mode_label": "মোড",
+    "single_video_short": "শুধুমাত্র একটি ভিডিও",
+    "advanced_btn": "উন্নত",
+    "copy_log": "লগ কপি করুন",
+    "queue_empty_title": "সারি খালি",
+    "queue_empty_hint": "উপরে এক বা একাধিক লিংক পেস্ট করে ডাউনলোড শুরু করুন ক্লিক করুন",
+    "open_folder_short": "ফোল্ডার খুলুন"
   },
   "preview": {
     "prev": "◄ পূর্ববর্তী",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded}টি আইটেম সফলভাবে ডাউনলোড হয়েছে।",
     "failed_title": "ত্রুটিসহ ডাউনলোড কিউ শেষ হয়েছে",
     "failed_body": "{succeeded}টি সফল, {failed}টি ব্যর্থ।"
+  },
+  "drawer": {
+    "title": "উন্নত বিকল্প",
+    "subtitle": "প্রমাণীকরণ, রূপান্তর, ছাঁটাই এবং FFmpeg সেটিংস",
+    "tab_auth": "প্রমাণীকরণ ও মিডিয়া",
+    "tab_convert": "রূপান্তর ও ছাঁটাই",
+    "tab_ffmpeg": "FFmpeg ও লাইব্রেরি",
+    "done_btn": "সম্পন্ন",
+    "reset_btn": "ডিফল্ট রিসেট",
+    "preset_templates": "দ্রুত টেমপ্লেট",
+    "auth_net_section": "প্রমাণীকরণ ও নেটওয়ার্ক",
+    "subtitles_section": "সাবটাইটেল ও ক্যাপশন",
+    "meta_format_section": "মেটাডাটা ও ফরম্যাট",
+    "trim_naming_section": "ছাঁটাই ও ফাইলের নাম",
+    "lib_card_title": "yt-dlp ও মূল লাইব্রেরি",
+    "lib_card_desc": "এক্সট্র্যাক্টর ও ডাউনলোডার আপডেট পরীক্ষা করুন",
+    "remember_cookies": "পথ মনে রাখুন",
+    "ffmpeg_using": "FFmpeg ব্যবহৃত হচ্ছে",
+    "ffmpeg_missing": "FFmpeg পাওয়া যায়নি"
   }
 }

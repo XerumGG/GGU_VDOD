@@ -159,9 +159,14 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
             self.assertEqual(window.download_button.text(), "Start Download Queue")
             self.assertEqual(window.cancel_button.text(), "Cancel Active Queue")
             self.assertEqual(window.preview_title_lbl.text(), "Video preview")
-            self.assertEqual(window.uninstall_btn.text(), "Uninstall")
-            self.assertEqual(window.update_btn.text(), "Check for Updates")
-            self.assertEqual(window.advanced_toggle.text(), "Expand [+]")
+            self.assertIn(window.uninstall_act, window.help_menu.actions())
+            self.assertEqual(window.uninstall_act.text(), "Uninstall GGU_VDOD...")
+            self.assertEqual(window.update_btn.text(), "")
+            self.assertEqual(window.update_btn.toolTip(), "Check for Updates")
+            self.assertEqual(window.update_btn.accessibleName(), "Check for Updates")
+            self.assertEqual(window.advanced_toggle.text(), "Advanced")
+            self.assertEqual(window.advanced_toggle.toolTip(), "Advanced download & conversion options")
+            self.assertEqual(window.dock_tab_queue.text(), "Download Queue (0)")
             self.assertEqual(window.queue_retry_btn.text(), "Retry Failed")
             self.assertEqual(window.queue_clear_btn.text(), "Clear Queue")
             self.assertEqual(window.queue_recovery_btn.text(), "Recovery Report")
@@ -174,13 +179,13 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
                     "import_clip": "IMP_CLIP_ES",
                     "export_failed": "EXP_FAIL_ES",
                     "zoom_in": "ACERCAR_ES",
+                    "uninstall_app": "DESINSTALAR_ES",
                 },
                 "home": {
-                    "uninstall_btn": "DESINSTALAR_ES",
                     "update_btn": "BUSCAR_ACT_ES",
                     "preview_title": "VISTA_PREVIA_ES",
-                    "expand_advanced": "EXPANDIR_ES",
-                    "collapse_advanced": "CONTRAER_ES",
+                    "advanced_btn": "AVANZADO_ES",
+                    "advanced_options": "OPCIONES_AV_ES",
                     "queue_title": "COLA_ES",
                     "queue_retry_btn": "REINTENTAR_ES",
                     "queue_clear_btn": "LIMPIAR_ES",
@@ -200,15 +205,18 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
                 self.assertEqual(window.import_clip_act.text(), "IMP_CLIP_ES")
                 self.assertEqual(window.export_failed_act.text(), "EXP_FAIL_ES")
                 self.assertEqual(window.zoom_in_eq_act.text(), "ACERCAR_ES (=)")
-                self.assertEqual(window.uninstall_btn.text(), "DESINSTALAR_ES")
-                self.assertEqual(window.update_btn.text(), "BUSCAR_ACT_ES")
+                self.assertEqual(window.uninstall_act.text(), "DESINSTALAR_ES")
+                self.assertEqual(window.update_btn.text(), "")
+                self.assertEqual(window.update_btn.toolTip(), "BUSCAR_ACT_ES")
+                self.assertEqual(window.update_btn.accessibleName(), "BUSCAR_ACT_ES")
                 self.assertEqual(window.preview_title_lbl.text(), "VISTA_PREVIA_ES")
                 self.assertEqual(window.batch_counter_lbl.text(), "ELEMENTO 0 / 0")
-                self.assertEqual(window.advanced_toggle.text(), "EXPANDIR_ES")
+                self.assertEqual(window.advanced_toggle.text(), "AVANZADO_ES")
+                self.assertEqual(window.advanced_toggle.toolTip(), "OPCIONES_AV_ES")
                 window.advanced_toggle.setChecked(True)
                 window._retranslate_ui()
-                self.assertEqual(window.advanced_toggle.text(), "CONTRAER_ES")
-                self.assertEqual(window.queue_title_lbl.text(), "COLA_ES")
+                self.assertEqual(window.advanced_toggle.text(), "AVANZADO_ES")
+                self.assertEqual(window.dock_tab_queue.text(), "COLA_ES (0)")
                 self.assertEqual(window.queue_retry_btn.text(), "REINTENTAR_ES")
                 self.assertEqual(window.queue_clear_btn.text(), "LIMPIAR_ES")
                 self.assertEqual(window.queue_recovery_btn.text(), "REPORTE_ES")
@@ -223,17 +231,41 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
 
     # 3. Theme tokens & zero px font sizes
     def test_theme_tokens_drive_main_window_and_no_px_font_sizes_remain(self):
+        from PySide6.QtCore import QByteArray, QBuffer, QIODevice
         from ggu_vdod.ui.qt.theme import THEME_PRESETS
 
-        for name in ("theme.py", "main_window.py", "dialogs.py"):
+        for name in (
+            "theme.py",
+            "main_window.py",
+            "dialogs.py",
+            "frameless.py",
+            "controls.py",
+            "widgets.py",
+            "account_panel.py",
+            "mailpit_inbox.py",
+            "update_banner.py",
+        ):
             src = (SOURCE_ROOT / "ggu_vdod" / "ui" / "qt" / name).read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"font-size\s*:\s*\d+px", src), f"{name} still has px font-size")
 
-        window = self._make_window({"theme_name": "White", "theme_colors": THEME_PRESETS["White"]})
+        def _icon_png(icon):
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            icon.pixmap(16, 16).save(buf, "PNG")
+            buf.close()
+            return bytes(ba)
+
+        window = self._make_window({"theme_name": "Dark", "theme_colors": THEME_PRESETS["Dark"]})
         try:
-            # Light-theme corner buttons & queue colors adapt instead of using hardcoded dark hexes
-            self.assertIn("#b71c1c", window.uninstall_btn.styleSheet().lower())
-            self.assertNotIn("#e5484d", window.uninstall_btn.styleSheet().lower())
+            dark_uninstall_bytes = _icon_png(window.uninstall_act.icon())
+            window._config["theme_name"] = "White"
+            window._config["theme_colors"] = THEME_PRESETS["White"]
+            window._apply_ui_theme()
+
+            # Light-theme title bar, uninstall action icon, & queue colors adapt instead of using hardcoded dark hexes
+            self.assertIn("#0f0e0e", window.title_bar.title_lbl.styleSheet().lower())
+            self.assertNotEqual(_icon_png(window.uninstall_act.icon()), dark_uninstall_bytes)
             window._queue_reset([("A", "https://example.com/a")])
             window._on_queue_item_finished("https://example.com/a", False, "video")
             self.assertEqual(window.queue_table.item(0, 2).foreground().color().name().lower(), "#b71c1c")

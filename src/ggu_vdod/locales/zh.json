@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#102 开发版本 : v0.3.0",
+    "dev_build": "#103 开发版本 : v0.3.1",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
     "home": "下载与队列",
     "auth": "账户与会话",
-    "mailpit": "本地测试收件箱 (Mailpit)"
+    "mailpit": "本地测试收件箱 (Mailpit)",
+    "workspace_section": "工作区",
+    "developer_section": "开发者",
+    "downloader": "下载器",
+    "sessions": "会话",
+    "test_inbox": "测试收件箱",
+    "advanced_options": "高级选项",
+    "ffmpeg_ready": "FFmpeg 就绪",
+    "ffmpeg_missing": "缺少 FFmpeg"
   },
   "menu": {
     "file": "文件",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "隐藏到系统托盘",
     "tray_mode_toggle": "关闭时最小化到托盘",
     "tray_notifications_toggle": "托盘完成通知",
-    "prevent_sleep_toggle": "下载时防止系统休眠"
+    "prevent_sleep_toggle": "下载时防止系统休眠",
+    "toggle_sidebar": "切换侧边栏",
+    "open_advanced": "高级选项...",
+    "focus_logs": "聚焦活动日志",
+    "uninstall_app": "卸载 GGU_VDOD..."
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -89,7 +101,18 @@
     "queue_col_status": "状态",
     "queue_col_progress": "进度",
     "queue_col_speed": "速度",
-    "queue_col_eta": "预计剩余时间"
+    "queue_col_eta": "预计剩余时间",
+    "url_card_title": "媒体链接",
+    "url_card_hint": "每行一个链接 — 视频、音频或播放列表",
+    "paste_btn": "粘贴",
+    "clear_btn": "清空",
+    "mode_label": "模式",
+    "single_video_short": "仅下载单个视频",
+    "advanced_btn": "高级",
+    "copy_log": "复制日志",
+    "queue_empty_title": "队列为空",
+    "queue_empty_hint": "在上方粘贴链接并点击开始下载队列",
+    "open_folder_short": "打开文件夹"
   },
   "preview": {
     "prev": "◄ 上一个",
@@ -314,5 +337,24 @@
     "completed_body": "已成功下载 {succeeded} 个项目。",
     "failed_title": "下载队列完成但存在错误",
     "failed_body": "{succeeded} 个成功，{failed} 个失败。"
+  },
+  "drawer": {
+    "title": "高级选项",
+    "subtitle": "身份验证、格式转换、剪辑与 FFmpeg 设置",
+    "tab_auth": "验证与媒体",
+    "tab_convert": "转换与剪辑",
+    "tab_ffmpeg": "FFmpeg 与依赖库",
+    "done_btn": "完成",
+    "reset_btn": "恢复默认",
+    "preset_templates": "快速模板",
+    "auth_net_section": "身份验证与网络",
+    "subtitles_section": "字幕与说明",
+    "meta_format_section": "元数据与格式",
+    "trim_naming_section": "剪辑与文件命名",
+    "lib_card_title": "yt-dlp 与核心库",
+    "lib_card_desc": "检查解析器与下载依赖更新",
+    "remember_cookies": "记住路径",
+    "ffmpeg_using": "正在使用 FFmpeg",
+    "ffmpeg_missing": "未检测到 FFmpeg"
   }
 }

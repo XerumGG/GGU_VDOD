@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#102 開発ビルド : v0.3.0",
+    "dev_build": "#103 開発ビルド : v0.3.1",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
     "home": "ダウンローダーとキュー",
     "auth": "アカウントとセッション",
-    "mailpit": "ローカルテスト受信トレイ (Mailpit)"
+    "mailpit": "ローカルテスト受信トレイ (Mailpit)",
+    "workspace_section": "ワークスペース",
+    "developer_section": "開発者",
+    "downloader": "ダウンローダー",
+    "sessions": "セッション",
+    "test_inbox": "テスト受信トレイ",
+    "advanced_options": "詳細設定",
+    "ffmpeg_ready": "FFmpeg 準備完了",
+    "ffmpeg_missing": "FFmpeg 未検出"
   },
   "menu": {
     "file": "ファイル",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "システムトレイに隠す",
     "tray_mode_toggle": "閉じる時にトレイへ最小化",
     "tray_notifications_toggle": "トレイ完了通知",
-    "prevent_sleep_toggle": "ダウンロード中はシステムのスリープを防止"
+    "prevent_sleep_toggle": "ダウンロード中はシステムのスリープを防止",
+    "toggle_sidebar": "サイドバーを切り替え",
+    "open_advanced": "詳細オプション...",
+    "focus_logs": "ログにフォーカス",
+    "uninstall_app": "GGU_VDODをアンインストール..."
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -89,7 +101,18 @@
     "queue_col_status": "状態",
     "queue_col_progress": "進捗",
     "queue_col_speed": "速度",
-    "queue_col_eta": "残り時間"
+    "queue_col_eta": "残り時間",
+    "url_card_title": "メディアURL",
+    "url_card_hint": "1行に1つのURL — 動画、音声、または再生リスト",
+    "paste_btn": "貼り付け",
+    "clear_btn": "クリア",
+    "mode_label": "モード",
+    "single_video_short": "単一の動画のみ",
+    "advanced_btn": "詳細設定",
+    "copy_log": "ログをコピー",
+    "queue_empty_title": "キューは空です",
+    "queue_empty_hint": "上にリンクを貼り付けてダウンロード開始をクリックしてください",
+    "open_folder_short": "フォルダを開く"
   },
   "preview": {
     "prev": "◄ 前へ",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} 件のアイテムが正常にダウンロードされました。",
     "failed_title": "ダウンロードキューがエラー付きで終了しました",
     "failed_body": "{succeeded} 件成功、{failed} 件失敗。"
+  },
+  "drawer": {
+    "title": "詳細オプション",
+    "subtitle": "認証、変換、トリミング、FFmpeg設定",
+    "tab_auth": "認証とメディア",
+    "tab_convert": "変換とトリミング",
+    "tab_ffmpeg": "FFmpegとライブラリ",
+    "done_btn": "完了",
+    "reset_btn": "既定に戻す",
+    "preset_templates": "クイックテンプレート",
+    "auth_net_section": "認証とネットワーク",
+    "subtitles_section": "字幕とキャプション",
+    "meta_format_section": "メタデータと形式",
+    "trim_naming_section": "トリミングとファイル名",
+    "lib_card_title": "yt-dlp と主要ライブラリ",
+    "lib_card_desc": "抽出機能と依存パッケージの更新を確認",
+    "remember_cookies": "パスを記憶",
+    "ffmpeg_using": "使用中のFFmpeg",
+    "ffmpeg_missing": "FFmpeg が見つかりません"
   }
 }

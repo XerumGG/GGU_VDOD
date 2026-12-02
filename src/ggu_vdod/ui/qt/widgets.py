@@ -2,12 +2,14 @@
 
 import logging
 
-from PySide6.QtCore import QThread, Qt
+from PySide6.QtCore import QEvent, QThread, Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar
 from shiboken6 import isValid as _is_qt_valid
 
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...services.i18n import i18n, t
+from .theme import app_font_tokens, get_mono_font_family
 
 logger = logging.getLogger(__name__)
 _detached_workers: list = []
@@ -30,14 +32,15 @@ def detach_running_worker(worker: QThread, grace_ms: int = 1000) -> None:
 
 
 class TransferStatusBar(QFrame):
-    """qBittorrent-style status summary used by the Qt download screen."""
+    """Compact bottom status bar with monospace transfer metrics, 6px progress bar, and build label."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("panel")
+        self.setObjectName("AppStatusBar")
+        self.setFixedHeight(28)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(14)
+        layout.setContentsMargins(12, 2, 12, 2)
+        layout.setSpacing(8)
 
         self._last_status = "Ready"
         self._last_dl = "0 B/s"
@@ -45,30 +48,46 @@ class TransferStatusBar(QFrame):
         self._last_transferred = "0 B"
         self._last_eta = "—"
 
-        self.status_label = QLabel(t("home.status_idle", "Ready"))
-        self.download_rate_label = QLabel(f"↓ {t('status.download', 'Download')}: 0 B/s")
-        self.upload_rate_label = QLabel(f"↑ {t('status.upload', 'Upload')}: 0 B/s")
-        self.transferred_label = QLabel(f"{t('status.transferred', 'Transferred')}: 0 B")
-        self.eta_label = QLabel(f"{t('status.eta', 'ETA')}: —")
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setMinimumWidth(200)
-        self.version_label = QLabel(DEVELOPMENT_BUILD_LABEL)
-        self.version_label.setObjectName("version")
-        self.version_label.setToolTip(f"GGU_VDOD Build Version: {DEVELOPMENT_BUILD_LABEL}")
-
-        for widget in (
+        self.status_label = QLabel(self)
+        self.download_rate_label = QLabel(self)
+        self.upload_rate_label = QLabel(self)
+        self.transferred_label = QLabel(self)
+        self.eta_label = QLabel(self)
+        self._metric_labels = (
             self.status_label,
             self.download_rate_label,
             self.upload_rate_label,
             self.transferred_label,
             self.eta_label,
-        ):
+        )
+        for widget in self._metric_labels:
+            widget.setStyleSheet("background: transparent;")
             layout.addWidget(widget)
-        layout.addWidget(self.progress, 1)
-        layout.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight)
+
+        layout.addStretch(1)
+
+        self.progress = QProgressBar(self)
+        self.progress.setObjectName("statusProgress")
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.setMinimumWidth(140)
+        self.progress.setMaximumWidth(220)
+        self.progress.setStyleSheet(
+            "QProgressBar#statusProgress { min-height: 6px; max-height: 6px; border-radius: 3px; }"
+            "QProgressBar#statusProgress::chunk { border-radius: 3px; }"
+        )
+        layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.version_label = QLabel(DEVELOPMENT_BUILD_LABEL, self)
+        self.version_label.setObjectName("version")
+        self.version_label.setToolTip(f"GGU_VDOD Build Version: {DEVELOPMENT_BUILD_LABEL}")
+        layout.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self._apply_metric_font()
+        self._update_text()
 
         self._i18n_connected = False
         try:
@@ -77,6 +96,24 @@ class TransferStatusBar(QFrame):
         except Exception as exc:
             logger.debug("Could not connect TransferStatusBar i18n signal: %s", exc)
         self.destroyed.connect(self._disconnect_i18n)
+
+    def _apply_metric_font(self):
+        if not _is_qt_valid(self):
+            return
+        font_tokens = app_font_tokens()
+        mono = QFont(get_mono_font_family(), font_tokens["pt_sm"])
+        for widget in getattr(self, "_metric_labels", ()):
+            if _is_qt_valid(widget):
+                widget.setFont(mono)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.FontChange,
+        ):
+            self._apply_metric_font()
 
     def _disconnect_i18n(self, *_args):
         """Disconnect the global i18n signal when shutting down or destroyed."""
@@ -119,10 +156,10 @@ class TransferStatusBar(QFrame):
             return
         st = t("home.status_idle", "Ready") if self._last_status == "Ready" else self._last_status
         self.status_label.setText(st)
-        self.download_rate_label.setText(f"↓ {t('status.download', 'Download')}: {self._last_dl}")
-        self.upload_rate_label.setText(f"↑ {t('status.upload', 'Upload')}: {self._last_ul}")
-        self.transferred_label.setText(f"{t('status.transferred', 'Transferred')}: {self._last_transferred}")
-        self.eta_label.setText(f"{t('status.eta', 'ETA')}: {self._last_eta}")
+        self.download_rate_label.setText(f"· ↓ {self._last_dl}")
+        self.upload_rate_label.setText(f"· ↑ {self._last_ul}")
+        self.transferred_label.setText(f"· {t('status.transferred', 'Transferred')}: {self._last_transferred}")
+        self.eta_label.setText(f"· {t('status.eta', 'ETA')}: {self._last_eta}")
         self.version_label.setText(DEVELOPMENT_BUILD_LABEL)
 
     def _retranslate_ui(self):

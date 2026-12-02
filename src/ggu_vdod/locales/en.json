@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#102 Development build : v0.3.0",
+    "dev_build": "#103 Development build : v0.3.1",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
     "home": "Downloader & Queue",
     "auth": "Account & Sessions",
-    "mailpit": "Local Test Inbox (Mailpit)"
+    "mailpit": "Local Test Inbox (Mailpit)",
+    "workspace_section": "WORKSPACE",
+    "developer_section": "DEVELOPER",
+    "downloader": "Downloader",
+    "sessions": "Sessions",
+    "test_inbox": "Test Inbox",
+    "advanced_options": "Advanced",
+    "ffmpeg_ready": "FFmpeg ready",
+    "ffmpeg_missing": "FFmpeg missing"
   },
   "menu": {
     "file": "File",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "Hide to System Tray",
     "tray_mode_toggle": "Minimize to Tray on Close",
     "tray_notifications_toggle": "Tray Completion Notifications",
-    "prevent_sleep_toggle": "Prevent System Sleep While Downloading"
+    "prevent_sleep_toggle": "Prevent System Sleep While Downloading",
+    "toggle_sidebar": "Toggle sidebar",
+    "open_advanced": "Advanced options...",
+    "focus_logs": "Focus activity log",
+    "uninstall_app": "Uninstall GGU_VDOD..."
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -89,7 +101,18 @@
     "queue_col_status": "Status",
     "queue_col_progress": "Progress",
     "queue_col_speed": "Speed",
-    "queue_col_eta": "ETA"
+    "queue_col_eta": "ETA",
+    "url_card_title": "Media URLs",
+    "url_card_hint": "One URL per line — videos, audio, or playlists",
+    "paste_btn": "Paste",
+    "clear_btn": "Clear",
+    "mode_label": "Mode",
+    "single_video_short": "Single video only",
+    "advanced_btn": "Advanced",
+    "copy_log": "Copy Log",
+    "queue_empty_title": "Queue is empty",
+    "queue_empty_hint": "Paste one or more links above and click Start Download Queue",
+    "open_folder_short": "Open Folder"
   },
   "preview": {
     "prev": "◄ Prev",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} item(s) downloaded successfully.",
     "failed_title": "Download Queue Finished with Errors",
     "failed_body": "{succeeded} succeeded, {failed} failed."
+  },
+  "drawer": {
+    "title": "Advanced Options",
+    "subtitle": "Authentication, conversion, trimming, and FFmpeg settings",
+    "tab_auth": "Auth & Media",
+    "tab_convert": "Conversion & Trim",
+    "tab_ffmpeg": "FFmpeg & Libraries",
+    "done_btn": "Done",
+    "reset_btn": "Reset Defaults",
+    "preset_templates": "Quick Templates",
+    "auth_net_section": "Authentication & Network",
+    "subtitles_section": "Subtitles & Captions",
+    "meta_format_section": "Metadata & Format",
+    "trim_naming_section": "Trim & File Naming",
+    "lib_card_title": "yt-dlp & Core Libraries",
+    "lib_card_desc": "Check for extractor and downloader dependency updates",
+    "remember_cookies": "Remember path",
+    "ffmpeg_using": "Using FFmpeg",
+    "ffmpeg_missing": "FFmpeg not detected"
   }
 }

@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#102 Entwicklungs-Build : v0.3.0",
+    "dev_build": "#103 Entwicklungs-Build : v0.3.1",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
     "home": "Downloader & Warteschlange",
     "auth": "Konto & Sitzungen",
-    "mailpit": "Lokaler Test-Posteingang (Mailpit)"
+    "mailpit": "Lokaler Test-Posteingang (Mailpit)",
+    "workspace_section": "ARBEITSBEREICH",
+    "developer_section": "ENTWICKLER",
+    "downloader": "Downloader",
+    "sessions": "Sitzungen",
+    "test_inbox": "Test-Posteingang",
+    "advanced_options": "Erweitert",
+    "ffmpeg_ready": "FFmpeg bereit",
+    "ffmpeg_missing": "FFmpeg fehlt"
   },
   "menu": {
     "file": "Datei",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "In den Systemtray ausblenden",
     "tray_mode_toggle": "Beim Schließen in den Tray minimieren",
     "tray_notifications_toggle": "Tray-Benachrichtigungen bei Abschluss",
-    "prevent_sleep_toggle": "Energiesparmodus während Downloads verhindern"
+    "prevent_sleep_toggle": "Energiesparmodus während Downloads verhindern",
+    "toggle_sidebar": "Seitenleiste umschalten",
+    "open_advanced": "Erweiterte Optionen...",
+    "focus_logs": "Aktivitätsprotokoll fokussieren",
+    "uninstall_app": "GGU_VDOD deinstallieren..."
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -89,7 +101,18 @@
     "queue_col_status": "Status",
     "queue_col_progress": "Fortschritt",
     "queue_col_speed": "Geschwindigkeit",
-    "queue_col_eta": "Restzeit"
+    "queue_col_eta": "Restzeit",
+    "url_card_title": "Medien-URLs",
+    "url_card_hint": "Eine URL pro Zeile — Videos, Audio oder Playlists",
+    "paste_btn": "Einfügen",
+    "clear_btn": "Leeren",
+    "mode_label": "Modus",
+    "single_video_short": "Nur einzelnes Video",
+    "advanced_btn": "Erweitert",
+    "copy_log": "Protokoll kopieren",
+    "queue_empty_title": "Warteschlange ist leer",
+    "queue_empty_hint": "Fügen Sie oben Links ein und klicken Sie auf Download starten",
+    "open_folder_short": "Ordner öffnen"
   },
   "preview": {
     "prev": "◄ Zurück",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} Element(e) erfolgreich heruntergeladen.",
     "failed_title": "Download-Warteschlange mit Fehlern beendet",
     "failed_body": "{succeeded} erfolgreich, {failed} fehlgeschlagen."
+  },
+  "drawer": {
+    "title": "Erweiterte Optionen",
+    "subtitle": "Authentifizierung, Konvertierung, Zuschnitt und FFmpeg",
+    "tab_auth": "Auth & Medien",
+    "tab_convert": "Konvertierung & Schnitt",
+    "tab_ffmpeg": "FFmpeg & Bibliotheken",
+    "done_btn": "Fertig",
+    "reset_btn": "Standardwerte",
+    "preset_templates": "Schnellvorlagen",
+    "auth_net_section": "Authentifizierung & Netzwerk",
+    "subtitles_section": "Untertitel",
+    "meta_format_section": "Metadaten & Format",
+    "trim_naming_section": "Schnitt & Dateinamen",
+    "lib_card_title": "yt-dlp & Kernbibliotheken",
+    "lib_card_desc": "Nach Updates für Extraktoren und Abhängigkeiten suchen",
+    "remember_cookies": "Pfad merken",
+    "ffmpeg_using": "FFmpeg aktiv",
+    "ffmpeg_missing": "FFmpeg nicht gefunden"
   }
 }

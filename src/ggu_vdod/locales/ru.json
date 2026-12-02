@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#102 Сборка для разработчиков : v0.3.0",
+    "dev_build": "#103 Сборка для разработчиков : v0.3.1",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
     "home": "Загрузчик и очередь",
     "auth": "Учетные записи и сессии",
-    "mailpit": "Локальный почтовый ящик (Mailpit)"
+    "mailpit": "Локальный почтовый ящик (Mailpit)",
+    "workspace_section": "РАБОЧАЯ ОБЛАСТЬ",
+    "developer_section": "РАЗРАБОТЧИК",
+    "downloader": "Загрузчик",
+    "sessions": "Сессии",
+    "test_inbox": "Тестовая почта",
+    "advanced_options": "Расширенные",
+    "ffmpeg_ready": "FFmpeg готов",
+    "ffmpeg_missing": "FFmpeg не найден"
   },
   "menu": {
     "file": "Файл",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "Скрыть в системный трей",
     "tray_mode_toggle": "Сворачивать в трей при закрытии",
     "tray_notifications_toggle": "Уведомления о завершении в трее",
-    "prevent_sleep_toggle": "Запретить сон системы во время загрузки"
+    "prevent_sleep_toggle": "Запретить сон системы во время загрузки",
+    "toggle_sidebar": "Показать/скрыть боковую панель",
+    "open_advanced": "Дополнительные параметры...",
+    "focus_logs": "Перейти к журналу",
+    "uninstall_app": "Удалить GGU_VDOD..."
   },
   "home": {
     "url_label": "Введите ссылки на видео или плейлист (по одной на строку):",
@@ -89,7 +101,18 @@
     "queue_col_status": "Статус",
     "queue_col_progress": "Прогресс",
     "queue_col_speed": "Скорость",
-    "queue_col_eta": "Осталось"
+    "queue_col_eta": "Осталось",
+    "url_card_title": "Ссылки на медиа",
+    "url_card_hint": "По одной ссылке на строку — видео, аудио или плейлисты",
+    "paste_btn": "Вставить",
+    "clear_btn": "Очистить",
+    "mode_label": "Режим",
+    "single_video_short": "Только одно видео",
+    "advanced_btn": "Расширенные",
+    "copy_log": "Копировать журнал",
+    "queue_empty_title": "Очередь пуста",
+    "queue_empty_hint": "Вставьте ссылки выше и нажмите Начать загрузку",
+    "open_folder_short": "Открыть папку"
   },
   "preview": {
     "prev": "◄ Пред.",
@@ -314,5 +337,24 @@
     "completed_body": "Успешно загружено элементов: {succeeded}.",
     "failed_title": "Очередь загрузок завершена с ошибками",
     "failed_body": "Успешно: {succeeded}, с ошибкой: {failed}."
+  },
+  "drawer": {
+    "title": "Дополнительные параметры",
+    "subtitle": "Авторизация, конвертация, обрезка и настройки FFmpeg",
+    "tab_auth": "Доступ и медиа",
+    "tab_convert": "Конвертация и обрезка",
+    "tab_ffmpeg": "FFmpeg и библиотеки",
+    "done_btn": "Готово",
+    "reset_btn": "Сбросить",
+    "preset_templates": "Быстрые шаблоны",
+    "auth_net_section": "Авторизация и сеть",
+    "subtitles_section": "Субтитры",
+    "meta_format_section": "Метаданные и формат",
+    "trim_naming_section": "Обрезка и имена файлов",
+    "lib_card_title": "yt-dlp и основные библиотеки",
+    "lib_card_desc": "Проверить обновления экстракторов и зависимостей",
+    "remember_cookies": "Запомнить путь",
+    "ffmpeg_using": "Используется FFmpeg",
+    "ffmpeg_missing": "FFmpeg не обнаружен"
   }
 }

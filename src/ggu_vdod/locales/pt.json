@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#102 Versão de desenvolvimento : v0.3.0",
+    "dev_build": "#103 Versão de desenvolvimento : v0.3.1",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
     "home": "Downloader e Fila",
     "auth": "Conta e Sessões",
-    "mailpit": "Caixa de Entrada Local (Mailpit)"
+    "mailpit": "Caixa de Entrada Local (Mailpit)",
+    "workspace_section": "ÁREA DE TRABALHO",
+    "developer_section": "DESENVOLVEDOR",
+    "downloader": "Downloader",
+    "sessions": "Sessões",
+    "test_inbox": "Caixa de testes",
+    "advanced_options": "Avançado",
+    "ffmpeg_ready": "FFmpeg pronto",
+    "ffmpeg_missing": "FFmpeg ausente"
   },
   "menu": {
     "file": "Arquivo",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "Ocultar na bandeja do sistema",
     "tray_mode_toggle": "Minimizar para a bandeja ao fechar",
     "tray_notifications_toggle": "Notificações de conclusão na bandeja",
-    "prevent_sleep_toggle": "Impedir suspensão do sistema durante downloads"
+    "prevent_sleep_toggle": "Impedir suspensão do sistema durante downloads",
+    "toggle_sidebar": "Alternar barra lateral",
+    "open_advanced": "Opções avançadas...",
+    "focus_logs": "Focar registro de atividade",
+    "uninstall_app": "Desinstalar GGU_VDOD..."
   },
   "home": {
     "url_label": "Insira links de vídeo ou playlist (um por linha):",
@@ -89,7 +101,18 @@
     "queue_col_status": "Status",
     "queue_col_progress": "Progresso",
     "queue_col_speed": "Velocidade",
-    "queue_col_eta": "ETA"
+    "queue_col_eta": "ETA",
+    "url_card_title": "URLs de mídia",
+    "url_card_hint": "Uma URL por linha — vídeos, áudio ou playlists",
+    "paste_btn": "Colar",
+    "clear_btn": "Limpar",
+    "mode_label": "Modo",
+    "single_video_short": "Apenas um vídeo",
+    "advanced_btn": "Avançado",
+    "copy_log": "Copiar registro",
+    "queue_empty_title": "A fila está vazia",
+    "queue_empty_hint": "Cole um ou mais links acima e clique em Iniciar Fila",
+    "open_folder_short": "Abrir pasta"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} item(ns) baixado(s) com sucesso.",
     "failed_title": "Fila de downloads finalizada com erros",
     "failed_body": "{succeeded} concluído(s), {failed} falhou(aram)."
+  },
+  "drawer": {
+    "title": "Opções avançadas",
+    "subtitle": "Autenticação, conversão, corte e configurações do FFmpeg",
+    "tab_auth": "Autenticação e mídia",
+    "tab_convert": "Conversão e corte",
+    "tab_ffmpeg": "FFmpeg e bibliotecas",
+    "done_btn": "Concluído",
+    "reset_btn": "Restaurar padrões",
+    "preset_templates": "Modelos rápidos",
+    "auth_net_section": "Autenticação e rede",
+    "subtitles_section": "Legendas",
+    "meta_format_section": "Metadados e formato",
+    "trim_naming_section": "Corte e nomeação",
+    "lib_card_title": "yt-dlp e bibliotecas principais",
+    "lib_card_desc": "Verificar atualizações de extratores e dependências",
+    "remember_cookies": "Lembrar caminho",
+    "ffmpeg_using": "Usando FFmpeg",
+    "ffmpeg_missing": "FFmpeg não detectado"
   }
 }

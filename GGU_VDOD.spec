@@ -11,6 +11,11 @@ hiddenimports = [
     'PySide6',
     'yt_dlp',
     'curl_cffi',
+    'qframelesswindow',
+    'win32con',
+    'win32gui',
+    'win32api',
+    'pywintypes',
     'ggu_vdod.app',
     'ggu_vdod.core',
     'ggu_vdod.core.constants',
@@ -44,6 +49,7 @@ hiddenimports = [
     'ggu_vdod.services.errors',
     'ggu_vdod.services.i18n',
     'ggu_vdod.services.network',
+    'ggu_vdod.services.power',
     'ggu_vdod.services.probe',
     'ggu_vdod.services.updates',
     'ggu_vdod.storage',
@@ -52,7 +58,9 @@ hiddenimports = [
     'ggu_vdod.ui.qt',
     'ggu_vdod.ui.qt.account_panel',
     'ggu_vdod.ui.qt.application',
+    'ggu_vdod.ui.qt.controls',
     'ggu_vdod.ui.qt.dialogs',
+    'ggu_vdod.ui.qt.frameless',
     'ggu_vdod.ui.qt.icons',
     'ggu_vdod.ui.qt.mailpit_inbox',
     'ggu_vdod.ui.qt.main_window',
@@ -62,7 +70,7 @@ hiddenimports = [
     'ggu_vdod.ui.qt.widgets',
 ]
 
-for pkg in ('PySide6', 'yt_dlp', 'curl_cffi'):
+for pkg in ('PySide6', 'yt_dlp', 'curl_cffi', 'qframelesswindow'):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -71,6 +79,12 @@ for pkg in ('PySide6', 'yt_dlp', 'curl_cffi'):
 qjs_path = SPEC_ROOT / 'bin' / 'qjs.exe'
 if qjs_path.is_file():
     binaries.append((str(qjs_path), 'bin'))
+
+fonts_dir = SPEC_ROOT / 'assets' / 'fonts'
+if fonts_dir.is_dir():
+    for font_file in sorted(fonts_dir.glob('*.ttf')):
+        if font_file.is_file():
+            datas.append((str(font_file), font_file.parent.relative_to(SPEC_ROOT).as_posix()))
 
 branding_dir = SPEC_ROOT / 'assets' / 'branding'
 if branding_dir.is_dir():

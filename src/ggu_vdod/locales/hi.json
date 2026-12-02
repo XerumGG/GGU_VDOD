@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#102 विकास संस्करण : v0.3.0",
+    "dev_build": "#103 विकास संस्करण : v0.3.1",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
     "home": "डाउनलोडर और कतार",
     "auth": "खाता और सत्र",
-    "mailpit": "लोकल टेस्ट इनबॉक्स (Mailpit)"
+    "mailpit": "लोकल टेस्ट इनबॉक्स (Mailpit)",
+    "workspace_section": "कार्यक्षेत्र",
+    "developer_section": "डेवलपर",
+    "downloader": "डाउनलोडर",
+    "sessions": "सत्र",
+    "test_inbox": "टेस्ट इनबॉक्स",
+    "advanced_options": "उन्नत",
+    "ffmpeg_ready": "FFmpeg तैयार",
+    "ffmpeg_missing": "FFmpeg अनुपलब्ध"
   },
   "menu": {
     "file": "फ़ाइल",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "सिस्टम ट्रे में छिपाएँ",
     "tray_mode_toggle": "बंद करने पर ट्रे में छोटा करें",
     "tray_notifications_toggle": "ट्रे पूर्ण होने की सूचनाएँ",
-    "prevent_sleep_toggle": "डाउनलोड के दौरान सिस्टम स्लीप रोकें"
+    "prevent_sleep_toggle": "डाउनलोड के दौरान सिस्टम स्लीप रोकें",
+    "toggle_sidebar": "साइडबार टॉगल करें",
+    "open_advanced": "उन्नत विकल्प...",
+    "focus_logs": "गतिविधि लॉग पर जाएं",
+    "uninstall_app": "GGU_VDOD अनइंस्टॉल करें..."
   },
   "home": {
     "url_label": "वीडियो या प्लेलिस्ट के लिंक दर्ज करें (प्रति पंक्ति एक):",
@@ -89,7 +101,18 @@
     "queue_col_status": "स्थिति",
     "queue_col_progress": "प्रगति",
     "queue_col_speed": "गति",
-    "queue_col_eta": "अनुमानित समय"
+    "queue_col_eta": "अनुमानित समय",
+    "url_card_title": "मीडिया URL",
+    "url_card_hint": "प्रति पंक्ति एक URL — वीडियो, ऑडियो या प्लेलिस्ट",
+    "paste_btn": "पेस्ट करें",
+    "clear_btn": "साफ़ करें",
+    "mode_label": "मोड",
+    "single_video_short": "केवल एक वीडियो",
+    "advanced_btn": "उन्नत",
+    "copy_log": "लॉग कॉपी करें",
+    "queue_empty_title": "कतार खाली है",
+    "queue_empty_hint": "ऊपर एक या अधिक लिंक पेस्ट करें और डाउनलोड प्रारंभ करें पर क्लिक करें",
+    "open_folder_short": "फ़ोल्डर खोलें"
   },
   "preview": {
     "prev": "◄ पिछला",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} आइटम सफलतापूर्वक डाउनलोड हुए।",
     "failed_title": "डाउनलोड कतार त्रुटियों के साथ समाप्त हुई",
     "failed_body": "{succeeded} सफल, {failed} विफल।"
+  },
+  "drawer": {
+    "title": "उन्नत विकल्प",
+    "subtitle": "प्रमाणीकरण, रूपांतरण, ट्रिमिंग और FFmpeg सेटिंग्स",
+    "tab_auth": "प्रमाणीकरण और मीडिया",
+    "tab_convert": "रूपांतरण और ट्रिम",
+    "tab_ffmpeg": "FFmpeg और लाइब्रेरी",
+    "done_btn": "पूर्ण",
+    "reset_btn": "डिफ़ॉल्ट रीसेट करें",
+    "preset_templates": "त्वरित टेम्पलेट",
+    "auth_net_section": "प्रमाणीकरण और नेटवर्क",
+    "subtitles_section": "उपशीर्षक और कैप्शन",
+    "meta_format_section": "मेटाडेटा और प्रारूप",
+    "trim_naming_section": "ट्रिम और फ़ाइल नामकरण",
+    "lib_card_title": "yt-dlp और मुख्य लाइब्रेरी",
+    "lib_card_desc": "एक्सट्रैक्टर और डाउनलोडर निर्भरता अपडेट जांचें",
+    "remember_cookies": "पथ याद रखें",
+    "ffmpeg_using": "FFmpeg उपयोग में",
+    "ffmpeg_missing": "FFmpeg नहीं मिला"
   }
 }

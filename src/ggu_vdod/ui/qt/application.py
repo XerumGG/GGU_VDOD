@@ -115,7 +115,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QMessageBox, QProgressDialog,
 )
 
-from .theme import apply_dark_theme
+from .theme import apply_dark_theme, ensure_app_fonts_loaded
 from .tooltip import install_animated_tooltips
 
 
@@ -186,6 +186,7 @@ def create_qt_application(arguments=None):
     application = QApplication.instance() or QApplication(arguments or sys.argv)
     application.setApplicationName("GGU_VDOD")
     install_crash_handlers()
+    ensure_app_fonts_loaded(application)
     apply_dark_theme(application)
     install_animated_tooltips(application)
     install_popup_window_policy(application)

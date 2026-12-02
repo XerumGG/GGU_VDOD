@@ -3,17 +3,17 @@
 import urllib.parse
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-    QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ...auth.mailpit import MailpitClient, is_staging_domain
 from ...auth.manager import extract_domain
 from .icons import themed_icon
-from .theme import normalize_theme, theme_palette_tokens
+from .theme import _blend_hex, app_font_tokens, normalize_theme, theme_palette_tokens
 from .widgets import detach_running_worker
 
 try:
@@ -72,6 +72,8 @@ class MailpitClearThread(QThread):
 
 class MailpitTestInboxWidget(QWidget):
     """Built-in Local Test Inbox panel displaying captured Mailpit emails."""
+
+    server_status_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -175,8 +177,18 @@ class MailpitTestInboxWidget(QWidget):
                 self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
             if hasattr(self, "status_label"):
-                color = colors["success"] if self._status_state == "online" else colors["warning"]
-                self.status_label.setStyleSheet(f"font-weight: 600; color: {color};")
+                is_online = self._status_state == "online"
+                fg = tokens["success"] if is_online else colors["warning"]
+                bg = _blend_hex(tokens["panel_bg"], fg, 0.14)
+                bd = _blend_hex(tokens["border"], fg, 0.45)
+                pill_font = QFont(self.status_label.font())
+                pill_font.setPointSize(app_font_tokens()["pt_sm"])
+                pill_font.setWeight(QFont.Weight.DemiBold)
+                self.status_label.setFont(pill_font)
+                self.status_label.setStyleSheet(
+                    f"background: {bg}; color: {fg}; border: 1px solid {bd}; "
+                    f"border-radius: 10px; padding: 2px 10px;"
+                )
             for attr, icon_name, color in (
                 ("open_link_btn", "external_link", tokens["text"]),
                 ("refresh_btn", "update", tokens["text"]),
@@ -187,36 +199,36 @@ class MailpitTestInboxWidget(QWidget):
                 if btn is not None:
                     btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
                     btn.setIconSize(QSize(16, 16))
-            if hasattr(self, "clear_btn"):
-                self.clear_btn.setStyleSheet(
-                    f"QPushButton {{ background: {colors['panel_background']}; "
-                    f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
-                    f"QPushButton:hover {{ background: {colors['input_background']}; }}"
-                )
         finally:
             self._applying_theme = False
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(14)
 
         from ...services.i18n import i18n, t
 
-        # Header Status Row
+        # Header Row: icon + title + inline status pill + subtitle left; action buttons right
         header_row = QHBoxLayout()
-        header_row.setSpacing(8)
+        header_row.setSpacing(12)
+
+        header_left = QVBoxLayout()
+        header_left.setSpacing(4)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         self.header_icon_lbl = QLabel(self)
-        header_row.addWidget(self.header_icon_lbl)
+        title_row.addWidget(self.header_icon_lbl)
         self.title_label = QLabel(t("mailpit.title", "Local Test Inbox (Mailpit - Owned Staging Only)"), self)
         self.title_label.setObjectName("sectionTitle")
-        header_row.addWidget(self.title_label)
-        header_row.addStretch()
+        title_row.addWidget(self.title_label)
 
         self.status_label = QLabel("", self)
         self._update_status_label()
-        header_row.addWidget(self.status_label)
-        layout.addLayout(header_row)
+        title_row.addWidget(self.status_label)
+        title_row.addStretch(1)
+        header_left.addLayout(title_row)
 
         self.sub_label = QLabel(
             t("mailpit.subtitle", "Captures local test verification emails for user-owned staging sites (localhost, *.local, *.test). Never used for external public sites."),
@@ -224,54 +236,12 @@ class MailpitTestInboxWidget(QWidget):
         )
         self.sub_label.setObjectName("muted")
         self.sub_label.setWordWrap(True)
-        layout.addWidget(self.sub_label)
+        header_left.addWidget(self.sub_label)
+        header_row.addLayout(header_left, 1)
 
-        # Main Splitter (Message Table + Email Preview Box)
-        splitter = QSplitter(Qt.Orientation.Vertical, self)
-
-        # Message List Table
-        self.table = QTableWidget(self)
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels([
-            t("mailpit.table_from", "From"),
-            t("mailpit.table_to", "To"),
-            t("mailpit.table_subject", "Subject"),
-            t("mailpit.table_created", "Created"),
-        ])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.itemSelectionChanged.connect(self._on_message_selected)
-        splitter.addWidget(self.table)
-
-        # Email Detail & Extracted Links Box
-        preview_container = QWidget(self)
-        prev_layout = QVBoxLayout(preview_container)
-        prev_layout.setContentsMargins(0, 8, 0, 0)
-        prev_layout.setSpacing(6)
-
-        prev_header = QHBoxLayout()
-        self.prev_lbl = QLabel(t("mailpit.email_content", "Email Content & Verification Links:"), self)
-        prev_header.addWidget(self.prev_lbl)
-        prev_header.addStretch()
-
-        self.open_link_btn = QPushButton(t("mailpit.open_link_btn", "Open Verification Link in Browser"), self)
-        self.open_link_btn.setEnabled(False)
-        self.open_link_btn.clicked.connect(self._open_selected_verification_link)
-        prev_header.addWidget(self.open_link_btn)
-
-        prev_layout.addLayout(prev_header)
-
-        self.preview_box = QPlainTextEdit(self)
-        self.preview_box.setReadOnly(True)
-        self.preview_box.setObjectName("mailContent")
-        prev_layout.addWidget(self.preview_box)
-
-        splitter.addWidget(preview_container)
-        layout.addWidget(splitter, 1)
-
-        # Action Toolbar
-        toolbar = QHBoxLayout()
+        # Right-aligned header actions
+        header_actions = QHBoxLayout()
+        header_actions.setSpacing(8)
 
         self.refresh_btn = QPushButton(t("mailpit.refresh_btn", "Refresh Inbox"), self)
         self.refresh_btn.clicked.connect(self.trigger_poll)
@@ -281,14 +251,74 @@ class MailpitTestInboxWidget(QWidget):
         self.open_webui_btn.clicked.connect(self._open_webui)
 
         self.clear_btn = QPushButton(t("mailpit.clear_btn", "Clear Test Mailbox"), self)
+        self.clear_btn.setObjectName("danger")
         self.clear_btn.clicked.connect(self._clear_mailbox)
 
-        toolbar.addWidget(self.refresh_btn)
-        toolbar.addWidget(self.open_webui_btn)
-        toolbar.addStretch()
-        toolbar.addWidget(self.clear_btn)
+        header_actions.addWidget(self.refresh_btn)
+        header_actions.addWidget(self.open_webui_btn)
+        header_actions.addWidget(self.clear_btn)
+        header_row.addLayout(header_actions)
+        layout.addLayout(header_row)
 
-        layout.addLayout(toolbar)
+        # Horizontal 7:5 Splitter (Left: Message Table Card, Right: Email Content & Verification Links Card)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setChildrenCollapsible(False)
+
+        self.table_card = QFrame(self.splitter)
+        self.table_card.setObjectName("panel")
+        table_card_layout = QVBoxLayout(self.table_card)
+        table_card_layout.setContentsMargins(12, 12, 12, 12)
+        table_card_layout.setSpacing(8)
+
+        self.table = QTableWidget(self.table_card)
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels([
+            t("mailpit.table_from", "From"),
+            t("mailpit.table_to", "To"),
+            t("mailpit.table_subject", "Subject"),
+            t("mailpit.table_created", "Created"),
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.itemSelectionChanged.connect(self._on_message_selected)
+        table_card_layout.addWidget(self.table, 1)
+        self.splitter.addWidget(self.table_card)
+
+        # Email Detail & Extracted Links Card
+        self.preview_card = QFrame(self.splitter)
+        self.preview_card.setObjectName("panel")
+        prev_layout = QVBoxLayout(self.preview_card)
+        prev_layout.setContentsMargins(12, 12, 12, 12)
+        prev_layout.setSpacing(8)
+
+        prev_header = QHBoxLayout()
+        prev_header.setSpacing(8)
+        self.prev_lbl = QLabel(t("mailpit.email_content", "Email Content & Verification Links:"), self.preview_card)
+        self.prev_lbl.setObjectName("sectionTitle")
+        prev_header.addWidget(self.prev_lbl, 1)
+
+        self.open_link_btn = QPushButton(t("mailpit.open_link_btn", "Open Verification Link in Browser"), self.preview_card)
+        self.open_link_btn.setEnabled(False)
+        self.open_link_btn.clicked.connect(self._open_selected_verification_link)
+        prev_header.addWidget(self.open_link_btn)
+
+        prev_layout.addLayout(prev_header)
+
+        self.preview_box = QPlainTextEdit(self.preview_card)
+        self.preview_box.setReadOnly(True)
+        self.preview_box.setObjectName("mailContent")
+        prev_layout.addWidget(self.preview_box, 1)
+
+        self.splitter.addWidget(self.preview_card)
+        self.splitter.setStretchFactor(0, 7)
+        self.splitter.setStretchFactor(1, 5)
+        self.splitter.setSizes([700, 500])
+        layout.addWidget(self.splitter, 1)
+
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
         self._i18n_connected = True
@@ -387,6 +417,7 @@ class MailpitTestInboxWidget(QWidget):
             with QSignalBlocker(self.table):
                 self.table.setRowCount(0)
             self._clear_preview_state()
+            self.server_status_changed.emit(False)
             return
 
         self._status_state = "online"
@@ -394,6 +425,7 @@ class MailpitTestInboxWidget(QWidget):
         self._update_status_label()
         self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
         self._apply_theme_styles()
+        self.server_status_changed.emit(True)
 
         previous_selected_id = self._selected_message_id() or self._current_message_id
         matched_row = None

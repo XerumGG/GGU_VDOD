@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#102 إصدار التطوير : v0.3.0",
+    "dev_build": "#103 إصدار التطوير : v0.3.1",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
     "home": "قائمة التنزيل",
     "auth": "الحساب والجلسات",
-    "mailpit": "البريد المحلي للاختبار (Mailpit)"
+    "mailpit": "البريد المحلي للاختبار (Mailpit)",
+    "workspace_section": "مساحة العمل",
+    "developer_section": "المطور",
+    "downloader": "التنزيل",
+    "sessions": "الجلسات",
+    "test_inbox": "صندوق الاختبار",
+    "advanced_options": "متقدم",
+    "ffmpeg_ready": "FFmpeg جاهز",
+    "ffmpeg_missing": "FFmpeg مفقود"
   },
   "menu": {
     "file": "ملف",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "إخفاء إلى علبة النظام",
     "tray_mode_toggle": "تصغير إلى علبة النظام عند الإغلاق",
     "tray_notifications_toggle": "إشعارات اكتمال التنزيل في علبة النظام",
-    "prevent_sleep_toggle": "منع سكون النظام أثناء التنزيل"
+    "prevent_sleep_toggle": "منع سكون النظام أثناء التنزيل",
+    "toggle_sidebar": "إظهار/إخفاء الشريط الجانبي",
+    "open_advanced": "خيارات متقدمة...",
+    "focus_logs": "الانتقال إلى سجل العمليات",
+    "uninstall_app": "إلغاء تثبيت GGU_VDOD..."
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -89,7 +101,18 @@
     "queue_col_status": "الحالة",
     "queue_col_progress": "التقدم",
     "queue_col_speed": "السرعة",
-    "queue_col_eta": "الوقت المتبقي"
+    "queue_col_eta": "الوقت المتبقي",
+    "url_card_title": "روابط الوسائط",
+    "url_card_hint": "رابط واحد في كل سطر — فيديو أو صوت أو قوائم تشغيل",
+    "paste_btn": "لصق",
+    "clear_btn": "مسح",
+    "mode_label": "الوضع",
+    "single_video_short": "فيديو واحد فقط",
+    "advanced_btn": "متقدم",
+    "copy_log": "نسخ السجل",
+    "queue_empty_title": "قائمة الانتظار فارغة",
+    "queue_empty_hint": "الصق رابطًا أو أكثر أعلاه ثم اضغط بدء قائمة التنزيل",
+    "open_folder_short": "فتح المجلد"
   },
   "preview": {
     "prev": "◄ السابق",
@@ -314,5 +337,24 @@
     "completed_body": "تم تنزيل {succeeded} عنصر بنجاح.",
     "failed_title": "انتهت قائمة انتظار التنزيل مع أخطاء",
     "failed_body": "نجح {succeeded}، فشل {failed}."
+  },
+  "drawer": {
+    "title": "خيارات متقدمة",
+    "subtitle": "إعدادات المصادقة والتحويل والقص وFFmpeg",
+    "tab_auth": "المصادقة والوسائط",
+    "tab_convert": "التحويل والقص",
+    "tab_ffmpeg": "FFmpeg والمكتبات",
+    "done_btn": "تم",
+    "reset_btn": "استعادة الافتراضي",
+    "preset_templates": "قوالب سريعة",
+    "auth_net_section": "المصادقة والشبكة",
+    "subtitles_section": "الترجمات والشروح",
+    "meta_format_section": "البيانات الوصفية والتنسيق",
+    "trim_naming_section": "القص وتسمية الملفات",
+    "lib_card_title": "yt-dlp والمكتبات الأساسية",
+    "lib_card_desc": "التحقق من تحديثات أدوات الاستخراج والاعتماديات",
+    "remember_cookies": "تذكر المسار",
+    "ffmpeg_using": "يستخدم FFmpeg",
+    "ffmpeg_missing": "لم يتم العثور على FFmpeg"
   }
 }

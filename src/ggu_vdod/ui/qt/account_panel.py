@@ -1,17 +1,18 @@
 """PySide6 Account & Session Management UI Panel for GGU_VDOD."""
 
 import time
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ...auth.manager import AuthManager
 from ...auth.sanitizer import sanitize_log_text
 from .icons import themed_icon
-from .theme import normalize_theme, theme_palette_tokens
+from .theme import _blend_hex, normalize_theme, theme_palette_tokens
 
 try:
     from shiboken6 import isValid as _is_qt_valid
@@ -133,6 +134,9 @@ class AddCredentialDialog(QDialog):
 
 class AccountSessionWidget(QWidget):
     """Account and active domain session management panel."""
+
+    session_count_changed = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._shutting_down = False
@@ -187,8 +191,9 @@ class AccountSessionWidget(QWidget):
                 self.header_icon_lbl.setFixedSize(20, 20)
                 self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
+            add_icon_color = _blend_hex(tokens["accent_fg"], tokens["accent"], 0.04)
             for attr, icon_name, color in (
-                ("add_btn", "account", tokens["text"]),
+                ("add_btn", "account", add_icon_color),
                 ("forget_btn", "trash", tokens["text"]),
                 ("purge_btn", "update", tokens["text"]),
                 ("clear_btn", "trash", colors["warning"]),
@@ -197,21 +202,40 @@ class AccountSessionWidget(QWidget):
                 if btn is not None:
                     btn.setIcon(themed_icon(icon_name, theme=active_theme, color=color, size=16))
                     btn.setIconSize(QSize(16, 16))
-            if hasattr(self, "clear_btn"):
-                self.clear_btn.setStyleSheet(
-                    f"QPushButton {{ background: {colors['panel_background']}; "
-                    f"color: {colors['warning']}; border: 1px solid {colors['warning']}; font-weight: 600; }} "
-                    f"QPushButton:hover {{ background: {colors['input_background']}; }}"
-                )
+            if hasattr(self, "table"):
+                self._refresh_status_colors(tokens)
         finally:
             self._applying_theme = False
 
+    def _refresh_status_colors(self, tokens: dict | None = None):
+        if tokens is None:
+            app = QApplication.instance()
+            raw_theme = app.property("ggu_theme") if app is not None else None
+            active_theme = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
+            tokens = theme_palette_tokens(active_theme)
+        for row in range(self.table.rowCount()):
+            status_item = self.table.item(row, 4)
+            if status_item is None:
+                continue
+            is_expired = bool(status_item.data(Qt.ItemDataRole.UserRole))
+            fg = QColor(tokens["danger"] if is_expired else tokens["success"])
+            bg = QColor(_blend_hex(tokens["panel_bg"], tokens["danger"] if is_expired else tokens["success"], 0.14))
+            status_item.setForeground(fg)
+            status_item.setBackground(bg)
+
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(14)
 
         from ...services.i18n import i18n, t
+
+        # Header row: icon + title + subtitle on left, primary + Add Session... on right
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+
+        header_left = QVBoxLayout()
+        header_left.setSpacing(4)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
@@ -220,15 +244,30 @@ class AccountSessionWidget(QWidget):
         self.title_label = QLabel(t("auth.title", "Active Domain Sessions & Security Controls"), self)
         self.title_label.setObjectName("sectionTitle")
         title_row.addWidget(self.title_label, 1)
-        layout.addLayout(title_row)
+        header_left.addLayout(title_row)
 
         self.sub_label = QLabel(t("auth.subtitle", "Credentials are encrypted with Windows DPAPI / Windows Credential Manager. Plaintext passwords are never stored."), self)
         self.sub_label.setObjectName("muted")
         self.sub_label.setWordWrap(True)
-        layout.addWidget(self.sub_label)
+        header_left.addWidget(self.sub_label)
 
-        # Table
-        self.table = QTableWidget(self)
+        header_row.addLayout(header_left, 1)
+
+        self.add_btn = QPushButton(t("auth.add_btn", "Add Session..."), self)
+        self.add_btn.setObjectName("primary")
+        self.add_btn.clicked.connect(self._add_session)
+        header_row.addWidget(self.add_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        layout.addLayout(header_row)
+
+        # Flat card wrapping 5-column table + footer action bar
+        self.table_card = QFrame(self)
+        self.table_card.setObjectName("panel")
+        card_layout = QVBoxLayout(self.table_card)
+        card_layout.setContentsMargins(14, 14, 14, 14)
+        card_layout.setSpacing(12)
+
+        self.table = QTableWidget(self.table_card)
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels([
             t("auth.table_domain", "Domain"),
@@ -238,32 +277,35 @@ class AccountSessionWidget(QWidget):
             t("auth.table_status", "Status"),
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.table)
+        card_layout.addWidget(self.table, 1)
 
-        # Action Toolbar
+        # Footer Action Toolbar
         toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
 
-        self.add_btn = QPushButton(t("auth.add_btn", "Add Session..."), self)
-        self.add_btn.clicked.connect(self._add_session)
-
-        self.forget_btn = QPushButton(t("auth.forget_btn", "Forget Selected"), self)
+        self.forget_btn = QPushButton(t("auth.forget_btn", "Forget Selected"), self.table_card)
         self.forget_btn.clicked.connect(self._forget_selected)
 
-        self.purge_btn = QPushButton(t("auth.purge_btn", "Purge Expired"), self)
+        self.purge_btn = QPushButton(t("auth.purge_btn", "Purge Expired"), self.table_card)
         self.purge_btn.clicked.connect(self._purge_expired)
 
-        self.clear_btn = QPushButton(t("auth.clear_btn", "Clear All Sessions"), self)
+        self.clear_btn = QPushButton(t("auth.clear_btn", "Clear All Sessions"), self.table_card)
+        self.clear_btn.setObjectName("danger")
         self.clear_btn.clicked.connect(self._clear_all)
 
-        toolbar.addWidget(self.add_btn)
         toolbar.addWidget(self.forget_btn)
         toolbar.addWidget(self.purge_btn)
-        toolbar.addStretch()
+        toolbar.addStretch(1)
         toolbar.addWidget(self.clear_btn)
 
-        layout.addLayout(toolbar)
+        card_layout.addLayout(toolbar)
+        layout.addWidget(self.table_card, 1)
+
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)
         self._i18n_connected = True
@@ -344,12 +386,19 @@ class AccountSessionWidget(QWidget):
             status_str = t("auth.status_expired", "Expired") if is_expired else t("auth.status_active", "Active")
             status_item = QTableWidgetItem(status_str)
             status_item.setData(Qt.ItemDataRole.UserRole, is_expired)
+            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            status_font = QFont(status_item.font())
+            status_font.setBold(True)
+            status_item.setFont(status_font)
 
             self.table.setItem(row, 0, domain_item)
             self.table.setItem(row, 1, account_item)
             self.table.setItem(row, 2, mode_item)
             self.table.setItem(row, 3, ttl_item)
             self.table.setItem(row, 4, status_item)
+
+        self._refresh_status_colors()
+        self.session_count_changed.emit(len(active_list))
 
     def _add_session(self):
         dlg = AddCredentialDialog(self)

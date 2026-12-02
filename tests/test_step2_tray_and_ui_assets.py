@@ -137,20 +137,28 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.queue_recovery_btn,
             window.queue_retry_btn,
             window.update_btn,
-            window.uninstall_btn,
             window.check_library_btn,
             window.list_formats_btn,
             window.video_radio,
             window.audio_radio,
+            window.nav_rail.downloader_btn,
+            window.nav_rail.sessions_btn,
+            window.nav_rail.inbox_btn,
+            window.nav_rail.advanced_btn,
         )
         for widget in icon_widgets:
             assert not widget.icon().isNull(), f"Expected icon on {widget}"
 
+        assert window.title_bar.update_btn is window.update_btn
+        assert window.title_bar.logo_lbl.pixmap() is not None and not window.title_bar.logo_lbl.pixmap().isNull()
+
         assert "[?]" not in window.complex_help_btn.text()
         assert window.complex_help_btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
 
+        assert window.main_tab_widget.count() == 3
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
+            assert window.main_tab_widget.tabText(idx)
             assert "&" not in window.main_tab_widget.tabText(idx)
 
         icon_actions = (
@@ -171,6 +179,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.pref_font_act,
             window.pref_theme_act,
             window.restart_act,
+            window.open_advanced_act,
             window.library_act,
             window.inspect_act,
             window.zoom_in_act,
@@ -180,6 +189,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.platforms_act,
             window.updates_act,
             window.about_act,
+            window.uninstall_act,
             window.minimize_to_tray_menu_act,
             window._tray_cancel_act,
             window._tray_open_folder_act,
@@ -187,6 +197,16 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         )
         for act in icon_actions:
             assert not act.icon().isNull(), f"Expected icon on action {act.text()}"
+
+        # Icon discipline: checkable toggles and language radios remain iconless
+        for no_icon_act in (
+            window.audio_alerts_act,
+            window.minimize_to_tray_act,
+            window.tray_notifications_act,
+            window.prevent_sleep_act,
+            *window._lang_actions.values(),
+        ):
+            assert no_icon_act.icon().isNull(), f"Unexpected icon on toggle/radio {no_icon_act.text()}"
 
         # Retranslate fallback for complex_help_btn drops [?] cleanly
         from ggu_vdod.services.i18n import i18n

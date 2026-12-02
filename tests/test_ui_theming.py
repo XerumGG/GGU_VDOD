@@ -81,12 +81,33 @@ class MainWindowThemingTests(unittest.TestCase):
     def test_corner_buttons_cannot_clip_their_text(self):
         window = self._make_window()
         try:
-            for button in (window.uninstall_btn, window.update_btn):
-                self.assertGreaterEqual(
-                    button.minimumWidth(), button.sizeHint().width()
-                )
+            window.show()
+            self.application.processEvents()
+            tb = window.title_bar
+            self.assertEqual(tb.height(), 38)
+
+            # Icon-only update button fits cleanly inside the 38px CustomTitleBar
+            self.assertEqual(tb.update_btn.text(), "")
+            self.assertEqual(tb.update_btn.width(), 28)
+            self.assertEqual(tb.update_btn.height(), 28)
+            self.assertTrue(tb.update_btn.toolTip())
+
+            # Theme preset selector does not clip its label and fits inside 38px title bar
+            self.assertGreaterEqual(tb.theme_combo.width(), tb.theme_combo.sizeHint().width())
+            self.assertLessEqual(tb.theme_combo.height(), tb.height())
+
+            # Caption controls and title/menu controls stay within the 38px CustomTitleBar bounds
+            for ctrl in (tb.logo_lbl, tb.title_lbl, tb.menu_bar, tb.theme_combo, tb.update_btn, tb.minBtn, tb.maxBtn, tb.closeBtn):
+                geom = ctrl.geometry()
+                self.assertGreaterEqual(geom.y(), 0, ctrl.objectName() or type(ctrl).__name__)
+                self.assertLessEqual(geom.y() + geom.height(), tb.height(), ctrl.objectName() or type(ctrl).__name__)
+
+            # Uninstall moved cleanly into Help menu without clipping
+            self.assertIs(window.about_menu, window.help_menu)
+            self.assertIn(window.uninstall_act, window.help_menu.actions())
+            self.assertTrue(window.uninstall_act.text())
         finally:
-            window.close()
+            window.force_close()
 
     def test_mailpit_preview_box_uses_theme_object_name(self):
         window = self._make_window()

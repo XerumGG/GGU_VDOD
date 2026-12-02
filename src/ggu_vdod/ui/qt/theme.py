@@ -1,14 +1,20 @@
-"""Shared Qt theme and typography policy for GGU_VDOD.
+"""Shared Qt theme, bundled font loading, and typography policy for GGU_VDOD.
 
 The theme system is intentionally semantic: widgets consume roles such as
-window/panel/input/text/accent instead of hard-coded colors.  This keeps every
-page, dialog and control visually consistent when the user switches themes.
+bg/sidebar_bg/panel_bg/surface_2/text/accent instead of hard-coded colors.
+This keeps every page, dialog, drawer, and control visually consistent when
+the user switches themes.
 """
 
 from copy import deepcopy
+import os
+from pathlib import Path
 import re
+import sys
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFontDatabase, QPalette
+
+from ...config.paths import get_app_dir
 
 
 # ---------------------------------------------------------------------------
@@ -36,7 +42,7 @@ DEFAULT_THEME = {
 THEME_PRESETS = {
     # Balanced everyday dark theme.  This is the recommended default.
     "Dark": DEFAULT_THEME,
-   # Clean light theme.  Slightly warm neutrals prevent the starkness of
+    # Clean light theme.  Slightly warm neutrals prevent the starkness of
     # pure white while retaining strong text contrast.
     "White": {
         **DEFAULT_THEME,
@@ -53,10 +59,7 @@ THEME_PRESETS = {
         "success": "#1D2A24",
         "warning": "#9a6d00",
         "media_background": "#AEAEB0",
-
     },
-
-
     # Low-saturation dark grey for long sessions / reduced visual fatigue.
     "Grey": {
         **DEFAULT_THEME,
@@ -73,7 +76,6 @@ THEME_PRESETS = {
         "success": "#56ce8c",
         "warning": "#efc77c",
     },
-
     # Softer light-grey theme with stronger surface separation and readability.
     "Light Grey": {
         **DEFAULT_THEME,
@@ -90,14 +92,12 @@ THEME_PRESETS = {
         "success": "#1b5e3a",
         "warning": "#8a5a00",
     },
-
     "Orange": {
         **DEFAULT_THEME,
         "accent": "#f2a35a",
         "accent_hover": "#dc8740",
         "accent_text": "#21170e",
     },
-    
     "Yellow": {
         **DEFAULT_THEME,
         "window_background": "#171717",
@@ -114,7 +114,6 @@ THEME_PRESETS = {
         "warning": "#f0b429",
         "media_background": "#1a1a17",
     },
-
     "Midnight Blue": {
         **DEFAULT_THEME,
         "window_background": "#020B1C",
@@ -130,7 +129,6 @@ THEME_PRESETS = {
         "success": "#6ce8a8",
         "warning": "#8f81e8",
     },
-
     "Soft Rose": {
         **DEFAULT_THEME,
         "window_background": "#271D22",
@@ -146,10 +144,8 @@ THEME_PRESETS = {
         "success": "#80e5a8",
         "warning": "#f79efa",
         "media_background": "#301128",
-
     },
-
-            "Purple": {
+    "Purple": {
         **DEFAULT_THEME,
         "window_background": "#1d1928",
         "panel_background": "#1d1928",
@@ -164,10 +160,8 @@ THEME_PRESETS = {
         "success": "#7ee8a7",
         "warning": "#be90f3",
         "media_background": "#210a2b",
-
     },
-
-            "Natural Green": {
+    "Natural Green": {
         **DEFAULT_THEME,
         "window_background": "#101613",
         "panel_background": "#101613",
@@ -182,7 +176,6 @@ THEME_PRESETS = {
         "success": "#7ee8a7",
         "warning": "#d8c17b",
         "media_background": "#0a1a0d",
-
     },
 }
 
@@ -214,6 +207,96 @@ MIN_FONT_SIZE = 8
 MAX_FONT_SIZE = 18
 BASE_SPACING = 10
 BASE_MARGIN = 16
+
+_DEFAULT_FONT_SENTINELS = frozenset(
+    {"", "segoe ui", "inter", "ms shell dlg 2", "sans serif", "sans-serif", "system"}
+)
+_LOADED_FONT_CACHE: dict[str, tuple[str, ...]] = {}
+
+
+def get_fonts_dir() -> Path:
+    """Resolve ``assets/fonts`` in both source and frozen PyInstaller modes."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "assets" / "fonts")
+        exe_dir = Path(os.path.dirname(os.path.abspath(sys.executable)))
+        candidates.append(exe_dir / "_internal" / "assets" / "fonts")
+        candidates.append(exe_dir / "assets" / "fonts")
+
+    candidates.append(Path(get_app_dir()) / "assets" / "fonts")
+    candidates.append(Path(__file__).resolve().parents[4] / "assets" / "fonts")
+
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+def ensure_app_fonts_loaded(application=None) -> list[str]:
+    """Load bundled ``assets/fonts/*.ttf`` once per directory and return family names."""
+    from PySide6.QtWidgets import QApplication
+
+    app = application if application is not None else QApplication.instance()
+    if app is None:
+        return []
+
+    fonts_dir = get_fonts_dir()
+    cache_key = str(fonts_dir)
+    if cache_key in _LOADED_FONT_CACHE:
+        return list(_LOADED_FONT_CACHE[cache_key])
+
+    if not fonts_dir.is_dir():
+        return []
+
+    loaded_families: list[str] = []
+    seen: set[str] = set()
+    for font_path in sorted(fonts_dir.glob("*.ttf")):
+        if not font_path.is_file():
+            continue
+        font_id = QFontDatabase.addApplicationFont(str(font_path))
+        if font_id < 0:
+            continue
+        for family in QFontDatabase.applicationFontFamilies(font_id):
+            if family and family not in seen:
+                seen.add(family)
+                loaded_families.append(family)
+
+    _LOADED_FONT_CACHE[cache_key] = tuple(loaded_families)
+    return loaded_families
+
+
+def _available_font_families() -> set[str]:
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.instance() is None:
+        return set()
+    return set(QFontDatabase.families())
+
+
+def get_ui_font_family(preferred: str | None = None) -> str:
+    """Return the active UI font family, honoring non-default user preferences."""
+    custom = str(preferred or "").strip()
+    if custom.lower() not in _DEFAULT_FONT_SENTINELS:
+        return custom
+
+    loaded = set(ensure_app_fonts_loaded())
+    available = loaded | _available_font_families()
+    for candidate in ("Inter", "Segoe UI Variable", "Segoe UI"):
+        if candidate in available:
+            return candidate
+    return "Segoe UI"
+
+
+def get_mono_font_family() -> str:
+    """Return the preferred monospace font family for code, URLs, and logs."""
+    loaded = set(ensure_app_fonts_loaded())
+    available = loaded | _available_font_families()
+    for candidate in ("JetBrains Mono", "Cascadia Mono", "Consolas"):
+        if candidate in available:
+            return candidate
+    return "Consolas"
 
 
 def is_valid_theme_color(value):
@@ -282,43 +365,133 @@ def _contrast_ratio(c1: QColor, c2: QColor) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def _blend_hex(hex_a: str, hex_b: str, weight_b: float) -> str:
+    """Linearly interpolate between two hex colors and return opaque ``#rrggbb``."""
+    ratio = max(0.0, min(1.0, float(weight_b)))
+    ca = QColor(hex_a)
+    cb = QColor(hex_b)
+    r = round(ca.red() * (1.0 - ratio) + cb.red() * ratio)
+    g = round(ca.green() * (1.0 - ratio) + cb.green() * ratio)
+    b = round(ca.blue() * (1.0 - ratio) + cb.blue() * ratio)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _rgba_string(hex_color: str, alpha: float) -> str:
+    c = QColor(hex_color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
+
+
 def theme_palette_tokens(theme=None):
-    """Return normalized theme colors plus derived light/dark-aware status tokens."""
+    """Return normalized theme colors plus derived surface, status, and uppercase tokens."""
     colors = normalize_theme(theme)
-    bg_qcolor = QColor(colors["window_background"])
-    panel_qcolor = QColor(colors["panel_background"])
-    accent_qcolor = QColor(colors["accent"])
+    bg = colors["window_background"]
+    panel_bg = colors["panel_background"]
+    surface_2 = colors["input_background"]
+    border = colors["border"]
+    text = colors["text"]
+    muted = colors["muted_text"]
+    accent = colors["accent"]
+    accent_hover = colors["accent_hover"]
+    accent_fg = colors["accent_text"]
+    success = colors["success"]
+    warn = colors["warning"]
+
+    bg_qcolor = QColor(bg)
+    panel_qcolor = QColor(panel_bg)
+    accent_qcolor = QColor(accent)
     is_light = bg_qcolor.lightness() > 128
 
+    if bg != panel_bg:
+        sidebar_bg = _blend_hex(bg, panel_bg, 0.5)
+    else:
+        sidebar_bg = _blend_hex(bg, "#000000" if is_light else "#ffffff", 0.04)
+
+    surface_hover = _blend_hex(surface_2, text, 0.07 if is_light else 0.10)
+    border_strong = _blend_hex(border, text, 0.22)
+    subtle = _blend_hex(muted, bg, 0.35)
+
+    danger = "#b71c1c" if is_light else "#ff6b6b"
+    danger_border = "#b71c1c" if is_light else "#e5484d"
+    danger_bg = "#fdecea" if is_light else "#4a1c1c"
+    danger_hover_bg = "rgba(183, 28, 28, 0.12)" if is_light else "rgba(229, 72, 77, 0.18)"
+
+    accent_soft = _rgba_string(accent, 0.14)
+    accent_soft_hex = _blend_hex(panel_bg, accent, 0.14)
+    danger_soft = _rgba_string(danger, 0.14)
+    warn_soft = _rgba_string(warn, 0.14)
+
     if _contrast_ratio(panel_qcolor, accent_qcolor) >= 4.5:
-        info = colors["accent"]
+        info = accent
     else:
         info = "#0d47a1" if is_light else "#6cb4ff"
 
-    return {
+    tokens = {
         **colors,
         "is_light": is_light,
-        "danger": "#b71c1c" if is_light else "#ff6b6b",
-        "danger_border": "#b71c1c" if is_light else "#e5484d",
-        "danger_bg": "#fdecea" if is_light else "#4a1c1c",
-        "danger_hover_bg": "rgba(183, 28, 28, 0.12)" if is_light else "rgba(229, 72, 77, 0.18)",
+        "danger": danger,
+        "danger_border": danger_border,
+        "danger_bg": danger_bg,
+        "danger_hover_bg": danger_hover_bg,
         "info": info,
         "info_hover_bg": "rgba(13, 71, 161, 0.12)" if is_light else "rgba(108, 180, 255, 0.18)",
         "link": "#0d47a1" if is_light else info,
+        "bg": bg,
+        "sidebar_bg": sidebar_bg,
+        "panel_bg": panel_bg,
+        "surface_2": surface_2,
+        "surface_hover": surface_hover,
+        "border_strong": border_strong,
+        "muted": muted,
+        "subtle": subtle,
+        "accent_fg": accent_fg,
+        "accent_soft": accent_soft,
+        "accent_soft_hex": accent_soft_hex,
+        "danger_soft": danger_soft,
+        "warn": warn,
+        "warn_soft": warn_soft,
     }
+    tokens.update(
+        {
+            "BG": bg,
+            "SIDEBAR_BG": sidebar_bg,
+            "PANEL_BG": panel_bg,
+            "SURFACE_2": surface_2,
+            "SURFACE_HOVER": surface_hover,
+            "BORDER": border,
+            "BORDER_STRONG": border_strong,
+            "TEXT": text,
+            "MUTED": muted,
+            "SUBTLE": subtle,
+            "ACCENT": accent,
+            "ACCENT_HOVER": accent_hover,
+            "ACCENT_FG": accent_fg,
+            "ACCENT_SOFT": accent_soft,
+            "ACCENT_SOFT_HEX": accent_soft_hex,
+            "SUCCESS": success,
+            "DANGER": danger,
+            "DANGER_SOFT": danger_soft,
+            "WARN": warn,
+            "WARN_SOFT": warn_soft,
+        }
+    )
+    return tokens
 
 
 def app_font_tokens(application=None):
-    """Return the active application font family and proportional point-size scale."""
+    """Return active UI/mono font families and proportional point-size scale."""
     from PySide6.QtWidgets import QApplication
 
     app = application if application is not None else QApplication.instance()
+    ensure_app_fonts_loaded(app)
     font = app.font() if app is not None else None
-    family = (font.family() if font is not None else "") or "Segoe UI"
+    raw_family = (font.family() if font is not None else "") or ""
+    family = get_ui_font_family(raw_family)
+    mono_family = get_mono_font_family()
     raw_pt = font.pointSize() if font is not None and font.pointSize() > 0 else BASE_FONT_SIZE
     pt = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE + 4, int(raw_pt)))
     return {
         "family": family,
+        "mono_family": mono_family,
         "pt": pt,
         "pt_sm": max(MIN_FONT_SIZE, pt - 1),
         "pt_md": pt + 1,
@@ -328,33 +501,44 @@ def app_font_tokens(application=None):
 
 
 def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
-    """Apply palette, stylesheet, and the shared application font policy."""
-    colors = normalize_theme(theme)
+    """Apply palette, flat minimal stylesheet, and bundled font policy."""
+    ensure_app_fonts_loaded(application)
+    tokens = theme_palette_tokens(theme)
+    colors = {key: tokens[key] for key, _label in THEME_COLOR_FIELDS}
 
-    window = colors["window_background"]
-    panel = colors["panel_background"]
-    input_bg = colors["input_background"]
-    log_bg = colors["log_background"]
-    text = colors["text"]
-    muted = colors["muted_text"]
-    border = colors["border"]
-    accent = colors["accent"]
-    accent_hover = colors["accent_hover"]
-    accent_text = colors["accent_text"]
-    success = colors["success"]
-    warning = colors["warning"]
-    media = colors["media_background"]
+    bg = tokens["bg"]
+    sidebar_bg = tokens["sidebar_bg"]
+    panel_bg = tokens["panel_bg"]
+    surface_2 = tokens["surface_2"]
+    surface_hover = tokens["surface_hover"]
+    log_bg = tokens["log_background"]
+    text = tokens["text"]
+    muted = tokens["muted"]
+    subtle = tokens["subtle"]
+    border = tokens["border"]
+    border_strong = tokens["border_strong"]
+    accent = tokens["accent"]
+    accent_hover = tokens["accent_hover"]
+    accent_fg = tokens["accent_fg"]
+    accent_soft = tokens["accent_soft"]
+    success = tokens["success"]
+    warning = tokens["warn"]
+    danger = tokens["danger"]
+    danger_border = tokens["danger_border"]
+    danger_bg = tokens["danger_bg"]
+    danger_hover_bg = tokens["danger_hover_bg"]
+    media = tokens["media_background"]
 
     palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(window))
+    palette.setColor(QPalette.ColorRole.Window, QColor(bg))
     palette.setColor(QPalette.ColorRole.WindowText, QColor(text))
-    palette.setColor(QPalette.ColorRole.Base, QColor(input_bg))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(panel))
+    palette.setColor(QPalette.ColorRole.Base, QColor(surface_2))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(panel_bg))
     palette.setColor(QPalette.ColorRole.Text, QColor(text))
-    palette.setColor(QPalette.ColorRole.Button, QColor(panel))
+    palette.setColor(QPalette.ColorRole.Button, QColor(panel_bg))
     palette.setColor(QPalette.ColorRole.ButtonText, QColor(text))
     palette.setColor(QPalette.ColorRole.Highlight, QColor(accent))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(accent_text))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(accent_fg))
 
     disabled = QColor(muted)
     palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled)
@@ -366,41 +550,84 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
     fz = _font_size(base_font_size)
     fz_sm = max(MIN_FONT_SIZE, fz - 1)
+    fz_md = min(MAX_FONT_SIZE + 2, fz + 2)
     fz_lg = min(MAX_FONT_SIZE + 4, fz + 6)
 
     font = application.font()
+    ui_family = get_ui_font_family(font.family())
+    mono_family = get_mono_font_family()
+    font.setFamily(ui_family)
     font.setPointSize(fz)
     application.setFont(font)
 
     application.setStyleSheet(
         f"""
         QMainWindow, QWidget {{
-            background: {window};
+            background: {bg};
             color: {text};
+            font-family: "{ui_family}", "Segoe UI Variable", "Segoe UI", sans-serif;
             font-size: {fz}pt;
         }}
 
-        QFrame#panel {{
-            background: {panel};
+        QFrame#panel,
+        QFrame#UrlInputCard,
+        QFrame#PreviewCard,
+        QFrame#OptionsCard,
+        QFrame#LowerDock {{
+            background: {panel_bg};
             border: 1px solid {border};
-            border-radius: 8px;
+            border-radius: 10px;
+        }}
+
+        QFrame#DrawerPanel {{
+            background: {panel_bg};
+            border-left: 1px solid {border_strong};
+            border-radius: 0px;
+        }}
+
+        NavigationRail,
+        QFrame#NavigationRail {{
+            background: {sidebar_bg};
+            border-right: 1px solid {border};
+        }}
+
+        TitleBar,
+        QWidget#TitleBar,
+        QFrame#TitleBar {{
+            background: {sidebar_bg};
+            border-bottom: 1px solid {border};
+        }}
+
+        QWidget#AppStatusBar,
+        QFrame#AppStatusBar {{
+            background: {sidebar_bg};
+            border-top: 1px solid {border};
         }}
 
         QLabel#muted {{
             color: {muted};
             font-size: {fz_sm}pt;
+            background: transparent;
+        }}
+
+        QLabel#subtle {{
+            color: {subtle};
+            font-size: {fz_sm}pt;
+            background: transparent;
         }}
 
         QLabel#pageTitle {{
             color: {text};
             font-size: {fz_lg}pt;
             font-weight: 700;
+            background: transparent;
         }}
 
         QLabel#sectionTitle {{
             color: {text};
-            font-size: {min(MAX_FONT_SIZE + 2, fz + 2)}pt;
+            font-size: {fz_md}pt;
             font-weight: 600;
+            background: transparent;
         }}
 
         QLabel#version {{
@@ -408,60 +635,70 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz_sm}pt;
             font-weight: 700;
             padding-left: 10px;
+            background: transparent;
         }}
 
-        QLabel#success {{ color: {success}; }}
-        QLabel#warning {{ color: {warning}; }}
+        QLabel#success {{ color: {success}; background: transparent; }}
+        QLabel#warning {{ color: {warning}; background: transparent; }}
+        QLabel#danger {{ color: {danger}; background: transparent; }}
 
-        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{
-            background: {input_bg};
+        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {{
+            background: {surface_2};
             color: {text};
             border: 1px solid {border};
-            border-radius: 6px;
-            padding: 6px 8px;
+            border-radius: 8px;
+            padding: 6px 10px;
             font-size: {fz}pt;
             selection-background-color: {accent};
-            selection-color: {accent_text};
+            selection-color: {accent_fg};
         }}
 
-        QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QComboBox:hover {{
-            border-color: {accent_hover};
+        QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QComboBox:hover, QSpinBox:hover {{
+            border-color: {border_strong};
         }}
 
-        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
-            border-color: {accent};
-        }}
-
-        QComboBox:hover {{
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
             border-color: {accent};
         }}
 
         QLabel#previewImage {{
             background: {media};
             border: 1px solid {border};
-            border-radius: 6px;
+            border-radius: 8px;
+        }}
+
+        QPlainTextEdit#UrlInput {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-size: {fz}pt;
         }}
 
         QPlainTextEdit#mailContent {{
             background: {media};
             color: {text};
-            font-family: Consolas, monospace;
+            border: 1px solid {border};
+            border-radius: 8px;
+            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
 
         QPlainTextEdit#logBox {{
             background: {log_bg};
             color: {text};
-            border-color: {border};
-            font-family: Consolas, "Cascadia Mono", monospace;
+            border: 1px solid {border};
+            border-radius: 8px;
+            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
 
         QPushButton, QToolButton {{
-            background: {panel};
+            background: {surface_2};
             color: {text};
             border: 1px solid {border};
-            border-radius: 6px;
+            border-radius: 8px;
             padding: 6px 14px;
             font-size: {fz}pt;
             font-weight: 500;
@@ -469,52 +706,146 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QPushButton:hover, QToolButton:hover {{
-            border-color: {accent};
-            background: {input_bg};
+            background: {surface_hover};
+            border-color: {border_strong};
         }}
 
         QPushButton:pressed, QToolButton:pressed {{
             background: {accent_hover};
-            color: {accent_text};
+            color: {accent_fg};
             border-color: {accent_hover};
         }}
 
         QPushButton#primary, QToolButton#primary {{
             background: {accent};
             border-color: {accent};
-            color: {accent_text};
+            color: {accent_fg};
             font-weight: 600;
         }}
 
         QPushButton#primary:hover, QToolButton#primary:hover {{
             background: {accent_hover};
             border-color: {accent_hover};
-            color: {accent_text};
+            color: {accent_fg};
+        }}
+
+        QPushButton#danger, QToolButton#danger {{
+            background: {danger_bg};
+            color: {danger};
+            border: 1px solid {danger_border};
+            border-radius: 8px;
+            font-weight: 600;
+        }}
+
+        QPushButton#danger:hover, QToolButton#danger:hover {{
+            background: {danger_hover_bg};
+            border-color: {danger};
+            color: {danger};
+        }}
+
+        QPushButton#pillTab, QToolButton#pillTab {{
+            background: transparent;
+            color: {muted};
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 5px 12px;
+            font-weight: 500;
+        }}
+
+        QPushButton#pillTab:hover, QToolButton#pillTab:hover {{
+            background: {surface_hover};
+            color: {text};
+            border-color: {border};
+        }}
+
+        QPushButton#pillTab[active="true"],
+        QToolButton#pillTab[active="true"],
+        QPushButton#pillTab:checked,
+        QToolButton#pillTab:checked {{
+            background: {accent_soft};
+            color: {text};
+            border: 1px solid {border_strong};
+            font-weight: 600;
+        }}
+
+        NavigationRail QPushButton,
+        NavigationRail QToolButton,
+        QFrame#NavigationRail QPushButton,
+        QFrame#NavigationRail QToolButton {{
+            background: transparent;
+            color: {muted};
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 7px 10px;
+            text-align: left;
+            font-weight: 500;
+        }}
+
+        NavigationRail QPushButton:hover,
+        NavigationRail QToolButton:hover,
+        QFrame#NavigationRail QPushButton:hover,
+        QFrame#NavigationRail QToolButton:hover {{
+            background: {surface_hover};
+            color: {text};
+        }}
+
+        NavigationRail QPushButton[active="true"],
+        NavigationRail QToolButton[active="true"],
+        NavigationRail QPushButton:checked,
+        NavigationRail QToolButton:checked,
+        QFrame#NavigationRail QPushButton[active="true"],
+        QFrame#NavigationRail QToolButton[active="true"],
+        QFrame#NavigationRail QPushButton:checked,
+        QFrame#NavigationRail QToolButton:checked {{
+            background: {accent_soft};
+            color: {text};
+            border: 1px solid {border_strong};
+            font-weight: 600;
+        }}
+
+        TitleBar QPushButton,
+        TitleBar QToolButton,
+        QWidget#TitleBar QPushButton,
+        QWidget#TitleBar QToolButton {{
+            background: transparent;
+            color: {text};
+            border: 1px solid transparent;
+            border-radius: 6px;
+            padding: 4px 8px;
+            min-height: 20px;
+        }}
+
+        TitleBar QPushButton:hover,
+        TitleBar QToolButton:hover,
+        QWidget#TitleBar QPushButton:hover,
+        QWidget#TitleBar QToolButton:hover {{
+            background: {surface_hover};
+            border-color: {border};
         }}
 
         QPushButton:disabled, QToolButton:disabled {{
-            background: {window};
+            background: {bg};
             color: {muted};
             border-color: {border};
         }}
 
         QProgressBar {{
-            background: {input_bg};
+            background: {surface_2};
             color: {text};
             border: 1px solid {border};
-            border-radius: 4px;
+            border-radius: 6px;
             text-align: center;
-            min-height: 16px;
+            min-height: 14px;
             font-size: {fz_sm}pt;
         }}
 
         QProgressBar::chunk {{
             background: {accent};
-            border-radius: 3px;
+            border-radius: 5px;
         }}
 
         QMenuBar {{
-            background: {panel};
+            background: {sidebar_bg};
             color: {text};
             font-size: {fz}pt;
             border-bottom: 1px solid {border};
@@ -523,29 +854,31 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QMenuBar::item {{
             background: transparent;
             padding: 5px 9px;
+            border-radius: 6px;
         }}
 
         QMenuBar::item:selected {{
-            background: {input_bg};
+            background: {surface_hover};
             color: {text};
         }}
 
         QMenu {{
-            background: {panel};
+            background: {panel_bg};
             color: {text};
-            border: 1px solid {border};
+            border: 1px solid {border_strong};
+            border-radius: 8px;
             padding: 4px;
             font-size: {fz}pt;
         }}
 
         QMenu::item {{
             padding: 6px 24px 6px 10px;
-            border-radius: 4px;
+            border-radius: 6px;
         }}
 
         QMenu::item:selected {{
             background: {accent};
-            color: {accent_text};
+            color: {accent_fg};
         }}
 
         QMenu::separator {{
@@ -555,9 +888,9 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QGroupBox {{
-            background: {panel};
+            background: transparent;
             border: 1px solid {border};
-            border-radius: 6px;
+            border-radius: 8px;
             margin-top: 12px;
             padding-top: 14px;
             font-weight: 600;
@@ -587,25 +920,25 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QTabWidget::pane {{
             border: 1px solid {border};
-            border-radius: 6px;
-            background: {window};
+            border-radius: 8px;
+            background: {bg};
             top: -1px;
         }}
 
         QTabBar::tab {{
-            background: {input_bg};
+            background: {surface_2};
             color: {muted};
             border: 1px solid {border};
-            padding: 8px 18px;
+            padding: 7px 16px;
             font-weight: 500;
-            border-top-left-radius: 6px;
-            border-top-right-radius: 6px;
+            border-top-left-radius: 8px;
+            border-top-right-radius: 8px;
             margin-right: 4px;
             font-size: {fz}pt;
         }}
 
         QTabBar::tab:selected {{
-            background: {panel};
+            background: {panel_bg};
             color: {text};
             border-bottom: 2px solid {accent};
             font-weight: 600;
@@ -613,57 +946,60 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QTabBar::tab:hover {{
             color: {text};
-            background: {input_bg};
-            border-color: {accent_hover};
+            background: {surface_hover};
+            border-color: {border_strong};
         }}
 
         QTableWidget {{
             gridline-color: {border};
             border: 1px solid {border};
+            border-radius: 8px;
             background: {log_bg};
             color: {text};
             selection-background-color: {accent};
-            selection-color: {accent_text};
+            selection-color: {accent_fg};
             font-size: {fz}pt;
         }}
 
         QTableWidget::item:hover {{
-            background: {input_bg};
+            background: {surface_hover};
         }}
 
         QHeaderView::section {{
-            background: {panel};
+            background: {panel_bg};
             color: {muted};
             padding: 6px;
-            border: 1px solid {border};
+            border: none;
+            border-bottom: 1px solid {border};
+            border-right: 1px solid {border};
             font-weight: 600;
             font-size: {fz_sm}pt;
         }}
 
         QScrollBar:vertical, QScrollBar:horizontal {{
-            background: {window};
+            background: transparent;
             border: none;
         }}
 
         QScrollBar:vertical {{
-            width: 12px;
-            margin: 2px;
+            width: 7px;
+            margin: 2px 0;
         }}
 
         QScrollBar:horizontal {{
-            height: 12px;
-            margin: 2px;
+            height: 7px;
+            margin: 0 2px;
         }}
 
         QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
-            background: {border};
-            border-radius: 5px;
-            min-height: 28px;
-            min-width: 28px;
+            background: {border_strong};
+            border-radius: 3px;
+            min-height: 24px;
+            min-width: 24px;
         }}
 
         QScrollBar::handle:hover {{
-            background: {accent_hover};
+            background: {muted};
         }}
 
         QScrollBar::add-line, QScrollBar::sub-line,
@@ -673,20 +1009,21 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QToolTip {{
-            background: {panel};
+            background: {panel_bg};
             color: {text};
-            border: 1px solid {accent};
-            border-radius: 4px;
+            border: 1px solid {border_strong};
+            border-radius: 6px;
             padding: 6px;
             font-size: {fz_sm}pt;
         }}
 
         QComboBox QAbstractItemView {{
-            background: {panel};
+            background: {panel_bg};
             color: {text};
-            border: 1px solid {border};
+            border: 1px solid {border_strong};
+            border-radius: 6px;
             selection-background-color: {accent};
-            selection-color: {accent_text};
+            selection-color: {accent_fg};
             outline: none;
         }}
         """

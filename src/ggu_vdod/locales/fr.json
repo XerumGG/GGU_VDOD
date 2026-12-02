@@ -1,13 +1,21 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#102 Version de développement : v0.3.0",
+    "dev_build": "#103 Version de développement : v0.3.1",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
     "home": "Téléchargeur et File d'attente",
     "auth": "Compte et Sessions",
-    "mailpit": "Boîte de réception locale (Mailpit)"
+    "mailpit": "Boîte de réception locale (Mailpit)",
+    "workspace_section": "ESPACE DE TRAVAIL",
+    "developer_section": "DÉVELOPPEUR",
+    "downloader": "Téléchargeur",
+    "sessions": "Sessions",
+    "test_inbox": "Boîte de test",
+    "advanced_options": "Avancé",
+    "ffmpeg_ready": "FFmpeg prêt",
+    "ffmpeg_missing": "FFmpeg manquant"
   },
   "menu": {
     "file": "Fichier",
@@ -47,7 +55,11 @@
     "minimize_to_tray": "Masquer dans la zone de notification",
     "tray_mode_toggle": "Réduire dans la zone de notification à la fermeture",
     "tray_notifications_toggle": "Notifications de fin dans la zone de notification",
-    "prevent_sleep_toggle": "Empêcher la mise en veille pendant les téléchargements"
+    "prevent_sleep_toggle": "Empêcher la mise en veille pendant les téléchargements",
+    "toggle_sidebar": "Afficher/masquer la barre latérale",
+    "open_advanced": "Options avancées...",
+    "focus_logs": "Aller au journal d'activité",
+    "uninstall_app": "Désinstaller GGU_VDOD..."
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -89,7 +101,18 @@
     "queue_col_status": "Statut",
     "queue_col_progress": "Progression",
     "queue_col_speed": "Vitesse",
-    "queue_col_eta": "Temps restant"
+    "queue_col_eta": "Temps restant",
+    "url_card_title": "Liens multimédias",
+    "url_card_hint": "Une URL par ligne — vidéos, audio ou playlists",
+    "paste_btn": "Coller",
+    "clear_btn": "Effacer",
+    "mode_label": "Mode",
+    "single_video_short": "Vidéo unique seulement",
+    "advanced_btn": "Avancé",
+    "copy_log": "Copier le journal",
+    "queue_empty_title": "La file d'attente est vide",
+    "queue_empty_hint": "Collez un ou plusieurs liens ci-dessus et cliquez sur Démarrer",
+    "open_folder_short": "Ouvrir le dossier"
   },
   "preview": {
     "prev": "◄ Précédent",
@@ -314,5 +337,24 @@
     "completed_body": "{succeeded} élément(s) téléchargé(s) avec succès.",
     "failed_title": "File de téléchargement terminée avec des erreurs",
     "failed_body": "{succeeded} réussi(s), {failed} échoué(s)."
+  },
+  "drawer": {
+    "title": "Options avancées",
+    "subtitle": "Authentification, conversion, découpage et paramètres FFmpeg",
+    "tab_auth": "Auth et médias",
+    "tab_convert": "Conversion et découpe",
+    "tab_ffmpeg": "FFmpeg et bibliothèques",
+    "done_btn": "Terminé",
+    "reset_btn": "Réinitialiser",
+    "preset_templates": "Modèles rapides",
+    "auth_net_section": "Authentification et réseau",
+    "subtitles_section": "Sous-titres",
+    "meta_format_section": "Métadonnées et format",
+    "trim_naming_section": "Découpage et nommage",
+    "lib_card_title": "yt-dlp et bibliothèques principales",
+    "lib_card_desc": "Vérifier les mises à jour des extracteurs et dépendances",
+    "remember_cookies": "Mémoriser le chemin",
+    "ffmpeg_using": "FFmpeg utilisé",
+    "ffmpeg_missing": "FFmpeg non détecté"
   }
 }
