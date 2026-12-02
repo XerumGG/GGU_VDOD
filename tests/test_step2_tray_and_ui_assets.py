@@ -18,7 +18,7 @@ SOURCE_ROOT = PROJECT_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
+from PySide6.QtCore import QByteArray, QBuffer, QEvent, QIODevice, Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import QMessageBox, QSystemTrayIcon
 
@@ -112,6 +112,21 @@ def _make_window(extra_settings=None, *, persist_settings=False):
     if extra_settings:
         settings.update(extra_settings)
     return QtMainWindow(settings=settings, persist_settings=persist_settings)
+
+
+def _cleanup_window(window, qt_app):
+    try:
+        qt_app.removeEventFilter(window)
+    except Exception:
+        pass
+    try:
+        window.force_close()
+        window.deleteLater()
+    except RuntimeError:
+        pass
+    qt_app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+    qt_app.processEvents()
+    qt_app.processEvents()
 
 
 def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isolated_env):
@@ -278,8 +293,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert window.preview_image.text() == ""
         assert not window.preview_image.pixmap().isNull()
     finally:
-        window.force_close()
-        qt_app.processEvents()
+        _cleanup_window(window, qt_app)
 
 
 def test_sleep_inhibition_acquire_release_and_dynamic_toggle(qt_app, isolated_env):
@@ -367,8 +381,7 @@ def test_sleep_inhibition_acquire_release_and_dynamic_toggle(qt_app, isolated_en
         window.force_close()
         inhibitor.release_all.assert_called_once()
     finally:
-        window.force_close()
-        qt_app.processEvents()
+        _cleanup_window(window, qt_app)
 
 
 def test_minimize_to_tray_close_interception_notifications_and_force_close(qt_app, isolated_env):
@@ -437,8 +450,7 @@ def test_minimize_to_tray_close_interception_notifications_and_force_close(qt_ap
                 assert window.force_close() is True
                 mock_tray_hide.assert_called_once()
         finally:
-            window.force_close()
-            qt_app.processEvents()
+            _cleanup_window(window, qt_app)
 
 
 def test_minimized_startup_bring_to_front_and_unavailable_tray_fallback(qt_app, isolated_env):
@@ -457,8 +469,7 @@ def test_minimized_startup_bring_to_front_and_unavailable_tray_fallback(qt_app, 
             assert win.isVisible() is True
             assert qt_app.quitOnLastWindowClosed() is True
         finally:
-            win.force_close()
-            qt_app.processEvents()
+            _cleanup_window(win, qt_app)
 
     # 2. With tray unavailable: graceful fallback
     with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
@@ -476,8 +487,7 @@ def test_minimized_startup_bring_to_front_and_unavailable_tray_fallback(qt_app, 
             # Closing with minimize_to_tray=True still closes normally when tray unavailable
             assert win_no_tray.close() is True
         finally:
-            win_no_tray.force_close()
-            qt_app.processEvents()
+            _cleanup_window(win_no_tray, qt_app)
 
 
 def test_tray_and_sleep_preferences_persist_in_isolated_config_without_leaking(qt_app, isolated_env):
@@ -509,8 +519,7 @@ def test_tray_and_sleep_preferences_persist_in_isolated_config_without_leaking(q
             assert window.prevent_sleep_act.text()
             assert window._tray_quit_act.text()
         finally:
-            window.force_close()
-            qt_app.processEvents()
+            _cleanup_window(window, qt_app)
 
     assert cfg_file.is_file()
     persisted = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -533,8 +542,7 @@ def test_run_uninstall_flow_esc_none_and_cancel_safety(qt_app, isolated_env):
                 wipe_cls.assert_not_called()
                 launch_mock.assert_not_called()
     finally:
-        window.force_close()
-        qt_app.processEvents()
+        _cleanup_window(window, qt_app)
 
 
 def test_duplicate_esc_cancel_only_tracked_and_shutdown_i18n_disconnect(qt_app, isolated_env):
@@ -626,5 +634,4 @@ def test_duplicate_esc_cancel_only_tracked_and_shutdown_i18n_disconnect(qt_app, 
             i18n.set_language("fr", save_pref=False)
             assert window.file_menu.title() == "SENTINEL"
         finally:
-            window.force_close()
-            qt_app.processEvents()
+            _cleanup_window(window, qt_app)

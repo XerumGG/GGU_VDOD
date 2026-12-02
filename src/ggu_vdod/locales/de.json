@@ -355,6 +355,9 @@
     "lib_card_desc": "Nach Updates für Extraktoren und Abhängigkeiten suchen",
     "remember_cookies": "Pfad merken",
     "ffmpeg_using": "FFmpeg aktiv",
-    "ffmpeg_missing": "FFmpeg nicht gefunden"
+    "ffmpeg_missing": "FFmpeg nicht gefunden",
+    "close_tooltip": "Schließen (Esc)",
+    "start_time": "Startzeit",
+    "end_time": "Endzeit"
   }
 }

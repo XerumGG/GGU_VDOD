@@ -355,6 +355,9 @@
     "lib_card_desc": "Buscar actualizaciones de extractores y dependencias",
     "remember_cookies": "Recordar ruta",
     "ffmpeg_using": "Usando FFmpeg",
-    "ffmpeg_missing": "FFmpeg no detectado"
+    "ffmpeg_missing": "FFmpeg no detectado",
+    "close_tooltip": "Cerrar (Esc)",
+    "start_time": "Hora de inicio",
+    "end_time": "Hora de fin"
   }
 }

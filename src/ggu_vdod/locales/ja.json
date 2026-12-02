@@ -355,6 +355,9 @@
     "lib_card_desc": "抽出機能と依存パッケージの更新を確認",
     "remember_cookies": "パスを記憶",
     "ffmpeg_using": "使用中のFFmpeg",
-    "ffmpeg_missing": "FFmpeg が見つかりません"
+    "ffmpeg_missing": "FFmpeg が見つかりません",
+    "close_tooltip": "閉じる (Esc)",
+    "start_time": "開始時刻",
+    "end_time": "終了時刻"
   }
 }

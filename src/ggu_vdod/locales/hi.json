@@ -355,6 +355,9 @@
     "lib_card_desc": "एक्सट्रैक्टर और डाउनलोडर निर्भरता अपडेट जांचें",
     "remember_cookies": "पथ याद रखें",
     "ffmpeg_using": "FFmpeg उपयोग में",
-    "ffmpeg_missing": "FFmpeg नहीं मिला"
+    "ffmpeg_missing": "FFmpeg नहीं मिला",
+    "close_tooltip": "बंद करें (Esc)",
+    "start_time": "प्रारंभ समय",
+    "end_time": "समाप्ति समय"
   }
 }

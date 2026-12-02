@@ -355,6 +355,9 @@
     "lib_card_desc": "Проверить обновления экстракторов и зависимостей",
     "remember_cookies": "Запомнить путь",
     "ffmpeg_using": "Используется FFmpeg",
-    "ffmpeg_missing": "FFmpeg не обнаружен"
+    "ffmpeg_missing": "FFmpeg не обнаружен",
+    "close_tooltip": "Закрыть (Esc)",
+    "start_time": "Время начала",
+    "end_time": "Время окончания"
   }
 }

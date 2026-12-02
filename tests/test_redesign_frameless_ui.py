@@ -130,6 +130,21 @@ def _make_window(qt_app, extra_settings=None, *, persist_settings=False):
     return win
 
 
+def _cleanup_window(win, qt_app):
+    try:
+        qt_app.removeEventFilter(win)
+    except Exception:
+        pass
+    try:
+        win.force_close()
+        win.deleteLater()
+    except RuntimeError:
+        pass
+    qt_app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+    qt_app.processEvents()
+    qt_app.processEvents()
+
+
 def test_frameless_title_bar_drag_regions_theme_sync_and_snap_helpers(qt_app, isolated_env):
     from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 
@@ -186,8 +201,7 @@ def test_frameless_title_bar_drag_regions_theme_sync_and_snap_helpers(qt_app, is
         assert tb.maxBtn.testAttribute(Qt.WidgetAttribute.WA_UnderMouse) is False
         assert tb.maxBtn._state == TitleBarButtonState.NORMAL
     finally:
-        win.force_close()
-        qt_app.processEvents()
+        _cleanup_window(win, qt_app)
 
 
 def test_navigation_rail_collapse_badges_and_status_dots(qt_app, isolated_env):
@@ -256,8 +270,7 @@ def test_navigation_rail_collapse_badges_and_status_dots(qt_app, isolated_env):
         rail.downloader_btn.click()
         assert win.page_stack.currentWidget() is win.content_scroll
     finally:
-        win.force_close()
-        qt_app.processEvents()
+        _cleanup_window(win, qt_app)
 
 
 def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isolated_env):
@@ -279,13 +292,16 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         assert win.content_scroll.verticalScrollBar().maximum() == 0
         assert win.content_scroll.horizontalScrollBar().maximum() == 0
 
-        # 5:7 split between PreviewCard and OptionsCard
+        # 11:10 split between PreviewCard and OptionsCard with symmetrical heights & 208x117 preview
         preview_card = win.preview_title_lbl.parentWidget()
         options_card = win.download_button.parentWidget()
         assert preview_card.objectName() == "PreviewCard"
         assert options_card.objectName() == "OptionsCard"
         assert preview_card.y() == options_card.y()
-        assert preview_card.width() < options_card.width()
+        assert preview_card.minimumWidth() >= 480
+        assert preview_card.width() > options_card.width()
+        assert preview_card.height() == options_card.height()
+        assert win.preview_image.size() == QSize(208, 117)
 
         # Segmented Video | Audio mode toggle & dynamic format/quality combo switching
         assert win.video_radio.isChecked() is True
@@ -360,8 +376,7 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         finally:
             painter.end()
     finally:
-        win.force_close()
-        qt_app.processEvents()
+        _cleanup_window(win, qt_app)
 
 
 def test_advanced_drawer_tabs_esc_reset_override_counter_and_41_keys(qt_app, isolated_env, tmp_path):
@@ -386,7 +401,8 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_41_keys(qt_app, iso
         assert drawer.is_open() is True
         assert drawer.isVisible() is True
         assert win.advanced_toggle.isChecked() is True
-        assert drawer.panel.width() == drawer.PANEL_WIDTH
+        assert drawer.PANEL_WIDTH == 600
+        assert drawer.panel.width() == 600
 
         # Esc closes open drawer
         esc = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
@@ -448,15 +464,14 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_41_keys(qt_app, iso
         assert win.start_time_input.text() == ""
         assert set(win._settings_from_ui().keys()) == EXPECTED_SETTINGS_KEYS
     finally:
-        win.force_close()
-        qt_app.processEvents()
+        _cleanup_window(win, qt_app)
 
 
-def test_progress_updates_throttled_to_30hz_and_flushed_cleanly(qt_app, isolated_env):
+def test_progress_updates_throttled_to_100ms_and_flushed_cleanly(qt_app, isolated_env):
     win = _make_window(qt_app)
     try:
         timer = win._progress_flush_timer
-        assert timer.interval() >= 33
+        assert timer.interval() == 100
         assert timer.isSingleShot() is True
 
         url = "https://example.com/watch?v=throttle"
@@ -503,7 +518,7 @@ def test_progress_updates_throttled_to_30hz_and_flushed_cleanly(qt_app, isolated
     finally:
         win.force_close()
         assert win._progress_flush_timer.isActive() is False
-        qt_app.processEvents()
+        _cleanup_window(win, qt_app)
 
 
 def test_bundled_fonts_loaded_and_all_10_theme_presets_switch_cleanly(qt_app, isolated_env):
@@ -550,5 +565,311 @@ def test_bundled_fonts_loaded_and_all_10_theme_presets_switch_cleanly(qt_app, is
             assert win.content_scroll.verticalScrollBar().maximum() == 0
             assert win.content_scroll.horizontalScrollBar().maximum() == 0
     finally:
-        win.force_close()
+        _cleanup_window(win, qt_app)
+
+
+def test_polish_statusbar_smooth_progress_and_ema_smoothing(qt_app, isolated_env):
+    from PySide6.QtCore import QEasingCurve, QPropertyAnimation
+    from ggu_vdod.ui.qt.widgets import _EMA_ALPHA
+
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
         qt_app.processEvents()
+
+        bar = win.transfer_status
+        assert bar.height() == 38
+        assert bar.minimumHeight() == 38
+        assert bar.maximumHeight() == 38
+
+        # Fixed / min-width telemetry slots prevent horizontal jitter
+        assert bar.download_rate_label.minimumWidth() >= 95
+        assert bar.upload_rate_label.minimumWidth() >= 85
+        assert bar.transferred_label.minimumWidth() >= 155
+        assert bar.eta_label.minimumWidth() >= 80
+        assert bar.pct_label.width() == 42
+        assert bar.pct_label.minimumWidth() == 42
+        assert bar.pct_label.maximumWidth() == 42
+
+        # SmoothProgressBar: 220x8 content box (+1px theme border => 222x10 outer), 0..1000 range, 220ms OutCubic
+        prog = bar.progress
+        assert "min-width: 220px" in prog.styleSheet()
+        assert "max-width: 220px" in prog.styleSheet()
+        assert "min-height: 8px" in prog.styleSheet()
+        assert "max-height: 8px" in prog.styleSheet()
+        assert 220 <= prog.width() <= 222
+        assert 8 <= prog.height() <= 10
+        assert prog.minimum() == 0
+        assert prog.maximum() == 1000
+        assert prog._anim.duration() == 220
+        assert prog._anim.easingCurve().type() == QEasingCurve.Type.OutCubic
+
+        prog.set_target_progress(64.5)
+        assert prog.target_progress == pytest.approx(64.5)
+        assert prog._anim.endValue() == 645
+        assert prog._anim.state() == QPropertyAnimation.State.Running
+
+        prog.set_target_progress(0.0)
+        assert prog.target_progress == 0.0
+        assert prog.value() == 0
+        assert prog._anim.state() == QPropertyAnimation.State.Stopped
+
+        # EMA speed smoothing (alpha=0.25) & idle reset
+        assert _EMA_ALPHA == pytest.approx(0.25)
+        bar.set_transfer_state(
+            status="Status: Downloading...",
+            download_rate="10 MiB/s",
+            upload_rate="2 MiB/s",
+            transferred="10 MiB",
+            eta="00:10",
+            progress=25.0,
+        )
+        assert bar._ema_dl_bps == pytest.approx(10.0 * (1024 ** 2))
+        assert bar._ema_ul_bps == pytest.approx(2.0 * (1024 ** 2))
+
+        bar.set_transfer_state(
+            status="Status: Downloading...",
+            download_rate="2 MiB/s",
+            upload_rate="0 B/s",
+            transferred="12 MiB",
+            eta="00:08",
+            progress=40.0,
+        )
+        # 10 * 0.75 + 2 * 0.25 = 8.0 MB/s
+        assert bar._ema_dl_bps == pytest.approx(8.0 * (1024 ** 2))
+        assert bar._ema_ul_bps == 0.0
+        assert "8.0 MB/s" in bar.download_rate_label.text()
+
+        bar.set_transfer_state(
+            status="Ready",
+            download_rate="5 MiB/s",
+            upload_rate="1 MiB/s",
+            transferred="0 B",
+            eta="—",
+            progress=0.0,
+        )
+        assert bar._ema_dl_bps == 0.0
+        assert bar._ema_ul_bps == 0.0
+        assert bar.download_rate_label.text() == "↓ 0 B/s"
+        assert bar.upload_rate_label.text() == "↑ 0 B/s"
+
+        bar.set_transfer_state(
+            status="Status: Downloading...",
+            download_rate="4 MiB/s",
+            upload_rate="0 B/s",
+            transferred="4 MiB",
+            eta="00:05",
+            progress=50.0,
+        )
+        assert bar._ema_dl_bps > 0.0
+        bar.set_transfer_state(
+            status="Status: Completed",
+            download_rate="4 MiB/s",
+            upload_rate="0 B/s",
+            transferred="8 MiB",
+            eta="00:00",
+            progress=100.0,
+        )
+        assert bar._ema_dl_bps == 0.0
+        assert bar.download_rate_label.text() == "↓ 0 B/s"
+        assert win._progress_flush_timer.interval() == 100
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_polish_combobox_svg_arrows_and_zero_px_font_sizes(qt_app, isolated_env):
+    import re
+    from ggu_vdod.ui.qt.icons import themed_svg_qss_path
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme, theme_palette_tokens
+
+    # Zero font-size: <N>px anywhere in src/ggu_vdod/ui/qt/*.py
+    qt_dir = SOURCE_ROOT / "ggu_vdod" / "ui" / "qt"
+    for py_file in sorted(qt_dir.glob("*.py")):
+        src_text = py_file.read_text(encoding="utf-8")
+        assert re.search(r"font-size\s*:\s*\d+px", src_text) is None, f"px font-size found in {py_file.name}"
+
+    generated_paths: dict[str, str] = {}
+    for theme_name in ("Dark", "White"):
+        theme = THEME_PRESETS[theme_name]
+        tokens = theme_palette_tokens(theme)
+        apply_theme(qt_app, theme)
+        qss = qt_app.styleSheet()
+
+        drop_match = re.search(r"QComboBox::drop-down\s*\{([^}]*)\}", qss)
+        assert drop_match is not None, f"Missing QComboBox::drop-down in {theme_name}"
+        drop_block = drop_match.group(1)
+        assert "border: none;" in drop_block
+        assert "width: 28px;" in drop_block
+
+        arrow_match = re.search(r"QComboBox::down-arrow\s*\{([^}]*)\}", qss)
+        assert arrow_match is not None, f"Missing QComboBox::down-arrow in {theme_name}"
+        arrow_block = arrow_match.group(1)
+        url_match = re.search(r"image:\s*url\(([^)]+)\)", arrow_block)
+        assert url_match is not None, f"Missing SVG url(...) on QComboBox::down-arrow in {theme_name}"
+
+        svg_path = Path(url_match.group(1))
+        assert svg_path.is_file()
+        assert svg_path.suffix.lower() == ".svg"
+        expected_path = themed_svg_qss_path("chevron_down", theme=theme, color=tokens["text"])
+        assert svg_path.as_posix() == expected_path
+        svg_text = svg_path.read_text(encoding="utf-8")
+        assert "currentColor" not in svg_text
+        assert tokens["text"].lower() in svg_text.lower()
+        generated_paths[theme_name] = svg_path.as_posix()
+
+    assert generated_paths["Dark"] != generated_paths["White"]
+
+
+def test_polish_options_widths_batch_nav_and_drawer_icons(qt_app, isolated_env):
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS
+
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Section 3: OptionsCard compact widths
+        assert win._mode_switch_frame.width() == 168
+        assert win._mode_switch_frame.minimumWidth() == 168
+        assert win._mode_switch_frame.maximumWidth() == 168
+
+        assert win.quality_combo.minimumWidth() == 145
+        assert win.quality_combo.maximumWidth() == 185
+        assert 145 <= win.quality_combo.width() <= 185
+
+        assert win.output_format_combo.minimumWidth() == 100
+        assert win.output_format_combo.maximumWidth() == 130
+        assert 100 <= win.output_format_combo.width() <= 130
+
+        # Section 4: Restored batch navigation & drawer close icons across Dark & White themes
+        for theme_name in ("Dark", "White"):
+            win._config["theme_name"] = theme_name
+            win._config["theme_colors"] = THEME_PRESETS[theme_name]
+            win._apply_ui_theme()
+            qt_app.processEvents()
+
+            for btn in (win.prev_batch_btn, win.next_batch_btn):
+                assert btn.size() == QSize(30, 30)
+                assert btn.text() == ""
+                assert btn.iconSize() == QSize(16, 16)
+                assert not btn.icon().isNull()
+
+            close_btn = win.advanced_drawer.close_icon_btn
+            assert close_btn.size() == QSize(32, 32)
+            assert close_btn.iconSize() == QSize(16, 16)
+            assert not close_btn.icon().isNull()
+            assert close_btn.toolTip() == "Close (Esc)"
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_polish_zero_horizontal_scrollbars_drawer_fit_and_amp_escaping(qt_app, isolated_env):
+    import re
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QGroupBox, QLineEdit, QPushButton, QToolButton, QWidget
+
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        drawer = win.advanced_drawer
+        for scroll_or_table in (
+            win.content_scroll,
+            drawer.scroll_area,
+            win.queue_table,
+            win.account_widget.table,
+            win.test_inbox_widget.table,
+        ):
+            assert scroll_or_table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+
+        assert win.content_scroll.horizontalScrollBar().maximum() == 0
+        assert win.queue_table.horizontalScrollBar().maximum() == 0
+
+        drawer.open_drawer(animate=False)
+        qt_app.processEvents()
+        assert drawer.PANEL_WIDTH == 600
+        assert drawer.panel.width() == 600
+
+        # All 3 drawer tabs fit within viewport without horizontal scroll or clipped controls
+        for tab_idx in range(3):
+            drawer.set_current_tab(tab_idx)
+            qt_app.processEvents()
+
+            assert drawer.scroll_area.horizontalScrollBar().maximum() == 0
+            viewport = drawer.scroll_area.viewport()
+            vp_w = viewport.width()
+            assert drawer.stack.width() <= vp_w
+
+            page = drawer.stack.widget(tab_idx)
+            for child in page.findChildren(QWidget):
+                if not isinstance(child, (QPushButton, QToolButton, QLineEdit, QComboBox, QCheckBox)):
+                    continue
+                if not child.isVisible():
+                    continue
+                top_left = child.mapTo(viewport, QPoint(0, 0))
+                assert top_left.x() >= 0, f"Tab {tab_idx} clipped left: {child.objectName() or type(child).__name__}"
+                assert top_left.x() + child.width() <= vp_w + 1, (
+                    f"Tab {tab_idx} overflowed right ({top_left.x() + child.width()} > {vp_w}): "
+                    f"{child.text() if hasattr(child, 'text') else type(child).__name__}"
+                )
+                if isinstance(child, (QPushButton, QToolButton)):
+                    assert child.width() >= child.minimumSizeHint().width()
+
+        # && escaping on drawer tabs and groupboxes (no unescaped single '&')
+        assert drawer.drawer_tab_auth.text() == "Auth && Media"
+        assert drawer.drawer_tab_convert.text() == "Conversion && Trim"
+        assert drawer.drawer_tab_ffmpeg.text() == "FFmpeg && Libraries"
+        for btn in (drawer.drawer_tab_auth, drawer.drawer_tab_convert, drawer.drawer_tab_ffmpeg):
+            assert re.search(r"(?<!&)&(?!&)", btn.text()) is None
+
+        drawer_boxes = (
+            win.auth_box,
+            win.subtitles_box,
+            win.meta_box,
+            win.conv_box,
+            win.trim_box,
+            win.ffmpeg_box,
+            win.lib_box,
+        )
+        for box in drawer_boxes:
+            assert isinstance(box, QGroupBox)
+            title = box.title()
+            if "&" in title:
+                assert "&&" in title
+                assert re.search(r"(?<!&)&(?!&)", title) is None
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_polish_preview_dimensions_card_symmetry_and_uniform_spacing(qt_app, isolated_env):
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        url_card = win.url_text.parentWidget()
+        preview_card = win.preview_title_lbl.parentWidget()
+        options_card = win.download_button.parentWidget()
+
+        assert win.preview_image.size() == QSize(208, 117)
+        assert preview_card.minimumWidth() >= 480
+        assert preview_card.height() == options_card.height()
+
+        scroll_layout = win.content_scroll.widget().layout()
+        sm = scroll_layout.contentsMargins()
+        assert (sm.left(), sm.top(), sm.right(), sm.bottom()) == (16, 16, 16, 16)
+        assert scroll_layout.spacing() == 14
+
+        middle_item = scroll_layout.itemAt(1)
+        assert middle_item is not None and middle_item.layout() is not None
+        assert middle_item.layout().spacing() == 14
+
+        for card in (url_card, preview_card, options_card):
+            m = card.layout().contentsMargins()
+            assert (m.left(), m.top(), m.right(), m.bottom()) == (16, 16, 16, 16)
+    finally:
+        _cleanup_window(win, qt_app)

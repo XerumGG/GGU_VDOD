@@ -560,6 +560,11 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     font.setPointSize(fz)
     application.setFont(font)
 
+    from .icons import themed_svg_qss_path
+
+    chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
+    down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
+
     application.setStyleSheet(
         f"""
         QMainWindow, QWidget {{
@@ -642,7 +647,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QLabel#warning {{ color: {warning}; background: transparent; }}
         QLabel#danger {{ color: {danger}; background: transparent; }}
 
-        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {{
+        QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox {{
             background: {surface_2};
             color: {text};
             border: 1px solid {border};
@@ -651,6 +656,35 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz}pt;
             selection-background-color: {accent};
             selection-color: {accent_fg};
+        }}
+
+        QComboBox {{
+            background-color: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 6px 30px 6px 10px;
+            min-height: 20px;
+            font-size: {fz}pt;
+            selection-background-color: {accent};
+            selection-color: {accent_fg};
+        }}
+
+        QComboBox::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            width: 28px;
+            border: none;
+            border-left: none;
+            background: transparent;
+            margin: 0px;
+        }}
+
+        QComboBox::down-arrow {{
+            {down_arrow_image_rule}
+            width: 12px;
+            height: 12px;
+            margin-right: 4px;
         }}
 
         QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QComboBox:hover, QSpinBox:hover {{

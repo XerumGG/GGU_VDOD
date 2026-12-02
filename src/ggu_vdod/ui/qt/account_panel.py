@@ -225,7 +225,7 @@ class AccountSessionWidget(QWidget):
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
         from ...services.i18n import i18n, t
@@ -264,7 +264,7 @@ class AccountSessionWidget(QWidget):
         self.table_card = QFrame(self)
         self.table_card.setObjectName("panel")
         card_layout = QVBoxLayout(self.table_card)
-        card_layout.setContentsMargins(14, 14, 14, 14)
+        card_layout.setContentsMargins(16, 16, 16, 16)
         card_layout.setSpacing(12)
 
         self.table = QTableWidget(self.table_card)
@@ -276,7 +276,16 @@ class AccountSessionWidget(QWidget):
             t("auth.table_expires", "Expires In"),
             t("auth.table_status", "Status"),
         ])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(3, 110)
+        header.resizeSection(4, 95)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)

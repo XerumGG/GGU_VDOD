@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import logging
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -304,6 +306,46 @@ def render_svg_pixmap(
     )
 
 
+def _resolve_icon_rel_path(name: str) -> tuple[str, str]:
+    raw = str(name or "").replace("\\", "/").strip()
+    if not raw:
+        return "", ""
+    if "/" in raw:
+        rel_path = raw
+        stem = Path(raw).stem
+    else:
+        stem = raw[:-4] if raw.lower().endswith(".svg") else raw
+        rel_path = f"svg/icons/{stem}.svg"
+    safe_stem = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in stem).strip("_") or "icon"
+    return rel_path, safe_stem
+
+
+def themed_svg_qss_path(
+    name: str,
+    theme=None,
+    color: str | None = None,
+) -> str:
+    """Write a theme-colored SVG for QSS ``url(...)`` into temp storage and return its POSIX path."""
+    rel_path, stem = _resolve_icon_rel_path(name)
+    if not rel_path:
+        return ""
+    svg_text = render_svg_string(rel_path, theme=theme, color=color)
+    if not svg_text:
+        return ""
+
+    digest = hashlib.sha256(svg_text.encode("utf-8")).hexdigest()[:16]
+    out_dir = Path(tempfile.gettempdir()) / "ggu_vdod_qss_icons"
+    out_path = out_dir / f"{stem}_{digest}.svg"
+    try:
+        if not out_path.is_file():
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(svg_text, encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Failed to write themed QSS SVG %s: %s", out_path, exc)
+        return ""
+    return out_path.as_posix()
+
+
 def themed_icon(
     icon_name: str,
     *,
@@ -312,14 +354,9 @@ def themed_icon(
     size: int = 18,
 ) -> QIcon:
     """Return a crisp high-DPI ``QIcon`` for ``svg/icons/<icon_name>.svg``."""
-    raw = str(icon_name or "").replace("\\", "/").strip()
-    if not raw:
+    rel_path, _stem = _resolve_icon_rel_path(icon_name)
+    if not rel_path:
         return QIcon()
-    if "/" in raw:
-        rel_path = raw
-    else:
-        stem = raw[:-4] if raw.lower().endswith(".svg") else raw
-        rel_path = f"svg/icons/{stem}.svg"
 
     icon = QIcon()
     for dpr in (1.0, 2.0):
@@ -443,5 +480,6 @@ __all__ = [
     "render_svg_string",
     "theme_svg_replacements",
     "themed_icon",
+    "themed_svg_qss_path",
     "tray_status_icon",
 ]

@@ -355,6 +355,9 @@
     "lib_card_desc": "التحقق من تحديثات أدوات الاستخراج والاعتماديات",
     "remember_cookies": "تذكر المسار",
     "ffmpeg_using": "يستخدم FFmpeg",
-    "ffmpeg_missing": "لم يتم العثور على FFmpeg"
+    "ffmpeg_missing": "لم يتم العثور على FFmpeg",
+    "close_tooltip": "إغلاق (Esc)",
+    "start_time": "وقت البدء",
+    "end_time": "وقت الانتهاء"
   }
 }

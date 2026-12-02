@@ -1,18 +1,72 @@
 """Reusable PySide6 widgets that are independent of downloader logic."""
 
 import logging
+import re
 
-from PySide6.QtCore import QEvent, QThread, Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, QThread, Qt, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
 from shiboken6 import isValid as _is_qt_valid
 
+from ...core.formatting import format_rate
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...services.i18n import i18n, t
 from .theme import app_font_tokens, get_mono_font_family
 
 logger = logging.getLogger(__name__)
 _detached_workers: list = []
+
+_RATE_RE = re.compile(r"^\s*~?\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)?(?:/s)?\s*$")
+_RATE_UNITS = {
+    "": 1.0,
+    "b": 1.0,
+    "bps": 1.0,
+    "bytes": 1.0,
+    "k": 1024.0,
+    "kb": 1024.0,
+    "kib": 1024.0,
+    "m": 1024.0 ** 2,
+    "mb": 1024.0 ** 2,
+    "mib": 1024.0 ** 2,
+    "g": 1024.0 ** 3,
+    "gb": 1024.0 ** 3,
+    "gib": 1024.0 ** 3,
+    "t": 1024.0 ** 4,
+    "tb": 1024.0 ** 4,
+    "tib": 1024.0 ** 4,
+}
+_EMA_ALPHA = 0.25
+_IDLE_STATUSES = frozenset({"ready", "idle", "completed", "done", "cancelled", "canceled", "failed", "error"})
+
+
+def _parse_rate_bps(rate_value) -> float | None:
+    """Parse a human-readable transfer rate string into bytes/sec, or None if unparseable."""
+    if rate_value is None:
+        return 0.0
+    if isinstance(rate_value, (int, float)):
+        return max(0.0, float(rate_value))
+    text = str(rate_value).strip()
+    if not text or text in {"—", "-", "N/A", "n/a"}:
+        return 0.0
+    match = _RATE_RE.match(text)
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = (match.group(2) or "").lower()
+    multiplier = _RATE_UNITS.get(unit)
+    if multiplier is None:
+        return None
+    return max(0.0, number * multiplier)
+
+
+def _is_idle_status(status) -> bool:
+    normalized = str(status or "").strip().lower()
+    if not normalized:
+        return True
+    first_word = normalized.split(None, 1)[0].rstrip(":.,;!")
+    return first_word in _IDLE_STATUSES or any(
+        token in normalized for token in ("completed", "cancelled", "canceled")
+    )
 
 
 def detach_running_worker(worker: QThread, grace_ms: int = 1000) -> None:
@@ -31,60 +85,212 @@ def detach_running_worker(worker: QThread, grace_ms: int = 1000) -> None:
         worker.finished.connect(lambda w=worker: _detached_workers.remove(w) if w in _detached_workers else None)
 
 
+class _ElidedStatusLabel(QLabel):
+    """Single-line status label that elides overflow with an ellipsis without pushing sibling slots."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(max(0, self.minimumWidth()), hint.height())
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        min_w = max(0, self.minimumWidth())
+        return QSize(max(min_w, min(hint.width(), 360)), hint.height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        rect = self.contentsRect()
+        fm = QFontMetrics(self.font())
+        elided = fm.elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, rect.width()))
+        self.style().drawItemText(
+            painter,
+            rect,
+            int(self.alignment()),
+            self.palette(),
+            self.isEnabled(),
+            elided,
+            self.foregroundRole(),
+        )
+
+
+class SmoothProgressBar(QProgressBar):
+    """8px high-resolution (0..1000) progress bar with 220ms OutCubic value animation."""
+
+    progressChanged = Signal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("statusProgress")
+        self.setRange(0, 1000)
+        self.setValue(0)
+        self.setTextVisible(False)
+        self.setFixedSize(220, 8)
+        self.setStyleSheet(
+            "QProgressBar#statusProgress { min-height: 8px; max-height: 8px; "
+            "min-width: 220px; max-width: 220px; border-radius: 4px; }"
+            "QProgressBar#statusProgress::chunk { border-radius: 4px; }"
+        )
+        self._target_pct: float = 0.0
+        self._target_value: int = 0
+        self._anim = QPropertyAnimation(self, b"value", self)
+        self._anim.setDuration(220)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.valueChanged.connect(self._emit_progress_changed)
+        self.destroyed.connect(self._on_destroyed)
+
+    @property
+    def target_progress(self) -> float:
+        return self._target_pct
+
+    def progress_percent(self) -> float:
+        return self.value() / 10.0
+
+    def _emit_progress_changed(self, raw_value: int) -> None:
+        if _is_qt_valid(self):
+            self.progressChanged.emit(raw_value / 10.0)
+
+    def stop_animation(self) -> None:
+        anim = getattr(self, "_anim", None)
+        if anim is not None and _is_qt_valid(anim):
+            try:
+                if anim.state() == QPropertyAnimation.State.Running:
+                    anim.stop()
+            except RuntimeError:
+                pass
+
+    def _on_destroyed(self, *_args) -> None:
+        self.stop_animation()
+
+    def set_target_progress(self, float_pct: float) -> None:
+        if not _is_qt_valid(self):
+            return
+        try:
+            clamped = max(0.0, min(100.0, float(float_pct or 0.0)))
+        except (TypeError, ValueError):
+            clamped = 0.0
+        target_val = int(round(clamped * 10.0))
+
+        if target_val == 0:
+            self._target_pct = 0.0
+            self._target_value = 0
+            self.stop_animation()
+            if self.value() != 0:
+                self.setValue(0)
+            return
+
+        anim = getattr(self, "_anim", None)
+        if (
+            target_val == self._target_value
+            and anim is not None
+            and _is_qt_valid(anim)
+            and (anim.state() == QPropertyAnimation.State.Running or self.value() == target_val)
+        ):
+            self._target_pct = clamped
+            return
+
+        self._target_pct = clamped
+        self._target_value = target_val
+        self.stop_animation()
+        if self.value() == target_val:
+            return
+        if anim is not None and _is_qt_valid(anim):
+            anim.setStartValue(self.value())
+            anim.setEndValue(target_val)
+            anim.start()
+        else:
+            self.setValue(target_val)
+
+
 class TransferStatusBar(QFrame):
-    """Compact bottom status bar with monospace transfer metrics, 6px progress bar, and build label."""
+    """Stabilized bottom status bar with fixed-width telemetry slots, EMA smoothing, and smooth progress."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AppStatusBar")
-        self.setFixedHeight(28)
+        self.setFixedHeight(38)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 2, 12, 2)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 4, 16, 4)
+        layout.setSpacing(12)
+        layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self._last_status = "Ready"
         self._last_dl = "0 B/s"
         self._last_ul = "0 B/s"
         self._last_transferred = "0 B"
         self._last_eta = "—"
+        self._last_pct = 0
+        self._ema_dl_bps = 0.0
+        self._ema_ul_bps = 0.0
 
-        self.status_label = QLabel(self)
+        self.status_label = _ElidedStatusLabel(self)
+        self.status_label.setMinimumWidth(150)
+        self.status_label.setStyleSheet("background: transparent;")
+        layout.addWidget(self.status_label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._separator = QFrame(self)
+        self._separator.setObjectName("statusSeparator")
+        self._separator.setFrameShape(QFrame.Shape.VLine)
+        self._separator.setFixedSize(1, 16)
+        self._separator.setStyleSheet("background: rgba(128, 128, 128, 0.30); border: none;")
+        layout.addWidget(self._separator, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.download_rate_label = QLabel(self)
+        self.download_rate_label.setMinimumWidth(95)
+        self.download_rate_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
         self.upload_rate_label = QLabel(self)
+        self.upload_rate_label.setMinimumWidth(85)
+        self.upload_rate_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
         self.transferred_label = QLabel(self)
+        self.transferred_label.setMinimumWidth(155)
+        self.transferred_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
         self.eta_label = QLabel(self)
-        self._metric_labels = (
-            self.status_label,
+        self.eta_label.setMinimumWidth(80)
+        self.eta_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        self._telemetry_labels = (
             self.download_rate_label,
             self.upload_rate_label,
             self.transferred_label,
             self.eta_label,
         )
-        for widget in self._metric_labels:
+        for widget in self._telemetry_labels:
             widget.setStyleSheet("background: transparent;")
-            layout.addWidget(widget)
+            widget.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        layout.addStretch(1)
+        progress_group = QWidget(self)
+        progress_group.setStyleSheet("background: transparent;")
+        pg_layout = QHBoxLayout(progress_group)
+        pg_layout.setContentsMargins(0, 0, 0, 0)
+        pg_layout.setSpacing(6)
+        pg_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.progress = QProgressBar(self)
-        self.progress.setObjectName("statusProgress")
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
-        self.progress.setMinimumWidth(140)
-        self.progress.setMaximumWidth(220)
-        self.progress.setStyleSheet(
-            "QProgressBar#statusProgress { min-height: 6px; max-height: 6px; border-radius: 3px; }"
-            "QProgressBar#statusProgress::chunk { border-radius: 3px; }"
-        )
-        layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.progress = SmoothProgressBar(progress_group)
+        pg_layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.pct_label = QLabel("0%", progress_group)
+        self.pct_label.setFixedWidth(42)
+        self.pct_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.pct_label.setStyleSheet("background: transparent;")
+        pg_layout.addWidget(self.pct_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        layout.addWidget(progress_group, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.version_label = QLabel(DEVELOPMENT_BUILD_LABEL, self)
         self.version_label.setObjectName("version")
         self.version_label.setToolTip(f"GGU_VDOD Build Version: {DEVELOPMENT_BUILD_LABEL}")
         layout.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self._metric_labels = (self.status_label, *self._telemetry_labels)
+        self._mono_labels = (*self._telemetry_labels, self.pct_label, self.version_label)
 
         self._apply_metric_font()
         self._update_text()
@@ -101,8 +307,15 @@ class TransferStatusBar(QFrame):
         if not _is_qt_valid(self):
             return
         font_tokens = app_font_tokens()
+
+        if _is_qt_valid(self.status_label):
+            status_font = QFont(font_tokens["family"])
+            status_font.setPointSizeF(max(8.5, float(font_tokens["pt"]) - 0.5))
+            status_font.setWeight(QFont.Weight.Medium)
+            self.status_label.setFont(status_font)
+
         mono = QFont(get_mono_font_family(), font_tokens["pt_sm"])
-        for widget in getattr(self, "_metric_labels", ()):
+        for widget in getattr(self, "_mono_labels", ()):
             if _is_qt_valid(widget):
                 widget.setFont(mono)
 
@@ -126,21 +339,41 @@ class TransferStatusBar(QFrame):
             pass
 
     def shutdown(self):
-        """Detach global signals prior to widget destruction."""
+        """Detach global signals and stop progress animations prior to widget destruction."""
         self._disconnect_i18n()
+        progress = getattr(self, "progress", None)
+        if progress is not None and _is_qt_valid(progress):
+            progress.stop_animation()
 
     def closeEvent(self, event):
         self.shutdown()
         super().closeEvent(event)
 
+    def _update_ema_rate(self, attr_name: str, raw_rate, is_idle: bool) -> str:
+        if is_idle:
+            setattr(self, attr_name, 0.0)
+            return "0 B/s"
+        parsed_bps = _parse_rate_bps(raw_rate)
+        if parsed_bps is None:
+            return str(raw_rate or "0 B/s")
+        if parsed_bps <= 0.0:
+            setattr(self, attr_name, 0.0)
+            return "0 B/s"
+        prev_bps = float(getattr(self, attr_name, 0.0) or 0.0)
+        ema_bps = parsed_bps if prev_bps <= 0.0 else (prev_bps * (1.0 - _EMA_ALPHA) + parsed_bps * _EMA_ALPHA)
+        setattr(self, attr_name, ema_bps)
+        return format_rate(ema_bps)
+
     def set_transfer_state(self, status, download_rate="0 B/s", upload_rate="0 B/s", transferred="0 B", eta="—", progress=0):
         self._last_status = status
-        self._last_dl = download_rate
-        self._last_ul = upload_rate
-        self._last_transferred = transferred
-        self._last_eta = eta
+        idle = _is_idle_status(status)
+        self._last_dl = self._update_ema_rate("_ema_dl_bps", download_rate, idle)
+        self._last_ul = self._update_ema_rate("_ema_ul_bps", upload_rate, idle)
+        self._last_transferred = transferred or "0 B"
+        self._last_eta = eta or "—"
+        self.progress.set_target_progress(progress)
+        self._last_pct = int(round(self.progress.target_progress))
         self._update_text()
-        self.progress.setValue(max(0, min(100, int(progress))))
 
     def _update_text(self):
         if not (
@@ -150,16 +383,18 @@ class TransferStatusBar(QFrame):
             and _is_qt_valid(self.upload_rate_label)
             and _is_qt_valid(self.transferred_label)
             and _is_qt_valid(self.eta_label)
+            and _is_qt_valid(self.pct_label)
             and _is_qt_valid(self.version_label)
         ):
             self._disconnect_i18n()
             return
-        st = t("home.status_idle", "Ready") if self._last_status == "Ready" else self._last_status
+        st = t("home.status_idle", "Ready") if self._last_status == "Ready" else str(self._last_status or "")
         self.status_label.setText(st)
-        self.download_rate_label.setText(f"· ↓ {self._last_dl}")
-        self.upload_rate_label.setText(f"· ↑ {self._last_ul}")
-        self.transferred_label.setText(f"· {t('status.transferred', 'Transferred')}: {self._last_transferred}")
-        self.eta_label.setText(f"· {t('status.eta', 'ETA')}: {self._last_eta}")
+        self.download_rate_label.setText(f"↓ {self._last_dl}")
+        self.upload_rate_label.setText(f"↑ {self._last_ul}")
+        self.transferred_label.setText(str(self._last_transferred))
+        self.eta_label.setText(f"{t('status.eta', 'ETA')}: {self._last_eta}")
+        self.pct_label.setText(f"{self._last_pct}%")
         self.version_label.setText(DEVELOPMENT_BUILD_LABEL)
 
     def _retranslate_ui(self):

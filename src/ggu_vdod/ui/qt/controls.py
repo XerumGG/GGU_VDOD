@@ -49,6 +49,11 @@ from .theme import (
 )
 
 
+def _escape_qt_amp(text: str) -> str:
+    """Escape single ampersands for Qt button text while keeping existing '&&' intact."""
+    return re.sub(r"&&|&", "&&", str(text or ""))
+
+
 def _active_theme_dict():
     app = QApplication.instance()
     raw = app.property("ggu_theme") if app is not None else None
@@ -712,9 +717,9 @@ class QueueItemDelegate(QStyledItemDelegate):
 
 
 class AdvancedOptionsDrawer(QWidget):
-    """Right-anchored 540px slide-over drawer overlay with scrim backdrop and 3 segmented sub-tabs."""
+    """Right-anchored responsive slide-over drawer overlay with scrim backdrop and 3 segmented sub-tabs."""
 
-    PANEL_WIDTH = 540
+    PANEL_WIDTH = 600
 
     opened = Signal()
     closed = Signal()
@@ -808,7 +813,7 @@ class AdvancedOptionsDrawer(QWidget):
 
         self.close_icon_btn = QToolButton(self.panel)
         self.close_icon_btn.setAutoRaise(True)
-        self.close_icon_btn.setFixedSize(28, 28)
+        self.close_icon_btn.setFixedSize(32, 32)
         self.close_icon_btn.setIconSize(QSize(16, 16))
         self.close_icon_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_icon_btn.clicked.connect(lambda: self.close_drawer())
@@ -842,10 +847,13 @@ class AdvancedOptionsDrawer(QWidget):
         # Scrollable stacked body
         self.scroll_area = QScrollArea(self.panel)
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self.stack = QStackedWidget()
+        self.stack.setMinimumWidth(0)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.stack.setStyleSheet("QStackedWidget { background: transparent; }")
 
         self.page_auth = QWidget()
@@ -853,6 +861,7 @@ class AdvancedOptionsDrawer(QWidget):
         self.page_ffmpeg = QWidget()
         self._page_layouts: list[QVBoxLayout] = []
         for page in (self.page_auth, self.page_convert, self.page_ffmpeg):
+            page.setMinimumWidth(0)
             page.setStyleSheet("background: transparent;")
             lay = QVBoxLayout(page)
             lay.setContentsMargins(2, 4, 6, 4)
@@ -900,6 +909,7 @@ class AdvancedOptionsDrawer(QWidget):
         for idx, widget in enumerate((auth_widget, convert_widget, ffmpeg_widget)):
             if widget is None:
                 continue
+            widget.setMinimumWidth(0)
             lay = self._page_layouts[idx]
             self._clear_layout_widgets(lay)
             lay.addWidget(widget)
@@ -928,7 +938,12 @@ class AdvancedOptionsDrawer(QWidget):
     def _panel_width_for(self, total_width: int) -> int:
         if total_width <= 0:
             return self.PANEL_WIDTH
-        return min(self.PANEL_WIDTH, max(280, total_width - 40))
+        scaled = int(total_width * 0.52)
+        if scaled >= self.PANEL_WIDTH:
+            target = self.PANEL_WIDTH
+        else:
+            target = max(320, min(620, scaled))
+        return min(target, max(1, total_width - 24))
 
     def sync_geometry(self) -> None:
         parent = self.parentWidget()
@@ -1045,10 +1060,10 @@ class AdvancedOptionsDrawer(QWidget):
         )
         self.drawer_help_btn.setText(t("home.help_btn", "Help"))
         self.drawer_help_btn.setToolTip(t("home.help_btn", "Help"))
-        self.close_icon_btn.setToolTip(t("dialogs.close", "Close"))
-        self.drawer_tab_auth.setText(t("drawer.tab_auth", "Auth & Media"))
-        self.drawer_tab_convert.setText(t("drawer.tab_convert", "Conversion & Trim"))
-        self.drawer_tab_ffmpeg.setText(t("drawer.tab_ffmpeg", "FFmpeg & Libraries"))
+        self.close_icon_btn.setToolTip(t("drawer.close_tooltip", "Close (Esc)"))
+        self.drawer_tab_auth.setText(_escape_qt_amp(t("drawer.tab_auth", "Auth & Media")))
+        self.drawer_tab_convert.setText(_escape_qt_amp(t("drawer.tab_convert", "Conversion & Trim")))
+        self.drawer_tab_ffmpeg.setText(_escape_qt_amp(t("drawer.tab_ffmpeg", "FFmpeg & Libraries")))
         self.reset_btn.setText(t("drawer.reset_btn", "Reset Defaults"))
         self.done_btn.setText(t("drawer.done_btn", "Done"))
 
@@ -1070,8 +1085,15 @@ class AdvancedOptionsDrawer(QWidget):
             self.drawer_help_btn.setIcon(
                 themed_icon("help", theme=active_theme, color=tokens["text"], size=15)
             )
+            self.close_icon_btn.setStyleSheet(
+                "QToolButton { padding: 0px; min-width: 30px; min-height: 30px; "
+                "max-width: 30px; max-height: 30px; border-radius: 8px; "
+                "border: 1px solid transparent; background: transparent; }"
+                f"QToolButton:hover {{ background: {tokens['surface_hover']}; border-color: {tokens['border']}; }}"
+                f"QToolButton:pressed {{ background: {tokens['surface_2']}; border-color: {tokens['border_strong']}; }}"
+            )
             self.close_icon_btn.setIcon(
-                themed_icon("cancel", theme=active_theme, color=tokens["text"], size=16)
+                themed_icon("close", theme=active_theme, color=tokens["text"], size=16)
             )
             done_icon_color = _blend_hex(tokens["accent_fg"], tokens["accent"], 0.04)
             self.done_btn.setIcon(

@@ -355,6 +355,9 @@
     "lib_card_desc": "检查解析器与下载依赖更新",
     "remember_cookies": "记住路径",
     "ffmpeg_using": "正在使用 FFmpeg",
-    "ffmpeg_missing": "未检测到 FFmpeg"
+    "ffmpeg_missing": "未检测到 FFmpeg",
+    "close_tooltip": "关闭 (Esc)",
+    "start_time": "开始时间",
+    "end_time": "结束时间"
   }
 }

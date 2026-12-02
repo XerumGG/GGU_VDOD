@@ -204,7 +204,7 @@ class MailpitTestInboxWidget(QWidget):
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
         from ...services.i18n import i18n, t
@@ -263,12 +263,14 @@ class MailpitTestInboxWidget(QWidget):
         # Horizontal 7:5 Splitter (Left: Message Table Card, Right: Email Content & Verification Links Card)
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(14)
+        self.splitter.setStyleSheet("QSplitter::handle { background: transparent; }")
 
         self.table_card = QFrame(self.splitter)
         self.table_card.setObjectName("panel")
         table_card_layout = QVBoxLayout(self.table_card)
-        table_card_layout.setContentsMargins(12, 12, 12, 12)
-        table_card_layout.setSpacing(8)
+        table_card_layout.setContentsMargins(16, 16, 16, 16)
+        table_card_layout.setSpacing(12)
 
         self.table = QTableWidget(self.table_card)
         self.table.setColumnCount(4)
@@ -278,7 +280,14 @@ class MailpitTestInboxWidget(QWidget):
             t("mailpit.table_subject", "Subject"),
             t("mailpit.table_created", "Created"),
         ])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(3, 90)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -292,8 +301,8 @@ class MailpitTestInboxWidget(QWidget):
         self.preview_card = QFrame(self.splitter)
         self.preview_card.setObjectName("panel")
         prev_layout = QVBoxLayout(self.preview_card)
-        prev_layout.setContentsMargins(12, 12, 12, 12)
-        prev_layout.setSpacing(8)
+        prev_layout.setContentsMargins(16, 16, 16, 16)
+        prev_layout.setSpacing(12)
 
         prev_header = QHBoxLayout()
         prev_header.setSpacing(8)

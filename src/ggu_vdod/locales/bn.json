@@ -355,6 +355,9 @@
     "lib_card_desc": "এক্সট্র্যাক্টর ও ডাউনলোডার আপডেট পরীক্ষা করুন",
     "remember_cookies": "পথ মনে রাখুন",
     "ffmpeg_using": "FFmpeg ব্যবহৃত হচ্ছে",
-    "ffmpeg_missing": "FFmpeg পাওয়া যায়নি"
+    "ffmpeg_missing": "FFmpeg পাওয়া যায়নি",
+    "close_tooltip": "বন্ধ করুন (Esc)",
+    "start_time": "শুরুর সময়",
+    "end_time": "শেষের সময়"
   }
 }
