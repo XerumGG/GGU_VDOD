@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#106 開発ビルド : v0.4.2",
+    "dev_build": "#107 開発ビルド : v0.4.3",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "ログにフォーカス",
     "uninstall_app": "GGU_VDODをアンインストール...",
     "developer_mode": "開発者モード",
-    "import_bookmarks": "ブラウザのブックマークをインポート (.html)..."
+    "import_bookmarks": "ブラウザのブックマークをインポート (.html)...",
+    "clipboard_watcher": "スマートクリップボード監視"
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -264,7 +265,22 @@
     "duplicate_skip": "既存をスキップ",
     "duplicate_better_only": "高画質のみ上書き",
     "duplicate_rename": "自動リネーム",
-    "duplicate_overwrite": "上書き"
+    "duplicate_overwrite": "上書き",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "モード:",
+    "sb_mode_off": "オフ",
+    "sb_mode_mark": "チャプターとして記録",
+    "sb_mode_remove": "区間を削除 / カット",
+    "sb_cat_sponsor": "スポンサー",
+    "sb_cat_intro": "イントロ",
+    "sb_cat_outro": "アウトロ",
+    "sb_cat_selfpromo": "自己宣伝",
+    "sb_cat_interaction": "リアクション促し",
+    "sb_cat_music_offtopic": "非音楽",
+    "sb_cat_preview": "プレビュー",
+    "sb_cat_filler": "つなぎ",
+    "embed_chapters": "チャプターを埋め込む",
+    "split_chapters": "チャプターごとに別ファイルへ分割"
   },
   "converter": {
     "title": "ローカルFFmpegメディアコンバーター",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "スキップ済み (重複)",
     "status_skipped_best": "スキップ済み (既に最高品質)",
     "status_skipped": "スキップ済み"
+  },
+  "clipboard": {
+    "queue_btn": "キューに追加",
+    "download_now_btn": "今すぐダウンロード",
+    "dismiss_tooltip": "閉じる",
+    "indicator_badge": "クリップボード",
+    "indicator_tooltip": "スマートクリップボード監視が有効 — コピーされたメディアURLを監視中",
+    "queued_toast": "{platform} のリンクをキューに追加しました"
   }
 }

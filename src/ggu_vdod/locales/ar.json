@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#106 إصدار التطوير : v0.4.2",
+    "dev_build": "#107 إصدار التطوير : v0.4.3",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "الانتقال إلى سجل العمليات",
     "uninstall_app": "إلغاء تثبيت GGU_VDOD...",
     "developer_mode": "وضع المطور",
-    "import_bookmarks": "استيراد إشارات المتصفح (.html)..."
+    "import_bookmarks": "استيراد إشارات المتصفح (.html)...",
+    "clipboard_watcher": "مراقب الحافظة الذكي"
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "تخطي الموجود",
     "duplicate_better_only": "الجودة الأفضل فقط",
     "duplicate_rename": "إعادة التسمية تلقائيًا",
-    "duplicate_overwrite": "الكتابة فوق الملف"
+    "duplicate_overwrite": "الكتابة فوق الملف",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "الوضع:",
+    "sb_mode_off": "إيقاف",
+    "sb_mode_mark": "تحديد كفصول",
+    "sb_mode_remove": "إزالة / قص المقاطع",
+    "sb_cat_sponsor": "رعاية",
+    "sb_cat_intro": "مقدمة",
+    "sb_cat_outro": "خاتمة",
+    "sb_cat_selfpromo": "ترويج ذاتي",
+    "sb_cat_interaction": "تفاعل",
+    "sb_cat_music_offtopic": "غير موسيقي",
+    "sb_cat_preview": "معاينة",
+    "sb_cat_filler": "حشو",
+    "embed_chapters": "تضمين الفصول",
+    "split_chapters": "تقسيم إلى ملفات منفصلة حسب الفصل"
   },
   "converter": {
     "title": "محول الوسائط المحلي FFmpeg",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "تم التخطي (مكرر)",
     "status_skipped_best": "تم التخطي (أعلى جودة متوفرة بالفعل)",
     "status_skipped": "تم التخطي"
+  },
+  "clipboard": {
+    "queue_btn": "إضافة للقائمة",
+    "download_now_btn": "تنزيل الآن",
+    "dismiss_tooltip": "تجاهل",
+    "indicator_badge": "الحافظة",
+    "indicator_tooltip": "مراقب الحافظة الذكي نشط — يراقب روابط الوسائط المنسوخة",
+    "queued_toast": "تمت إضافة رابط {platform} إلى قائمة الانتظار"
   }
 }

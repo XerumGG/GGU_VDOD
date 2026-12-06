@@ -24,6 +24,11 @@ os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 os.environ.setdefault("PYTHONUTF8", "1")
 
 from ..auth.sanitizer import sanitize_log_text
+from ..config.manager import (
+    _coerce_bool,
+    normalize_sponsorblock_categories,
+    normalize_sponsorblock_mode,
+)
 from ..config.paths import (
     get_default_ffmpeg_dir, get_default_ffmpeg_path,
     get_default_output_dir, get_default_qjs_path,
@@ -39,8 +44,9 @@ from ..core.archive_db import (
     evaluate_duplicate_policy,
 )
 from ..core.constants import (
-    AUDIO_FORMAT_EXTENSIONS, HEIGHT_MAP, MAX_RETRIES, RETRY_WAIT_SECONDS,
-    VIDEO_FORMAT_EXTENSIONS,
+    AUDIO_FORMAT_EXTENSIONS, CHAPTER_OUTPUT_TEMPLATE,
+    DEFAULT_SPONSORBLOCK_CATEGORIES, HEIGHT_MAP, MAX_RETRIES,
+    RETRY_WAIT_SECONDS, VIDEO_FORMAT_EXTENSIONS,
 )
 from ..core.formatting import format_bytes, format_rate
 from ..services import network as network_service
@@ -539,6 +545,72 @@ def _apply_cookies_and_proxy(ydl_opts: dict, settings: dict) -> None:
     proxy = settings.get("proxy")
     if proxy:
         ydl_opts["proxy"] = proxy
+
+
+def apply_sponsorblock_and_chapter_opts(ydl_opts: dict, settings: dict) -> dict:
+    """Apply SponsorBlock, chapter embedding, and chapter splitting options onto *ydl_opts*."""
+    cfg = settings if isinstance(settings, dict) else {}
+    postprocessors = ydl_opts.get("postprocessors")
+    if not isinstance(postprocessors, list):
+        postprocessors = []
+        ydl_opts["postprocessors"] = postprocessors
+
+    mode = normalize_sponsorblock_mode(cfg.get("sponsorblock_mode", "off"))
+    if "sponsorblock_categories" in cfg:
+        categories = normalize_sponsorblock_categories(cfg.get("sponsorblock_categories"))
+    else:
+        categories = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+
+    if mode != "off" and categories:
+        postprocessors.append({
+            "key": "SponsorBlock",
+            "categories": list(categories),
+            "when": "after_filter",
+        })
+        if mode == "mark":
+            modify_pp = {
+                "key": "ModifyChapters",
+                "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l",
+            }
+        else:
+            modify_pp = {
+                "key": "ModifyChapters",
+                "remove_sponsor_segments": set(categories),
+            }
+        meta_idx = next(
+            (i for i, pp in enumerate(postprocessors) if isinstance(pp, dict) and pp.get("key") == "FFmpegMetadata"),
+            None,
+        )
+        if meta_idx is not None:
+            postprocessors.insert(meta_idx, modify_pp)
+        else:
+            postprocessors.append(modify_pp)
+
+    embed_chapters = _coerce_bool(cfg.get("embed_chapters", True), True)
+    if embed_chapters:
+        existing_meta = next(
+            (pp for pp in postprocessors if isinstance(pp, dict) and pp.get("key") == "FFmpegMetadata"),
+            None,
+        )
+        if existing_meta is not None:
+            existing_meta["add_chapters"] = True
+        else:
+            postprocessors.append({"key": "FFmpegMetadata", "add_chapters": True})
+
+    split_chapters = _coerce_bool(cfg.get("split_chapters", False), False)
+    if split_chapters:
+        postprocessors.append({"key": "FFmpegSplitChapters", "force_keyframes": False})
+        existing_outtmpl = ydl_opts.get("outtmpl")
+        if isinstance(existing_outtmpl, dict):
+            outtmpl_dict = dict(existing_outtmpl)
+        elif isinstance(existing_outtmpl, str) and existing_outtmpl:
+            outtmpl_dict = {"default": existing_outtmpl}
+        else:
+            outtmpl_dict = {}
+        outtmpl_dict["chapter"] = CHAPTER_OUTPUT_TEMPLATE
+        ydl_opts["outtmpl"] = outtmpl_dict
+
+    return ydl_opts
 
 
 def _is_credential_auth_mode(auth_mode) -> bool:
@@ -1463,13 +1535,19 @@ class DownloadEngine:
             ydl_opts["subtitleslangs"] = sub_langs or ["en"]
             ydl_opts["postprocessors"].append({"key": "FFmpegEmbedSubtitle"})
 
-        # Metadata & thumbnail embedding
+        # Metadata, chapter & thumbnail embedding
         if settings.get("embed_metadata", True):
-            ydl_opts["postprocessors"].append({"key": "FFmpegMetadata", "add_chapters": True, "add_metadata": True})
+            ydl_opts["postprocessors"].append({
+                "key": "FFmpegMetadata",
+                "add_chapters": _coerce_bool(settings.get("embed_chapters", True), True),
+                "add_metadata": True,
+            })
         if settings.get("embed_thumbnail"):
             ydl_opts["writethumbnail"] = True
             ydl_opts["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg"})
             ydl_opts["postprocessors"].append({"key": "EmbedThumbnail"})
+
+        apply_sponsorblock_and_chapter_opts(ydl_opts, settings)
 
         # Live stream option
         if settings.get("live_start_from_beginning"):
@@ -1650,7 +1728,10 @@ class DownloadEngine:
                                         ydl.options["overwrites"] = True
                                 if decision.action == "rename" and decision.resolved_path is not None:
                                     new_outtmpl = str(decision.resolved_path.with_suffix(".%(ext)s"))
-                                    ydl_opts["outtmpl"] = new_outtmpl
+                                    if isinstance(ydl_opts.get("outtmpl"), dict):
+                                        ydl_opts["outtmpl"]["default"] = new_outtmpl
+                                    else:
+                                        ydl_opts["outtmpl"] = new_outtmpl
                                     for attr_name in ("params", "options"):
                                         container = getattr(ydl, attr_name, None)
                                         if isinstance(container, dict):
@@ -1688,6 +1769,9 @@ class DownloadEngine:
                     for source, destination in (info.get("__files_to_move") or {}).items():
                         _record_job_path(destination)
                         _record_job_path(source)
+                    for chapter in info.get("chapters") or []:
+                        if isinstance(chapter, dict):
+                            _record_job_path(chapter.get("filepath"))
 
                 final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
                 if final_file:

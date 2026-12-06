@@ -3,8 +3,60 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import posixpath
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+MAX_MEDIA_URL_LENGTH: int = 2048
+
+DIRECT_MEDIA_EXTENSIONS: frozenset[str] = frozenset({
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".m3u8",
+    ".mpd",
+    ".mp3",
+    ".m4a",
+    ".flac",
+    ".wav",
+    ".ogg",
+    ".opus",
+    ".aac",
+    ".mov",
+    ".avi",
+    ".ts",
+})
+
+SUPPORTED_MEDIA_PLATFORM_HOSTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("YouTube", ("youtube.com", "youtu.be", "youtube-nocookie.com")),
+    ("Vimeo", ("vimeo.com",)),
+    ("Twitch", ("twitch.tv",)),
+    ("TikTok", ("tiktok.com",)),
+    ("Instagram", ("instagram.com", "instagr.am")),
+    ("X / Twitter", ("x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com")),
+    ("Facebook", ("facebook.com", "fb.watch", "fb.com")),
+    ("Reddit", ("reddit.com", "redd.it", "v.redd.it")),
+    ("SoundCloud", ("soundcloud.com",)),
+    ("Dailymotion", ("dailymotion.com", "dai.ly")),
+    ("Bilibili", ("bilibili.com", "b23.tv")),
+    ("Bandcamp", ("bandcamp.com",)),
+    ("Rumble", ("rumble.com",)),
+    ("Kick", ("kick.com",)),
+    ("LinkedIn", ("linkedin.com",)),
+    ("Pinterest", ("pinterest.com", "pin.it")),
+    ("Threads", ("threads.net", "threads.com")),
+    ("Streamable", ("streamable.com",)),
+    ("Loom", ("loom.com",)),
+    ("Odysee", ("odysee.com",)),
+    ("BitChute", ("bitchute.com",)),
+    ("Mixcloud", ("mixcloud.com",)),
+    ("Audiomack", ("audiomack.com",)),
+    ("Niconico", ("nicovideo.jp", "nico.ms")),
+    ("VK", ("vk.com",)),
+    ("OK.ru", ("ok.ru",)),
+    ("TED", ("ted.com",)),
+    ("Crunchyroll", ("crunchyroll.com",)),
+)
 
 TRACKING_QUERY_PARAMS: frozenset[str] = frozenset({
     "si",
@@ -133,6 +185,43 @@ def clean_url(raw: str) -> str:
 def is_valid_media_url(raw: str) -> bool:
     """Return True when *raw* cleans to a valid HTTP(S) URL."""
     return bool(clean_url(raw))
+
+
+def detect_platform_label(url: str) -> str:
+    """Return a platform label (or ``'Direct Media'``) for supported media URLs, else ``''``."""
+    if not isinstance(url, str):
+        return ""
+    candidate = url.strip()
+    if not candidate or len(candidate) > MAX_MEDIA_URL_LENGTH or any(ch.isspace() for ch in candidate):
+        return ""
+
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.netloc:
+        return ""
+
+    hostname = (parts.hostname or "").lower().rstrip(".")
+    if not hostname or ("." not in hostname and hostname != "localhost"):
+        return ""
+
+    for label, domains in SUPPORTED_MEDIA_PLATFORM_HOSTS:
+        if any(hostname == domain or hostname.endswith(f".{domain}") for domain in domains):
+            return label
+
+    _, ext = posixpath.splitext((parts.path or "").lower())
+    if ext in DIRECT_MEDIA_EXTENSIONS:
+        return "Direct Media"
+
+    return ""
+
+
+def is_supported_media_url(text: str) -> bool:
+    """Return True when *text* is an HTTP(S) URL for a known media host or direct media file."""
+    return bool(detect_platform_label(text))
 
 
 def normalize_and_dedupe_urls(raw_text: str) -> CleanResult:

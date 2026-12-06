@@ -12,7 +12,10 @@ import threading
 from ..core.archive_db import DUPLICATE_POLICIES
 from ..core.constants import (
     DEFAULT_KEY_BINDINGS,
+    DEFAULT_SPONSORBLOCK_CATEGORIES,
     SCROLL_SPEED_DEFAULT,
+    SPONSORBLOCK_CATEGORIES,
+    SPONSORBLOCK_MODES,
     ZOOM_DEFAULT_PERCENT,
     clamp_scroll_speed,
     clamp_zoom_percent,
@@ -30,14 +33,20 @@ _BOOL_KEYS = frozenset({
     "embed_subtitles",
     "auto_subtitles",
     "embed_metadata",
+    "embed_chapters",
+    "split_chapters",
     "embed_thumbnail",
     "live_start_from_beginning",
+    "clipboard_watcher_enabled",
+    "clipboard_auto_start",
     "audio_alerts",
     "minimize_to_tray",
     "tray_notifications",
     "prevent_sleep",
     "developer_mode",
 })
+
+_SPONSORBLOCK_CATEGORY_SET = frozenset(SPONSORBLOCK_CATEGORIES)
 
 _NON_EMPTY_STR_KEYS = frozenset({
     "quality",
@@ -112,6 +121,37 @@ def _coerce_theme_colors(value):
     return cleaned or None
 
 
+def normalize_sponsorblock_mode(value) -> str:
+    """Validate *value* against canonical SponsorBlock modes, defaulting to ``'off'``."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in SPONSORBLOCK_MODES:
+            return candidate
+    return "off"
+
+
+def normalize_sponsorblock_categories(value) -> list[str]:
+    """Normalize SponsorBlock categories from list/tuple/comma-string to canonical lowercase."""
+    if isinstance(value, (list, tuple)):
+        if len(value) == 0:
+            return []
+        tokens = value
+    elif isinstance(value, str):
+        tokens = value.split(",")
+    else:
+        return list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in tokens:
+        if isinstance(item, str):
+            cat = item.strip().lower()
+            if cat in _SPONSORBLOCK_CATEGORY_SET and cat not in seen:
+                seen.add(cat)
+                cleaned.append(cat)
+    return cleaned if cleaned else list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+
+
 def _normalize_settings(data) -> dict:
     """Merge incoming settings over canonical defaults with type validation & clamping."""
     merged = deepcopy(default_settings())
@@ -143,6 +183,10 @@ def _normalize_settings(data) -> dict:
                 candidate = value.strip().lower()
                 if candidate in DUPLICATE_POLICIES:
                     merged["duplicate_policy"] = candidate
+        elif key == "sponsorblock_mode":
+            merged["sponsorblock_mode"] = normalize_sponsorblock_mode(value)
+        elif key == "sponsorblock_categories":
+            merged["sponsorblock_categories"] = normalize_sponsorblock_categories(value)
         elif key == "theme_colors":
             merged["theme_colors"] = _coerce_theme_colors(value)
         elif key in _BOOL_KEYS:
@@ -182,8 +226,15 @@ def default_settings() -> dict:
         "auto_subtitles": False,
         "subtitle_langs": "en.*",
         "embed_metadata": True,
+        "embed_chapters": True,
+        "split_chapters": False,
         "embed_thumbnail": False,
         "live_start_from_beginning": False,
+        # SponsorBlock & clipboard
+        "sponsorblock_mode": "off",
+        "sponsorblock_categories": list(DEFAULT_SPONSORBLOCK_CATEGORIES),
+        "clipboard_watcher_enabled": False,
+        "clipboard_auto_start": False,
         # Local conversion
         "video_codec": "Auto",
         "video_bitrate": "",
@@ -260,7 +311,7 @@ class SettingsManager:
             self._ensure_loaded()
             if key in self._data:
                 value = self._data[key]
-                return deepcopy(value) if isinstance(value, dict) else value
+                return deepcopy(value) if isinstance(value, (dict, list)) else value
             return default_settings().get(key, default)
 
     def set(self, key, value):

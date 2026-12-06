@@ -62,6 +62,7 @@ hiddenimports = [
     'ggu_vdod.ui.qt',
     'ggu_vdod.ui.qt.account_panel',
     'ggu_vdod.ui.qt.application',
+    'ggu_vdod.ui.qt.clipboard_watcher',
     'ggu_vdod.ui.qt.controls',
     'ggu_vdod.ui.qt.dialogs',
     'ggu_vdod.ui.qt.frameless',

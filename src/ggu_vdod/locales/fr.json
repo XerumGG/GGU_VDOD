@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#106 Version de développement : v0.4.2",
+    "dev_build": "#107 Version de développement : v0.4.3",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Aller au journal d'activité",
     "uninstall_app": "Désinstaller GGU_VDOD...",
     "developer_mode": "Mode développeur",
-    "import_bookmarks": "Importer les favoris du navigateur (.html)..."
+    "import_bookmarks": "Importer les favoris du navigateur (.html)...",
+    "clipboard_watcher": "Surveillance intelligente du presse-papiers"
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Ignorer les existants",
     "duplicate_better_only": "Meilleure qualité uniquement",
     "duplicate_rename": "Renommer automatiquement",
-    "duplicate_overwrite": "Écraser"
+    "duplicate_overwrite": "Écraser",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Mode :",
+    "sb_mode_off": "Désactivé",
+    "sb_mode_mark": "Marquer comme chapitres",
+    "sb_mode_remove": "Supprimer / couper les segments",
+    "sb_cat_sponsor": "Sponsor",
+    "sb_cat_intro": "Intro",
+    "sb_cat_outro": "Outro",
+    "sb_cat_selfpromo": "Auto-promo",
+    "sb_cat_interaction": "Interaction",
+    "sb_cat_music_offtopic": "Hors musique",
+    "sb_cat_preview": "Aperçu",
+    "sb_cat_filler": "Remplissage",
+    "embed_chapters": "Intégrer les chapitres",
+    "split_chapters": "Diviser en fichiers séparés par chapitre"
   },
   "converter": {
     "title": "Convertisseur de Médias FFmpeg Local",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Ignoré (Doublon)",
     "status_skipped_best": "Ignoré (Meilleure qualité déjà présente)",
     "status_skipped": "Ignoré"
+  },
+  "clipboard": {
+    "queue_btn": "File d’attente",
+    "download_now_btn": "Télécharger",
+    "dismiss_tooltip": "Ignorer",
+    "indicator_badge": "Presse-papiers",
+    "indicator_tooltip": "Surveillance intelligente du presse-papiers active — écoute des URL média copiées",
+    "queued_toast": "Lien {platform} ajouté à la file"
   }
 }

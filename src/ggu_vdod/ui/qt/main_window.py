@@ -20,10 +20,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from ...config.manager import (
+    normalize_sponsorblock_categories,
+    normalize_sponsorblock_mode,
+    settings_manager,
+)
 from ...config.paths import (
     get_config_dir, get_default_ffmpeg_path, get_default_output_dir,
 )
-from ...config.manager import settings_manager
 from ...config.store import (
     compute_settings_fingerprint, get_config_file, load_history,
     save_history, update_history_entry,
@@ -32,8 +36,8 @@ from ...core.archive_db import ArchiveDB
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
-    DEFAULT_KEY_BINDINGS, FRAME_RATE_OPTIONS,
-    SAMPLE_RATE_OPTIONS, SCROLL_SPEED_DEFAULT,
+    DEFAULT_KEY_BINDINGS, DEFAULT_SPONSORBLOCK_CATEGORIES, FRAME_RATE_OPTIONS,
+    SAMPLE_RATE_OPTIONS, SCROLL_SPEED_DEFAULT, SPONSORBLOCK_CATEGORIES,
     VIDEO_CODEC_OPTIONS,
     VIDEO_OUTPUT_FORMATS, VIDEO_QUALITIES, VIDEO_RESOLUTION_OPTIONS,
     ZOOM_DEFAULT_PERCENT,
@@ -41,13 +45,14 @@ from ...core.constants import (
 )
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.log_buffer import LogBuffer, matches_filter_mode
-from ...core.url_utils import normalize_and_dedupe_urls
+from ...core.url_utils import detect_platform_label, normalize_and_dedupe_urls
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...download.model import DownloadJob, JobStatus
 from ...preview.metadata import download_thumbnail_bytes
 from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
+from .clipboard_watcher import SmartClipboardWatcher
 from .controls import (
     AdvancedOptionsDrawer,
     AnimatedToggleSwitch,
@@ -76,6 +81,17 @@ from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
 
 logger = logging.getLogger(__name__)
+
+_SPONSORBLOCK_CATEGORY_SPECS = (
+    ("sponsor", "advanced.sb_cat_sponsor", "Sponsor"),
+    ("intro", "advanced.sb_cat_intro", "Intro"),
+    ("outro", "advanced.sb_cat_outro", "Outro"),
+    ("selfpromo", "advanced.sb_cat_selfpromo", "Self-Promo"),
+    ("interaction", "advanced.sb_cat_interaction", "Interaction"),
+    ("music_offtopic", "advanced.sb_cat_music_offtopic", "Non-Music"),
+    ("preview", "advanced.sb_cat_preview", "Preview"),
+    ("filler", "advanced.sb_cat_filler", "Filler"),
+)
 
 COMPACT_PREVIEW_WIDTH = 208
 COMPACT_PREVIEW_HEIGHT = 117
@@ -651,6 +667,13 @@ class QtMainWindow(FramelessMainWindow):
 
         self._build_menu()
         self._build_content()
+        self.clipboard_watcher = SmartClipboardWatcher(
+            self,
+            enabled=bool(self._config.get("clipboard_watcher_enabled", False)),
+            auto_start=bool(self._config.get("clipboard_auto_start", False)),
+        )
+        self.clipboard_watcher.queue_requested.connect(self._on_clipboard_queue_requested)
+        self.clipboard_watcher.download_requested.connect(self._on_clipboard_download_requested)
         self._init_tray_icon()
         self._restore_settings()
         self._connect_ui()
@@ -791,6 +814,15 @@ class QtMainWindow(FramelessMainWindow):
         self.prevent_sleep_act.setChecked(bool(self._config.get("prevent_sleep", True)))
         self.prevent_sleep_act.toggled.connect(self._on_prevent_sleep_toggled)
         self.edit_menu.addAction(self.prevent_sleep_act)
+
+        self.clipboard_watcher_act = QAction(t("menu.clipboard_watcher", "Smart Clipboard Watcher"), self)
+        self.clipboard_watcher_act.setCheckable(True)
+        self.clipboard_watcher_act.setChecked(bool(self._config.get("clipboard_watcher_enabled", False)))
+        self.clipboard_watcher_act.setToolTip(
+            t("clipboard.indicator_tooltip", "Smart Clipboard Watcher active — monitoring copied media URLs")
+        )
+        self.clipboard_watcher_act.toggled.connect(self._on_clipboard_watcher_toggled)
+        self.edit_menu.addAction(self.clipboard_watcher_act)
 
         self.edit_menu.addSeparator()
         self.restart_act = QAction(t("menu.restart", "Force restart application (reboot)"), self)
@@ -1637,6 +1669,44 @@ class QtMainWindow(FramelessMainWindow):
         meta_vbox.addLayout(dup_row)
         auth_vbox.addWidget(self.meta_box)
 
+        # SponsorBlock sub-group (Auth & Media)
+        self.sponsorblock_box = QGroupBox(_escape_qt_amp(t("advanced.sponsorblock_group", "SponsorBlock")))
+        sb_vbox = QVBoxLayout(self.sponsorblock_box)
+        sb_vbox.setContentsMargins(16, 18, 16, 16)
+        sb_vbox.setSpacing(10)
+
+        sb_mode_row = QHBoxLayout()
+        sb_mode_row.setSpacing(10)
+        self.sponsorblock_mode_lbl = QLabel(t("advanced.sponsorblock_mode", "Mode:"))
+        self.sponsorblock_mode_combo = QComboBox()
+        self.sponsorblock_mode_combo.addItem(t("advanced.sb_mode_off", "Off"), "off")
+        self.sponsorblock_mode_combo.addItem(t("advanced.sb_mode_mark", "Mark as Chapters"), "mark")
+        self.sponsorblock_mode_combo.addItem(t("advanced.sb_mode_remove", "Remove / Cut Segments"), "remove")
+        self.sponsorblock_mode_combo.setToolTip(
+            "Mark SponsorBlock segments as chapters or cut them out during download."
+        )
+        _configure_drawer_input(self.sponsorblock_mode_combo)
+        sb_mode_row.addWidget(self.sponsorblock_mode_lbl)
+        sb_mode_row.addWidget(self.sponsorblock_mode_combo, 1)
+        sb_vbox.addLayout(sb_mode_row)
+
+        sb_cat_grid = QGridLayout()
+        sb_cat_grid.setContentsMargins(0, 0, 0, 0)
+        sb_cat_grid.setHorizontalSpacing(10)
+        sb_cat_grid.setVerticalSpacing(6)
+        self.sponsorblock_category_checks: dict[str, QCheckBox] = {}
+        for idx, (cat_key, i18n_key, default_lbl) in enumerate(_SPONSORBLOCK_CATEGORY_SPECS):
+            cb = QCheckBox(t(i18n_key, default_lbl))
+            cb.setMinimumWidth(0)
+            cb.setChecked(cat_key in DEFAULT_SPONSORBLOCK_CATEGORIES)
+            sb_cat_grid.addWidget(cb, idx // 4, idx % 4)
+            self.sponsorblock_category_checks[cat_key] = cb
+        for col in range(4):
+            sb_cat_grid.setColumnStretch(col, 1)
+        sb_vbox.addLayout(sb_cat_grid)
+        self._sync_sponsorblock_categories_enabled()
+        auth_vbox.addWidget(self.sponsorblock_box)
+
         # Page 1: Conversion & Trim
         convert_page = QWidget()
         convert_page.setStyleSheet("background: transparent;")
@@ -1751,6 +1821,18 @@ class QtMainWindow(FramelessMainWindow):
         self.pattern_preset_combo.currentIndexChanged.connect(self._on_pattern_preset_changed)
         _configure_drawer_input(self.pattern_preset_combo)
 
+        self.embed_chapters_check = QCheckBox(t("advanced.embed_chapters", "Embed chapters"))
+        self.embed_chapters_check.setChecked(True)
+        self.embed_chapters_check.setMinimumWidth(0)
+        self.embed_chapters_check.setToolTip("Embed chapter markers into the downloaded media container.")
+
+        self.split_chapters_check = QCheckBox(
+            t("advanced.split_chapters", "Split into separate files by chapter")
+        )
+        self.split_chapters_check.setChecked(False)
+        self.split_chapters_check.setMinimumWidth(0)
+        self.split_chapters_check.setToolTip("Split downloaded media into separate files for each chapter.")
+
         self.clean_sidecars_check = QCheckBox(t("advanced.clean_sidecars", "Clean temporary sidecar files after conversion"))
         self.clean_sidecars_check.setChecked(True)
         self.clean_sidecars_check.setToolTip("Automatically remove intermediate conversion files and sidecars after processing.")
@@ -1762,7 +1844,9 @@ class QtMainWindow(FramelessMainWindow):
         trim_grid.addWidget(self.pattern_lbl, 1, 0)
         trim_grid.addWidget(self.pattern_input, 1, 1, 1, 3)
         trim_grid.addWidget(self.pattern_preset_combo, 2, 1, 1, 3)
-        trim_grid.addWidget(self.clean_sidecars_check, 3, 0, 1, 4)
+        trim_grid.addWidget(self.embed_chapters_check, 3, 0, 1, 4)
+        trim_grid.addWidget(self.split_chapters_check, 4, 0, 1, 4)
+        trim_grid.addWidget(self.clean_sidecars_check, 5, 0, 1, 4)
         trim_grid.setColumnStretch(1, 1)
         trim_grid.setColumnStretch(3, 1)
         convert_vbox.addWidget(self.trim_box)
@@ -1843,6 +1927,7 @@ class QtMainWindow(FramelessMainWindow):
         for combo in (
             self.cookie_browser_combo,
             self.duplicate_policy_combo,
+            self.sponsorblock_mode_combo,
             self.video_codec_combo,
             self.resolution_combo,
             self.frame_rate_combo,
@@ -1851,6 +1936,9 @@ class QtMainWindow(FramelessMainWindow):
             self.compression_combo,
         ):
             combo.currentIndexChanged.connect(self._update_advanced_override_indicators)
+        self.sponsorblock_mode_combo.currentIndexChanged.connect(
+            self._sync_sponsorblock_categories_enabled
+        )
         for check in (
             self.remember_cookie_path_check,
             self.download_subs_check,
@@ -1858,6 +1946,8 @@ class QtMainWindow(FramelessMainWindow):
             self.embed_metadata_check,
             self.embed_thumb_check,
             self.live_start_check,
+            self.embed_chapters_check,
+            self.split_chapters_check,
             self.clean_sidecars_check,
         ):
             check.toggled.connect(self._update_advanced_override_indicators)
@@ -1893,6 +1983,17 @@ class QtMainWindow(FramelessMainWindow):
         dup_policy = str(self._config.get("duplicate_policy") or "skip").strip().lower()
         dup_idx = self.duplicate_policy_combo.findData(dup_policy)
         self.duplicate_policy_combo.setCurrentIndex(dup_idx if dup_idx >= 0 else 0)
+        sb_mode = normalize_sponsorblock_mode(self._config.get("sponsorblock_mode", "off"))
+        sb_idx = self.sponsorblock_mode_combo.findData(sb_mode)
+        self.sponsorblock_mode_combo.setCurrentIndex(sb_idx if sb_idx >= 0 else 0)
+        if "sponsorblock_categories" in self._config:
+            sb_cats = normalize_sponsorblock_categories(self._config.get("sponsorblock_categories"))
+        else:
+            sb_cats = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+        sb_cat_set = set(sb_cats)
+        for cat_key, cb in self.sponsorblock_category_checks.items():
+            cb.setChecked(cat_key in sb_cat_set)
+        self._sync_sponsorblock_categories_enabled()
         self._set_combo_value(self.video_codec_combo, self._config.get("video_codec"))
         self.video_bitrate_input.setText(self._config.get("video_bitrate", ""))
         self._set_combo_value(self.resolution_combo, self._config.get("conversion_resolution"))
@@ -1903,6 +2004,8 @@ class QtMainWindow(FramelessMainWindow):
         self.start_time_input.setText(self._config.get("start_time", ""))
         self.end_time_input.setText(self._config.get("end_time", ""))
         self.pattern_input.setText(self._config.get("filename_pattern", ""))
+        self.embed_chapters_check.setChecked(bool(self._config.get("embed_chapters", True)))
+        self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
         self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
         if hasattr(self, "audio_alerts_act"):
             self.audio_alerts_act.blockSignals(True)
@@ -1912,6 +2015,7 @@ class QtMainWindow(FramelessMainWindow):
             ("minimize_to_tray_act", "minimize_to_tray", False),
             ("tray_notifications_act", "tray_notifications", True),
             ("prevent_sleep_act", "prevent_sleep", True),
+            ("clipboard_watcher_act", "clipboard_watcher_enabled", False),
             ("developer_mode_act", "developer_mode", False),
         ):
             act = getattr(self, act_name, None)
@@ -1919,6 +2023,14 @@ class QtMainWindow(FramelessMainWindow):
                 act.blockSignals(True)
                 act.setChecked(bool(self._config.get(cfg_key, default_val)))
                 act.blockSignals(False)
+
+        watcher_enabled = bool(self._config.get("clipboard_watcher_enabled", False))
+        watcher_auto = bool(self._config.get("clipboard_auto_start", False))
+        if hasattr(self, "clipboard_watcher"):
+            self.clipboard_watcher.set_auto_start(watcher_auto)
+            self.clipboard_watcher.set_enabled(watcher_enabled)
+        if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "set_clipboard_watcher_active"):
+            self.transfer_status.set_clipboard_watcher_active(watcher_enabled)
 
         dev_enabled = bool(self._config.get("developer_mode", False))
         if hasattr(self, "nav_rail"):
@@ -2144,6 +2256,10 @@ class QtMainWindow(FramelessMainWindow):
             "live_start_from_beginning": self.live_start_check.isChecked(),
             "exact_format_id": self.format_id_input.text().strip(),
             "duplicate_policy": str(self.duplicate_policy_combo.currentData() or "skip"),
+            "sponsorblock_mode": str(self.sponsorblock_mode_combo.currentData() or "off"),
+            "sponsorblock_categories": self._selected_sponsorblock_categories(),
+            "embed_chapters": self.embed_chapters_check.isChecked(),
+            "split_chapters": self.split_chapters_check.isChecked(),
             "video_codec": self.video_codec_combo.currentText(),
             "video_bitrate": self.video_bitrate_input.text().strip(),
             "conversion_resolution": self.resolution_combo.currentText(),
@@ -2167,6 +2283,8 @@ class QtMainWindow(FramelessMainWindow):
             "minimize_to_tray": self._is_minimize_to_tray_enabled(),
             "tray_notifications": self._is_tray_notifications_enabled(),
             "prevent_sleep": self._is_prevent_sleep_enabled(),
+            "clipboard_watcher_enabled": self._is_clipboard_watcher_enabled(),
+            "clipboard_auto_start": bool(self._config.get("clipboard_auto_start", False)),
             "developer_mode": self._is_developer_mode_enabled(),
             "last_update_check": last_update_check,
         }
@@ -2229,6 +2347,59 @@ class QtMainWindow(FramelessMainWindow):
                 self._sleep_inhibitor.release("Active download queue")
         state = "enabled" if enabled else "disabled"
         self.log_box.appendPlainText(f"[INFO] Prevent system sleep while downloading {state}.")
+
+    def _is_clipboard_watcher_enabled(self) -> bool:
+        if hasattr(self, "clipboard_watcher_act"):
+            return bool(self.clipboard_watcher_act.isChecked())
+        return bool(self._config.get("clipboard_watcher_enabled", False))
+
+    def _on_clipboard_watcher_toggled(self, checked: bool):
+        enabled = bool(checked)
+        self._config["clipboard_watcher_enabled"] = enabled
+        if hasattr(self, "clipboard_watcher"):
+            self.clipboard_watcher.set_enabled(enabled)
+        if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "set_clipboard_watcher_active"):
+            self.transfer_status.set_clipboard_watcher_active(enabled)
+        self._save_settings()
+        state = "enabled" if enabled else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Smart Clipboard Watcher {state}.")
+
+    def suppress_clipboard_watcher(self):
+        watcher = getattr(self, "clipboard_watcher", None)
+        if watcher is not None:
+            watcher.suppress_next_change()
+
+    def _on_clipboard_queue_requested(self, url: str):
+        cleaned = str(url or "").strip()
+        if not cleaned:
+            return
+        added = self._append_urls_to_box([cleaned], log_prefix="Clipboard")
+        if added and not self._preview_timer.isActive():
+            self._schedule_preview()
+        platform = detect_platform_label(cleaned) or "Media"
+        self._show_inline_toast(
+            t("clipboard.queued_toast", "Added {platform} link to queue", platform=platform)
+        )
+
+    def _on_clipboard_download_requested(self, url: str):
+        cleaned = str(url or "").strip()
+        if not cleaned:
+            return
+        self._append_urls_to_box([cleaned], log_prefix="Clipboard")
+        self.set_active_page(0)
+        if not self._is_downloading():
+            self._start_download()
+
+    def _selected_sponsorblock_categories(self) -> list[str]:
+        checks = getattr(self, "sponsorblock_category_checks", {})
+        return [cat for cat in SPONSORBLOCK_CATEGORIES if checks.get(cat) is not None and checks[cat].isChecked()]
+
+    def _sync_sponsorblock_categories_enabled(self, *_args):
+        combo = getattr(self, "sponsorblock_mode_combo", None)
+        mode = str(combo.currentData() or "off") if combo is not None else "off"
+        enabled = mode != "off"
+        for cb in getattr(self, "sponsorblock_category_checks", {}).values():
+            cb.setEnabled(enabled)
 
     def _is_developer_mode_enabled(self) -> bool:
         if hasattr(self, "developer_mode_act"):
@@ -2454,6 +2625,7 @@ class QtMainWindow(FramelessMainWindow):
             return
         clipboard = QApplication.clipboard()
         if clipboard is not None:
+            self.suppress_clipboard_watcher()
             clipboard.setText(text)
 
     def _open_advanced_drawer(self, tab_index: int | None = None):
@@ -2522,6 +2694,12 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if str(self.duplicate_policy_combo.currentData() or "skip") != "skip":
             count += 1
+        if hasattr(self, "sponsorblock_mode_combo") and str(self.sponsorblock_mode_combo.currentData() or "off") != "off":
+            count += 1
+        if hasattr(self, "embed_chapters_check") and not self.embed_chapters_check.isChecked():
+            count += 1
+        if hasattr(self, "split_chapters_check") and self.split_chapters_check.isChecked():
+            count += 1
         if self.video_codec_combo.currentText() != "Auto":
             count += 1
         if self.video_bitrate_input.text().strip():
@@ -2571,6 +2749,11 @@ class QtMainWindow(FramelessMainWindow):
         self.live_start_check.setChecked(False)
         self.format_id_input.clear()
         self.duplicate_policy_combo.setCurrentIndex(0)
+        if hasattr(self, "sponsorblock_mode_combo"):
+            self.sponsorblock_mode_combo.setCurrentIndex(0)
+        for cat_key, cb in getattr(self, "sponsorblock_category_checks", {}).items():
+            cb.setChecked(cat_key in DEFAULT_SPONSORBLOCK_CATEGORIES)
+        self._sync_sponsorblock_categories_enabled()
         self.video_codec_combo.setCurrentIndex(0)
         self.video_bitrate_input.clear()
         self.resolution_combo.setCurrentIndex(0)
@@ -2583,6 +2766,10 @@ class QtMainWindow(FramelessMainWindow):
         self.pattern_input.clear()
         with QSignalBlocker(self.pattern_preset_combo):
             self.pattern_preset_combo.setCurrentIndex(0)
+        if hasattr(self, "embed_chapters_check"):
+            self.embed_chapters_check.setChecked(True)
+        if hasattr(self, "split_chapters_check"):
+            self.split_chapters_check.setChecked(False)
         self.clean_sidecars_check.setChecked(True)
         self._update_advanced_override_indicators()
         if self._persist_settings:
@@ -2741,6 +2928,8 @@ class QtMainWindow(FramelessMainWindow):
             )
             self.preview_image.setText("")
         self._refresh_tray_appearance(theme)
+        if hasattr(self, "clipboard_watcher"):
+            self.clipboard_watcher.refresh_theme(theme)
         if hasattr(self, "ffmpeg_status_label"):
             self._update_ffmpeg_status_label()
         self._refresh_queue_status_colors()
@@ -2854,6 +3043,8 @@ class QtMainWindow(FramelessMainWindow):
         widget = QApplication.focusWidget()
         if not widget:
             return
+        if action in ("copy", "cut"):
+            self.suppress_clipboard_watcher()
         if hasattr(widget, action):
             getattr(widget, action)()
         elif action == "select_all" and hasattr(widget, "selectAll"):
@@ -3294,6 +3485,10 @@ class QtMainWindow(FramelessMainWindow):
                 "live_start_from_beginning": self.live_start_check.isChecked(),
                 "exact_format_id": self.format_id_input.text().strip(),
                 "duplicate_policy": str(self.duplicate_policy_combo.currentData() or "skip"),
+                "sponsorblock_mode": str(self.sponsorblock_mode_combo.currentData() or "off"),
+                "sponsorblock_categories": self._selected_sponsorblock_categories(),
+                "embed_chapters": self.embed_chapters_check.isChecked(),
+                "split_chapters": self.split_chapters_check.isChecked(),
                 "archive_db_path": str(self._archive_db_path),
                 "video_codec": self.video_codec_combo.currentText(),
                 "video_bitrate": self.video_bitrate_input.text().strip(),
@@ -4658,6 +4853,12 @@ class QtMainWindow(FramelessMainWindow):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
+        watcher = getattr(self, "clipboard_watcher", None)
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception as exc:
+                logger.debug("Could not stop clipboard watcher on shutdown: %s", exc)
         if getattr(self, "_i18n_connected", False):
             self._i18n_connected = False
             try:
@@ -5207,6 +5408,11 @@ class QtMainWindow(FramelessMainWindow):
             self.tray_notifications_act.setText(t("menu.tray_notifications_toggle", "Tray Completion Notifications"))
         if hasattr(self, "prevent_sleep_act"):
             self.prevent_sleep_act.setText(t("menu.prevent_sleep_toggle", "Prevent System Sleep While Downloading"))
+        if hasattr(self, "clipboard_watcher_act"):
+            self.clipboard_watcher_act.setText(t("menu.clipboard_watcher", "Smart Clipboard Watcher"))
+            self.clipboard_watcher_act.setToolTip(
+                t("clipboard.indicator_tooltip", "Smart Clipboard Watcher active — monitoring copied media URLs")
+            )
         if hasattr(self, "restart_act"):
             self.restart_act.setText(t("menu.restart", "Force restart application (reboot)"))
         if hasattr(self, "toggle_sidebar_act"):
@@ -5362,6 +5568,18 @@ class QtMainWindow(FramelessMainWindow):
             self.duplicate_policy_combo.setItemText(1, t("advanced.duplicate_better_only", "Better quality only"))
             self.duplicate_policy_combo.setItemText(2, t("advanced.duplicate_rename", "Auto-rename"))
             self.duplicate_policy_combo.setItemText(3, t("advanced.duplicate_overwrite", "Overwrite"))
+        if hasattr(self, "sponsorblock_box"):
+            self.sponsorblock_box.setTitle(_escape_qt_amp(t("advanced.sponsorblock_group", "SponsorBlock")))
+        if hasattr(self, "sponsorblock_mode_lbl"):
+            self.sponsorblock_mode_lbl.setText(t("advanced.sponsorblock_mode", "Mode:"))
+        if hasattr(self, "sponsorblock_mode_combo") and self.sponsorblock_mode_combo.count() >= 3:
+            self.sponsorblock_mode_combo.setItemText(0, t("advanced.sb_mode_off", "Off"))
+            self.sponsorblock_mode_combo.setItemText(1, t("advanced.sb_mode_mark", "Mark as Chapters"))
+            self.sponsorblock_mode_combo.setItemText(2, t("advanced.sb_mode_remove", "Remove / Cut Segments"))
+        for cat_key, i18n_key, default_lbl in _SPONSORBLOCK_CATEGORY_SPECS:
+            cb = getattr(self, "sponsorblock_category_checks", {}).get(cat_key)
+            if cb is not None:
+                cb.setText(t(i18n_key, default_lbl))
         if hasattr(self, "conv_box"):
             self.conv_box.setTitle(_escape_qt_amp(t("advanced.conversion_group", "Local conversion settings")))
         if hasattr(self, "trim_box"):
@@ -5388,8 +5606,18 @@ class QtMainWindow(FramelessMainWindow):
             self.pattern_lbl.setText(t("advanced.pattern_lbl", "Filename pattern (optional):"))
         if hasattr(self, "pattern_preset_combo") and self.pattern_preset_combo.count() > 0:
             self.pattern_preset_combo.setItemText(0, t("drawer.preset_templates", "Quick Templates"))
+        if hasattr(self, "embed_chapters_check"):
+            self.embed_chapters_check.setText(t("advanced.embed_chapters", "Embed chapters"))
+        if hasattr(self, "split_chapters_check"):
+            self.split_chapters_check.setText(
+                t("advanced.split_chapters", "Split into separate files by chapter")
+            )
         if hasattr(self, "clean_sidecars_check"):
             self.clean_sidecars_check.setText(t("advanced.clean_sidecars", "Clean temporary sidecar files after conversion"))
+        if hasattr(self, "clipboard_watcher"):
+            self.clipboard_watcher.retranslate_ui()
+        if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "_sync_clipboard_indicator"):
+            self.transfer_status._sync_clipboard_indicator()
 
         # Bottom Actions & Lower Dock
         if hasattr(self, "download_button"):

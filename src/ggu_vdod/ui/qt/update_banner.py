@@ -343,6 +343,9 @@ class UpdateBanner(QFrame):
         def _copy():
             clipboard = QApplication.clipboard()
             if clipboard is not None:
+                win = self.window()
+                if hasattr(win, "suppress_clipboard_watcher"):
+                    win.suppress_clipboard_watcher()
                 clipboard.setText(details_text)
             copy_btn.setText(t("dialogs.copied", "Copied!"))
 

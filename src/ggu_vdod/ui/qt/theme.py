@@ -613,6 +613,23 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border-top: 1px solid {border};
         }}
 
+        QLabel#ClipboardIndicator {{
+            background: {accent_soft};
+            color: {text};
+            border: 1px solid {border_strong};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+        }}
+
+        QFrame#ClipboardToast {{
+            background: {panel_bg};
+            color: {text};
+            border: 1px solid {border_strong};
+            border-radius: 10px;
+        }}
+
         QLabel#muted {{
             color: {muted};
             font-size: {fz_sm}pt;

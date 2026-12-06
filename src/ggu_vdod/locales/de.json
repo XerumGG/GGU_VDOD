@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#106 Entwicklungs-Build : v0.4.2",
+    "dev_build": "#107 Entwicklungs-Build : v0.4.3",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Aktivitätsprotokoll fokussieren",
     "uninstall_app": "GGU_VDOD deinstallieren...",
     "developer_mode": "Entwicklermodus",
-    "import_bookmarks": "Browser-Lesezeichen importieren (.html)..."
+    "import_bookmarks": "Browser-Lesezeichen importieren (.html)...",
+    "clipboard_watcher": "Smarte Zwischenablage-Überwachung"
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Vorhandene überspringen",
     "duplicate_better_only": "Nur bessere Qualität",
     "duplicate_rename": "Automatisch umbenennen",
-    "duplicate_overwrite": "Überschreiben"
+    "duplicate_overwrite": "Überschreiben",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Modus:",
+    "sb_mode_off": "Aus",
+    "sb_mode_mark": "Als Kapitel markieren",
+    "sb_mode_remove": "Segmente entfernen / schneiden",
+    "sb_cat_sponsor": "Sponsor",
+    "sb_cat_intro": "Intro",
+    "sb_cat_outro": "Outro",
+    "sb_cat_selfpromo": "Eigenwerbung",
+    "sb_cat_interaction": "Interaktion",
+    "sb_cat_music_offtopic": "Nicht-Musik",
+    "sb_cat_preview": "Vorschau",
+    "sb_cat_filler": "Füllmaterial",
+    "embed_chapters": "Kapitel einbetten",
+    "split_chapters": "Nach Kapiteln in separate Dateien aufteilen"
   },
   "converter": {
     "title": "Lokaler FFmpeg-Medienkonverter",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Übersprungen (Duplikat)",
     "status_skipped_best": "Übersprungen (Bereits beste Qualität)",
     "status_skipped": "Übersprungen"
+  },
+  "clipboard": {
+    "queue_btn": "Warteschlange",
+    "download_now_btn": "Jetzt herunterladen",
+    "dismiss_tooltip": "Schließen",
+    "indicator_badge": "Zwischenablage",
+    "indicator_tooltip": "Smarte Zwischenablage-Überwachung aktiv — überwacht kopierte Medien-URLs",
+    "queued_toast": "{platform}-Link zur Warteschlange hinzugefügt"
   }
 }

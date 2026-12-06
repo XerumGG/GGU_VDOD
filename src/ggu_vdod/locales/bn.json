@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#106 ডেভেলপমেন্ট বিল্ড : v0.4.2",
+    "dev_build": "#107 ডেভেলপমেন্ট বিল্ড : v0.4.3",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "লগ দেখুন",
     "uninstall_app": "GGU_VDOD আনইনস্টল করুন...",
     "developer_mode": "ডেভেলপার মোড",
-    "import_bookmarks": "ব্রাউজার বুকমার্ক ইমপোর্ট (.html)..."
+    "import_bookmarks": "ব্রাউজার বুকমার্ক ইমপোর্ট (.html)...",
+    "clipboard_watcher": "স্মার্ট ক্লিপবোর্ড ওয়াচার"
   },
   "home": {
     "url_label": "ভিডিও বা প্লেলিস্ট লিংক প্রবেশ করান (প্রতি লাইনে একটি):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "বিদ্যমানটি এড়িয়ে যান",
     "duplicate_better_only": "শুধু আরও ভালো মান",
     "duplicate_rename": "স্বয়ংক্রিয় নাম পরিবর্তন",
-    "duplicate_overwrite": "ওভাররাইট করুন"
+    "duplicate_overwrite": "ওভাররাইট করুন",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "মোড:",
+    "sb_mode_off": "বন্ধ",
+    "sb_mode_mark": "চ্যাপ্টার হিসেবে চিহ্নিত",
+    "sb_mode_remove": "অংশ সরান / কাটুন",
+    "sb_cat_sponsor": "স্পনসর",
+    "sb_cat_intro": "ইন্ট্রো",
+    "sb_cat_outro": "আউট্রো",
+    "sb_cat_selfpromo": "স্ব-প্রচার",
+    "sb_cat_interaction": "ইন্টারঅ্যাকশন",
+    "sb_cat_music_offtopic": "অ-সঙ্গীত",
+    "sb_cat_preview": "প্রিভিউ",
+    "sb_cat_filler": "ফিলার",
+    "embed_chapters": "চ্যাপ্টার এম্বেড করুন",
+    "split_chapters": "চ্যাপ্টার অনুযায়ী আলাদা ফাইলে ভাগ করুন"
   },
   "converter": {
     "title": "লোকাল FFmpeg মিডিয়া কনভার্টার",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "এড়িয়ে যাওয়া হয়েছে (ডুপ্লিকেট)",
     "status_skipped_best": "এড়িয়ে যাওয়া হয়েছে (ইতিমধ্যেই সেরা মান)",
     "status_skipped": "এড়িয়ে যাওয়া হয়েছে"
+  },
+  "clipboard": {
+    "queue_btn": "কিউ করুন",
+    "download_now_btn": "এখনই ডাউনলোড",
+    "dismiss_tooltip": "বাতিল করুন",
+    "indicator_badge": "ক্লিপবোর্ড",
+    "indicator_tooltip": "স্মার্ট ক্লিপবোর্ড ওয়াচার সক্রিয় — কপি করা মিডিয়া URL পর্যবেক্ষণ করছে",
+    "queued_toast": "{platform} লিংক কিউতে যোগ করা হয়েছে"
   }
 }

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#106 Versión de desarrollo : v0.4.2",
+    "dev_build": "#107 Versión de desarrollo : v0.4.3",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Enfocar registro de actividad",
     "uninstall_app": "Desinstalar GGU_VDOD...",
     "developer_mode": "Modo desarrollador",
-    "import_bookmarks": "Importar marcadores del navegador (.html)..."
+    "import_bookmarks": "Importar marcadores del navegador (.html)...",
+    "clipboard_watcher": "Monitor inteligente del portapapeles"
   },
   "home": {
     "url_label": "Ingrese enlaces de video o lista de reproducción (uno por línea):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Omitir existentes",
     "duplicate_better_only": "Solo mejor calidad",
     "duplicate_rename": "Renombrar automáticamente",
-    "duplicate_overwrite": "Sobrescribir"
+    "duplicate_overwrite": "Sobrescribir",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Modo:",
+    "sb_mode_off": "Desactivado",
+    "sb_mode_mark": "Marcar como capítulos",
+    "sb_mode_remove": "Eliminar / cortar segmentos",
+    "sb_cat_sponsor": "Patrocinio",
+    "sb_cat_intro": "Intro",
+    "sb_cat_outro": "Cierre",
+    "sb_cat_selfpromo": "Autopromo",
+    "sb_cat_interaction": "Interacción",
+    "sb_cat_music_offtopic": "No musical",
+    "sb_cat_preview": "Avance",
+    "sb_cat_filler": "Relleno",
+    "embed_chapters": "Incrustar capítulos",
+    "split_chapters": "Dividir en archivos separados por capítulo"
   },
   "converter": {
     "title": "Convertidor de Medios Local FFmpeg",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Omitido (Duplicado)",
     "status_skipped_best": "Omitido (Ya tiene la mejor calidad)",
     "status_skipped": "Omitido"
+  },
+  "clipboard": {
+    "queue_btn": "A la cola",
+    "download_now_btn": "Descargar ahora",
+    "dismiss_tooltip": "Descartar",
+    "indicator_badge": "Portapapeles",
+    "indicator_tooltip": "Monitor inteligente del portapapeles activo — detectando URLs multimedia copiadas",
+    "queued_toast": "Enlace de {platform} añadido a la cola"
   }
 }

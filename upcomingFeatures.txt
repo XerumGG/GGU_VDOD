@@ -35,14 +35,16 @@ UI, updates, auth & localization
 - Drag-and-Drop & Bookmark Ingest: drop URLs or link files onto URL card + File -> Import browser bookmarks (.html)... (.txt/.m3u8/.csv/.url/.html/.json). #Feat #Done
 - SQLite Archive & Duplicate Policy (v0.4.2): cross-session SQLite WAL download archive (`archive.db`), `duplicate_policy` (`skip` / `better_only` / `rename` / `overwrite`) wired from Advanced Options -> Auth & Media into `DownloadEngine`, plus skipped-job queue status rendering. #Feat #Done
 - Crash-Safe Queue Persistence & Restore Banner (v0.4.2): debounced (250ms) + status-change `queue_snapshot` persistence with startup `QueueRestoreBanner` (`Restore Queue` / `Dismiss`) and clean snapshot clear on completion. #Feat #Done
+- Smart Clipboard Watcher (v0.4.3): debounced (350ms) clipboard monitor with non-activating quick-queue corner toast (`Queue` / `Download Now` / `×`), hover auto-fade pause, self-copy suppression, and URL cleaning. #Feat #Done
+- SponsorBlock & Chapter Controls (v0.4.3): SponsorBlock `off` / `mark` / `remove` modes with 8 selectable categories plus chapter embedding and chapter splitting (`FFmpegSplitChapters`) wired through Advanced Options and `DownloadEngine`. #Feat #Done
 
 IN PROGRESS #WIP
 - Test matrix expansion: live YouTube integration cases, cookie content, network failure. #Test
 
 PLANNED
 Queue: pause/resume partials #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
-Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat · chapter split #Feat · sponsor skipping #Feat
+Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat
 UI: richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
-Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
+Extras: per-site rules #Feat · thumbnail gallery #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
 Security: privacy cleanup center #Security
 Policy: universal coverage via user's own sessions; DRM/private/geo circumvention out of scope — see USP.md. #USP

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#106 开发版本 : v0.4.2",
+    "dev_build": "#107 开发版本 : v0.4.3",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "聚焦活动日志",
     "uninstall_app": "卸载 GGU_VDOD...",
     "developer_mode": "开发者模式",
-    "import_bookmarks": "导入浏览器书签 (.html)..."
+    "import_bookmarks": "导入浏览器书签 (.html)...",
+    "clipboard_watcher": "智能剪贴板监控"
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -264,7 +265,22 @@
     "duplicate_skip": "跳过已存在",
     "duplicate_better_only": "仅更高画质",
     "duplicate_rename": "自动重命名",
-    "duplicate_overwrite": "覆盖"
+    "duplicate_overwrite": "覆盖",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "模式：",
+    "sb_mode_off": "关闭",
+    "sb_mode_mark": "标记为章节",
+    "sb_mode_remove": "移除 / 剪除片段",
+    "sb_cat_sponsor": "赞助商",
+    "sb_cat_intro": "片头",
+    "sb_cat_outro": "片尾",
+    "sb_cat_selfpromo": "自我推广",
+    "sb_cat_interaction": "互动提醒",
+    "sb_cat_music_offtopic": "非音乐片段",
+    "sb_cat_preview": "预告",
+    "sb_cat_filler": "填充内容",
+    "embed_chapters": "嵌入章节",
+    "split_chapters": "按章节拆分为独立文件"
   },
   "converter": {
     "title": "本地 FFmpeg 媒体转换器",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "已跳过 (重复)",
     "status_skipped_best": "已跳过 (已是最佳画质)",
     "status_skipped": "已跳过"
+  },
+  "clipboard": {
+    "queue_btn": "加入队列",
+    "download_now_btn": "立即下载",
+    "dismiss_tooltip": "关闭",
+    "indicator_badge": "剪贴板",
+    "indicator_tooltip": "智能剪贴板监控已启用 — 正在监听复制的媒体链接",
+    "queued_toast": "已将 {platform} 链接加入队列"
   }
 }

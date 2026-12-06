@@ -37,10 +37,14 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "auto_subtitles",
     "subtitle_langs",
     "embed_metadata",
+    "embed_chapters",
+    "split_chapters",
     "embed_thumbnail",
     "live_start_from_beginning",
     "exact_format_id",
     "duplicate_policy",
+    "sponsorblock_mode",
+    "sponsorblock_categories",
     "video_codec",
     "video_bitrate",
     "conversion_resolution",
@@ -64,6 +68,8 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "minimize_to_tray",
     "tray_notifications",
     "prevent_sleep",
+    "clipboard_watcher_enabled",
+    "clipboard_auto_start",
     "developer_mode",
     "last_update_check",
 })
@@ -417,9 +423,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 43 _settings_from_ui() keys
+        # Preserve all 49 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 43
+        assert len(snapshot) == 49
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -856,6 +862,7 @@ def test_polish_zero_horizontal_scrollbars_drawer_fit_and_amp_escaping(qt_app, i
             win.auth_box,
             win.subtitles_box,
             win.meta_box,
+            win.sponsorblock_box,
             win.conv_box,
             win.trim_box,
             win.ffmpeg_box,
@@ -1067,3 +1074,124 @@ def test_startup_queue_restore_banner_show_restore_and_dismiss(qt_app, isolated_
     finally:
         _cleanup_window(win2, qt_app)
         assert win2.archive_db._closed is True
+
+
+def test_sponsorblock_chapters_drawer_roundtrip_badge_and_retranslation(qt_app, isolated_env):
+    from ggu_vdod.core.constants import DEFAULT_SPONSORBLOCK_CATEGORIES, SPONSORBLOCK_CATEGORIES
+    from ggu_vdod.services.i18n import i18n
+
+    win = _make_window(qt_app, persist_settings=True)
+    reloaded = None
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Defaults: mode="off", categories disabled while mode=="off", embed_chapters=True, split_chapters=False
+        assert win.sponsorblock_mode_combo.currentData() == "off"
+        assert len(win.sponsorblock_category_checks) == 8
+        assert list(win.sponsorblock_category_checks.keys()) == list(SPONSORBLOCK_CATEGORIES)
+        for cat, cb in win.sponsorblock_category_checks.items():
+            assert cb.isEnabled() is False
+            assert cb.isChecked() is (cat in DEFAULT_SPONSORBLOCK_CATEGORIES)
+        assert win.embed_chapters_check.isChecked() is True
+        assert win.split_chapters_check.isChecked() is False
+        assert win._count_advanced_overrides() == 0
+
+        # Switching SponsorBlock mode enables all 8 category checkboxes and increments override badge
+        mark_idx = win.sponsorblock_mode_combo.findData("mark")
+        assert mark_idx >= 0
+        win.sponsorblock_mode_combo.setCurrentIndex(mark_idx)
+        qt_app.processEvents()
+        assert all(cb.isEnabled() for cb in win.sponsorblock_category_checks.values())
+        assert win._count_advanced_overrides() == 1
+
+        # Customize categories & chapters
+        win.sponsorblock_category_checks["intro"].setChecked(True)
+        win.sponsorblock_category_checks["selfpromo"].setChecked(False)
+        win.embed_chapters_check.setChecked(False)
+        win.split_chapters_check.setChecked(True)
+        qt_app.processEvents()
+        # 3 overrides: sponsorblock_mode != "off", embed_chapters == False, split_chapters == True
+        assert win._count_advanced_overrides() == 3
+        assert win.nav_rail.advanced_badge.text() == "3"
+        assert win.advanced_toggle.text() == "Advanced (3)"
+
+        snap = win._settings_from_ui()
+        assert snap["sponsorblock_mode"] == "mark"
+        assert snap["sponsorblock_categories"] == ["sponsor", "intro", "interaction"]
+        assert snap["embed_chapters"] is False
+        assert snap["split_chapters"] is True
+        win._save_settings()
+
+        # Reload into fresh window from isolated config.json
+        reloaded = _make_window(qt_app, persist_settings=False)
+        reloaded._config = isolated_env["manager"].snapshot()
+        reloaded._restore_settings()
+        assert reloaded.sponsorblock_mode_combo.currentData() == "mark"
+        assert reloaded.sponsorblock_category_checks["intro"].isEnabled() is True
+        assert reloaded.sponsorblock_category_checks["intro"].isChecked() is True
+        assert reloaded.sponsorblock_category_checks["selfpromo"].isChecked() is False
+        assert reloaded.embed_chapters_check.isChecked() is False
+        assert reloaded.split_chapters_check.isChecked() is True
+        assert reloaded._count_advanced_overrides() == 3
+
+        # Arabic RTL retranslation updates SponsorBlock & Chapter controls cleanly
+        i18n.set_language("ar", save_pref=False)
+        qt_app.processEvents()
+        assert win.sponsorblock_mode_combo.itemText(0) != "Off"
+        assert win.split_chapters_check.text() != "Split into separate files by chapter"
+        i18n.set_language("en", save_pref=False)
+        qt_app.processEvents()
+
+        # Reset Defaults restores SponsorBlock & Chapters back to defaults (0 overrides)
+        win.advanced_drawer.reset_btn.click()
+        qt_app.processEvents()
+        assert win.sponsorblock_mode_combo.currentData() == "off"
+        assert all(not cb.isEnabled() for cb in win.sponsorblock_category_checks.values())
+        assert win.embed_chapters_check.isChecked() is True
+        assert win.split_chapters_check.isChecked() is False
+        assert win._count_advanced_overrides() == 0
+    finally:
+        if reloaded is not None:
+            _cleanup_window(reloaded, qt_app)
+        _cleanup_window(win, qt_app)
+
+
+def test_smart_clipboard_watcher_menu_toggle_statusbar_and_self_copy(qt_app, isolated_env):
+    win = _make_window(qt_app, persist_settings=True)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        act = win.clipboard_watcher_act
+        assert act.isCheckable() is True
+        assert act.isChecked() is False
+        assert act.icon().isNull() is True
+        assert win.clipboard_watcher.is_enabled() is False
+        assert win.transfer_status.clipboard_indicator.isVisible() is False
+
+        # Toggling ON enables watcher, persists setting, and reveals status bar tooltip indicator
+        act.setChecked(True)
+        qt_app.processEvents()
+        assert win.clipboard_watcher.is_enabled() is True
+        assert win._settings_from_ui()["clipboard_watcher_enabled"] is True
+        assert isolated_env["manager"].get("clipboard_watcher_enabled") is True
+        assert win.transfer_status.clipboard_indicator.isVisible() is True
+        assert "clipboard" in win.transfer_status.clipboard_indicator.toolTip().lower()
+
+        # Programmatic Copy Log calls suppress_next_change() before writing clipboard
+        win.log_box.appendPlainText("[INFO] Sample log line")
+        with patch.object(win.clipboard_watcher, "suppress_next_change", wraps=win.clipboard_watcher.suppress_next_change) as sup_spy:
+            win._copy_log_text()
+        assert sup_spy.call_count == 1
+        assert win.clipboard_watcher._suppress_next_change is False or sup_spy.called
+
+        # Close stops watcher cleanly
+        with patch.object(win.clipboard_watcher, "stop", wraps=win.clipboard_watcher.stop) as stop_spy:
+            _cleanup_window(win, qt_app)
+        assert stop_spy.call_count >= 1
+    except Exception:
+        _cleanup_window(win, qt_app)
+        raise

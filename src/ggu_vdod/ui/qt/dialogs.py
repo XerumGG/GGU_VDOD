@@ -1284,6 +1284,11 @@ class DeepMediaInspectorDialog(QDialog):
         if not self._raw_json_text.strip():
             QMessageBox.warning(self, "No Report Data", "No FFprobe JSON report data is available to copy.")
             return
+        win = self.window() if hasattr(self, "window") else None
+        if hasattr(win, "suppress_clipboard_watcher"):
+            win.suppress_clipboard_watcher()
+        elif hasattr(self.parent(), "suppress_clipboard_watcher"):
+            self.parent().suppress_clipboard_watcher()
         QApplication.clipboard().setText(self._raw_json_text)
         QMessageBox.information(self, "Copied", "FFprobe JSON report copied to clipboard.")
 
@@ -1857,6 +1862,9 @@ class LinkHistoryDialog(QDialog):
     def _copy_selected(self):
         urls = self._selected_urls()
         if urls:
+            parent_win = self.parent()
+            if hasattr(parent_win, "suppress_clipboard_watcher"):
+                parent_win.suppress_clipboard_watcher()
             QApplication.clipboard().setText("\n".join(urls))
             msg = "Link copied to clipboard!" if len(urls) == 1 else f"{len(urls)} links copied to clipboard!"
             QMessageBox.information(self, "Copied", msg)
@@ -2480,6 +2488,9 @@ class ErrorAlertDialog(QDialog):
 
         clipboard = QApplication.clipboard()
         if clipboard is not None:
+            parent_win = self.parent()
+            if hasattr(parent_win, "suppress_clipboard_watcher"):
+                parent_win.suppress_clipboard_watcher()
             clipboard.setText(self._formatted_details())
         self.copy_btn.setText(t("dialogs.copied", "Copied!"))
 
@@ -2609,6 +2620,9 @@ class BatchRecoveryDialog(QDialog):
     def _copy_report(self):
         clipboard = QApplication.clipboard()
         if clipboard is not None:
+            parent_win = self.parent()
+            if hasattr(parent_win, "suppress_clipboard_watcher"):
+                parent_win.suppress_clipboard_watcher()
             clipboard.setText(self.report_text)
         self.copy_btn.setText("Copied!")
 

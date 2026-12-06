@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#106 विकास संस्करण : v0.4.2",
+    "dev_build": "#107 विकास संस्करण : v0.4.3",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "गतिविधि लॉग पर जाएं",
     "uninstall_app": "GGU_VDOD अनइंस्टॉल करें...",
     "developer_mode": "डेवलपर मोड",
-    "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)..."
+    "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)...",
+    "clipboard_watcher": "स्मार्ट क्लिपबोर्ड वॉचर"
   },
   "home": {
     "url_label": "वीडियो या प्लेलिस्ट के लिंक दर्ज करें (प्रति पंक्ति एक):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "मौजूदा छोड़ें",
     "duplicate_better_only": "केवल बेहतर गुणवत्ता",
     "duplicate_rename": "स्वतः नाम बदलें",
-    "duplicate_overwrite": "ओवरराइट करें"
+    "duplicate_overwrite": "ओवरराइट करें",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "मोड:",
+    "sb_mode_off": "बंद",
+    "sb_mode_mark": "अध्याय के रूप में चिह्नित करें",
+    "sb_mode_remove": "खंड हटाएं / काटें",
+    "sb_cat_sponsor": "प्रायोजक",
+    "sb_cat_intro": "परिचय",
+    "sb_cat_outro": "समापन",
+    "sb_cat_selfpromo": "स्व-प्रचार",
+    "sb_cat_interaction": "सहभागिता",
+    "sb_cat_music_offtopic": "गैर-संगीत",
+    "sb_cat_preview": "पूर्वावलोकन",
+    "sb_cat_filler": "भराव",
+    "embed_chapters": "अध्याय एम्बेड करें",
+    "split_chapters": "अध्याय के अनुसार अलग फ़ाइलों में विभाजित करें"
   },
   "converter": {
     "title": "लोकल एफएफएमपीईजी मीडिया कनवर्टर",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "छोड़ा गया (डुप्लिकेट)",
     "status_skipped_best": "छोड़ा गया (पहले से सर्वोत्तम गुणवत्ता)",
     "status_skipped": "छोड़ा गया"
+  },
+  "clipboard": {
+    "queue_btn": "कतार में जोड़ें",
+    "download_now_btn": "अभी डाउनलोड करें",
+    "dismiss_tooltip": "बंद करें",
+    "indicator_badge": "क्लिपबोर्ड",
+    "indicator_tooltip": "स्मार्ट क्लिपबोर्ड वॉचर सक्रिय — कॉपी किए गए मीडिया URL की निगरानी कर रहा है",
+    "queued_toast": "{platform} लिंक कतार में जोड़ा गया"
   }
 }

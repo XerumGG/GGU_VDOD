@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#106 Development build : v0.4.2",
+    "dev_build": "#107 Development build : v0.4.3",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Focus activity log",
     "uninstall_app": "Uninstall GGU_VDOD...",
     "developer_mode": "Developer Mode",
-    "import_bookmarks": "Import browser bookmarks (.html)..."
+    "import_bookmarks": "Import browser bookmarks (.html)...",
+    "clipboard_watcher": "Smart Clipboard Watcher"
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Skip existing",
     "duplicate_better_only": "Better quality only",
     "duplicate_rename": "Auto-rename",
-    "duplicate_overwrite": "Overwrite"
+    "duplicate_overwrite": "Overwrite",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Mode:",
+    "sb_mode_off": "Off",
+    "sb_mode_mark": "Mark as Chapters",
+    "sb_mode_remove": "Remove / Cut Segments",
+    "sb_cat_sponsor": "Sponsor",
+    "sb_cat_intro": "Intro",
+    "sb_cat_outro": "Outro",
+    "sb_cat_selfpromo": "Self-Promo",
+    "sb_cat_interaction": "Interaction",
+    "sb_cat_music_offtopic": "Non-Music",
+    "sb_cat_preview": "Preview",
+    "sb_cat_filler": "Filler",
+    "embed_chapters": "Embed chapters",
+    "split_chapters": "Split into separate files by chapter"
   },
   "converter": {
     "title": "Local FFmpeg Media Converter",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Skipped (Duplicate)",
     "status_skipped_best": "Skipped (Already best quality)",
     "status_skipped": "Skipped"
+  },
+  "clipboard": {
+    "queue_btn": "Queue",
+    "download_now_btn": "Download Now",
+    "dismiss_tooltip": "Dismiss",
+    "indicator_badge": "Clipboard",
+    "indicator_tooltip": "Smart Clipboard Watcher active — monitoring copied media URLs",
+    "queued_toast": "Added {platform} link to queue"
   }
 }

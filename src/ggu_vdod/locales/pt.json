@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#106 Versão de desenvolvimento : v0.4.2",
+    "dev_build": "#107 Versão de desenvolvimento : v0.4.3",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Focar registro de atividade",
     "uninstall_app": "Desinstalar GGU_VDOD...",
     "developer_mode": "Modo de desenvolvedor",
-    "import_bookmarks": "Importar favoritos do navegador (.html)..."
+    "import_bookmarks": "Importar favoritos do navegador (.html)...",
+    "clipboard_watcher": "Monitor inteligente da área de transferência"
   },
   "home": {
     "url_label": "Insira links de vídeo ou playlist (um por linha):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Ignorar existentes",
     "duplicate_better_only": "Apenas qualidade melhor",
     "duplicate_rename": "Renomear automaticamente",
-    "duplicate_overwrite": "Sobrescrever"
+    "duplicate_overwrite": "Sobrescrever",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Modo:",
+    "sb_mode_off": "Desligado",
+    "sb_mode_mark": "Marcar como capítulos",
+    "sb_mode_remove": "Remover / cortar segmentos",
+    "sb_cat_sponsor": "Patrocínio",
+    "sb_cat_intro": "Intro",
+    "sb_cat_outro": "Encerramento",
+    "sb_cat_selfpromo": "Autopromo",
+    "sb_cat_interaction": "Interação",
+    "sb_cat_music_offtopic": "Não música",
+    "sb_cat_preview": "Prévia",
+    "sb_cat_filler": "Enchimento",
+    "embed_chapters": "Incorporar capítulos",
+    "split_chapters": "Dividir em arquivos separados por capítulo"
   },
   "converter": {
     "title": "Conversor de Mídia Local FFmpeg",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Ignorado (Duplicado)",
     "status_skipped_best": "Ignorado (Já na melhor qualidade)",
     "status_skipped": "Ignorado"
+  },
+  "clipboard": {
+    "queue_btn": "Na fila",
+    "download_now_btn": "Baixar agora",
+    "dismiss_tooltip": "Dispensar",
+    "indicator_badge": "Área de transf.",
+    "indicator_tooltip": "Monitor inteligente da área de transferência ativo — observando URLs de mídia copiadas",
+    "queued_toast": "Link do {platform} adicionado à fila"
   }
 }

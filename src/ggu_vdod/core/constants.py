@@ -65,6 +65,20 @@ MAX_RETRIES = 5
 RETRY_WAIT_SECONDS = 5
 CONNECTIVITY_ENDPOINTS = (("1.1.1.1", 53), ("8.8.8.8", 53), ("www.youtube.com", 443))
 
+SPONSORBLOCK_MODES = ("off", "mark", "remove")
+SPONSORBLOCK_CATEGORIES = (
+    "sponsor",
+    "intro",
+    "outro",
+    "selfpromo",
+    "interaction",
+    "music_offtopic",
+    "preview",
+    "filler",
+)
+DEFAULT_SPONSORBLOCK_CATEGORIES = ("sponsor", "selfpromo", "interaction")
+CHAPTER_OUTPUT_TEMPLATE = "%(title)s/%(section_number)02d - %(section_title)s.%(ext)s"
+
 SCROLL_SPEED_MIN = 1
 SCROLL_SPEED_MAX = 6
 SCROLL_SPEED_DEFAULT = 1

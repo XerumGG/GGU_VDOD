@@ -284,6 +284,13 @@ class TransferStatusBar(QFrame):
 
         layout.addWidget(progress_group, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        self.clipboard_indicator = QLabel(t("clipboard.indicator_badge", "Clipboard"), self)
+        self.clipboard_indicator.setObjectName("ClipboardIndicator")
+        self.clipboard_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clipboard_indicator.setVisible(False)
+        self._clipboard_watcher_active = False
+        layout.addWidget(self.clipboard_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.version_label = QLabel(DEVELOPMENT_BUILD_LABEL, self)
         self.version_label.setObjectName("version")
         self.version_label.setToolTip(f"GGU_VDOD Build Version: {DEVELOPMENT_BUILD_LABEL}")
@@ -396,6 +403,28 @@ class TransferStatusBar(QFrame):
         self.eta_label.setText(f"{t('status.eta', 'ETA')}: {self._last_eta}")
         self.pct_label.setText(f"{self._last_pct}%")
         self.version_label.setText(DEVELOPMENT_BUILD_LABEL)
+        self._sync_clipboard_indicator()
+
+    def set_clipboard_watcher_active(self, active: bool) -> None:
+        self._clipboard_watcher_active = bool(active)
+        self._sync_clipboard_indicator()
+
+    def _sync_clipboard_indicator(self) -> None:
+        indicator = getattr(self, "clipboard_indicator", None)
+        if indicator is None or not _is_qt_valid(indicator):
+            return
+        active = bool(getattr(self, "_clipboard_watcher_active", False))
+        indicator.setText(t("clipboard.indicator_badge", "Clipboard"))
+        if active:
+            indicator.setToolTip(
+                t(
+                    "clipboard.indicator_tooltip",
+                    "Smart Clipboard Watcher active — monitoring copied media URLs",
+                )
+            )
+        else:
+            indicator.setToolTip("")
+        indicator.setVisible(active)
 
     def _retranslate_ui(self):
         self._update_text()

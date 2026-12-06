@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#106 Сборка для разработчиков : v0.4.2",
+    "dev_build": "#107 Сборка для разработчиков : v0.4.3",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -61,7 +61,8 @@
     "focus_logs": "Перейти к журналу",
     "uninstall_app": "Удалить GGU_VDOD...",
     "developer_mode": "Режим разработчика",
-    "import_bookmarks": "Импорт закладок браузера (.html)..."
+    "import_bookmarks": "Импорт закладок браузера (.html)...",
+    "clipboard_watcher": "Умный мониторинг буфера обмена"
   },
   "home": {
     "url_label": "Введите ссылки на видео или плейлист (по одной на строку):",
@@ -264,7 +265,22 @@
     "duplicate_skip": "Пропускать существующие",
     "duplicate_better_only": "Только лучшее качество",
     "duplicate_rename": "Автопереименование",
-    "duplicate_overwrite": "Перезаписать"
+    "duplicate_overwrite": "Перезаписать",
+    "sponsorblock_group": "SponsorBlock",
+    "sponsorblock_mode": "Режим:",
+    "sb_mode_off": "Выкл.",
+    "sb_mode_mark": "Отметить как главы",
+    "sb_mode_remove": "Удалить / вырезать сегменты",
+    "sb_cat_sponsor": "Спонсор",
+    "sb_cat_intro": "Интро",
+    "sb_cat_outro": "Аутро",
+    "sb_cat_selfpromo": "Самореклама",
+    "sb_cat_interaction": "Призыв к действию",
+    "sb_cat_music_offtopic": "Не музыка",
+    "sb_cat_preview": "Превью",
+    "sb_cat_filler": "Вода / филлеры",
+    "embed_chapters": "Встраивать главы",
+    "split_chapters": "Разделять на отдельные файлы по главам"
   },
   "converter": {
     "title": "Локальный медиаконвертер FFmpeg",
@@ -379,5 +395,13 @@
     "status_skipped_duplicate": "Пропущено (дубликат)",
     "status_skipped_best": "Пропущено (уже лучшее качество)",
     "status_skipped": "Пропущено"
+  },
+  "clipboard": {
+    "queue_btn": "В очередь",
+    "download_now_btn": "Скачать сейчас",
+    "dismiss_tooltip": "Закрыть",
+    "indicator_badge": "Буфер обмена",
+    "indicator_tooltip": "Умный мониторинг буфера обмена активен — отслеживаются скопированные URL медиа",
+    "queued_toast": "Ссылка {platform} добавлена в очередь"
   }
 }
