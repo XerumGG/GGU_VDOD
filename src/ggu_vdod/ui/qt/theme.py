@@ -785,6 +785,45 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz_sm}pt;
         }}
 
+        QFrame#CommandPaletteFrame {{
+            background: {panel_bg};
+            border: 1px solid {border_strong};
+            border-radius: 12px;
+        }}
+
+        QLineEdit#CommandPaletteSearch {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: {fz_md}pt;
+        }}
+
+        QLineEdit#CommandPaletteSearch:focus {{
+            border-color: {accent};
+        }}
+
+        QListWidget#CommandPaletteList {{
+            background: {panel_bg};
+            color: {text};
+            border: none;
+            outline: none;
+        }}
+
+        QTableWidget#PlaylistPickerTable {{
+            background: {log_bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+        }}
+
+        QPushButton#PickPlaylistBtn {{
+            padding: 4px 10px;
+            min-height: 22px;
+            font-size: {fz_sm}pt;
+        }}
+
         QPushButton#DownloadPlanPill {{
             border-radius: 14px;
             padding: 4px 12px;

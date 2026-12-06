@@ -49,6 +49,7 @@ from ..core.constants import (
     RETRY_WAIT_SECONDS, VIDEO_FORMAT_EXTENSIONS,
 )
 from ..core.formatting import format_bytes, format_rate
+from ..core.playlist_filter import is_short_entry, normalize_shorts_filter
 from ..services import network as network_service
 from ..services.errors import classify_error
 from ..services.network import (
@@ -696,6 +697,38 @@ def _resolve_entry_url(entry: dict, playlist_url: str) -> str:
     return ""
 
 
+def _make_shorts_match_filter(shorts_mode: str):
+    """Build a yt-dlp ``match_filter`` callable for ``exclude_shorts`` / ``only_shorts``."""
+    mode = normalize_shorts_filter(shorts_mode)
+    if mode == "all":
+        return None
+
+    def _match_filter(info_dict, *, incomplete: bool = False):
+        if not isinstance(info_dict, dict):
+            return None
+        short = is_short_entry(info_dict)
+        if mode == "exclude_shorts":
+            if short:
+                return "Skipped Short (shorts_filter=exclude_shorts)"
+            return None
+        if mode == "only_shorts":
+            if short:
+                return None
+            if incomplete:
+                raw_dur = info_dict.get("duration")
+                if raw_dur is not None and not isinstance(raw_dur, bool):
+                    try:
+                        if float(raw_dur) > 60:
+                            return "Skipped non-Short (shorts_filter=only_shorts)"
+                    except (TypeError, ValueError):
+                        pass
+                return None
+            return "Skipped non-Short (shorts_filter=only_shorts)"
+        return None
+
+    return _match_filter
+
+
 def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, settings=None):
     """Expand playlist URLs into individual (title, url) pairs via cheap flat extraction.
 
@@ -708,6 +741,7 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, setti
     expanded = []
     max_items = max(1, int(max_items or PLAYLIST_EXPANSION_CAP))
     settings = dict(settings or {})
+    shorts_filter = normalize_shorts_filter(settings.get("shorts_filter", "all"))
 
     base_opts = {
         "quiet": True,
@@ -740,23 +774,45 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, setti
             if isinstance(info, dict) and info.get("_type") == "playlist" and raw_entries is not None:
                 entries = []
                 capped = False
+                filtered_count = 0
                 for entry in raw_entries:
                     if not isinstance(entry, dict):
                         continue
                     entry_url = _resolve_entry_url(entry, url)
                     if not entry_url:
                         continue
+                    if shorts_filter != "all":
+                        check_entry = (
+                            entry
+                            if entry.get("webpage_url")
+                            else {**entry, "webpage_url": entry_url}
+                        )
+                        short = is_short_entry(check_entry)
+                        if shorts_filter == "exclude_shorts" and short:
+                            filtered_count += 1
+                            continue
+                        if shorts_filter == "only_shorts" and not short:
+                            filtered_count += 1
+                            continue
                     if len(entries) >= max_items:
                         capped = True
                         break
                     entries.append((entry.get("title") or entry_url, entry_url))
                 if entries:
                     if log:
-                        log(
-                            f"[INFO] Playlist detected: expanding into {len(entries)} item(s)"
-                            + (" (capped)" if capped else "")
-                        )
+                        msg = f"[INFO] Playlist detected: expanding into {len(entries)} item(s)"
+                        if filtered_count:
+                            msg += f" ({filtered_count} filtered by shorts_filter={shorts_filter})"
+                        if capped:
+                            msg += " (capped)"
+                        log(msg)
                     expanded.extend(entries)
+                elif filtered_count:
+                    if log:
+                        log(
+                            f"[INFO] Playlist detected: 0 matching item(s) after shorts_filter={shorts_filter} "
+                            f"({filtered_count} excluded)"
+                        )
                 else:
                     expanded.append(("", url))
             else:
@@ -1086,15 +1142,19 @@ class DownloadEngine:
                 candidates.append(value)
 
         if isinstance(info, dict):
-            for key in ("filepath", "_filename"):
-                add_candidate(info.get(key))
-            for item in info.get("requested_downloads") or []:
-                if isinstance(item, dict):
-                    add_candidate(item.get("filepath"))
-                    add_candidate(item.get("_filename"))
-            for source, destination in (info.get("__files_to_move") or {}).items():
-                add_candidate(destination)
-                add_candidate(source)
+            info_items = [info]
+            if isinstance(info.get("entries"), (list, tuple)):
+                info_items.extend(item for item in info["entries"] if isinstance(item, dict))
+            for item_info in info_items:
+                for key in ("filepath", "_filename"):
+                    add_candidate(item_info.get(key))
+                for item in item_info.get("requested_downloads") or []:
+                    if isinstance(item, dict):
+                        add_candidate(item.get("filepath"))
+                        add_candidate(item.get("_filename"))
+                for source, destination in (item_info.get("__files_to_move") or {}).items():
+                    add_candidate(destination)
+                    add_candidate(source)
 
         def matches_target(path):
             return not target_ext or os.path.splitext(path)[1].lower() == f".{target_ext}"
@@ -1465,6 +1525,7 @@ class DownloadEngine:
             )
             os.makedirs(job_temp_dir, exist_ok=True)
 
+        shorts_filter = normalize_shorts_filter(settings.get("shorts_filter", "all"))
         ydl_opts = {
             "outtmpl": output_template(settings, output_dir, target_ext),
             "progress_hooks": [progress_hook],
@@ -1479,6 +1540,9 @@ class DownloadEngine:
             "concurrent_fragment_downloads": 4,
             "postprocessors": [],
         }
+        shorts_match_filter = _make_shorts_match_filter(shorts_filter)
+        if shorts_match_filter is not None:
+            ydl_opts["match_filter"] = shorts_match_filter
         if job_temp_dir:
             ydl_opts["paths"] = {"home": output_dir, "temp": job_temp_dir}
 
@@ -1760,22 +1824,64 @@ class DownloadEngine:
                         protected_paths.append(candidate)
 
                 if isinstance(info, dict):
-                    for key in ("filepath", "_filename"):
-                        _record_job_path(info.get(key))
-                    for item in info.get("requested_downloads") or []:
-                        if isinstance(item, dict):
-                            _record_job_path(item.get("filepath"))
-                            _record_job_path(item.get("_filename"))
-                    for source, destination in (info.get("__files_to_move") or {}).items():
-                        _record_job_path(destination)
-                        _record_job_path(source)
-                    for chapter in info.get("chapters") or []:
-                        if isinstance(chapter, dict):
-                            _record_job_path(chapter.get("filepath"))
+                    info_items = [info]
+                    if isinstance(info.get("entries"), (list, tuple)):
+                        info_items.extend(entry for entry in info["entries"] if isinstance(entry, dict))
+                    for item_info in info_items:
+                        for key in ("filepath", "_filename"):
+                            _record_job_path(item_info.get(key))
+                        for item in item_info.get("requested_downloads") or []:
+                            if isinstance(item, dict):
+                                _record_job_path(item.get("filepath"))
+                                _record_job_path(item.get("_filename"))
+                        for source, destination in (item_info.get("__files_to_move") or {}).items():
+                            _record_job_path(destination)
+                            _record_job_path(source)
+                        for chapter in item_info.get("chapters") or []:
+                            if isinstance(chapter, dict):
+                                _record_job_path(chapter.get("filepath"))
 
                 final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
                 if final_file:
                     _record_job_path(final_file)
+                elif (
+                    shorts_filter != "all"
+                    and isinstance(info, dict)
+                    and (
+                        info.get("__write_download_archive") == "ignore"
+                        or (
+                            info.get("_type") == "playlist"
+                            and not any(
+                                isinstance(e, dict) and (e.get("filepath") or e.get("_filename"))
+                                for e in (info.get("entries") or [])
+                            )
+                        )
+                    )
+                ):
+                    resolved_title = str(info.get("title") or "").strip()
+                    skip_label = f"Filtered ({shorts_filter})"
+                    self._log(f"[INFO] No matching media downloaded for {url} ({skip_label}).")
+                    self._status(skip_label)
+                    if job is not None:
+                        job.mark_skipped(
+                            status_label=skip_label,
+                            final_file="",
+                            title=resolved_title,
+                            output_dir=output_dir,
+                        )
+                    self.last_result = {
+                        "title": resolved_title,
+                        "output_dir": output_dir,
+                        "final_file": "",
+                        "skipped": True,
+                        "status_label": skip_label,
+                        "job": (
+                            job.snapshot()
+                            if job is not None
+                            else make_job(url, settings, title=resolved_title).snapshot()
+                        ),
+                    }
+                    return
 
                 if settings.get("clean_sidecars", True):
                     try:

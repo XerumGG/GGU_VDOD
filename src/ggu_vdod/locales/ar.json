@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#108 إصدار التطوير : v0.4.4",
+    "dev_build": "#109 إصدار التطوير : v0.4.5",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "إلغاء تثبيت GGU_VDOD...",
     "developer_mode": "وضع المطور",
     "import_bookmarks": "استيراد إشارات المتصفح (.html)...",
-    "clipboard_watcher": "مراقب الحافظة الذكي"
+    "clipboard_watcher": "مراقب الحافظة الذكي",
+    "command_palette": "لوحة الأوامر..."
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -132,7 +133,9 @@
     "source_waiting": "المصدر: بانتظار رابط",
     "details_placeholder": "سيظهر العنوان والمدة والمنصة هنا.",
     "waiting_status": "بانتظار رابط",
-    "no_preview": "لا توجد معاينة"
+    "no_preview": "لا توجد معاينة",
+    "pick_items_btn": "اختيار العناصر...",
+    "pick_items_tooltip": "فحص عناصر قائمة التشغيل، وتصفية المقاطع القصيرة، واختيار عناصر محددة للإضافة إلى القائمة."
   },
   "status": {
     "download": "التنزيل",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "معاينة",
     "sb_cat_filler": "حشو",
     "embed_chapters": "تضمين الفصول",
-    "split_chapters": "تقسيم إلى ملفات منفصلة حسب الفصل"
+    "split_chapters": "تقسيم إلى ملفات منفصلة حسب الفصل",
+    "shorts_filter": "تصفية المقاطع القصيرة:",
+    "shorts_all": "تضمين الكل",
+    "shorts_exclude": "استبعاد المقاطع القصيرة",
+    "shorts_only": "المقاطع القصيرة فقط",
+    "shorts_filter_tooltip": "استبعاد أو عزل YouTube Shorts وTikTok وReels عند توسيع قوائم التشغيل."
   },
   "converter": {
     "title": "محول الوسائط المحلي FFmpeg",
@@ -437,5 +445,39 @@
     "include_secrets": "تضمين البيانات السرية",
     "include_secrets_tooltip": "إظهار بيانات اعتماد الوكيل ومسارات ملفات تعريف الارتباط في معاينة الأمر.",
     "copy_command": "نسخ الأمر"
+  },
+  "picker": {
+    "dialog_title": "اختيار عناصر قائمة التشغيل",
+    "header_title": "تحديد عناصر قائمة التشغيل",
+    "subtitle_default": "ابحث أو صفّ المقاطع القصيرة أو طبّق نطاقات الأرقام لإضافة عناصر محددة.",
+    "subtitle_playlist": "{title} ({count} عنصر)",
+    "subtitle_count": "تم تحميل {count} عنصر من قائمة التشغيل",
+    "loading_status": "جارٍ جلب عناصر قائمة التشغيل (حتى 500)…",
+    "fetch_cancelled": "تم إلغاء جلب قائمة التشغيل.",
+    "fetch_failed": "تعذر تحميل عناصر قائمة التشغيل: {error}",
+    "search_placeholder": "تصفية حسب العنوان...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "تطبيق",
+    "shorts_label": "القصيرة:",
+    "shorts_show_all": "عرض الكل",
+    "shorts_exclude": "استبعاد القصيرة",
+    "shorts_only": "القصيرة فقط",
+    "all_btn": "الكل",
+    "none_btn": "لا شيء",
+    "invert_btn": "عكس",
+    "col_title": "العنوان",
+    "col_duration": "المدة",
+    "col_uploader": "الناشر",
+    "col_type": "النوع",
+    "short_badge": "قصير",
+    "selected_count": "تم تحديد {selected} / {total} عنصر",
+    "add_selected_btn": "إضافة المحدد إلى قائمة الانتظار",
+    "no_url_toast": "الصق رابط قائمة تشغيل أولاً لاختيار العناصر"
+  },
+  "palette": {
+    "dialog_title": "لوحة الأوامر",
+    "search_placeholder": "اكتب أمراً أو إعداداً مسبقاً أو سمة…",
+    "footer_hint": "↑/↓ تنقل  •  Enter تشغيل  •  Esc إغلاق",
+    "result_count": "{count} أمر"
   }
 }

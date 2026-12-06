@@ -28,6 +28,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "output_format",
     "output_dir",
     "single_only",
+    "shorts_filter",
     "ffmpeg_path",
     "cookies_browser",
     "cookies_file",
@@ -425,9 +426,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 51 _settings_from_ui() keys
+        # Preserve all 52 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 51
+        assert len(snapshot) == 52
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -1436,5 +1437,329 @@ def test_v044_download_plan_dialog_secrets_copy_theme_and_zero_hscroll(qt_app, i
 
         dlg.close()
         dlg.deleteLater()
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_v045_shorts_filter_drawer_persistence_override_and_retranslate(qt_app, isolated_env):
+    from ggu_vdod.services.i18n import i18n
+
+    win = _make_window(qt_app, persist_settings=True)
+    reloaded = None
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Default is "all" -> 0 overrides
+        assert win.shorts_filter_combo.currentData() == "all"
+        assert win._settings_from_ui()["shorts_filter"] == "all"
+        assert win._count_advanced_overrides() == 0
+
+        # Selecting "exclude_shorts" updates override counter and persists
+        ex_idx = win.shorts_filter_combo.findData("exclude_shorts")
+        assert ex_idx >= 0
+        win.shorts_filter_combo.setCurrentIndex(ex_idx)
+        qt_app.processEvents()
+        win._save_settings()
+
+        assert win._settings_from_ui()["shorts_filter"] == "exclude_shorts"
+        assert isolated_env["manager"].get("shorts_filter") == "exclude_shorts"
+        assert win._count_advanced_overrides() == 1
+
+        # Reload into fresh window verifies persistence
+        reloaded = _make_window(qt_app, persist_settings=False)
+        reloaded._config = isolated_env["manager"].snapshot()
+        reloaded._restore_settings()
+        assert reloaded.shorts_filter_combo.currentData() == "exclude_shorts"
+        assert reloaded._settings_from_ui()["shorts_filter"] == "exclude_shorts"
+        assert reloaded._count_advanced_overrides() == 1
+
+        # Arabic RTL retranslation + reset back to English
+        i18n.set_language("ar", save_pref=False)
+        qt_app.processEvents()
+        assert win.shorts_filter_lbl.text() != "Shorts filter:"
+        assert win.shorts_filter_combo.itemText(1) != "Exclude Shorts"
+        i18n.set_language("en", save_pref=False)
+        qt_app.processEvents()
+        assert win.shorts_filter_lbl.text() == "Shorts filter:"
+        assert win.shorts_filter_combo.itemText(1) == "Exclude Shorts"
+
+        # Reset Defaults restores "all" and clears override count
+        win.advanced_drawer.reset_btn.click()
+        qt_app.processEvents()
+        assert win.shorts_filter_combo.currentData() == "all"
+        assert win._settings_from_ui()["shorts_filter"] == "all"
+        assert win._count_advanced_overrides() == 0
+    finally:
+        if reloaded is not None:
+            _cleanup_window(reloaded, qt_app)
+        _cleanup_window(win, qt_app)
+
+
+def test_v045_playlist_picker_dialog_fetch_filter_range_and_preview_card_wiring(qt_app, isolated_env):
+    from PySide6.QtWidgets import QDialog, QLabel
+    from ggu_vdod.ui.qt.playlist_picker_dialog import PlaylistPickerDialog
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
+
+    sample_entries = [
+        {
+            "id": "vid1",
+            "title": "Deep Dive Tutorial",
+            "duration": 620,
+            "uploader": "Channel Alpha",
+            "webpage_url": "https://www.youtube.com/watch?v=vid1",
+        },
+        {
+            "id": "sh1",
+            "title": "Quick Tip #shorts",
+            "duration": 35,
+            "uploader": "Channel Alpha",
+            "webpage_url": "https://www.youtube.com/shorts/sh1",
+        },
+        {
+            "id": "vid2",
+            "title": "Architecture Walkthrough",
+            "duration": 905,
+            "uploader": "Channel Beta",
+            "webpage_url": "https://www.youtube.com/watch?v=vid2",
+        },
+        {
+            "id": "sh2",
+            "title": "Behind the Scenes",
+            "duration": 45,
+            "uploader": "Channel Beta",
+            "ie_key": "Youtube",
+            "webpage_url": "https://www.youtube.com/watch?v=sh2",
+        },
+    ]
+
+    # 1. Standalone PlaylistPickerDialog with off-UI-thread custom fetcher
+    def fake_fetcher(url, *, settings=None, playlist_end=500, cancel_check=None):
+        assert playlist_end == 500
+        return "Sample Playlist", list(sample_entries)
+
+    dlg = PlaylistPickerDialog(
+        "https://www.youtube.com/playlist?list=PLTEST123",
+        fetcher=fake_fetcher,
+    )
+    try:
+        dlg.show()
+        deadline = time.monotonic() + 3.0
+        while dlg.table.rowCount() == 0 and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.01)
+
+        assert dlg.width() == 740
+        assert dlg.height() == 520
+        assert dlg.table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert dlg.table.horizontalScrollBar().maximum() == 0
+        assert dlg.table.rowCount() == 4
+        assert "Selected 0 / 4 items" in dlg.selection_count_lbl.text()
+        assert dlg.add_selected_btn.isEnabled() is False
+
+        # Short pill badges appear on Short rows (rows 1 and 3)
+        short_badges = dlg.table.findChildren(QLabel, "ShortPillBadge")
+        assert len(short_badges) == 2
+
+        # Range apply selects 1-based indices "1, 3"
+        dlg.range_input.setText("1, 3")
+        dlg.apply_range_btn.click()
+        qt_app.processEvents()
+        assert "Selected 2 / 4 items" in dlg.selection_count_lbl.text()
+        assert dlg.add_selected_btn.isEnabled() is True
+        assert dlg.selected_urls() == [
+            "https://www.youtube.com/watch?v=vid1",
+            "https://www.youtube.com/watch?v=vid2",
+        ]
+
+        # Shorts filter dropdown filters rows cleanly
+        excl_idx = dlg.shorts_filter_combo.findData("exclude_shorts")
+        dlg.shorts_filter_combo.setCurrentIndex(excl_idx)
+        qt_app.processEvents()
+        assert dlg.table.rowCount() == 2
+
+        only_idx = dlg.shorts_filter_combo.findData("only_shorts")
+        dlg.shorts_filter_combo.setCurrentIndex(only_idx)
+        qt_app.processEvents()
+        assert dlg.table.rowCount() == 2
+
+        # [None] clears visible, [Invert] selects visible Shorts, [All] selects visible
+        dlg.select_none_btn.click()
+        qt_app.processEvents()
+        assert dlg.selected_urls() == []
+        dlg.invert_btn.click()
+        qt_app.processEvents()
+        assert len(dlg.selected_urls()) == 2
+
+        # Show All + search filter
+        all_idx = dlg.shorts_filter_combo.findData("all")
+        dlg.shorts_filter_combo.setCurrentIndex(all_idx)
+        dlg.search_input.setText("Walkthrough")
+        qt_app.processEvents()
+        assert dlg.table.rowCount() == 1
+        assert dlg.table.item(0, 2).text() == "Architecture Walkthrough"
+
+        # Theme-aware refresh across Dark & White
+        for theme_name in ("Dark", "White"):
+            apply_theme(qt_app, THEME_PRESETS[theme_name])
+            qt_app.processEvents()
+            assert "PlaylistPickerTable" in dlg.table.styleSheet()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qt_app.processEvents()
+
+    # 2. PreviewCard Pick Items... visibility + appending selected URLs to UrlInput
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Hidden on non-playlist single video
+        win.url_text.setPlainText("https://www.youtube.com/watch?v=single1")
+        win._apply_preview(
+            win._preview_token,
+            {"title": "Single", "details": "Creator • 2:00", "source": "YouTube"},
+        )
+        qt_app.processEvents()
+        assert win.pick_playlist_btn.isVisible() is False
+        assert win.pick_playlist_btn.isEnabled() is False
+
+        # Shown & enabled when playlist metadata arrives
+        win._apply_preview(
+            win._preview_token,
+            {
+                "title": "Mix Item 1",
+                "details": "Creator • 4:00",
+                "source": "YouTube",
+                "is_playlist": True,
+                "playlist_count": 4,
+            },
+        )
+        qt_app.processEvents()
+        assert win.pick_playlist_btn.isVisible() is True
+        assert win.pick_playlist_btn.isEnabled() is True
+
+        # Clicking Pick Items... appends selected URLs into UrlInput
+        with patch("ggu_vdod.ui.qt.main_window.PlaylistPickerDialog") as picker_cls:
+            inst = picker_cls.return_value
+            inst.exec.return_value = QDialog.DialogCode.Accepted
+            inst.selected_urls.return_value = [
+                "https://www.youtube.com/watch?v=vid1",
+                "https://www.youtube.com/watch?v=vid2",
+            ]
+            win.pick_playlist_btn.click()
+            qt_app.processEvents()
+
+        lines = [line.strip() for line in win.url_text.toPlainText().splitlines() if line.strip()]
+        assert "https://www.youtube.com/watch?v=vid1" in lines
+        assert "https://www.youtube.com/watch?v=vid2" in lines
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_v045_command_palette_ctrl_k_navigation_and_instant_actions(qt_app, isolated_env):
+    from PySide6.QtGui import QKeySequence
+    from ggu_vdod.ui.qt.command_palette import CommandPalette
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS
+
+    win = _make_window(qt_app, persist_settings=False)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Ctrl+K action & Ctrl+P fallback bound with zero conflicts
+        assert win.command_palette_act.shortcut() == QKeySequence("Ctrl+K")
+        assert hasattr(win, "_command_palette_fallback_shortcut")
+        assert win._command_palette_fallback_shortcut.key() == QKeySequence("Ctrl+P")
+
+        commands = win._build_command_palette_items()
+        titles = [c.title for c in commands]
+        for expected_title in (
+            "Preset: Best MP4",
+            "Preset: Premiere Pro",
+            "Paste & Start Queue",
+            "Open Download Plan / CLI",
+            "Open Advanced Options",
+            "Pick Playlist Items...",
+            "Open Save Folder",
+            "Retry Failed",
+            "Clear Queue",
+            "Check for Updates",
+            "Toggle Compact Sidebar",
+            "Toggle Developer Mode",
+            "Toggle Smart Clipboard Watcher",
+        ):
+            assert expected_title in titles
+        for theme_label in THEME_PRESETS:
+            assert f"Switch Theme: {theme_label}" in titles
+
+        # Test CommandPalette spotlight UI, keyboard navigation, and execution
+        executed = []
+        palette = CommandPalette(
+            commands,
+            on_execute=lambda cmd: (executed.append(cmd), win._execute_command_palette_item(cmd)),
+            parent=win,
+        )
+        try:
+            palette.show()
+            qt_app.processEvents()
+
+            assert palette.width() == 520
+            assert bool(palette.windowFlags() & Qt.WindowType.Popup)
+            assert bool(palette.windowFlags() & Qt.WindowType.FramelessWindowHint)
+            assert "border-radius: 12px" in palette.frame.styleSheet()
+            assert palette.results_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+
+            # Down / Up navigation
+            first_cmd = palette.current_highlighted_command()
+            assert first_cmd is not None
+            down_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier)
+            palette.eventFilter(palette.search_input, down_ev)
+            second_cmd = palette.current_highlighted_command()
+            assert second_cmd is not None and second_cmd != first_cmd
+            up_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier)
+            palette.eventFilter(palette.search_input, up_ev)
+            assert palette.current_highlighted_command() == first_cmd
+
+            # Esc closes palette cleanly
+            esc_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+            assert palette.eventFilter(palette.search_input, esc_ev) is True
+            assert palette.result() == 0
+
+            # Search & Enter executes "Switch Theme: Midnight Blue"
+            palette.show()
+            palette.search_input.setText("Midnight Blue")
+            qt_app.processEvents()
+            assert palette.current_highlighted_command().command_id == "theme:Midnight Blue"
+            enter_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+            palette.eventFilter(palette.search_input, enter_ev)
+            qt_app.processEvents()
+            assert win._config["theme_name"] == "Midnight Blue"
+            assert executed[-1].command_id == "theme:Midnight Blue"
+
+            # Search & execute "Open Advanced Options"
+            palette.show()
+            palette.search_input.setText("Open Advanced")
+            qt_app.processEvents()
+            palette.trigger_current()
+            qt_app.processEvents()
+            assert win.advanced_drawer.is_open() is True
+
+            # Search & execute "Toggle Developer Mode"
+            assert win._is_developer_mode_enabled() is False
+            palette.show()
+            palette.search_input.setText("Developer Mode")
+            qt_app.processEvents()
+            palette.trigger_current()
+            qt_app.processEvents()
+            assert win._is_developer_mode_enabled() is True
+        finally:
+            palette.close()
+            palette.deleteLater()
+            qt_app.processEvents()
     finally:
         _cleanup_window(win, qt_app)

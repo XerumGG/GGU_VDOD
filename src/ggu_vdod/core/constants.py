@@ -66,6 +66,7 @@ RETRY_WAIT_SECONDS = 5
 CONNECTIVITY_ENDPOINTS = (("1.1.1.1", 53), ("8.8.8.8", 53), ("www.youtube.com", 443))
 
 SPONSORBLOCK_MODES = ("off", "mark", "remove")
+SHORTS_FILTER_MODES = ("all", "exclude_shorts", "only_shorts")
 SPONSORBLOCK_CATEGORIES = (
     "sponsor",
     "intro",

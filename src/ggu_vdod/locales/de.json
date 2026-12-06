@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#108 Entwicklungs-Build : v0.4.4",
+    "dev_build": "#109 Entwicklungs-Build : v0.4.5",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "GGU_VDOD deinstallieren...",
     "developer_mode": "Entwicklermodus",
     "import_bookmarks": "Browser-Lesezeichen importieren (.html)...",
-    "clipboard_watcher": "Smarte Zwischenablage-Überwachung"
+    "clipboard_watcher": "Smarte Zwischenablage-Überwachung",
+    "command_palette": "Befehlspalette..."
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -132,7 +133,9 @@
     "source_waiting": "Quelle: Warten auf Link",
     "details_placeholder": "Titel, Dauer, Uploader und Plattform erscheinen hier.",
     "waiting_status": "Warten auf Link",
-    "no_preview": "Keine Vorschau"
+    "no_preview": "Keine Vorschau",
+    "pick_items_btn": "Elemente wählen...",
+    "pick_items_tooltip": "Playlist-Einträge prüfen, Shorts filtern und bestimmte Elemente in die Warteschlange legen."
   },
   "status": {
     "download": "Download",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "Vorschau",
     "sb_cat_filler": "Füllmaterial",
     "embed_chapters": "Kapitel einbetten",
-    "split_chapters": "Nach Kapiteln in separate Dateien aufteilen"
+    "split_chapters": "Nach Kapiteln in separate Dateien aufteilen",
+    "shorts_filter": "Shorts-Filter:",
+    "shorts_all": "Alle einbeziehen",
+    "shorts_exclude": "Shorts ausschließen",
+    "shorts_only": "Nur Shorts",
+    "shorts_filter_tooltip": "YouTube Shorts, TikToks und Reels beim Erweitern von Playlists herausfiltern oder isolieren."
   },
   "converter": {
     "title": "Lokaler FFmpeg-Medienkonverter",
@@ -437,5 +445,39 @@
     "include_secrets": "Geheimnisse einschließen",
     "include_secrets_tooltip": "Proxy-Zugangsdaten und Cookie-Dateipfade in der Befehlsvorschau anzeigen.",
     "copy_command": "Befehl kopieren"
+  },
+  "picker": {
+    "dialog_title": "Playlist-Elemente auswählen",
+    "header_title": "Playlist-Elemente auswählen",
+    "subtitle_default": "Suchen, Shorts filtern oder Indexbereiche anwenden, um bestimmte Elemente hinzuzufügen.",
+    "subtitle_playlist": "{title} ({count} Elemente)",
+    "subtitle_count": "{count} Playlist-Element(e) geladen",
+    "loading_status": "Playlist-Elemente werden abgerufen (bis zu 500)…",
+    "fetch_cancelled": "Abruf der Playlist abgebrochen.",
+    "fetch_failed": "Playlist-Elemente konnten nicht geladen werden: {error}",
+    "search_placeholder": "Nach Titel filtern...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "Anwenden",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "Alle zeigen",
+    "shorts_exclude": "Shorts ausschließen",
+    "shorts_only": "Nur Shorts",
+    "all_btn": "Alle",
+    "none_btn": "Keine",
+    "invert_btn": "Umkehren",
+    "col_title": "Titel",
+    "col_duration": "Dauer",
+    "col_uploader": "Uploader",
+    "col_type": "Typ",
+    "short_badge": "Short",
+    "selected_count": "{selected} / {total} Elemente ausgewählt",
+    "add_selected_btn": "Auswahl zur Warteschlange hinzufügen",
+    "no_url_toast": "Fügen Sie zuerst eine Playlist-URL ein, um Elemente auszuwählen"
+  },
+  "palette": {
+    "dialog_title": "Befehlspalette",
+    "search_placeholder": "Befehl, Preset oder Design eingeben…",
+    "footer_hint": "↑/↓ navigieren  •  Enter ausführen  •  Esc schließen",
+    "result_count": "{count} Befehl(e)"
   }
 }

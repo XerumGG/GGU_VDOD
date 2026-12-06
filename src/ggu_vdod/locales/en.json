@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#108 Development build : v0.4.4",
+    "dev_build": "#109 Development build : v0.4.5",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "Uninstall GGU_VDOD...",
     "developer_mode": "Developer Mode",
     "import_bookmarks": "Import browser bookmarks (.html)...",
-    "clipboard_watcher": "Smart Clipboard Watcher"
+    "clipboard_watcher": "Smart Clipboard Watcher",
+    "command_palette": "Command Palette..."
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -132,7 +133,9 @@
     "title_placeholder": "Paste a link to preview it",
     "source_waiting": "Source: waiting for a link",
     "details_placeholder": "Title, duration, uploader, and platform will appear here.",
-    "waiting_status": "Waiting for a link"
+    "waiting_status": "Waiting for a link",
+    "pick_items_btn": "Pick Items...",
+    "pick_items_tooltip": "Inspect playlist entries, filter Shorts, and pick specific items to queue."
   },
   "status": {
     "download": "Download",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "Preview",
     "sb_cat_filler": "Filler",
     "embed_chapters": "Embed chapters",
-    "split_chapters": "Split into separate files by chapter"
+    "split_chapters": "Split into separate files by chapter",
+    "shorts_filter": "Shorts filter:",
+    "shorts_all": "Include all",
+    "shorts_exclude": "Exclude Shorts",
+    "shorts_only": "Shorts only",
+    "shorts_filter_tooltip": "Filter out or isolate YouTube Shorts, TikToks, and Reels when expanding playlists."
   },
   "converter": {
     "title": "Local FFmpeg Media Converter",
@@ -437,5 +445,39 @@
     "include_secrets": "Include Secrets",
     "include_secrets_tooltip": "Reveal proxy credentials and cookie file paths in the command preview.",
     "copy_command": "Copy Command"
+  },
+  "picker": {
+    "dialog_title": "Pick Playlist Items",
+    "header_title": "Select Playlist Items",
+    "subtitle_default": "Search, filter Shorts, or apply index ranges to queue specific items.",
+    "subtitle_playlist": "{title} ({count} items)",
+    "subtitle_count": "{count} playlist item(s) loaded",
+    "loading_status": "Fetching playlist items (up to 500)…",
+    "fetch_cancelled": "Playlist fetch cancelled.",
+    "fetch_failed": "Could not load playlist items: {error}",
+    "search_placeholder": "Filter by title...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "Apply",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "Show All",
+    "shorts_exclude": "Exclude Shorts",
+    "shorts_only": "Shorts Only",
+    "all_btn": "All",
+    "none_btn": "None",
+    "invert_btn": "Invert",
+    "col_title": "Title",
+    "col_duration": "Duration",
+    "col_uploader": "Uploader",
+    "col_type": "Type",
+    "short_badge": "Short",
+    "selected_count": "Selected {selected} / {total} items",
+    "add_selected_btn": "Add Selected to Queue",
+    "no_url_toast": "Paste a playlist URL first to pick items"
+  },
+  "palette": {
+    "dialog_title": "Command Palette",
+    "search_placeholder": "Type a command, preset, or theme…",
+    "footer_hint": "↑/↓ navigate  •  Enter run  •  Esc close",
+    "result_count": "{count} command(s)"
   }
 }

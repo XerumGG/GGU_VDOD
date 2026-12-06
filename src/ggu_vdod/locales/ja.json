@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#108 開発ビルド : v0.4.4",
+    "dev_build": "#109 開発ビルド : v0.4.5",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "GGU_VDODをアンインストール...",
     "developer_mode": "開発者モード",
     "import_bookmarks": "ブラウザのブックマークをインポート (.html)...",
-    "clipboard_watcher": "スマートクリップボード監視"
+    "clipboard_watcher": "スマートクリップボード監視",
+    "command_palette": "コマンドパレット..."
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -132,7 +133,9 @@
     "source_waiting": "ソース: URL待ち",
     "details_placeholder": "タイトル、再生時間、投稿者、プラットフォームがここに表示されます。",
     "waiting_status": "URLの入力待ち",
-    "no_preview": "プレビューなし"
+    "no_preview": "プレビューなし",
+    "pick_items_btn": "項目を選択...",
+    "pick_items_tooltip": "プレイリスト項目を確認し、ショート動画を除外してキューに追加する項目を選択します。"
   },
   "status": {
     "download": "ダウンロード",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "プレビュー",
     "sb_cat_filler": "つなぎ",
     "embed_chapters": "チャプターを埋め込む",
-    "split_chapters": "チャプターごとに別ファイルへ分割"
+    "split_chapters": "チャプターごとに別ファイルへ分割",
+    "shorts_filter": "ショート動画フィルタ:",
+    "shorts_all": "すべて含める",
+    "shorts_exclude": "ショートを除外",
+    "shorts_only": "ショートのみ",
+    "shorts_filter_tooltip": "プレイリスト展開時に YouTube Shorts・TikTok・Reels を除外または抽出します。"
   },
   "converter": {
     "title": "ローカルFFmpegメディアコンバーター",
@@ -437,5 +445,39 @@
     "include_secrets": "機密情報を含める",
     "include_secrets_tooltip": "コマンドプレビューにプロキシ認証情報と Cookie ファイルパスを表示します。",
     "copy_command": "コマンドをコピー"
+  },
+  "picker": {
+    "dialog_title": "プレイリスト項目の選択",
+    "header_title": "プレイリスト項目を選択",
+    "subtitle_default": "検索、ショート除外、または範囲指定で特定の項目をキューに追加します。",
+    "subtitle_playlist": "{title} ({count} 件)",
+    "subtitle_count": "{count} 件のプレイリスト項目を読み込みました",
+    "loading_status": "プレイリスト項目を取得しています（最大500件）…",
+    "fetch_cancelled": "プレイリストの取得をキャンセルしました。",
+    "fetch_failed": "プレイリスト項目を読み込めませんでした: {error}",
+    "search_placeholder": "タイトルで絞り込み...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "適用",
+    "shorts_label": "ショート:",
+    "shorts_show_all": "すべて表示",
+    "shorts_exclude": "ショート除外",
+    "shorts_only": "ショートのみ",
+    "all_btn": "すべて",
+    "none_btn": "解除",
+    "invert_btn": "反転",
+    "col_title": "タイトル",
+    "col_duration": "長さ",
+    "col_uploader": "投稿者",
+    "col_type": "種類",
+    "short_badge": "Short",
+    "selected_count": "{selected} / {total} 件選択中",
+    "add_selected_btn": "選択項目をキューに追加",
+    "no_url_toast": "項目を選ぶには先にプレイリストURLを貼り付けてください"
+  },
+  "palette": {
+    "dialog_title": "コマンドパレット",
+    "search_placeholder": "コマンド、プリセット、テーマを入力…",
+    "footer_hint": "↑/↓ 移動  •  Enter 実行  •  Esc 閉じる",
+    "result_count": "{count} 件のコマンド"
   }
 }

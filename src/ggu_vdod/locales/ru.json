@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#108 Сборка для разработчиков : v0.4.4",
+    "dev_build": "#109 Сборка для разработчиков : v0.4.5",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "Удалить GGU_VDOD...",
     "developer_mode": "Режим разработчика",
     "import_bookmarks": "Импорт закладок браузера (.html)...",
-    "clipboard_watcher": "Умный мониторинг буфера обмена"
+    "clipboard_watcher": "Умный мониторинг буфера обмена",
+    "command_palette": "Палитра команд..."
   },
   "home": {
     "url_label": "Введите ссылки на видео или плейлист (по одной на строку):",
@@ -132,7 +133,9 @@
     "source_waiting": "Источник: ожидание ссылки",
     "details_placeholder": "Название, длительность, автор и платформа появятся здесь.",
     "waiting_status": "Ожидание ссылки",
-    "no_preview": "Нет предпросмотра"
+    "no_preview": "Нет предпросмотра",
+    "pick_items_btn": "Выбрать элементы...",
+    "pick_items_tooltip": "Просмотреть список элементов плейлиста, отфильтровать Shorts и выбрать нужные."
   },
   "status": {
     "download": "Загрузка",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "Превью",
     "sb_cat_filler": "Вода / филлеры",
     "embed_chapters": "Встраивать главы",
-    "split_chapters": "Разделять на отдельные файлы по главам"
+    "split_chapters": "Разделять на отдельные файлы по главам",
+    "shorts_filter": "Фильтр Shorts:",
+    "shorts_all": "Включать все",
+    "shorts_exclude": "Исключить Shorts",
+    "shorts_only": "Только Shorts",
+    "shorts_filter_tooltip": "Фильтровать или оставлять только YouTube Shorts, TikTok и Reels при раскрытии плейлистов."
   },
   "converter": {
     "title": "Локальный медиаконвертер FFmpeg",
@@ -437,5 +445,39 @@
     "include_secrets": "Показать секреты",
     "include_secrets_tooltip": "Показать учётные данные прокси и пути к файлам cookies в команде.",
     "copy_command": "Копировать команду"
+  },
+  "picker": {
+    "dialog_title": "Выбор элементов плейлиста",
+    "header_title": "Выберите элементы плейлиста",
+    "subtitle_default": "Ищите, фильтруйте Shorts или задайте диапазоны номеров для добавления в очередь.",
+    "subtitle_playlist": "{title} ({count} элем.)",
+    "subtitle_count": "Загружено элементов плейлиста: {count}",
+    "loading_status": "Загрузка элементов плейлиста (до 500)…",
+    "fetch_cancelled": "Загрузка плейлиста отменена.",
+    "fetch_failed": "Не удалось загрузить элементы плейлиста: {error}",
+    "search_placeholder": "Фильтр по названию...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "Применить",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "Показать все",
+    "shorts_exclude": "Без Shorts",
+    "shorts_only": "Только Shorts",
+    "all_btn": "Все",
+    "none_btn": "Снять",
+    "invert_btn": "Инверт.",
+    "col_title": "Название",
+    "col_duration": "Длит.",
+    "col_uploader": "Автор",
+    "col_type": "Тип",
+    "short_badge": "Short",
+    "selected_count": "Выбрано {selected} / {total} элементов",
+    "add_selected_btn": "Добавить выбранное в очередь",
+    "no_url_toast": "Сначала вставьте ссылку на плейлист для выбора элементов"
+  },
+  "palette": {
+    "dialog_title": "Палитра команд",
+    "search_placeholder": "Введите команду, пресет или тему…",
+    "footer_hint": "↑/↓ выбор  •  Enter запуск  •  Esc закрыть",
+    "result_count": "{count} команд(ы)"
   }
 }

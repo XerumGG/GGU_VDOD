@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#108 Versão de desenvolvimento : v0.4.4",
+    "dev_build": "#109 Versão de desenvolvimento : v0.4.5",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "Desinstalar GGU_VDOD...",
     "developer_mode": "Modo de desenvolvedor",
     "import_bookmarks": "Importar favoritos do navegador (.html)...",
-    "clipboard_watcher": "Monitor inteligente da área de transferência"
+    "clipboard_watcher": "Monitor inteligente da área de transferência",
+    "command_palette": "Paleta de comandos..."
   },
   "home": {
     "url_label": "Insira links de vídeo ou playlist (um por linha):",
@@ -132,7 +133,9 @@
     "source_waiting": "Origem: aguardando link",
     "details_placeholder": "Título, duração e plataforma aparecerão aqui.",
     "waiting_status": "Aguardando link",
-    "no_preview": "Sem pré-visualização"
+    "no_preview": "Sem pré-visualização",
+    "pick_items_btn": "Escolher itens...",
+    "pick_items_tooltip": "Inspecionar itens da playlist, filtrar Shorts e escolher itens específicos para a fila."
   },
   "status": {
     "download": "Download",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "Prévia",
     "sb_cat_filler": "Enchimento",
     "embed_chapters": "Incorporar capítulos",
-    "split_chapters": "Dividir em arquivos separados por capítulo"
+    "split_chapters": "Dividir em arquivos separados por capítulo",
+    "shorts_filter": "Filtro de Shorts:",
+    "shorts_all": "Incluir todos",
+    "shorts_exclude": "Excluir Shorts",
+    "shorts_only": "Apenas Shorts",
+    "shorts_filter_tooltip": "Filtrar ou isolar YouTube Shorts, TikToks e Reels ao expandir playlists."
   },
   "converter": {
     "title": "Conversor de Mídia Local FFmpeg",
@@ -437,5 +445,39 @@
     "include_secrets": "Incluir Segredos",
     "include_secrets_tooltip": "Revelar credenciais de proxy e caminhos de cookies na visualização do comando.",
     "copy_command": "Copiar Comando"
+  },
+  "picker": {
+    "dialog_title": "Escolher itens da playlist",
+    "header_title": "Selecionar itens da playlist",
+    "subtitle_default": "Pesquise, filtre Shorts ou aplique intervalos para enfileirar itens específicos.",
+    "subtitle_playlist": "{title} ({count} itens)",
+    "subtitle_count": "{count} item(ns) da playlist carregado(s)",
+    "loading_status": "Buscando itens da playlist (até 500)…",
+    "fetch_cancelled": "Busca da playlist cancelada.",
+    "fetch_failed": "Não foi possível carregar os itens da playlist: {error}",
+    "search_placeholder": "Filtrar por título...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "Aplicar",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "Mostrar tudo",
+    "shorts_exclude": "Excluir Shorts",
+    "shorts_only": "Apenas Shorts",
+    "all_btn": "Todos",
+    "none_btn": "Nenhum",
+    "invert_btn": "Inverter",
+    "col_title": "Título",
+    "col_duration": "Duração",
+    "col_uploader": "Autor",
+    "col_type": "Tipo",
+    "short_badge": "Short",
+    "selected_count": "Selecionados {selected} / {total} itens",
+    "add_selected_btn": "Adicionar selecionados à fila",
+    "no_url_toast": "Cole uma URL de playlist primeiro para escolher itens"
+  },
+  "palette": {
+    "dialog_title": "Paleta de comandos",
+    "search_placeholder": "Digite um comando, predefinição ou tema…",
+    "footer_hint": "↑/↓ navegar  •  Enter executar  •  Esc fechar",
+    "result_count": "{count} comando(s)"
   }
 }

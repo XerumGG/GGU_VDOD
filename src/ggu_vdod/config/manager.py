@@ -21,6 +21,7 @@ from ..core.constants import (
     clamp_zoom_percent,
 )
 from ..core.presets import sanitize_custom_presets
+from ..core.playlist_filter import normalize_shorts_filter
 from .paths import get_default_output_dir
 from .store import config_lock, get_config_file, load_config, save_config
 
@@ -185,6 +186,8 @@ def _normalize_settings(data) -> dict:
                 candidate = value.strip().lower()
                 if candidate in DUPLICATE_POLICIES:
                     merged["duplicate_policy"] = candidate
+        elif key == "shorts_filter":
+            merged["shorts_filter"] = normalize_shorts_filter(value)
         elif key == "sponsorblock_mode":
             merged["sponsorblock_mode"] = normalize_sponsorblock_mode(value)
         elif key == "sponsorblock_categories":
@@ -216,6 +219,7 @@ def default_settings() -> dict:
         "output_format": "MP4",
         "output_dir": get_default_output_dir(),
         "single_only": True,
+        "shorts_filter": "all",
         "exact_format_id": "",
         "clean_sidecars": True,
         "duplicate_policy": "skip",

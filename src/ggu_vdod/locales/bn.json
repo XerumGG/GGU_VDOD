@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#108 ডেভেলপমেন্ট বিল্ড : v0.4.4",
+    "dev_build": "#109 ডেভেলপমেন্ট বিল্ড : v0.4.5",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "GGU_VDOD আনইনস্টল করুন...",
     "developer_mode": "ডেভেলপার মোড",
     "import_bookmarks": "ব্রাউজার বুকমার্ক ইমপোর্ট (.html)...",
-    "clipboard_watcher": "স্মার্ট ক্লিপবোর্ড ওয়াচার"
+    "clipboard_watcher": "স্মার্ট ক্লিপবোর্ড ওয়াচার",
+    "command_palette": "কমান্ড প্যালেট..."
   },
   "home": {
     "url_label": "ভিডিও বা প্লেলিস্ট লিংক প্রবেশ করান (প্রতি লাইনে একটি):",
@@ -132,7 +133,9 @@
     "source_waiting": "উৎস: লিংকের জন্য অপেক্ষমাণ",
     "details_placeholder": "শিরোনাম, সময়কাল, আপলোডার এবং প্ল্যাটফর্ম এখানে আসবে।",
     "waiting_status": "লিংকের জন্য অপেক্ষা করা হচ্ছে",
-    "no_preview": "কোনো প্রিভিউ নেই"
+    "no_preview": "কোনো প্রিভিউ নেই",
+    "pick_items_btn": "আইটেম বাছুন...",
+    "pick_items_tooltip": "প্লেলিস্টের আইটেম দেখুন, শর্টস ফিল্টার করুন এবং নির্দিষ্ট আইটেম কিউতে যোগ করুন।"
   },
   "status": {
     "download": "ডাউনলোড",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "প্রিভিউ",
     "sb_cat_filler": "ফিলার",
     "embed_chapters": "চ্যাপ্টার এম্বেড করুন",
-    "split_chapters": "চ্যাপ্টার অনুযায়ী আলাদা ফাইলে ভাগ করুন"
+    "split_chapters": "চ্যাপ্টার অনুযায়ী আলাদা ফাইলে ভাগ করুন",
+    "shorts_filter": "শর্টস ফিল্টার:",
+    "shorts_all": "সব অন্তর্ভুক্ত করুন",
+    "shorts_exclude": "শর্টস বাদ দিন",
+    "shorts_only": "শুধু শর্টস",
+    "shorts_filter_tooltip": "প্লেলিস্ট প্রসারিত করার সময় YouTube Shorts, TikTok এবং Reels বাদ দিন বা আলাদা করুন।"
   },
   "converter": {
     "title": "লোকাল FFmpeg মিডিয়া কনভার্টার",
@@ -437,5 +445,39 @@
     "include_secrets": "গোপন তথ্য অন্তর্ভুক্ত করুন",
     "include_secrets_tooltip": "কমান্ড প্রিভিউতে প্রক্সি তথ্য ও কুকি ফাইলের পাথ দেখান।",
     "copy_command": "কমান্ড কপি করুন"
+  },
+  "picker": {
+    "dialog_title": "প্লেলিস্ট আইটেম বাছাই",
+    "header_title": "প্লেলিস্ট আইটেম নির্বাচন করুন",
+    "subtitle_default": "নির্দিষ্ট আইটেম কিউ করতে খুঁজুন, শর্টস ফিল্টার করুন বা সূচী সীমা প্রয়োগ করুন।",
+    "subtitle_playlist": "{title} ({count} টি আইটেম)",
+    "subtitle_count": "{count} টি প্লেলিস্ট আইটেম লোড হয়েছে",
+    "loading_status": "প্লেলিস্ট আইটেম আনা হচ্ছে (সর্বোচ্চ ৫০০টি)…",
+    "fetch_cancelled": "প্লেলিস্ট আনা বাতিল হয়েছে।",
+    "fetch_failed": "প্লেলিস্ট আইটেম লোড করা যায়নি: {error}",
+    "search_placeholder": "শিরোনাম দিয়ে ফিল্টার করুন...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "প্রয়োগ",
+    "shorts_label": "শর্টস:",
+    "shorts_show_all": "সব দেখান",
+    "shorts_exclude": "শর্টস বাদ",
+    "shorts_only": "শুধু শর্টস",
+    "all_btn": "সব",
+    "none_btn": "কিছুই না",
+    "invert_btn": "উল্টো",
+    "col_title": "শিরোনাম",
+    "col_duration": "সময়কাল",
+    "col_uploader": "আপলোডার",
+    "col_type": "ধরন",
+    "short_badge": "শর্ট",
+    "selected_count": "{selected} / {total} টি আইটেম নির্বাচিত",
+    "add_selected_btn": "নির্বাচিতগুলো কিউতে যোগ করুন",
+    "no_url_toast": "আইটেম বাছতে প্রথমে একটি প্লেলিস্ট URL পেস্ট করুন"
+  },
+  "palette": {
+    "dialog_title": "কমান্ড প্যালেট",
+    "search_placeholder": "একটি কমান্ড, প্রিসেট বা থিম লিখুন…",
+    "footer_hint": "↑/↓ নেভিগেট  •  Enter চালান  •  Esc বন্ধ",
+    "result_count": "{count} টি কমান্ড"
   }
 }

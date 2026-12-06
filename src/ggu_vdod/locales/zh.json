@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#108 开发版本 : v0.4.4",
+    "dev_build": "#109 开发版本 : v0.4.5",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "卸载 GGU_VDOD...",
     "developer_mode": "开发者模式",
     "import_bookmarks": "导入浏览器书签 (.html)...",
-    "clipboard_watcher": "智能剪贴板监控"
+    "clipboard_watcher": "智能剪贴板监控",
+    "command_palette": "命令面板..."
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -132,7 +133,9 @@
     "source_waiting": "来源：等待输入链接",
     "details_placeholder": "标题、时长、上传者和平台信息将在此处显示。",
     "waiting_status": "等待输入链接",
-    "no_preview": "无预览"
+    "no_preview": "无预览",
+    "pick_items_btn": "选择条目...",
+    "pick_items_tooltip": "查看播放列表条目、筛选 Shorts 并选择特定条目加入队列。"
   },
   "status": {
     "download": "下载速度",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "预告",
     "sb_cat_filler": "填充内容",
     "embed_chapters": "嵌入章节",
-    "split_chapters": "按章节拆分为独立文件"
+    "split_chapters": "按章节拆分为独立文件",
+    "shorts_filter": "Shorts 筛选:",
+    "shorts_all": "包含全部",
+    "shorts_exclude": "排除 Shorts",
+    "shorts_only": "仅限 Shorts",
+    "shorts_filter_tooltip": "展开播放列表时过滤或仅保留 YouTube Shorts、TikTok 和 Reels。"
   },
   "converter": {
     "title": "本地 FFmpeg 媒体转换器",
@@ -437,5 +445,39 @@
     "include_secrets": "包含敏感信息",
     "include_secrets_tooltip": "在命令预览中显示代理凭据和 Cookie 文件路径。",
     "copy_command": "复制命令"
+  },
+  "picker": {
+    "dialog_title": "选择播放列表条目",
+    "header_title": "选择播放列表条目",
+    "subtitle_default": "搜索、筛选 Shorts 或应用序号范围，将指定条目加入队列。",
+    "subtitle_playlist": "{title}（共 {count} 项）",
+    "subtitle_count": "已加载 {count} 个播放列表条目",
+    "loading_status": "正在获取播放列表条目（最多 500 项）…",
+    "fetch_cancelled": "已取消获取播放列表。",
+    "fetch_failed": "无法加载播放列表条目：{error}",
+    "search_placeholder": "按标题筛选...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "应用",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "显示全部",
+    "shorts_exclude": "排除 Shorts",
+    "shorts_only": "仅 Shorts",
+    "all_btn": "全选",
+    "none_btn": "全不选",
+    "invert_btn": "反选",
+    "col_title": "标题",
+    "col_duration": "时长",
+    "col_uploader": "上传者",
+    "col_type": "类型",
+    "short_badge": "Short",
+    "selected_count": "已选择 {selected} / {total} 项",
+    "add_selected_btn": "将所选加入队列",
+    "no_url_toast": "请先粘贴播放列表 URL 再选择条目"
+  },
+  "palette": {
+    "dialog_title": "命令面板",
+    "search_placeholder": "输入命令、预设或主题…",
+    "footer_hint": "↑/↓ 导航  •  Enter 执行  •  Esc 关闭",
+    "result_count": "{count} 条命令"
   }
 }

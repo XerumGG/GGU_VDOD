@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import sys
 import time
+import urllib.parse
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
@@ -33,6 +34,7 @@ from ...config.store import (
     save_history, update_history_entry,
 )
 from ...core.archive_db import ArchiveDB
+from ...core.command_search import CommandItem
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
@@ -46,6 +48,7 @@ from ...core.constants import (
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.log_buffer import LogBuffer, matches_filter_mode
 from ...core.plan_preview import build_download_plan
+from ...core.playlist_filter import normalize_shorts_filter
 from ...core.presets import (
     CREATOR_PRESETS,
     SMART_PRESETS,
@@ -66,6 +69,7 @@ from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
 from .clipboard_watcher import SmartClipboardWatcher
+from .command_palette import CommandPalette
 from .controls import (
     AdvancedOptionsDrawer,
     AnimatedToggleSwitch,
@@ -76,6 +80,7 @@ from .controls import (
 )
 from .frameless import CustomTitleBar, FramelessMainWindow
 from .mailpit_inbox import MailpitTestInboxWidget
+from .playlist_picker_dialog import PlaylistPickerDialog
 from .dialogs import (
     AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog, DownloadPlanDialog,
     ErrorAlertDialog, FontPreferencesDialog, HelpCenterDialog, KeyBindingsDialog, LibraryDialog,
@@ -683,6 +688,7 @@ class QtMainWindow(FramelessMainWindow):
 
         self._build_menu()
         self._build_content()
+        self._setup_command_palette_shortcuts()
         self.clipboard_watcher = SmartClipboardWatcher(
             self,
             enabled=bool(self._config.get("clipboard_watcher_enabled", False)),
@@ -856,6 +862,11 @@ class QtMainWindow(FramelessMainWindow):
         self.open_advanced_act = QAction(t("menu.open_advanced", "Advanced options..."), self)
         self.open_advanced_act.triggered.connect(lambda _checked=False: self._open_advanced_drawer())
         self.view_menu.addAction(self.open_advanced_act)
+
+        self.command_palette_act = QAction(t("menu.command_palette", "Command Palette..."), self)
+        self.command_palette_act.setShortcut(QKeySequence("Ctrl+K"))
+        self.command_palette_act.triggered.connect(self._show_command_palette)
+        self.view_menu.addAction(self.command_palette_act)
 
         self.focus_logs_act = QAction(t("menu.focus_logs", "Focus activity log"), self)
         self.focus_logs_act.triggered.connect(self._focus_activity_log)
@@ -1164,7 +1175,18 @@ class QtMainWindow(FramelessMainWindow):
         self.download_thumbnail_btn.setToolTip("Save high-resolution thumbnail image for the previewed video.")
         self.download_thumbnail_btn.clicked.connect(self._download_thumbnail_file)
 
+        self.pick_playlist_btn = QPushButton(t("preview.pick_items_btn", "Pick Items..."))
+        self.pick_playlist_btn.setObjectName("PickPlaylistBtn")
+        self.pick_playlist_btn.setVisible(False)
+        self.pick_playlist_btn.setEnabled(False)
+        self.pick_playlist_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.pick_playlist_btn.setToolTip(
+            t("preview.pick_items_tooltip", "Inspect playlist entries, filter Shorts, and pick specific items to queue.")
+        )
+        self.pick_playlist_btn.clicked.connect(lambda _checked=False: self._open_playlist_picker())
+
         footer.addWidget(self.preview_status, 1)
+        footer.addWidget(self.pick_playlist_btn)
         footer.addWidget(self.download_thumbnail_btn)
         vbox.addLayout(footer)
         return card
@@ -1707,6 +1729,24 @@ class QtMainWindow(FramelessMainWindow):
         dup_row.addWidget(self.duplicate_policy_lbl)
         dup_row.addWidget(self.duplicate_policy_combo, 1)
         meta_vbox.addLayout(dup_row)
+
+        shorts_row = QHBoxLayout()
+        shorts_row.setSpacing(10)
+        self.shorts_filter_lbl = QLabel(t("advanced.shorts_filter", "Shorts filter:"))
+        self.shorts_filter_combo = QComboBox()
+        self.shorts_filter_combo.addItem(t("advanced.shorts_all", "Include all"), "all")
+        self.shorts_filter_combo.addItem(t("advanced.shorts_exclude", "Exclude Shorts"), "exclude_shorts")
+        self.shorts_filter_combo.addItem(t("advanced.shorts_only", "Shorts only"), "only_shorts")
+        self.shorts_filter_combo.setToolTip(
+            t(
+                "advanced.shorts_filter_tooltip",
+                "Filter out or isolate YouTube Shorts, TikToks, and Reels when expanding playlists.",
+            )
+        )
+        _configure_drawer_input(self.shorts_filter_combo)
+        shorts_row.addWidget(self.shorts_filter_lbl)
+        shorts_row.addWidget(self.shorts_filter_combo, 1)
+        meta_vbox.addLayout(shorts_row)
         auth_vbox.addWidget(self.meta_box)
 
         # SponsorBlock sub-group (Auth & Media)
@@ -1975,6 +2015,7 @@ class QtMainWindow(FramelessMainWindow):
         for combo in (
             self.cookie_browser_combo,
             self.duplicate_policy_combo,
+            self.shorts_filter_combo,
             self.sponsorblock_mode_combo,
             self.video_codec_combo,
             self.resolution_combo,
@@ -2061,6 +2102,9 @@ class QtMainWindow(FramelessMainWindow):
             dup_policy = str(self._config.get("duplicate_policy") or "skip").strip().lower()
             dup_idx = self.duplicate_policy_combo.findData(dup_policy)
             self.duplicate_policy_combo.setCurrentIndex(dup_idx if dup_idx >= 0 else 0)
+            sf_mode = normalize_shorts_filter(self._config.get("shorts_filter", "all"))
+            sf_idx = self.shorts_filter_combo.findData(sf_mode)
+            self.shorts_filter_combo.setCurrentIndex(sf_idx if sf_idx >= 0 else 0)
             sb_mode = normalize_sponsorblock_mode(self._config.get("sponsorblock_mode", "off"))
             sb_idx = self.sponsorblock_mode_combo.findData(sb_mode)
             self.sponsorblock_mode_combo.setCurrentIndex(sb_idx if sb_idx >= 0 else 0)
@@ -2327,6 +2371,7 @@ class QtMainWindow(FramelessMainWindow):
             "output_format": self.output_format_combo.currentText(),
             "output_dir": self.output_path.text().strip(),
             "single_only": self.single_only_check.isChecked(),
+            "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
             "ffmpeg_path": ffmpeg_path,
             "cookies_browser": self.cookie_browser_combo.currentText(),
             "cookies_file": cookie_file if include_cookie_file or remember_cookie_file else "",
@@ -2780,6 +2825,8 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if str(self.duplicate_policy_combo.currentData() or "skip") != "skip":
             count += 1
+        if hasattr(self, "shorts_filter_combo") and str(self.shorts_filter_combo.currentData() or "all") != "all":
+            count += 1
         if hasattr(self, "sponsorblock_mode_combo") and str(self.sponsorblock_mode_combo.currentData() or "off") != "off":
             count += 1
         if hasattr(self, "embed_chapters_check") and not self.embed_chapters_check.isChecked():
@@ -2838,6 +2885,8 @@ class QtMainWindow(FramelessMainWindow):
             self.live_start_check.setChecked(False)
             self.format_id_input.clear()
             self.duplicate_policy_combo.setCurrentIndex(0)
+            if hasattr(self, "shorts_filter_combo"):
+                self.shorts_filter_combo.setCurrentIndex(0)
             if hasattr(self, "sponsorblock_mode_combo"):
                 self.sponsorblock_mode_combo.setCurrentIndex(0)
             for cat_key, cb in getattr(self, "sponsorblock_category_checks", {}).items():
@@ -3161,6 +3210,256 @@ class QtMainWindow(FramelessMainWindow):
         )
         dlg.exec()
 
+    # ------------------------------------------------------------------
+    # Command Palette (Ctrl+K) & Interactive Playlist Picker
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_playlist_url(url: str) -> bool:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+        except ValueError:
+            return False
+        query = urllib.parse.parse_qs(parsed.query)
+        if query.get("list"):
+            return True
+        path_low = (parsed.path or "").lower()
+        return any(
+            token in path_low
+            for token in ("/playlist", "/sets/", "/album/", "/channel/", "/videos", "/streams")
+        )
+
+    def _sync_pick_playlist_button(self, preview: dict | None = None) -> None:
+        btn = getattr(self, "pick_playlist_btn", None)
+        if btn is None:
+            return
+        cur_url = self._current_preview_url() if hasattr(self, "_current_preview_url") else ""
+        is_pl = bool(
+            isinstance(preview, dict)
+            and (
+                preview.get("is_playlist")
+                or preview.get("_type") == "playlist"
+                or int(preview.get("playlist_count") or 0) > 1
+            )
+        ) or self._is_playlist_url(cur_url)
+        btn.setVisible(is_pl)
+        btn.setEnabled(is_pl)
+
+    def _open_playlist_picker(
+        self,
+        url: str | None = None,
+        *,
+        entries: list[dict] | None = None,
+        fetcher=None,
+    ) -> bool:
+        target_url = str(url or self._current_preview_url() or self._first_url() or "").strip()
+        if not target_url and entries is None:
+            self._show_inline_toast(
+                t("picker.no_url_toast", "Paste a playlist URL first to pick items")
+            )
+            return False
+
+        current_settings = self._settings_from_ui(include_cookie_file=True)
+        dlg = PlaylistPickerDialog(
+            target_url,
+            settings=current_settings,
+            entries=entries,
+            fetcher=fetcher,
+            playlist_end=500,
+            shorts_mode=current_settings.get("shorts_filter", "all"),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+
+        selected_urls = dlg.selected_urls()
+        if selected_urls:
+            self._append_urls_to_box(selected_urls, log_prefix="Playlist Picker")
+            self._schedule_preview()
+        return True
+
+    def _paste_and_start_queue(self) -> None:
+        self._paste_urls_from_clipboard()
+        if not self._first_url():
+            return
+        self.set_active_page(0)
+        if not self._is_downloading():
+            self._start_download()
+
+    def _setup_command_palette_shortcuts(self) -> None:
+        target_p = QKeySequence("Ctrl+P").toString(QKeySequence.SequenceFormat.PortableText)
+        bound_sequences: set[str] = set()
+        for act in self.findChildren(QAction):
+            for seq in act.shortcuts():
+                text = seq.toString(QKeySequence.SequenceFormat.PortableText)
+                if text:
+                    bound_sequences.add(text)
+        for sc in self.findChildren(QShortcut):
+            text = sc.key().toString(QKeySequence.SequenceFormat.PortableText)
+            if text:
+                bound_sequences.add(text)
+        if target_p and target_p not in bound_sequences:
+            self._command_palette_fallback_shortcut = QShortcut(QKeySequence("Ctrl+P"), self)
+            self._command_palette_fallback_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self._command_palette_fallback_shortcut.activated.connect(self._show_command_palette)
+
+    def _build_command_palette_items(self) -> list[CommandItem]:
+        items: list[CommandItem] = []
+
+        # Smart, Creator, and Custom Presets
+        for preset in list_all_presets(self._custom_presets_list()):
+            items.append(
+                CommandItem(
+                    command_id=f"preset:{preset.preset_id}",
+                    title=f"Preset: {preset.name}",
+                    category="Preset",
+                    keywords=(preset.category, preset.mode, preset.container, preset.notes),
+                    payload=preset.preset_id,
+                )
+            )
+
+        # Core Actions
+        items.extend([
+            CommandItem(
+                command_id="action:paste_and_start",
+                title="Paste & Start Queue",
+                category="Action",
+                keywords=("clipboard", "download", "start", "queue", "paste"),
+            ),
+            CommandItem(
+                command_id="action:open_download_plan",
+                title="Open Download Plan / CLI",
+                category="Action",
+                keywords=("plan", "cli", "yt-dlp", "command", "remux", "transcode"),
+            ),
+            CommandItem(
+                command_id="action:open_advanced",
+                title="Open Advanced Options",
+                category="Action",
+                keywords=("drawer", "settings", "cookies", "proxy", "ffmpeg", "shorts"),
+            ),
+            CommandItem(
+                command_id="action:pick_playlist",
+                title="Pick Playlist Items...",
+                category="Action",
+                keywords=("playlist", "picker", "items", "shorts", "select", "range"),
+            ),
+            CommandItem(
+                command_id="action:open_save_folder",
+                title="Open Save Folder",
+                category="Action",
+                keywords=("folder", "output", "directory", "explorer"),
+            ),
+            CommandItem(
+                command_id="action:retry_failed",
+                title="Retry Failed",
+                category="Action",
+                keywords=("retry", "failed", "queue", "error"),
+            ),
+            CommandItem(
+                command_id="action:clear_queue",
+                title="Clear Queue",
+                category="Action",
+                keywords=("clear", "reset", "queue"),
+            ),
+            CommandItem(
+                command_id="action:check_updates",
+                title="Check for Updates",
+                category="Action",
+                keywords=("update", "yt-dlp", "ffmpeg", "version"),
+            ),
+        ])
+
+        # View & Toggles
+        items.extend([
+            CommandItem(
+                command_id="view:toggle_sidebar",
+                title="Toggle Compact Sidebar",
+                category="View",
+                keywords=("sidebar", "navigation", "rail", "compact"),
+            ),
+            CommandItem(
+                command_id="view:toggle_developer_mode",
+                title="Toggle Developer Mode",
+                category="View",
+                keywords=("developer", "mailpit", "debug", "inbox"),
+            ),
+            CommandItem(
+                command_id="view:toggle_clipboard_watcher",
+                title="Toggle Smart Clipboard Watcher",
+                category="View",
+                keywords=("clipboard", "watcher", "monitor", "auto"),
+            ),
+        ])
+
+        # All Theme Presets
+        for theme_label in THEME_PRESETS:
+            items.append(
+                CommandItem(
+                    command_id=f"theme:{theme_label}",
+                    title=f"Switch Theme: {theme_label}",
+                    category="Theme",
+                    keywords=("theme", "color", "appearance", theme_label.lower()),
+                    payload=theme_label,
+                )
+            )
+
+        return items
+
+    def _execute_command_palette_item(self, cmd: CommandItem) -> None:
+        if cmd is None:
+            return
+        cid = cmd.command_id
+        if cid.startswith("preset:"):
+            preset_id = cmd.payload or cid.split(":", 1)[1]
+            self.apply_preset(preset_id)
+            return
+        if cid.startswith("theme:"):
+            theme_label = cmd.payload or cid.split(":", 1)[1]
+            self._on_title_theme_selected(theme_label)
+            return
+
+        dispatch = {
+            "action:paste_and_start": self._paste_and_start_queue,
+            "action:open_download_plan": self._show_download_plan_dialog,
+            "action:open_advanced": lambda: self._open_advanced_drawer(),
+            "action:pick_playlist": lambda: self._open_playlist_picker(),
+            "action:open_save_folder": self._open_output_folder,
+            "action:retry_failed": self._retry_failed_from_queue,
+            "action:clear_queue": self._clear_queue_view,
+            "action:check_updates": self._show_updates_dialog,
+            "view:toggle_sidebar": self._toggle_sidebar,
+            "view:toggle_developer_mode": (
+                lambda: self.developer_mode_act.trigger()
+                if hasattr(self, "developer_mode_act")
+                else self._on_developer_mode_toggled(not self._is_developer_mode_enabled())
+            ),
+            "view:toggle_clipboard_watcher": (
+                lambda: self.clipboard_watcher_act.trigger()
+                if hasattr(self, "clipboard_watcher_act")
+                else self._on_clipboard_watcher_toggled(not self._is_clipboard_watcher_enabled())
+            ),
+        }
+        handler = dispatch.get(cid)
+        if callable(handler):
+            handler()
+
+    def _show_command_palette(self) -> None:
+        dlg = CommandPalette(
+            self._build_command_palette_items(),
+            on_execute=self._execute_command_palette_item,
+            parent=self,
+        )
+        self._active_command_palette = dlg
+        try:
+            dlg.exec()
+        finally:
+            if getattr(self, "_active_command_palette", None) is dlg:
+                self._active_command_palette = None
+
     def _on_title_theme_selected(self, name: str):
         if name in THEME_PRESETS:
             self._config["theme_name"] = name
@@ -3219,6 +3518,7 @@ class QtMainWindow(FramelessMainWindow):
             ("clear_urls_btn", "trash", tokens["text"]),
             ("ffmpeg_browse_btn", "folder", tokens["text"]),
             ("cookie_browse_btn", "folder", tokens["text"]),
+            ("pick_playlist_btn", "library", tokens["text"]),
             ("download_thumbnail_btn", "image", tokens["text"]),
             ("advanced_toggle", "settings", tokens["text"]),
             ("copy_log_btn", "copy", tokens["text"]),
@@ -3270,6 +3570,7 @@ class QtMainWindow(FramelessMainWindow):
             ("pref_theme_act", "theme", tokens["text"]),
             ("restart_act", "restart", tokens["warning"]),
             ("open_advanced_act", "settings", tokens["text"]),
+            ("command_palette_act", "preview", tokens["text"]),
             ("library_act", "library", tokens["text"]),
             ("inspect_act", "preview", tokens["text"]),
             ("zoom_in_act", "zoom_in", tokens["text"]),
@@ -3634,6 +3935,7 @@ class QtMainWindow(FramelessMainWindow):
         if not self._batch_urls:
             self._clear_preview()
             return
+        self._sync_pick_playlist_button(None)
         self._set_preview_loading()
         self._preview_timer.start()
 
@@ -3699,6 +4001,7 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_details.setText("Title, duration, uploader, and platform will appear here.")
         self.preview_status.setText("Waiting for a link")
         self.download_thumbnail_btn.setEnabled(False)
+        self._sync_pick_playlist_button(None)
         self._show_preview_placeholder()
         self._refresh_download_plan_pill()
 
@@ -3711,6 +4014,7 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_details.setText("Fetching public title, source, and thumbnail…")
         self.preview_status.setText("Waiting for typing to finish…")
         self.download_thumbnail_btn.setEnabled(False)
+        self._sync_pick_playlist_button(None)
         if hasattr(self, "preview_image"):
             self.preview_image.setPixmap(QPixmap())
             self.preview_image.setText("Loading thumbnail…")
@@ -3734,6 +4038,7 @@ class QtMainWindow(FramelessMainWindow):
             f"[WARNING] Preview unavailable [{details.code}] {details.title}: {details.simple_message}"
         )
         self.download_thumbnail_btn.setEnabled(False)
+        self._sync_pick_playlist_button(None)
         if hasattr(self, "preview_image"):
             self.preview_image.setPixmap(QPixmap())
             self.preview_image.setText("Thumbnail unavailable")
@@ -3751,6 +4056,7 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_details.setText(preview["details"])
         self.preview_status.setText(preview.get("status", "Preview ready"))
         self.download_thumbnail_btn.setEnabled(bool(preview.get("thumbnail_url")))
+        self._sync_pick_playlist_button(preview)
 
         thumbnail_data = preview.get("thumbnail_data")
         pixmap = QPixmap()
@@ -3862,6 +4168,7 @@ class QtMainWindow(FramelessMainWindow):
                 "output_dir": out_dir,
                 "ffmpeg_path": self.ffmpeg_path_input.text().strip() or get_default_ffmpeg_path(),
                 "single_only": self.single_only_check.isChecked(),
+            "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
                 "filename_pattern": self.pattern_input.text().strip(),
                 "cookies_browser": "None" if browser_choice == "Custom cookies.txt file..." else browser_choice,
                 "cookies_file": cookies_file_path,
@@ -5808,6 +6115,8 @@ class QtMainWindow(FramelessMainWindow):
             self.toggle_sidebar_act.setText(t("menu.toggle_sidebar", "Toggle sidebar"))
         if hasattr(self, "open_advanced_act"):
             self.open_advanced_act.setText(t("menu.open_advanced", "Advanced options..."))
+        if hasattr(self, "command_palette_act"):
+            self.command_palette_act.setText(t("menu.command_palette", "Command Palette..."))
         if hasattr(self, "focus_logs_act"):
             self.focus_logs_act.setText(t("menu.focus_logs", "Focus activity log"))
         if hasattr(self, "developer_mode_act"):
@@ -5867,6 +6176,11 @@ class QtMainWindow(FramelessMainWindow):
             self._update_batch_navigation()
         if hasattr(self, "download_thumbnail_btn"):
             self.download_thumbnail_btn.setText(t("preview.download_thumb_btn", "Download thumbnail (HQ)"))
+        if hasattr(self, "pick_playlist_btn"):
+            self.pick_playlist_btn.setText(t("preview.pick_items_btn", "Pick Items..."))
+            self.pick_playlist_btn.setToolTip(
+                t("preview.pick_items_tooltip", "Inspect playlist entries, filter Shorts, and pick specific items to queue.")
+            )
         preview_active = bool(getattr(self, "_current_preview_data", None))
         if hasattr(self, "preview_image"):
             pm = self.preview_image.pixmap()
@@ -5964,6 +6278,18 @@ class QtMainWindow(FramelessMainWindow):
             self.duplicate_policy_combo.setItemText(1, t("advanced.duplicate_better_only", "Better quality only"))
             self.duplicate_policy_combo.setItemText(2, t("advanced.duplicate_rename", "Auto-rename"))
             self.duplicate_policy_combo.setItemText(3, t("advanced.duplicate_overwrite", "Overwrite"))
+        if hasattr(self, "shorts_filter_lbl"):
+            self.shorts_filter_lbl.setText(t("advanced.shorts_filter", "Shorts filter:"))
+        if hasattr(self, "shorts_filter_combo") and self.shorts_filter_combo.count() >= 3:
+            self.shorts_filter_combo.setItemText(0, t("advanced.shorts_all", "Include all"))
+            self.shorts_filter_combo.setItemText(1, t("advanced.shorts_exclude", "Exclude Shorts"))
+            self.shorts_filter_combo.setItemText(2, t("advanced.shorts_only", "Shorts only"))
+            self.shorts_filter_combo.setToolTip(
+                t(
+                    "advanced.shorts_filter_tooltip",
+                    "Filter out or isolate YouTube Shorts, TikToks, and Reels when expanding playlists.",
+                )
+            )
         if hasattr(self, "sponsorblock_box"):
             self.sponsorblock_box.setTitle(_escape_qt_amp(t("advanced.sponsorblock_group", "SponsorBlock")))
         if hasattr(self, "sponsorblock_mode_lbl"):

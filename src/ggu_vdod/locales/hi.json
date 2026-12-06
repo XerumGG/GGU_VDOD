@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#108 विकास संस्करण : v0.4.4",
+    "dev_build": "#109 विकास संस्करण : v0.4.5",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -62,7 +62,8 @@
     "uninstall_app": "GGU_VDOD अनइंस्टॉल करें...",
     "developer_mode": "डेवलपर मोड",
     "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)...",
-    "clipboard_watcher": "स्मार्ट क्लिपबोर्ड वॉचर"
+    "clipboard_watcher": "स्मार्ट क्लिपबोर्ड वॉचर",
+    "command_palette": "कमांड पैलेट..."
   },
   "home": {
     "url_label": "वीडियो या प्लेलिस्ट के लिंक दर्ज करें (प्रति पंक्ति एक):",
@@ -132,7 +133,9 @@
     "title_placeholder": "पूर्वावलोकन के लिए एक लिंक पेस्ट करें",
     "source_waiting": "स्रोत: लिंक की प्रतीक्षा की जा रही है",
     "details_placeholder": "शीर्षक, अवधि, अपलोडर और प्लेटफ़ॉर्म यहाँ दिखाई देंगे।",
-    "waiting_status": "लिंक की प्रतीक्षा की जा रही है"
+    "waiting_status": "लिंक की प्रतीक्षा की जा रही है",
+    "pick_items_btn": "आइटम चुनें...",
+    "pick_items_tooltip": "प्लेलिस्ट आइटम देखें, Shorts फ़िल्टर करें, और कतार में जोड़ने के लिए आइटम चुनें।"
   },
   "status": {
     "download": "डाउनलोड",
@@ -281,7 +284,12 @@
     "sb_cat_preview": "पूर्वावलोकन",
     "sb_cat_filler": "भराव",
     "embed_chapters": "अध्याय एम्बेड करें",
-    "split_chapters": "अध्याय के अनुसार अलग फ़ाइलों में विभाजित करें"
+    "split_chapters": "अध्याय के अनुसार अलग फ़ाइलों में विभाजित करें",
+    "shorts_filter": "Shorts फ़िल्टर:",
+    "shorts_all": "सभी शामिल करें",
+    "shorts_exclude": "Shorts हटाएँ",
+    "shorts_only": "केवल Shorts",
+    "shorts_filter_tooltip": "प्लेलिस्ट विस्तार के दौरान YouTube Shorts, TikToks और Reels को फ़िल्टर करें।"
   },
   "converter": {
     "title": "लोकल एफएफएमपीईजी मीडिया कनवर्टर",
@@ -437,5 +445,39 @@
     "include_secrets": "गोपनीय जानकारी शामिल करें",
     "include_secrets_tooltip": "कमांड पूर्वावलोकन में प्रॉक्सी क्रेडेंशियल और कुकी फ़ाइल पथ दिखाएं।",
     "copy_command": "कमांड कॉपी करें"
+  },
+  "picker": {
+    "dialog_title": "प्लेलिस्ट आइटम चुनें",
+    "header_title": "प्लेलिस्ट आइटम चुनें",
+    "subtitle_default": "आइटम कतार में जोड़ने के लिए खोजें, Shorts फ़िल्टर करें या रेंज लागू करें।",
+    "subtitle_playlist": "{title} ({count} आइटम)",
+    "subtitle_count": "{count} प्लेलिस्ट आइटम लोड हुए",
+    "loading_status": "प्लेलिस्ट आइटम लाए जा रहे हैं (अधिकतम 500)…",
+    "fetch_cancelled": "प्लेलिस्ट लोड करना रद्द किया गया।",
+    "fetch_failed": "प्लेलिस्ट आइटम लोड नहीं हो सके: {error}",
+    "search_placeholder": "शीर्षक से फ़िल्टर करें...",
+    "range_placeholder": "1-10, 15",
+    "apply_btn": "लागू करें",
+    "shorts_label": "Shorts:",
+    "shorts_show_all": "सभी दिखाएँ",
+    "shorts_exclude": "Shorts हटाएँ",
+    "shorts_only": "केवल Shorts",
+    "all_btn": "सभी",
+    "none_btn": "कोई नहीं",
+    "invert_btn": "उलटें",
+    "col_title": "शीर्षक",
+    "col_duration": "अवधि",
+    "col_uploader": "अपलोडर",
+    "col_type": "प्रकार",
+    "short_badge": "Short",
+    "selected_count": "{selected} / {total} आइटम चयनित",
+    "add_selected_btn": "चयनित को कतार में जोड़ें",
+    "no_url_toast": "आइटम चुनने के लिए पहले एक प्लेलिस्ट URL चिपकाएँ"
+  },
+  "palette": {
+    "dialog_title": "कमांड पैलेट",
+    "search_placeholder": "कमांड, प्रीसेट या थीम टाइप करें…",
+    "footer_hint": "↑/↓ नेविगेट  •  Enter चलाएँ  •  Esc बंद करें",
+    "result_count": "{count} कमांड"
   }
 }

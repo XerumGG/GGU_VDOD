@@ -152,9 +152,15 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
     if not isinstance(info, dict):
         raise PreviewError("No preview metadata returned.")
 
+    is_playlist = False
+    playlist_title = ""
+    playlist_count = 0
     if info.get("_type") == "playlist":
+        is_playlist = True
+        playlist_title = str(info.get("title") or info.get("playlist_title") or "").strip()
         raw_entries = info.get("entries") or []
         entries = [entry for entry in islice(raw_entries, 100) if entry]
+        playlist_count = int(info.get("playlist_count") or len(entries) or 0)
         selected_video_id = youtube_video_id(url)
         matched = next(
             (
@@ -175,7 +181,7 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
     resolution = info.get("resolution") or (f"{height}p" if height else "")
     if not resolution and abr:
         resolution = f"{abr:.0f} kbps"
-    return {
+    result = {
         "title": info.get("title") or "Untitled media",
         "details": "  •  ".join(filter(None, [
             info.get("uploader") or info.get("channel"),
@@ -186,6 +192,11 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
         "thumbnail_url": thumbnail_url,
         "source": friendly_source_name(info.get("extractor_key") or info.get("extractor")),
     }
+    if is_playlist:
+        result["is_playlist"] = True
+        result["playlist_title"] = playlist_title
+        result["playlist_count"] = playlist_count
+    return result
 
 
 def get_public_title_preview(url, proxy=""):
