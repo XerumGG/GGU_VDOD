@@ -29,6 +29,9 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "output_dir",
     "single_only",
     "shorts_filter",
+    "max_concurrent_downloads",
+    "speed_limit_kbps",
+    "post_queue_action",
     "ffmpeg_path",
     "cookies_browser",
     "cookies_file",
@@ -426,9 +429,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 52 _settings_from_ui() keys
+        # Preserve all 55 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 52
+        assert len(snapshot) == 55
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -1763,3 +1766,339 @@ def test_v045_command_palette_ctrl_k_navigation_and_instant_actions(qt_app, isol
             qt_app.processEvents()
     finally:
         _cleanup_window(win, qt_app)
+
+
+def test_v046_drawer_concurrency_speed_limit_and_override_badge(qt_app, isolated_env):
+    from ggu_vdod.ui.qt.main_window import QtMainWindow
+
+    win = _make_window(qt_app, persist_settings=True)
+    reloaded = None
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Defaults
+        assert win.max_concurrent_spin.minimum() == 1
+        assert win.max_concurrent_spin.maximum() == 8
+        assert win.max_concurrent_spin.value() == 3
+        assert win.speed_limit_combo.currentData() == 0
+        assert win.speed_limit_custom_spin.isVisible() is False
+        assert win._count_advanced_overrides() == 0
+
+        # Open Auth & Media tab in drawer and select non-defaults + Custom KB/s
+        win.advanced_drawer.open_drawer(tab_index=0, animate=False)
+        qt_app.processEvents()
+
+        win.max_concurrent_spin.setValue(6)
+        custom_idx = win.speed_limit_combo.findData("custom")
+        assert custom_idx >= 0
+        win.speed_limit_combo.setCurrentIndex(custom_idx)
+        win.speed_limit_custom_spin.setValue(750)
+        qt_app.processEvents()
+
+        assert win.speed_limit_custom_spin.isVisible() is True
+        assert win._current_speed_limit_kbps() == 750
+        assert win._count_advanced_overrides() == 2
+        assert win.nav_rail.advanced_badge.text() == "2"
+        assert win.advanced_toggle.text() == "Advanced (2)"
+        assert win.advanced_drawer.scroll_area.horizontalScrollBar().maximum() == 0
+
+        # Persist & reload via SettingsManager
+        win._save_settings()
+        reloaded = QtMainWindow(persist_settings=False)
+        assert reloaded.max_concurrent_spin.value() == 6
+        assert reloaded.speed_limit_combo.currentData() == "custom"
+        assert reloaded.speed_limit_custom_spin.value() == 750
+        assert reloaded._count_advanced_overrides() == 2
+
+        # Preset speed (2 MB/s -> 2048 KB/s) hides custom spinbox
+        idx_2m = win.speed_limit_combo.findData(2048)
+        assert idx_2m >= 0
+        win.speed_limit_combo.setCurrentIndex(idx_2m)
+        qt_app.processEvents()
+        assert win.speed_limit_custom_spin.isVisible() is False
+        assert win._current_speed_limit_kbps() == 2048
+
+        # Reset Defaults clears concurrency, speed limit, and post-queue action
+        pq_idx = win.post_queue_action_combo.findData("sleep")
+        win.post_queue_action_combo.setCurrentIndex(pq_idx)
+        win.advanced_drawer.reset_btn.click()
+        qt_app.processEvents()
+        assert win.max_concurrent_spin.value() == 3
+        assert win.speed_limit_combo.currentData() == 0
+        assert win.speed_limit_custom_spin.isVisible() is False
+        assert win.post_queue_action_combo.currentData() == "none"
+        assert win._count_advanced_overrides() == 0
+    finally:
+        if reloaded is not None:
+            _cleanup_window(reloaded, qt_app)
+        _cleanup_window(win, qt_app)
+
+
+def test_v046_queue_job_id_aggregate_telemetry_pause_resume_and_context_menu(qt_app, isolated_env):
+    from unittest.mock import MagicMock
+    from PySide6.QtWidgets import QApplication
+
+    win = _make_window(qt_app)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        assert win.content_scroll.horizontalScrollBar().maximum() == 0
+        assert win.pause_resume_button.isEnabled() is False
+        assert win.pause_resume_button.text() == "Pause"
+
+        u1 = "https://example.invalid/v1"
+        u2 = "https://example.invalid/v2"
+        u3 = "https://example.invalid/v3"
+        win._queue_reset([("One", u1, "job-1"), ("Two", u2, "job-2"), ("Three", u3, "job-3")])
+        assert win._row_job_id(0) == "job-1"
+        assert win._queue_row_for_job("job-2", u2) == 1
+
+        # Aggregate telemetry wiring into TransferStatusBar
+        win._on_aggregate_progress({
+            "status": "Downloading 2 / 3",
+            "active": 2,
+            "total": 3,
+            "speed_bps": 2 * 1024 * 1024,
+            "download_rate": "2.00 MiB/s",
+            "downloaded_bytes": 1572864,
+            "total_bytes": 4194304,
+            "transferred": "1.50 MiB / 4.00 MiB",
+            "pct": 37.5,
+            "progress": 37.5,
+        })
+        win._flush_pending_progress()
+        qt_app.processEvents()
+
+        assert win.transfer_status.status_label.text() == "Downloading 2 / 3"
+        assert win.transfer_status.download_rate_label.text().startswith("↓ ")
+        assert "0 B/s" not in win.transfer_status.download_rate_label.text()
+        assert win.transfer_status.transferred_label.text() == "1.50 MiB / 4.00 MiB"
+        assert win.transfer_status.progress.target_progress == pytest.approx(37.5)
+
+        # Fake active worker with engine pause/resume/move_job_to_top
+        fake_engine = MagicMock()
+        fake_engine.pause_job.return_value = True
+        fake_engine.resume_job.return_value = True
+        fake_engine.pause_all.return_value = 3
+        fake_engine.resume_all.return_value = 3
+        fake_engine.move_job_to_top.return_value = True
+
+        fake_worker = MagicMock()
+        fake_worker.engine = fake_engine
+        fake_worker.isRunning.return_value = True
+        fake_worker.pause_job.side_effect = fake_engine.pause_job
+        fake_worker.resume_job.side_effect = fake_engine.resume_job
+        fake_worker.pause_all.side_effect = fake_engine.pause_all
+        fake_worker.resume_all.side_effect = fake_engine.resume_all
+        fake_worker.move_job_to_top.side_effect = fake_engine.move_job_to_top
+        win._download_worker = fake_worker
+
+        win._sync_pause_resume_button()
+        assert win.pause_resume_button.isEnabled() is True
+        assert win.pause_resume_button.text() == "Pause"
+
+        # Toggle Pause -> Resume -> Pause via OptionsCard button
+        win.pause_resume_button.click()
+        qt_app.processEvents()
+        fake_engine.pause_all.assert_called_once()
+        assert win.pause_resume_button.text() == "Resume"
+        assert win.queue_table.item(0, 2).text() == "Paused"
+
+        win.pause_resume_button.click()
+        qt_app.processEvents()
+        fake_engine.resume_all.assert_called_once()
+        assert win.pause_resume_button.text() == "Pause"
+        assert win.queue_table.item(0, 2).text() == "Queued"
+
+        # Context menu on row 2: Move to Top, Pause, Resume, Copy URL, Remove from Queue, Open Save Folder
+        menu = win._build_queue_context_menu(2)
+        actions = menu._queue_actions
+        assert actions["pause"].isEnabled() is True
+        assert actions["resume"].isEnabled() is False
+        assert actions["move_to_top"].isEnabled() is True
+        assert actions["copy_url"].isEnabled() is True
+        assert actions["remove"].isEnabled() is True
+        assert actions["open_folder"].isEnabled() is True
+
+        actions["move_to_top"].trigger()
+        qt_app.processEvents()
+        fake_engine.move_job_to_top.assert_called_once_with("job-3")
+        assert win._row_job_id(0) == "job-3"
+        assert win.queue_table.item(0, 0).text() == "1"
+
+        # Pause row 0 then Resume row 0
+        menu0 = win._build_queue_context_menu(0)
+        menu0._queue_actions["pause"].trigger()
+        qt_app.processEvents()
+        fake_engine.pause_job.assert_called_once_with("job-3")
+        assert win.queue_table.item(0, 2).text() == "Paused"
+
+        menu0_paused = win._build_queue_context_menu(0)
+        assert menu0_paused._queue_actions["resume"].isEnabled() is True
+        menu0_paused._queue_actions["resume"].trigger()
+        qt_app.processEvents()
+        fake_engine.resume_job.assert_called_once_with("job-3")
+        assert win.queue_table.item(0, 2).text() == "Queued"
+
+        # Copy URL calls suppress_next_change() before writing clipboard
+        with patch.object(
+            win.clipboard_watcher,
+            "suppress_next_change",
+            wraps=win.clipboard_watcher.suppress_next_change,
+        ) as sup_spy:
+            menu0._queue_actions["copy_url"].trigger()
+            qt_app.processEvents()
+        sup_spy.assert_called_once()
+        assert QApplication.clipboard().text() == u3
+
+        # Open Save Folder invokes QDesktopServices.openUrl
+        with patch("ggu_vdod.ui.qt.main_window.QDesktopServices.openUrl", return_value=True) as open_url_mock:
+            menu0._queue_actions["open_folder"].trigger()
+        open_url_mock.assert_called_once()
+
+        # Remove from Queue removes row & renumbers
+        menu0._queue_actions["remove"].trigger()
+        qt_app.processEvents()
+        assert win.queue_table.rowCount() == 2
+        assert win._row_job_id(0) == "job-1"
+
+        # Retry action when idle & row failed
+        win._download_worker = None
+        fake_worker.isRunning.return_value = False
+        win._queue_set_status_by_row(1, "Failed", "failed")
+        menu_failed = win._build_queue_context_menu(1)
+        assert menu_failed._queue_actions["retry"].isEnabled() is True
+        with patch.object(win, "_start_download") as start_mock:
+            menu_failed._queue_actions["retry"].trigger()
+        start_mock.assert_called_once()
+        assert win.url_text.toPlainText().strip() == u2
+    finally:
+        win._download_worker = None
+        _cleanup_window(win, qt_app)
+
+
+def test_v046_after_queue_dropdown_auto_reset_and_power_countdown_dialog(qt_app, isolated_env):
+    from PySide6.QtWidgets import QDialog
+    from ggu_vdod.ui.qt.dialogs import PowerCountdownDialog
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
+
+    # 1. After-queue dropdown resets immediately in UI & SettingsManager before action
+    win = _make_window(qt_app, persist_settings=True)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        actions_present = [
+            win.post_queue_action_combo.itemData(i)
+            for i in range(win.post_queue_action_combo.count())
+        ]
+        assert actions_present == ["none", "open_folder", "sleep", "hibernate", "shutdown"]
+
+        # Cancelled run does NOT trigger or reset
+        win.post_queue_action_combo.setCurrentIndex(win.post_queue_action_combo.findData("open_folder"))
+        win._last_run_cancelled = True
+        with patch("ggu_vdod.ui.qt.main_window.execute_power_action") as exec_mock:
+            win._on_download_complete(2, 0)
+        exec_mock.assert_not_called()
+        assert win.post_queue_action_combo.currentData() == "open_folder"
+
+        # Zero completed items does NOT trigger
+        win._last_run_cancelled = False
+        with patch("ggu_vdod.ui.qt.main_window.execute_power_action") as exec_mock:
+            win._on_download_complete(0, 1)
+        exec_mock.assert_not_called()
+
+        # open_folder resets UI & SettingsManager FIRST, then calls execute_power_action
+        seen_state_during_exec = []
+
+        def _capture_state(action, **kwargs):
+            seen_state_during_exec.append((
+                action,
+                win.post_queue_action_combo.currentData(),
+                win.settings_manager.get("post_queue_action"),
+                kwargs.get("folder_path"),
+            ))
+            return True
+
+        with patch("ggu_vdod.ui.qt.main_window.execute_power_action", side_effect=_capture_state) as exec_mock:
+            win._on_download_complete(2, 0)
+        exec_mock.assert_called_once()
+        assert seen_state_during_exec[0][0] == "open_folder"
+        assert seen_state_during_exec[0][1] == "none"
+        assert seen_state_during_exec[0][2] == "none"
+
+        # sleep/hibernate/shutdown resets UI & SettingsManager FIRST, then shows PowerCountdownDialog
+        win.post_queue_action_combo.setCurrentIndex(win.post_queue_action_combo.findData("shutdown"))
+        win._save_settings()
+        with patch("ggu_vdod.ui.qt.main_window.PowerCountdownDialog") as dlg_cls:
+            dlg_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            win._on_download_complete(1, 0)
+        assert win.post_queue_action_combo.currentData() == "none"
+        assert win.settings_manager.get("post_queue_action") == "none"
+        dlg_cls.assert_called_once_with("shutdown", parent=win)
+    finally:
+        _cleanup_window(win, qt_app)
+
+    # 2. PowerCountdownDialog countdown, Cancel, Execute Now, and theme refresh
+    exec_calls = []
+    dlg_cancel = PowerCountdownDialog(
+        "sleep",
+        countdown_seconds=30,
+        on_execute=exec_calls.append,
+    )
+    try:
+        assert "30s" in dlg_cancel.message_label.text()
+        assert "sleep" in dlg_cancel.message_label.text().lower()
+        for theme_name in ("Dark", "White"):
+            apply_theme(qt_app, THEME_PRESETS[theme_name])
+            qt_app.processEvents()
+            assert "PowerActionBadge" in dlg_cancel.action_badge_lbl.styleSheet()
+        dlg_cancel.cancel_btn.click()
+        qt_app.processEvents()
+        assert dlg_cancel.result() == QDialog.DialogCode.Rejected
+        assert exec_calls == []
+    finally:
+        dlg_cancel.close()
+        dlg_cancel.deleteLater()
+        qt_app.processEvents()
+
+    exec_now_calls = []
+    dlg_now = PowerCountdownDialog(
+        "hibernate",
+        countdown_seconds=30,
+        on_execute=exec_now_calls.append,
+    )
+    try:
+        assert "30s" in dlg_now.message_label.text()
+        dlg_now.execute_now_btn.click()
+        qt_app.processEvents()
+        assert dlg_now.result() == QDialog.DialogCode.Accepted
+        assert exec_now_calls == ["hibernate"]
+    finally:
+        dlg_now.close()
+        dlg_now.deleteLater()
+        qt_app.processEvents()
+
+    tick_calls = []
+    dlg_tick = PowerCountdownDialog(
+        "shutdown",
+        countdown_seconds=2,
+        on_execute=tick_calls.append,
+    )
+    try:
+        dlg_tick._on_tick()
+        assert dlg_tick.remaining_seconds == 1
+        assert tick_calls == []
+        assert "1s" in dlg_tick.message_label.text()
+        dlg_tick._on_tick()
+        assert dlg_tick.remaining_seconds == 0
+        assert tick_calls == ["shutdown"]
+    finally:
+        dlg_tick.close()
+        dlg_tick.deleteLater()
+        qt_app.processEvents()

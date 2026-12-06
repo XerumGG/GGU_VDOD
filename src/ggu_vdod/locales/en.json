@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#109 Development build : v0.4.5",
+    "dev_build": "#110 Development build : v0.4.6",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "Details",
     "log_filter_errors": "Errors",
     "cleaned_links_toast": "Cleaned links · removed {count} duplicate(s)",
-    "preset_lbl": "Preset:"
+    "preset_lbl": "Preset:",
+    "pause_btn": "Pause",
+    "resume_btn": "Resume",
+    "pause_resume_tooltip": "Pause or resume active downloads without discarding partial files."
   },
   "preview": {
     "prev": "◄ Prev",
@@ -289,7 +292,18 @@
     "shorts_all": "Include all",
     "shorts_exclude": "Exclude Shorts",
     "shorts_only": "Shorts only",
-    "shorts_filter_tooltip": "Filter out or isolate YouTube Shorts, TikToks, and Reels when expanding playlists."
+    "shorts_filter_tooltip": "Filter out or isolate YouTube Shorts, TikToks, and Reels when expanding playlists.",
+    "max_concurrent": "Concurrent downloads (1–8):",
+    "max_concurrent_tooltip": "Maximum simultaneous downloads (1–8). Per-host cap remains 2.",
+    "speed_limit": "Speed limit:",
+    "speed_limit_tooltip": "Limit combined download bandwidth across active workers.",
+    "speed_unlimited": "Unlimited",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "Custom KB/s",
+    "speed_custom_tooltip": "Custom combined bandwidth limit in KB/s."
   },
   "converter": {
     "title": "Local FFmpeg Media Converter",
@@ -403,7 +417,22 @@
     "dismiss_btn": "Dismiss",
     "status_skipped_duplicate": "Skipped (Duplicate)",
     "status_skipped_best": "Skipped (Already best quality)",
-    "status_skipped": "Skipped"
+    "status_skipped": "Skipped",
+    "status_paused": "Paused",
+    "after_queue_lbl": "After queue:",
+    "after_queue_tooltip": "Action to run automatically after all queued downloads finish.",
+    "after_none": "Do nothing",
+    "after_open_folder": "Open folder",
+    "after_sleep": "Sleep PC",
+    "after_hibernate": "Hibernate PC",
+    "after_shutdown": "Shut down PC",
+    "ctx_pause": "Pause",
+    "ctx_resume": "Resume",
+    "ctx_move_to_top": "Move to Top",
+    "ctx_retry": "Retry",
+    "ctx_copy_url": "Copy URL",
+    "ctx_remove": "Remove from Queue",
+    "ctx_open_folder": "Open Save Folder"
   },
   "clipboard": {
     "queue_btn": "Queue",
@@ -479,5 +508,17 @@
     "search_placeholder": "Type a command, preset, or theme…",
     "footer_hint": "↑/↓ navigate  •  Enter run  •  Esc close",
     "result_count": "{count} command(s)"
+  },
+  "power": {
+    "dialog_title": "Scheduled Power Action",
+    "header_title": "Queue Finished — Power Action Scheduled",
+    "action_sleep": "sleep",
+    "action_hibernate": "hibernate",
+    "action_shutdown": "shut down",
+    "badge_sleep": "Sleep PC",
+    "badge_hibernate": "Hibernate PC",
+    "badge_shutdown": "Shut down PC",
+    "countdown_msg": "All downloads finished. PC will {action} in {s}s.",
+    "execute_now": "Execute Now"
   }
 }

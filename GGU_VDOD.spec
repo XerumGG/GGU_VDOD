@@ -26,6 +26,7 @@ hiddenimports = [
     'ggu_vdod.core.log_buffer',
     'ggu_vdod.core.plan_preview',
     'ggu_vdod.core.playlist_filter',
+    'ggu_vdod.core.power_actions',
     'ggu_vdod.core.presets',
     'ggu_vdod.core.url_utils',
     'ggu_vdod.core.version',

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#109 Version de développement : v0.4.5",
+    "dev_build": "#110 Version de développement : v0.4.6",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "Détails",
     "log_filter_errors": "Erreurs",
     "cleaned_links_toast": "Liens nettoyés · {count} doublon(s) supprimé(s)",
-    "preset_lbl": "Préréglage :"
+    "preset_lbl": "Préréglage :",
+    "pause_btn": "Pause",
+    "resume_btn": "Reprendre",
+    "pause_resume_tooltip": "Mettre en pause ou reprendre les téléchargements actifs sans supprimer les fichiers partiels."
   },
   "preview": {
     "prev": "◄ Précédent",
@@ -289,7 +292,18 @@
     "shorts_all": "Tout inclure",
     "shorts_exclude": "Exclure les Shorts",
     "shorts_only": "Shorts uniquement",
-    "shorts_filter_tooltip": "Exclure ou isoler les YouTube Shorts, TikToks et Reels lors de l'expansion des playlists."
+    "shorts_filter_tooltip": "Exclure ou isoler les YouTube Shorts, TikToks et Reels lors de l'expansion des playlists.",
+    "max_concurrent": "Téléchargements simultanés (1–8) :",
+    "max_concurrent_tooltip": "Nombre maximal de téléchargements simultanés (1–8). Plafond par hôte maintenu à 2.",
+    "speed_limit": "Limite de vitesse :",
+    "speed_limit_tooltip": "Limiter la bande passante combinée des téléchargements actifs.",
+    "speed_unlimited": "Illimitée",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "Personnalisé KB/s",
+    "speed_custom_tooltip": "Limite de bande passante combinée personnalisée en KB/s."
   },
   "converter": {
     "title": "Convertisseur de Médias FFmpeg Local",
@@ -403,7 +417,22 @@
     "dismiss_btn": "Ignorer",
     "status_skipped_duplicate": "Ignoré (Doublon)",
     "status_skipped_best": "Ignoré (Meilleure qualité déjà présente)",
-    "status_skipped": "Ignoré"
+    "status_skipped": "Ignoré",
+    "status_paused": "En pause",
+    "after_queue_lbl": "Après la file :",
+    "after_queue_tooltip": "Action exécutée automatiquement lorsque toute la file est terminée.",
+    "after_none": "Ne rien faire",
+    "after_open_folder": "Ouvrir le dossier",
+    "after_sleep": "Mettre en veille",
+    "after_hibernate": "Veille prolongée",
+    "after_shutdown": "Éteindre le PC",
+    "ctx_pause": "Mettre en pause",
+    "ctx_resume": "Reprendre",
+    "ctx_move_to_top": "Placer en haut",
+    "ctx_retry": "Réessayer",
+    "ctx_copy_url": "Copier l’URL",
+    "ctx_remove": "Retirer de la file",
+    "ctx_open_folder": "Ouvrir le dossier cible"
   },
   "clipboard": {
     "queue_btn": "File d’attente",
@@ -479,5 +508,17 @@
     "search_placeholder": "Tapez une commande, un préréglage ou un thème…",
     "footer_hint": "↑/↓ naviguer  •  Entrée exécuter  •  Échap fermer",
     "result_count": "{count} commande(s)"
+  },
+  "power": {
+    "dialog_title": "Action d’alimentation planifiée",
+    "header_title": "File terminée — Action d’alimentation planifiée",
+    "action_sleep": "se mettre en veille",
+    "action_hibernate": "passer en veille prolongée",
+    "action_shutdown": "s’éteindre",
+    "badge_sleep": "Veille",
+    "badge_hibernate": "Veille prolongée",
+    "badge_shutdown": "Éteindre",
+    "countdown_msg": "Tous les téléchargements sont terminés. Le PC va {action} dans {s}s.",
+    "execute_now": "Exécuter maintenant"
   }
 }

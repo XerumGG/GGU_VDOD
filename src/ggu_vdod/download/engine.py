@@ -5,6 +5,7 @@ through plain callables (log/status/progress/error/item events). This keeps
 the download pipeline testable and reusable without a running Qt loop.
 """
 
+import concurrent.futures
 import contextlib
 import inspect
 import logging
@@ -63,6 +64,42 @@ logger = logging.getLogger(__name__)
 
 class DownloadCancelled(Exception):
     """Raised from a progress hook to stop the active yt-dlp operation."""
+
+
+class _JobPaused(Exception):
+    """Raised from a progress hook to pause an active yt-dlp download without deleting partials."""
+
+
+_MIN_WORKER_RATELIMIT_BYTES = 32 * 1024
+_PER_DOMAIN_CONCURRENCY_CAP = 2
+
+
+def compute_worker_ratelimit(speed_limit_kbps: int, active_worker_count: int) -> int | None:
+    """Compute per-worker yt-dlp ``ratelimit`` in bytes/sec from a global KB/s cap."""
+    if isinstance(speed_limit_kbps, bool):
+        return None
+    try:
+        kbps = int(speed_limit_kbps or 0)
+    except (TypeError, ValueError):
+        return None
+    if kbps <= 0:
+        return None
+    try:
+        workers = max(1, int(active_worker_count or 1))
+    except (TypeError, ValueError):
+        workers = 1
+    return max(_MIN_WORKER_RATELIMIT_BYTES, (kbps * 1024) // workers)
+
+
+def _extract_domain_key(url: str) -> str:
+    """Extract a normalized per-host key for domain concurrency limiting."""
+    try:
+        host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").strip().lower()
+    except ValueError:
+        host = ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host or "__unknown__"
 
 
 _TRACKED_FFMPEG_PIDS: set[int] = set()
@@ -924,7 +961,7 @@ def _is_retryable_network_or_rate_error(error) -> bool:
 
 
 class DownloadEngine:
-    """Runs a download queue and reports structured events through callables."""
+    """Runs a download queue concurrently and reports structured events through callables."""
 
     def __init__(
         self,
@@ -939,10 +976,10 @@ class DownloadEngine:
         archive_db: ArchiveDB | None = None,
         archive_db_path: Path | str | None = None,
         on_queue_snapshot=None,
+        on_aggregate_progress=None,
     ):
         self.settings = dict(settings or {})
         self._log = log or (lambda message: None)
-        self.last_result = {}
         self._status = status or (lambda text: None)
         self._progress = progress or (lambda data: None)
         self._error = error or (lambda url, message: None)
@@ -952,10 +989,116 @@ class DownloadEngine:
         self._archive_db: ArchiveDB | None = archive_db
         self._archive_db_path: Path | str | None = archive_db_path
         self._active_archive_db: ArchiveDB | None = None
+        self._active_archive_db_refs: int = 0
+        self._db_open_lock = threading.Lock()
         self._on_queue_snapshot_cb = on_queue_snapshot
+        self._on_aggregate_progress_cb = on_aggregate_progress
+
+        self._tls = threading.local()
+        self._state_lock = threading.RLock()
+        self._current_job: DownloadJob | None = None
+        self._last_result: dict = {}
+
+        self._stats_lock = threading.RLock()
+        self.active_stats: dict[str, dict] = {}
+        self._last_aggregate_emit: float = 0.0
+
+        self._queue_lock = threading.RLock()
+        self._queue_cond = threading.Condition(self._queue_lock)
+        self._snapshot_lock = threading.Lock()
+        self._domain_semaphores_lock = threading.Lock()
+        self._domain_semaphores: dict[str, threading.Semaphore] = {}
+        self._per_domain_limit: int = _PER_DOMAIN_CONCURRENCY_CAP
+
         self._queue_jobs: list[DownloadJob] = []
         self.jobs: dict[str, DownloadJob] = {}
-        self.current_job: DownloadJob | None = None
+        self._jobs_by_id: dict[str, DownloadJob] = {}
+        self._pause_events: dict[str, threading.Event] = {}
+        self._paused_temp_dirs: dict[str, str] = {}
+        self._resumed_job_ids: set[str] = set()
+        self._resumed_jobs_by_url: dict[str, DownloadJob] = {}
+        self._in_flight_job_ids: set[str] = set()
+        self._in_flight_worker_count: int = 0
+
+    @property
+    def current_job(self) -> DownloadJob | None:
+        if getattr(self._tls, "in_worker", False):
+            return getattr(self._tls, "current_job", None)
+        with self._state_lock:
+            return self._current_job
+
+    @current_job.setter
+    def current_job(self, value: DownloadJob | None) -> None:
+        if getattr(self._tls, "in_worker", False):
+            self._tls.current_job = value
+        with self._state_lock:
+            self._current_job = value
+
+    @property
+    def last_result(self) -> dict:
+        if getattr(self._tls, "in_worker", False):
+            return getattr(self._tls, "last_result", {})
+        with self._state_lock:
+            return self._last_result
+
+    @last_result.setter
+    def last_result(self, value: dict) -> None:
+        if getattr(self._tls, "in_worker", False):
+            self._tls.last_result = value
+        with self._state_lock:
+            self._last_result = value
+
+    @staticmethod
+    def _resolve_max_workers(settings: dict) -> int:
+        if "max_concurrent_downloads" not in settings:
+            return 1
+        raw = settings.get("max_concurrent_downloads")
+        if isinstance(raw, bool):
+            return 3
+        try:
+            parsed = int(raw)
+        except (TypeError, ValueError):
+            return 3
+        return max(1, min(8, parsed))
+
+    def _current_active_worker_count(self) -> int:
+        with self._queue_lock:
+            if self._in_flight_worker_count > 0:
+                return self._in_flight_worker_count
+        with self._stats_lock:
+            return max(1, len(self.active_stats))
+
+    def _get_domain_semaphore(self, url: str) -> threading.Semaphore:
+        domain = _extract_domain_key(url)
+        with self._domain_semaphores_lock:
+            sem = self._domain_semaphores.get(domain)
+            if sem is None:
+                sem = threading.Semaphore(self._per_domain_limit)
+                self._domain_semaphores[domain] = sem
+            return sem
+
+    def _get_pause_event(self, job_id: str) -> threading.Event:
+        key = str(job_id or "")
+        with self._queue_lock:
+            ev = self._pause_events.get(key)
+            if ev is None:
+                ev = threading.Event()
+                self._pause_events[key] = ev
+            return ev
+
+    def _find_job(self, job_id_or_url: str) -> DownloadJob | None:
+        key = str(job_id_or_url or "")
+        with self._queue_lock:
+            job = self._jobs_by_id.get(key)
+            if job is not None:
+                return job
+            for candidate in self._queue_jobs:
+                if candidate.job_id == key:
+                    return candidate
+            job = self.jobs.get(key)
+            if job is not None:
+                return job
+            return self._resumed_jobs_by_url.get(key)
 
     @property
     def archive_db(self) -> ArchiveDB | None:
@@ -972,16 +1115,22 @@ class DownloadEngine:
         if self._archive_db is not None:
             yield self._archive_db
             return
-        if self._active_archive_db is not None:
-            yield self._active_archive_db
-            return
-        db = ArchiveDB(self._resolve_archive_db_path())
-        self._active_archive_db = db
+        with self._db_open_lock:
+            if self._active_archive_db is None:
+                self._active_archive_db = ArchiveDB(self._resolve_archive_db_path())
+            self._active_archive_db_refs += 1
+            db = self._active_archive_db
         try:
             yield db
         finally:
-            self._active_archive_db = None
-            db.close()
+            to_close = None
+            with self._db_open_lock:
+                self._active_archive_db_refs = max(0, self._active_archive_db_refs - 1)
+                if self._active_archive_db_refs == 0 and self._active_archive_db is not None:
+                    to_close = self._active_archive_db
+                    self._active_archive_db = None
+            if to_close is not None:
+                to_close.close()
 
     @staticmethod
     def _extract_media_metadata(info, is_audio: bool = False) -> tuple[str, str, str, int, int]:
@@ -1045,18 +1194,20 @@ class DownloadEngine:
         return bool(self._cancel())
 
     def _sleep(self, seconds: float) -> bool:
-        """Sleep in short increments so cancellation interrupts backoff promptly.
+        """Sleep in short increments so cancellation or pause interrupts backoff promptly.
 
-        Returns False if cancelled during sleep, True otherwise.
+        Returns False if cancelled or paused during sleep, True otherwise.
         """
+        job = self.current_job
+        pause_event = self._get_pause_event(job.job_id) if job is not None else None
         remaining = max(0.0, float(seconds))
         while remaining > 0:
-            if self.cancelled():
+            if self.cancelled() or (pause_event is not None and pause_event.is_set()):
                 return False
             step = min(0.1, remaining)
             time.sleep(step)
             remaining -= step
-        return not self.cancelled()
+        return not self.cancelled() and not (pause_event is not None and pause_event.is_set())
 
     @staticmethod
     def _backoff_seconds(retry_index: int) -> float:
@@ -1188,97 +1339,468 @@ class DownloadEngine:
             logger.warning("Failed scanning output directory %s for final file: %s", output_dir, exc)
         return ""
 
+    def _update_active_stat(
+        self,
+        job_key: str,
+        *,
+        speed_bps: float = 0.0,
+        downloaded_bytes: float = 0.0,
+        total_bytes: float = 0.0,
+        pct: float = 0.0,
+    ) -> None:
+        if not job_key:
+            return
+        with self._stats_lock:
+            self.active_stats[job_key] = {
+                "speed_bps": max(0.0, float(speed_bps or 0.0)),
+                "downloaded_bytes": max(0.0, float(downloaded_bytes or 0.0)),
+                "total_bytes": max(0.0, float(total_bytes or 0.0)),
+                "pct": max(0.0, min(100.0, float(pct or 0.0))),
+            }
+
+    def _remove_active_stat(self, job_key: str) -> None:
+        if not job_key:
+            return
+        with self._stats_lock:
+            self.active_stats.pop(job_key, None)
+
+    def compute_aggregate_telemetry(self) -> dict:
+        """Compute combined speed, transferred bytes, and weighted overall % from active_stats."""
+        with self._stats_lock:
+            stats_copy = {k: dict(v) for k, v in self.active_stats.items()}
+        with self._queue_lock:
+            total_jobs = len(self._queue_jobs)
+
+        active_count = len(stats_copy)
+        total_count = total_jobs if total_jobs > 0 else max(1, active_count)
+        combined_speed = sum(max(0.0, float(entry.get("speed_bps") or 0.0)) for entry in stats_copy.values())
+        total_downloaded = sum(max(0.0, float(entry.get("downloaded_bytes") or 0.0)) for entry in stats_copy.values())
+        total_bytes = sum(max(0.0, float(entry.get("total_bytes") or 0.0)) for entry in stats_copy.values())
+
+        known_dl = sum(
+            max(0.0, float(entry.get("downloaded_bytes") or 0.0))
+            for entry in stats_copy.values()
+            if float(entry.get("total_bytes") or 0.0) > 0
+        )
+        known_tot = sum(
+            float(entry.get("total_bytes") or 0.0)
+            for entry in stats_copy.values()
+            if float(entry.get("total_bytes") or 0.0) > 0
+        )
+        if known_tot > 0:
+            weighted_pct = max(0.0, min(100.0, (known_dl / known_tot) * 100.0))
+        elif active_count > 0:
+            weighted_pct = max(
+                0.0,
+                min(100.0, sum(float(entry.get("pct") or 0.0) for entry in stats_copy.values()) / active_count),
+            )
+        else:
+            weighted_pct = 0.0
+
+        status_text = f"Downloading {active_count} / {total_count}" if active_count > 0 else "Idle"
+        transferred_str = (
+            f"{format_bytes(total_downloaded)} / {format_bytes(total_bytes)}"
+            if total_bytes > 0
+            else format_bytes(total_downloaded)
+        )
+        return {
+            "status": status_text,
+            "active": active_count,
+            "total": total_count,
+            "speed_bps": combined_speed,
+            "download_rate": format_rate(combined_speed),
+            "downloaded_bytes": int(total_downloaded),
+            "total_bytes": int(total_bytes),
+            "transferred": transferred_str,
+            "pct": weighted_pct,
+            "progress": weighted_pct,
+            "jobs": stats_copy,
+        }
+
+    def _on_aggregate_progress(self, telemetry: dict) -> None:
+        pass  # overridden by adapters that want aggregate multi-worker telemetry
+
+    def _emit_aggregate_telemetry(self, *, force: bool = False) -> dict | None:
+        """Emit ~100ms throttled aggregate telemetry and status update."""
+        now = time.monotonic()
+        with self._stats_lock:
+            if not force and (now - self._last_aggregate_emit) < 0.1:
+                return None
+            self._last_aggregate_emit = now
+        payload = self.compute_aggregate_telemetry()
+        if payload["active"] > 0:
+            self._status(payload["status"])
+        self._on_aggregate_progress(dict(payload))
+        if self._on_aggregate_progress_cb is not None:
+            try:
+                self._on_aggregate_progress_cb(dict(payload))
+            except Exception as exc:
+                logger.warning("Aggregate progress callback failed: %s", exc)
+        return payload
+
+    def pause_job(self, job_id: str) -> bool:
+        """Pause a queued or active job without deleting its partial files."""
+        snapshot_jobs: list[DownloadJob] | None = None
+        with self._queue_lock:
+            job = self._find_job(job_id)
+            if job is None or job.is_terminal:
+                return False
+            pause_ev = self._get_pause_event(job.job_id)
+            pause_ev.set()
+            if job.status == JobStatus.PAUSED:
+                return True
+            if job.job_id not in self._in_flight_job_ids:
+                job.mark_paused("Paused")
+                self._queue_cond.notify_all()
+                if self._queue_jobs:
+                    snapshot_jobs = list(self._queue_jobs)
+        if snapshot_jobs is not None:
+            self._emit_queue_snapshot(snapshot_jobs, db=self.archive_db)
+        return True
+
+    def resume_job(self, job_id: str) -> bool:
+        """Resume a paused job with ``continuedl=True`` mid-run or when re-queued."""
+        snapshot_jobs: list[DownloadJob] | None = None
+        with self._queue_lock:
+            job = self._find_job(job_id)
+            if job is None or job.is_terminal:
+                return False
+            self._get_pause_event(job.job_id).clear()
+            self._resumed_job_ids.add(job.job_id)
+            if isinstance(job.extra, dict):
+                job.extra["continuedl"] = True
+            self._resumed_jobs_by_url[job.url] = job
+            if job.status == JobStatus.PAUSED:
+                job.status = JobStatus.QUEUED
+                job.status_label = ""
+                self._queue_cond.notify_all()
+                if self._queue_jobs:
+                    snapshot_jobs = list(self._queue_jobs)
+        if snapshot_jobs is not None:
+            self._emit_queue_snapshot(snapshot_jobs, db=self.archive_db)
+        return True
+
+    def pause_all(self) -> int:
+        """Pause all non-terminal, non-paused jobs in the current queue."""
+        with self._queue_lock:
+            candidates = list(self._queue_jobs) if self._queue_jobs else list(self._jobs_by_id.values())
+            ids = [j.job_id for j in candidates if not j.is_terminal and j.status != JobStatus.PAUSED]
+        count = 0
+        for jid in ids:
+            if self.pause_job(jid):
+                count += 1
+        return count
+
+    def resume_all(self) -> int:
+        """Resume all paused jobs in the current queue."""
+        with self._queue_lock:
+            candidates = list(self._queue_jobs) if self._queue_jobs else list(self._jobs_by_id.values())
+            ids = [j.job_id for j in candidates if j.status == JobStatus.PAUSED]
+        count = 0
+        for jid in ids:
+            if self.resume_job(jid):
+                count += 1
+        return count
+
+    def move_job_to_top(self, job_id: str) -> bool:
+        """Move a queued/paused non-running job ahead of other pending jobs."""
+        snapshot_jobs: list[DownloadJob] | None = None
+        with self._queue_lock:
+            key = str(job_id or "")
+            idx = None
+            for i, candidate in enumerate(self._queue_jobs):
+                if candidate.job_id == key or candidate.url == key:
+                    idx = i
+                    break
+            if idx is None:
+                return False
+            job = self._queue_jobs[idx]
+            if (
+                job.is_terminal
+                or job.job_id in self._in_flight_job_ids
+                or job.status in (JobStatus.DOWNLOADING, JobStatus.PROCESSING)
+            ):
+                return False
+            target_idx = None
+            for i, candidate in enumerate(self._queue_jobs):
+                if (
+                    not candidate.is_terminal
+                    and candidate.job_id not in self._in_flight_job_ids
+                    and candidate.status not in (JobStatus.DOWNLOADING, JobStatus.PROCESSING)
+                ):
+                    target_idx = i
+                    break
+            if target_idx is None:
+                return False
+            if idx != target_idx:
+                moved = self._queue_jobs.pop(idx)
+                if idx < target_idx:
+                    target_idx -= 1
+                self._queue_jobs.insert(target_idx, moved)
+                snapshot_jobs = list(self._queue_jobs)
+            self._queue_cond.notify_all()
+        if snapshot_jobs is not None:
+            self._emit_queue_snapshot(snapshot_jobs, db=self.archive_db)
+        return True
+
+    def _build_item_result(self, job: DownloadJob, outcome: str, base_res: dict) -> dict:
+        if outcome == "completed":
+            res = base_res if isinstance(base_res, dict) else {}
+            return {
+                "title": res.get("title") or job.title,
+                "output_dir": res.get("output_dir") or job.output_dir,
+                "final_file": res.get("final_file") or job.final_file,
+                "skipped": bool(res.get("skipped", False)),
+                "status_label": str(res.get("status_label") or job.status_label or ""),
+                "duplicate_policy": str(res.get("duplicate_policy") or ""),
+                "duplicate_action": str(res.get("duplicate_action") or ""),
+                "error": "",
+                "error_code": "",
+                "error_title": "",
+                "error_recommendation": "",
+                "error_action_type": "",
+                "job": job.snapshot(),
+            }
+        return {
+            "title": job.title,
+            "output_dir": job.output_dir,
+            "final_file": job.final_file,
+            "skipped": False,
+            "status_label": job.status_label,
+            "error": job.error,
+            "error_code": job.error_code,
+            "error_title": job.error_title,
+            "error_recommendation": job.error_recommendation,
+            "error_action_type": job.error_action_type,
+            "job": job.snapshot(),
+        }
+
     def run_queue(self, urls):
-        """Process every URL sequentially; returns (success_count, failure_count)."""
-        urls = list(urls)
+        """Process queue items via managed ThreadPoolExecutor; returns (success_count, failure_count)."""
+        items = list(urls)
         if load_yt_dlp() is None:
             error_message = "yt-dlp library is missing."
             self._log(f"[ERROR] {error_message}")
             self._error("", error_message)
-            return 0, len(urls)
+            return 0, len(items)
 
         success_count = 0
         failure_count = 0
         format_type = str(self.settings.get("format", "video"))
-        queue_jobs: list[DownloadJob] = [make_job(u, self.settings) for u in urls]
-        for u, qj in zip(urls, queue_jobs):
-            self.jobs[u] = qj
-        self._queue_jobs = queue_jobs
+        max_workers = self._resolve_max_workers(self.settings)
+
+        queue_jobs: list[DownloadJob] = []
+        with self._queue_lock:
+            for item in items:
+                if isinstance(item, DownloadJob):
+                    job = item
+                else:
+                    url_str = str(item)
+                    resumed_job = self._resumed_jobs_by_url.pop(url_str, None)
+                    if resumed_job is not None:
+                        job = resumed_job
+                        if job.status == JobStatus.PAUSED:
+                            job.status = JobStatus.QUEUED
+                            job.status_label = ""
+                    else:
+                        job = make_job(url_str, self.settings)
+                queue_jobs.append(job)
+                self.jobs[job.url] = job
+                self._jobs_by_id[job.job_id] = job
+                self._get_pause_event(job.job_id)
+            self._queue_jobs = queue_jobs
+            self._in_flight_job_ids.clear()
+            self._in_flight_worker_count = 0
+
+        with self._stats_lock:
+            self.active_stats.clear()
+            self._last_aggregate_emit = 0.0
+
+        def _worker_run(job: DownloadJob, item_index: int, total_count: int, active_db: ArchiveDB):
+            self._tls.in_worker = True
+            self._tls.current_job = job
+            self._tls.last_result = {}
+            self._tls.item_index = item_index
+            domain_sem = self._get_domain_semaphore(job.url)
+            pause_ev = self._get_pause_event(job.job_id)
+            acquired = False
+            try:
+                self._on_item_started(job.url, item_index, total_count)
+                if self._on_item_started_cb is not None:
+                    self._on_item_started_cb(job.url, item_index, total_count)
+                self._log(f"\n--- [Queue {item_index}/{total_count}] Processing {job.url} ---")
+                self._emit_aggregate_telemetry(force=True)
+                with self._queue_lock:
+                    snapshot_copy = list(self._queue_jobs)
+                self._emit_queue_snapshot(snapshot_copy, db=active_db)
+
+                while not acquired:
+                    if self.cancelled():
+                        job.mark_cancelled()
+                        self.last_result = {}
+                        return "cancelled", {}
+                    if pause_ev.is_set():
+                        self._pause_job_and_persist(job, db=active_db)
+                        self.last_result = {}
+                        return "paused", {}
+                    acquired = domain_sem.acquire(timeout=0.05)
+
+                outcome = self._download_job_with_retries(job)
+                return outcome, dict(self._tls.last_result or {})
+            finally:
+                if acquired:
+                    domain_sem.release()
+                self._remove_active_stat(job.job_id)
+                self._emit_aggregate_telemetry(force=True)
+                self._tls.in_worker = False
+                self._tls.item_index = None
 
         with self._open_archive_db() as active_db:
             if queue_jobs:
-                self._emit_queue_snapshot(queue_jobs, db=active_db)
+                self._emit_queue_snapshot(list(queue_jobs), db=active_db)
+
+            cancelled_logged = False
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+            active_futures: dict[concurrent.futures.Future, tuple[DownloadJob, str]] = {}
+            domain_active_counts: dict[str, int] = {}
+            next_start_index = 1
+            total_count = len(queue_jobs)
+
             try:
-                for index, url in enumerate(urls, 1):
+                while True:
+                    # 1. Reap completed worker futures
+                    done_futures = [fut for fut in list(active_futures) if fut.done()]
+                    for fut in done_futures:
+                        finished_job, finished_domain = active_futures.pop(fut)
+                        with self._queue_lock:
+                            self._in_flight_job_ids.discard(finished_job.job_id)
+                            self._in_flight_worker_count = max(0, self._in_flight_worker_count - 1)
+                            cur_dom = domain_active_counts.get(finished_domain, 0)
+                            if cur_dom <= 1:
+                                domain_active_counts.pop(finished_domain, None)
+                            else:
+                                domain_active_counts[finished_domain] = cur_dom - 1
+                            snapshot_copy = list(self._queue_jobs)
+                            self._queue_cond.notify_all()
+
+                        outcome, base_res = fut.result()
+                        if outcome == "completed":
+                            self._resumed_job_ids.discard(finished_job.job_id)
+                            self._resumed_jobs_by_url.pop(finished_job.url, None)
+                            success_count += 1
+                            item_result = self._build_item_result(finished_job, outcome, base_res)
+                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
+                            _call_with_arity(
+                                self._on_item_finished,
+                                (finished_job.url, True, format_type, dict(item_result)),
+                            )
+                            if self._on_item_finished_cb is not None:
+                                _call_with_arity(
+                                    self._on_item_finished_cb,
+                                    (finished_job.url, True, format_type, dict(item_result)),
+                                )
+                        elif outcome == "paused":
+                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
+                        else:
+                            self._resumed_job_ids.discard(finished_job.job_id)
+                            self._resumed_jobs_by_url.pop(finished_job.url, None)
+                            failure_count += 1
+                            item_result = self._build_item_result(finished_job, outcome, base_res)
+                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
+                            _call_with_arity(
+                                self._on_item_finished,
+                                (finished_job.url, False, format_type, dict(item_result)),
+                            )
+                            if self._on_item_finished_cb is not None:
+                                _call_with_arity(
+                                    self._on_item_finished_cb,
+                                    (finished_job.url, False, format_type, dict(item_result)),
+                                )
+
                     if self.cancelled():
-                        self._log("[INFO] Download operation cancelled by user.")
-                        break
-
-                    job = queue_jobs[index - 1]
-                    self.jobs[url] = job
-                    self.current_job = job
-
-                    self._on_item_started(url, index, len(urls))
-                    if self._on_item_started_cb is not None:
-                        self._on_item_started_cb(url, index, len(urls))
-                    self._log(f"\n--- [Queue {index}/{len(urls)}] Processing {url} ---")
-                    self._status(f"Downloading item {index} of {len(urls)}...")
-                    job.mark_downloading(attempt=1)
-                    self._emit_queue_snapshot(queue_jobs, db=active_db)
-
-                    success = self._download_with_retries(url)
-                    if success:
-                        base_res = self.last_result if isinstance(self.last_result, dict) else {}
-                        item_result = {
-                            "title": base_res.get("title") or job.title,
-                            "output_dir": base_res.get("output_dir") or job.output_dir,
-                            "final_file": base_res.get("final_file") or job.final_file,
-                            "skipped": bool(base_res.get("skipped", False)),
-                            "status_label": str(base_res.get("status_label") or job.status_label or ""),
-                            "duplicate_policy": str(base_res.get("duplicate_policy") or ""),
-                            "duplicate_action": str(base_res.get("duplicate_action") or ""),
-                            "error": "",
-                            "error_code": "",
-                            "error_title": "",
-                            "error_recommendation": "",
-                            "error_action_type": "",
-                            "job": job.snapshot(),
-                        }
+                        if not cancelled_logged:
+                            self._log("[INFO] Download operation cancelled by user.")
+                            cancelled_logged = True
+                        if not active_futures:
+                            break
                     else:
-                        item_result = {
-                            "title": job.title,
-                            "output_dir": job.output_dir,
-                            "final_file": job.final_file,
-                            "skipped": False,
-                            "status_label": job.status_label,
-                            "error": job.error,
-                            "error_code": job.error_code,
-                            "error_title": job.error_title,
-                            "error_recommendation": job.error_recommendation,
-                            "error_action_type": job.error_action_type,
-                            "job": job.snapshot(),
-                        }
+                        # 2. Dispatch eligible QUEUED jobs up to max_workers and per-domain cap
+                        dispatched_batch: list[tuple[DownloadJob, int, str]] = []
+                        with self._queue_lock:
+                            while (len(active_futures) + len(dispatched_batch)) < max_workers:
+                                chosen: DownloadJob | None = None
+                                chosen_domain = ""
+                                for candidate in self._queue_jobs:
+                                    if candidate.status != JobStatus.QUEUED:
+                                        continue
+                                    if candidate.job_id in self._in_flight_job_ids:
+                                        continue
+                                    if self._get_pause_event(candidate.job_id).is_set():
+                                        candidate.mark_paused("Paused")
+                                        continue
+                                    dom = _extract_domain_key(candidate.url)
+                                    if domain_active_counts.get(dom, 0) < self._per_domain_limit:
+                                        chosen = candidate
+                                        chosen_domain = dom
+                                        break
+                                if chosen is None:
+                                    break
+                                idx_num = next_start_index
+                                next_start_index += 1
+                                self._in_flight_job_ids.add(chosen.job_id)
+                                self._in_flight_worker_count += 1
+                                domain_active_counts[chosen_domain] = domain_active_counts.get(chosen_domain, 0) + 1
+                                chosen.mark_downloading(attempt=1)
+                                self.current_job = chosen
+                                self._update_active_stat(chosen.job_id, pct=chosen.progress)
+                                dispatched_batch.append((chosen, idx_num, chosen_domain))
 
-                    self._emit_queue_snapshot(queue_jobs, db=active_db)
-                    _call_with_arity(self._on_item_finished, (url, success, format_type, dict(item_result)))
-                    if self._on_item_finished_cb is not None:
-                        _call_with_arity(self._on_item_finished_cb, (url, success, format_type, dict(item_result)))
+                        for chosen, idx_num, chosen_domain in dispatched_batch:
+                            fut = executor.submit(_worker_run, chosen, idx_num, total_count, active_db)
+                            active_futures[fut] = (chosen, chosen_domain)
 
-                    if success:
-                        success_count += 1
-                    else:
-                        failure_count += 1
+                    if not active_futures:
+                        with self._queue_lock:
+                            has_pending = any(
+                                j.status == JobStatus.QUEUED
+                                and j.job_id not in self._in_flight_job_ids
+                                and not self._get_pause_event(j.job_id).is_set()
+                                for j in self._queue_jobs
+                            )
+                        if not has_pending:
+                            break
+                        continue
+
+                    concurrent.futures.wait(
+                        active_futures.keys(),
+                        timeout=0.05,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
             except BaseException:
-                # Preserve the in-flight queue snapshot on unexpected interruption/crash.
+                executor.shutdown(wait=True, cancel_futures=True)
                 raise
             else:
-                if queue_jobs:
+                executor.shutdown(wait=True)
+                with self._queue_lock:
+                    unfinished = [
+                        j for j in queue_jobs
+                        if j.status in (JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.PAUSED, JobStatus.RETRYING)
+                    ]
+                    final_snapshot = list(queue_jobs)
+                if unfinished:
+                    self._emit_queue_snapshot(final_snapshot, db=active_db)
+                elif queue_jobs:
                     try:
                         active_db.clear_queue_snapshot()
                     except Exception as exc:
                         logger.warning("Failed clearing queue snapshot: %s", exc)
             finally:
-                self._queue_jobs = []
+                with self._queue_lock:
+                    self._queue_jobs = []
+                    self._in_flight_job_ids.clear()
+                    self._in_flight_worker_count = 0
+                with self._stats_lock:
+                    self.active_stats.clear()
 
         return success_count, failure_count
 
@@ -1291,19 +1813,48 @@ class DownloadEngine:
     def _on_queue_snapshot(self, jobs: list[DownloadJob]) -> None:
         pass  # overridden by adapters that want queue snapshot notifications
 
-    def _emit_queue_snapshot(self, jobs: list[DownloadJob], db: ArchiveDB | None = None) -> None:
-        snapshot_jobs = list(jobs)
-        if db is not None:
-            try:
-                db.save_queue_snapshot(snapshot_jobs)
-            except Exception as exc:
-                logger.warning("Failed persisting queue snapshot: %s", exc)
+    def _notify_queue_snapshot(self, snapshot_jobs: list[DownloadJob]) -> None:
         self._on_queue_snapshot(snapshot_jobs)
         if self._on_queue_snapshot_cb is not None:
             try:
                 self._on_queue_snapshot_cb(snapshot_jobs)
             except Exception as exc:
                 logger.warning("Queue snapshot callback failed: %s", exc)
+
+    def _emit_queue_snapshot(self, jobs: list[DownloadJob], db: ArchiveDB | None = None) -> None:
+        snapshot_jobs = list(jobs)
+        with self._snapshot_lock:
+            if db is not None:
+                try:
+                    db.save_queue_snapshot(snapshot_jobs)
+                except Exception as exc:
+                    logger.warning("Failed persisting queue snapshot: %s", exc)
+        self._notify_queue_snapshot(snapshot_jobs)
+
+    def _pause_job_and_persist(
+        self,
+        job: DownloadJob,
+        status_label: str = "Paused",
+        db: ArchiveDB | None = None,
+    ) -> None:
+        """Persist paused queue state before exposing PAUSED on the live job."""
+        target_db = db or self.archive_db
+        snapshot_jobs: list[DownloadJob] = []
+        with self._snapshot_lock:
+            with self._queue_lock:
+                base_jobs = list(self._queue_jobs)
+            if base_jobs:
+                paused_copy = DownloadJob.from_dict(job.to_dict())
+                paused_copy.mark_paused(status_label)
+                snapshot_jobs = [paused_copy if j is job else j for j in base_jobs]
+                if target_db is not None:
+                    try:
+                        target_db.save_queue_snapshot(snapshot_jobs)
+                    except Exception as exc:
+                        logger.warning("Failed persisting queue snapshot: %s", exc)
+            job.mark_paused(status_label)
+        if snapshot_jobs:
+            self._notify_queue_snapshot(snapshot_jobs)
 
     def _download_with_retries(self, url):
         """Retry recoverable failures while preserving the genuine error on failure."""
@@ -1315,7 +1866,18 @@ class DownloadEngine:
         else:
             job = make_job(url, settings)
             self.jobs[url] = job
+            self._jobs_by_id[job.job_id] = job
             self.current_job = job
+
+        return self._download_job_with_retries(job) == "completed"
+
+    def _download_job_with_retries(self, job: DownloadJob) -> str:
+        """Execute one job with retry/fallback/pause handling; returns outcome status."""
+        url = job.url
+        settings = dict(self.settings)
+        self.last_result = {}
+        self.current_job = job
+        pause_event = self._get_pause_event(job.job_id)
 
         cookie_fallback_used = False
         subtitle_fallback_used = False
@@ -1330,7 +1892,12 @@ class DownloadEngine:
                 job.mark_cancelled()
                 self.last_result = {}
                 self._log("[INFO] Item cancelled.")
-                return False
+                return "cancelled"
+            if pause_event.is_set():
+                self._pause_job_and_persist(job)
+                self.last_result = {}
+                self._log(f"[INFO] Paused: {url} ({job.progress:.1f}%)")
+                return "paused"
 
             job.mark_downloading(attempt=attempt)
             try:
@@ -1353,12 +1920,17 @@ class DownloadEngine:
                     job.mark_completed(final_file=final_file, title=title, output_dir=output_dir)
                 if isinstance(self.last_result, dict) and self.last_result:
                     self.last_result["job"] = job.snapshot()
-                return True
+                return "completed"
             except DownloadCancelled:
                 job.mark_cancelled()
                 self.last_result = {}
                 self._log("[INFO] Item cancelled.")
-                return False
+                return "cancelled"
+            except _JobPaused:
+                self._pause_job_and_persist(job)
+                self.last_result = {}
+                self._log(f"[INFO] Paused: {url} ({job.progress:.1f}%)")
+                return "paused"
             except Exception as error:
                 last_error = error
                 if (
@@ -1416,10 +1988,15 @@ class DownloadEngine:
                             f"({attempt}/{MAX_RETRIES})..."
                         )
                     if not self._sleep(wait_seconds):
+                        if pause_event.is_set():
+                            self._pause_job_and_persist(job)
+                            self.last_result = {}
+                            self._log(f"[INFO] Paused: {url} ({job.progress:.1f}%)")
+                            return "paused"
                         job.mark_cancelled()
                         self.last_result = {}
                         self._log("[INFO] Item cancelled.")
-                        return False
+                        return "cancelled"
                     attempt += 1
                     continue
                 break
@@ -1439,7 +2016,7 @@ class DownloadEngine:
             f"{sanitize_log_text(explain_download_error(last_error or err_msg))}"
         )
         self._error(url, err_msg)
-        return False
+        return "failed"
 
     def process_url(self, url, settings):
         """Download and post-process one URL with the given flat settings dict."""
@@ -1457,6 +2034,9 @@ class DownloadEngine:
             raise RuntimeError("yt-dlp library is missing.")
 
         job = self.current_job if (self.current_job is not None and self.current_job.url == url) else None
+        pause_event = self._get_pause_event(job.job_id) if job is not None else None
+        stats_key = job.job_id if job is not None else url
+        item_index = getattr(self._tls, "item_index", None)
         last_emit = [0.0]
         last_snapshot = [0.0]
         disk_state = {"checked": False, "needs_conversion": False}
@@ -1464,14 +2044,30 @@ class DownloadEngine:
         def progress_hook(d):
             if self.cancelled():
                 raise DownloadCancelled("Download cancelled by user")
+            if pause_event is not None and pause_event.is_set():
+                raise _JobPaused("Download paused by user")
             status = d.get("status")
             if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                downloaded = d.get("downloaded_bytes") or 0
+                speed = d.get("speed") or 0
+                eta = d.get("eta") or 0
+                percent = (downloaded / total * 100.0) if total > 0 else 0.0
+
+                # Update thread-safe per-job telemetry immediately so aggregate stats stay fresh.
+                self._update_active_stat(
+                    stats_key,
+                    speed_bps=speed,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total,
+                    pct=percent,
+                )
+
                 # yt-dlp fires this per fragment/chunk; cap UI updates at ~10 Hz
                 now = time.monotonic()
                 if now - last_emit[0] < 0.1:
                     return
                 last_emit[0] = now
-                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 if total and not disk_state["checked"]:
                     # First time the real size is known: compare against free space.
                     disk_state["checked"] = True
@@ -1488,11 +2084,7 @@ class DownloadEngine:
                         msg = self._disk_guard_message(free, required_bytes)
                         if msg:
                             raise OSError(msg)
-                downloaded = d.get("downloaded_bytes") or 0
-                speed = d.get("speed") or 0
-                eta = d.get("eta") or 0
 
-                percent = (downloaded / total * 100.0) if total > 0 else 0
                 rate_str = format_rate(speed)
                 transferred_str = f"{format_bytes(downloaded)} / {format_bytes(total)}" if total else format_bytes(downloaded)
                 eta_str = format_eta_clean(eta)
@@ -1501,29 +2093,56 @@ class DownloadEngine:
                     job.speed = rate_str
                     job.transferred = transferred_str
                     job.eta = eta_str
-                self._progress({
+                progress_payload = {
+                    "job_id": job.job_id if job is not None else "",
+                    "url": url,
                     "status": "Downloading...",
                     "progress": percent,
                     "download_rate": rate_str,
                     "upload_rate": "0 B/s",
                     "transferred": transferred_str,
                     "eta": eta_str,
-                })
+                }
+                if item_index is not None:
+                    progress_payload["item_index"] = item_index
+                self._progress(progress_payload)
+                self._emit_aggregate_telemetry()
                 if self._queue_jobs and (now - last_snapshot[0] >= 2.0):
                     last_snapshot[0] = now
-                    self._emit_queue_snapshot(self._queue_jobs, db=self.archive_db)
+                    with self._queue_lock:
+                        snap_copy = list(self._queue_jobs)
+                    self._emit_queue_snapshot(snap_copy, db=self.archive_db)
             elif status == "finished":
                 if job is not None:
                     job.mark_processing()
                 self._log("[INFO] Primary download complete. Finalizing media file...")
 
         job_temp_dir = ""
-        if output_dir and os.path.isdir(output_dir):
+        if job is not None:
+            with self._queue_lock:
+                job_temp_dir = self._paused_temp_dirs.get(job.job_id, "")
+        if not job_temp_dir and output_dir and os.path.isdir(output_dir):
             job_temp_dir = os.path.join(
                 output_dir,
                 f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}",
             )
+            if job is not None:
+                with self._queue_lock:
+                    self._paused_temp_dirs[job.job_id] = job_temp_dir
+        if job_temp_dir:
             os.makedirs(job_temp_dir, exist_ok=True)
+
+        is_resumed = bool(
+            settings.get("continuedl")
+            or (
+                job is not None
+                and (
+                    job.job_id in self._resumed_job_ids
+                    or (isinstance(job.extra, dict) and job.extra.get("continuedl"))
+                    or job.progress > 0
+                )
+            )
+        )
 
         shorts_filter = normalize_shorts_filter(settings.get("shorts_filter", "all"))
         ydl_opts = {
@@ -1540,6 +2159,14 @@ class DownloadEngine:
             "concurrent_fragment_downloads": 4,
             "postprocessors": [],
         }
+        if is_resumed:
+            ydl_opts["continuedl"] = True
+        ratelimit_bps = compute_worker_ratelimit(
+            settings.get("speed_limit_kbps", 0),
+            self._current_active_worker_count(),
+        )
+        if ratelimit_bps is not None:
+            ydl_opts["ratelimit"] = ratelimit_bps
         shorts_match_filter = _make_shorts_match_filter(shorts_filter)
         if shorts_match_filter is not None:
             ydl_opts["match_filter"] = shorts_match_filter
@@ -1709,6 +2336,7 @@ class DownloadEngine:
         duplicate_policy = str(settings.get("duplicate_policy") or "skip").strip().lower()
         started_at = time.time()
         job_track_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        paused_flag = False
         try:
             with self._open_archive_db() as active_db:
                 with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
@@ -1722,6 +2350,10 @@ class DownloadEngine:
 
                         can_pre_extract = callable(getattr(ydl, "prepare_filename", None))
                         if can_pre_extract:
+                            if self.cancelled():
+                                raise DownloadCancelled("Download cancelled by user")
+                            if pause_event is not None and pause_event.is_set():
+                                raise _JobPaused("Download paused by user")
                             pre_info = ydl.extract_info(url, download=False)
                             if isinstance(pre_info, dict) and pre_info.get("_type", "video") == "video":
                                 ext_name, vid_id, _fmt_id, inc_height, inc_abr = self._extract_media_metadata(
@@ -1804,6 +2436,10 @@ class DownloadEngine:
                                             else:
                                                 container["outtmpl"] = new_outtmpl
 
+                        if self.cancelled():
+                            raise DownloadCancelled("Download cancelled by user")
+                        if pause_event is not None and pause_event.is_set():
+                            raise _JobPaused("Download paused by user")
                         info = ydl.extract_info(url, download=True)
 
                 protected_paths: list[str] = []
@@ -1949,10 +2585,18 @@ class DownloadEngine:
 
                 self._report_selected_format(info, settings, target_ext, final_file)
                 self._log(f"[SUCCESS] Successfully processed: {url}")
+        except _JobPaused:
+            paused_flag = True
+            raise
         finally:
             _clear_job_ffmpeg_pids(job_track_id)
-            if job_temp_dir and os.path.isdir(job_temp_dir):
-                shutil.rmtree(job_temp_dir, ignore_errors=True)
+            self._remove_active_stat(stats_key)
+            if not paused_flag:
+                if job is not None:
+                    with self._queue_lock:
+                        self._paused_temp_dirs.pop(job.job_id, None)
+                if job_temp_dir and os.path.isdir(job_temp_dir):
+                    shutil.rmtree(job_temp_dir, ignore_errors=True)
 
     def _report_selected_format(self, info, settings, target_ext, final_file=""):
         """Make actual source and final conversion choices visible in the log."""

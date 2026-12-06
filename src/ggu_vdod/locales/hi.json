@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#109 विकास संस्करण : v0.4.5",
+    "dev_build": "#110 विकास संस्करण : v0.4.6",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "विवरण",
     "log_filter_errors": "त्रुटियाँ",
     "cleaned_links_toast": "लिंक साफ़ किए गए · {count} डुप्लिकेट हटाए गए",
-    "preset_lbl": "प्रीसेट:"
+    "preset_lbl": "प्रीसेट:",
+    "pause_btn": "रोकें",
+    "resume_btn": "जारी रखें",
+    "pause_resume_tooltip": "आंशिक फ़ाइलों को हटाए बिना सक्रिय डाउनलोड रोकें या फिर से शुरू करें।"
   },
   "preview": {
     "prev": "◄ पिछला",
@@ -289,7 +292,18 @@
     "shorts_all": "सभी शामिल करें",
     "shorts_exclude": "Shorts हटाएँ",
     "shorts_only": "केवल Shorts",
-    "shorts_filter_tooltip": "प्लेलिस्ट विस्तार के दौरान YouTube Shorts, TikToks और Reels को फ़िल्टर करें।"
+    "shorts_filter_tooltip": "प्लेलिस्ट विस्तार के दौरान YouTube Shorts, TikToks और Reels को फ़िल्टर करें।",
+    "max_concurrent": "एक साथ डाउनलोड (1–8):",
+    "max_concurrent_tooltip": "अधिकतम एक साथ डाउनलोड (1–8)। प्रति होस्ट सीमा 2 रहती है।",
+    "speed_limit": "गति सीमा:",
+    "speed_limit_tooltip": "सक्रिय वर्कर्स के बीच संयुक्त डाउनलोड बैंडविड्थ सीमित करें।",
+    "speed_unlimited": "असीमित",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "कस्टम KB/s",
+    "speed_custom_tooltip": "KB/s में कस्टम संयुक्त बैंडविड्थ सीमा।"
   },
   "converter": {
     "title": "लोकल एफएफएमपीईजी मीडिया कनवर्टर",
@@ -403,7 +417,22 @@
     "dismiss_btn": "खारिज करें",
     "status_skipped_duplicate": "छोड़ा गया (डुप्लिकेट)",
     "status_skipped_best": "छोड़ा गया (पहले से सर्वोत्तम गुणवत्ता)",
-    "status_skipped": "छोड़ा गया"
+    "status_skipped": "छोड़ा गया",
+    "status_paused": "रुका हुआ",
+    "after_queue_lbl": "कतार के बाद:",
+    "after_queue_tooltip": "सभी कतारबद्ध डाउनलोड पूरे होने के बाद स्वचालित रूप से चलने वाली क्रिया।",
+    "after_none": "कुछ नहीं",
+    "after_open_folder": "फ़ोल्डर खोलें",
+    "after_sleep": "PC स्लीप",
+    "after_hibernate": "PC हाइबरनेट",
+    "after_shutdown": "PC शट डाउन",
+    "ctx_pause": "रोकें",
+    "ctx_resume": "जारी रखें",
+    "ctx_move_to_top": "शीर्ष पर ले जाएँ",
+    "ctx_retry": "पुनः प्रयास करें",
+    "ctx_copy_url": "URL कॉपी करें",
+    "ctx_remove": "कतार से हटाएँ",
+    "ctx_open_folder": "सेव फ़ोल्डर खोलें"
   },
   "clipboard": {
     "queue_btn": "कतार में जोड़ें",
@@ -479,5 +508,17 @@
     "search_placeholder": "कमांड, प्रीसेट या थीम टाइप करें…",
     "footer_hint": "↑/↓ नेविगेट  •  Enter चलाएँ  •  Esc बंद करें",
     "result_count": "{count} कमांड"
+  },
+  "power": {
+    "dialog_title": "निर्धारित पावर क्रिया",
+    "header_title": "कतार पूर्ण — पावर क्रिया निर्धारित",
+    "action_sleep": "स्लीप",
+    "action_hibernate": "हाइबरनेट",
+    "action_shutdown": "शट डाउन",
+    "badge_sleep": "PC स्लीप",
+    "badge_hibernate": "PC हाइबरनेट",
+    "badge_shutdown": "PC शट डाउन",
+    "countdown_msg": "सभी डाउनलोड पूरे हो गए हैं। PC {s} सेकंड में {action} होगा।",
+    "execute_now": "अभी चलाएँ"
   }
 }

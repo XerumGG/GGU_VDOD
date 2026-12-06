@@ -10,12 +10,12 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, Signal, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -25,6 +25,7 @@ from ...core.constants import (
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
 from ...core.plan_preview import DownloadPlan, build_download_plan
+from ...core.power_actions import execute_power_action, normalize_post_queue_action
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
 from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
@@ -3238,6 +3239,190 @@ class DownloadPlanDialog(QDialog):
         _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
 
     def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
+
+
+class PowerCountdownDialog(QDialog):
+    """Theme-aware countdown confirmation modal before sleep, hibernate, or shutdown."""
+
+    def __init__(
+        self,
+        action: str,
+        parent=None,
+        *,
+        countdown_seconds: int = 30,
+        on_execute=None,
+    ):
+        super().__init__(parent)
+        from ...services.i18n import t
+
+        self.action = normalize_post_queue_action(action)
+        if self.action not in ("sleep", "hibernate", "shutdown"):
+            self.action = "shutdown"
+        self._total_seconds = max(1, int(countdown_seconds))
+        self._remaining_seconds = self._total_seconds
+        self._on_execute = on_execute
+        self._executed = False
+
+        self.setModal(True)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setWindowTitle(t("power.dialog_title", "Scheduled Power Action"))
+        self.setMinimumWidth(440)
+        self.resize(460, 210)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+        self.icon_label = QLabel(self)
+        header_row.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.header_title_lbl = QLabel(
+            t("power.header_title", "Queue Finished — Power Action Scheduled"),
+            self,
+        )
+        self.header_title_lbl.setObjectName("sectionTitle")
+        self.header_title_lbl.setWordWrap(True)
+        header_row.addWidget(self.header_title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self.action_badge_lbl = QLabel(self._badge_label(), self)
+        self.action_badge_lbl.setObjectName("PowerActionBadge")
+        header_row.addWidget(self.action_badge_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(header_row)
+
+        card = QFrame(self)
+        card.setObjectName("panel")
+        card_vbox = QVBoxLayout(card)
+        card_vbox.setContentsMargins(14, 12, 14, 12)
+        card_vbox.setSpacing(10)
+
+        self.message_label = QLabel(self._formatted_message(), card)
+        self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet("background: transparent;")
+        card_vbox.addWidget(self.message_label)
+
+        self.countdown_bar = QProgressBar(card)
+        self.countdown_bar.setRange(0, self._total_seconds)
+        self.countdown_bar.setValue(self._remaining_seconds)
+        self.countdown_bar.setTextVisible(False)
+        self.countdown_bar.setFixedHeight(8)
+        card_vbox.addWidget(self.countdown_bar)
+        layout.addWidget(card)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+
+        self.cancel_btn = QPushButton(t("dialogs.cancel", "Cancel"), self)
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(self.cancel_btn)
+
+        self.execute_now_btn = QPushButton(t("power.execute_now", "Execute Now"), self)
+        self.execute_now_btn.setObjectName("danger" if self.action == "shutdown" else "primary")
+        self.execute_now_btn.clicked.connect(self._trigger_execute)
+        btn_row.addWidget(self.execute_now_btn)
+        layout.addLayout(btn_row)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
+
+        self._apply_theme_styles()
+
+    @property
+    def remaining_seconds(self) -> int:
+        return self._remaining_seconds
+
+    @property
+    def executed(self) -> bool:
+        return self._executed
+
+    def _action_phrase(self) -> str:
+        from ...services.i18n import t
+
+        if self.action == "sleep":
+            return t("power.action_sleep", "sleep")
+        if self.action == "hibernate":
+            return t("power.action_hibernate", "hibernate")
+        return t("power.action_shutdown", "shut down")
+
+    def _badge_label(self) -> str:
+        from ...services.i18n import t
+
+        if self.action == "sleep":
+            return t("power.badge_sleep", "Sleep PC")
+        if self.action == "hibernate":
+            return t("power.badge_hibernate", "Hibernate PC")
+        return t("power.badge_shutdown", "Shut down PC")
+
+    def _formatted_message(self) -> str:
+        from ...services.i18n import t
+
+        return t(
+            "power.countdown_msg",
+            "All downloads finished. PC will {action} in {s}s.",
+            action=self._action_phrase(),
+            s=self._remaining_seconds,
+        )
+
+    def _on_tick(self) -> None:
+        self._remaining_seconds = max(0, self._remaining_seconds - 1)
+        self.message_label.setText(self._formatted_message())
+        self.countdown_bar.setValue(self._remaining_seconds)
+        if self._remaining_seconds <= 0:
+            self._trigger_execute()
+
+    def _trigger_execute(self) -> None:
+        self._timer.stop()
+        if not self._executed:
+            self._executed = True
+            if callable(self._on_execute):
+                self._on_execute(self.action)
+            else:
+                execute_power_action(self.action)
+        self.accept()
+
+    def done(self, result: int) -> None:
+        self._timer.stop()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._timer.stop()
+        super().closeEvent(event)
+
+    def _apply_theme_styles(self) -> None:
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        font_tokens = app_font_tokens()
+
+        is_shutdown = self.action == "shutdown"
+        badge_bg = tokens["danger_bg"] if is_shutdown else tokens["surface_2"]
+        badge_fg = tokens["danger"] if is_shutdown else tokens["warning"]
+        badge_border = tokens["danger_border"] if is_shutdown else tokens["border_strong"]
+        icon_color = tokens["danger"] if is_shutdown else tokens["warning"]
+
+        _set_label_themed_icon(self.icon_label, "alert", theme=active_theme, color=icon_color, size=24)
+        self.action_badge_lbl.setStyleSheet(
+            f"QLabel#PowerActionBadge {{ background: {badge_bg}; color: {badge_fg}; "
+            f"border: 1px solid {badge_border}; border-radius: 10px; "
+            f"padding: 3px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
+        )
+        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+        exec_color = tokens["danger"] if is_shutdown else tokens["accent_text"]
+        _apply_button_icon(
+            self.execute_now_btn,
+            "exit" if is_shutdown else "restart",
+            theme=active_theme,
+            tokens=tokens,
+            color=exec_color,
+        )
+
+    def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if _is_theme_change_event(event):
             self._apply_theme_styles()

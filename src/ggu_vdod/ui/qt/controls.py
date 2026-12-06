@@ -596,6 +596,8 @@ class QueueItemDelegate(QStyledItemDelegate):
             return QColor(tokens["success"])
         if role == "cancelled" or text.startswith("cancelled"):
             return QColor(tokens["warn"])
+        if role == "paused" or text.startswith("paused"):
+            return QColor(tokens["warn"])
         if role == "skipped" or text.startswith("skipped"):
             return QColor(tokens["warn"])
         if role == "failed" or text.startswith("failed"):

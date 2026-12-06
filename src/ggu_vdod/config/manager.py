@@ -22,6 +22,7 @@ from ..core.constants import (
 )
 from ..core.presets import sanitize_custom_presets
 from ..core.playlist_filter import normalize_shorts_filter
+from ..core.power_actions import normalize_post_queue_action
 from .paths import get_default_output_dir
 from .store import config_lock, get_config_file, load_config, save_config
 
@@ -179,6 +180,20 @@ def _normalize_settings(data) -> dict:
                 0 if isinstance(value, bool)
                 else max(0, _clamp_int(value, 0, 10**12, 0))
             )
+        elif key == "max_concurrent_downloads":
+            merged["max_concurrent_downloads"] = _clamp_int(
+                value, 1, 8, merged["max_concurrent_downloads"]
+            )
+        elif key == "speed_limit_kbps":
+            if isinstance(value, bool):
+                merged["speed_limit_kbps"] = 0
+            else:
+                try:
+                    merged["speed_limit_kbps"] = max(0, int(value))
+                except (TypeError, ValueError):
+                    merged["speed_limit_kbps"] = 0
+        elif key == "post_queue_action":
+            merged["post_queue_action"] = normalize_post_queue_action(value)
         elif key == "format":
             merged["format"] = value if value in ("video", "audio") else merged["format"]
         elif key == "duplicate_policy":
@@ -223,6 +238,9 @@ def default_settings() -> dict:
         "exact_format_id": "",
         "clean_sidecars": True,
         "duplicate_policy": "skip",
+        "max_concurrent_downloads": 3,
+        "speed_limit_kbps": 0,
+        "post_queue_action": "none",
         # Tools & network
         "ffmpeg_path": "",
         "cookies_browser": "None",

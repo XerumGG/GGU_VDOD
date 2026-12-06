@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#109 Versión de desarrollo : v0.4.5",
+    "dev_build": "#110 Versión de desarrollo : v0.4.6",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "Detalles",
     "log_filter_errors": "Errores",
     "cleaned_links_toast": "Enlaces limpiados · {count} duplicado(s) eliminado(s)",
-    "preset_lbl": "Preajuste:"
+    "preset_lbl": "Preajuste:",
+    "pause_btn": "Pausar",
+    "resume_btn": "Reanudar",
+    "pause_resume_tooltip": "Pausa o reanuda las descargas activas sin descartar archivos parciales."
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -289,7 +292,18 @@
     "shorts_all": "Incluir todos",
     "shorts_exclude": "Excluir Shorts",
     "shorts_only": "Solo Shorts",
-    "shorts_filter_tooltip": "Filtrar o aislar YouTube Shorts, TikToks y Reels al expandir listas de reproducción."
+    "shorts_filter_tooltip": "Filtrar o aislar YouTube Shorts, TikToks y Reels al expandir listas de reproducción.",
+    "max_concurrent": "Descargas simultáneas (1–8):",
+    "max_concurrent_tooltip": "Máximo de descargas simultáneas (1–8). El límite por host sigue siendo 2.",
+    "speed_limit": "Límite de velocidad:",
+    "speed_limit_tooltip": "Limita el ancho de banda combinado entre los trabajadores activos.",
+    "speed_unlimited": "Sin límite",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "Personalizado KB/s",
+    "speed_custom_tooltip": "Límite de ancho de banda combinado personalizado en KB/s."
   },
   "converter": {
     "title": "Convertidor de Medios Local FFmpeg",
@@ -403,7 +417,22 @@
     "dismiss_btn": "Descartar",
     "status_skipped_duplicate": "Omitido (Duplicado)",
     "status_skipped_best": "Omitido (Ya tiene la mejor calidad)",
-    "status_skipped": "Omitido"
+    "status_skipped": "Omitido",
+    "status_paused": "Pausado",
+    "after_queue_lbl": "Al finalizar:",
+    "after_queue_tooltip": "Acción que se ejecutará automáticamente al terminar toda la cola.",
+    "after_none": "No hacer nada",
+    "after_open_folder": "Abrir carpeta",
+    "after_sleep": "Suspender PC",
+    "after_hibernate": "Hibernar PC",
+    "after_shutdown": "Apagar PC",
+    "ctx_pause": "Pausar",
+    "ctx_resume": "Reanudar",
+    "ctx_move_to_top": "Mover arriba",
+    "ctx_retry": "Reintentar",
+    "ctx_copy_url": "Copiar URL",
+    "ctx_remove": "Quitar de la cola",
+    "ctx_open_folder": "Abrir carpeta de destino"
   },
   "clipboard": {
     "queue_btn": "A la cola",
@@ -479,5 +508,17 @@
     "search_placeholder": "Escribe un comando, preajuste o tema…",
     "footer_hint": "↑/↓ navegar  •  Enter ejecutar  •  Esc cerrar",
     "result_count": "{count} comando(s)"
+  },
+  "power": {
+    "dialog_title": "Acción de energía programada",
+    "header_title": "Cola finalizada — Acción de energía programada",
+    "action_sleep": "suspenderse",
+    "action_hibernate": "hibernar",
+    "action_shutdown": "apagarse",
+    "badge_sleep": "Suspender PC",
+    "badge_hibernate": "Hibernar PC",
+    "badge_shutdown": "Apagar PC",
+    "countdown_msg": "Todas las descargas han terminado. El PC va a {action} en {s}s.",
+    "execute_now": "Ejecutar ahora"
   }
 }

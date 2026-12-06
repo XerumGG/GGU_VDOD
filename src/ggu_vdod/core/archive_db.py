@@ -361,7 +361,7 @@ class ArchiveDB:
             payload = job.to_dict() if hasattr(job, "to_dict") else job.snapshot()
             status_str = str(payload.get("status") or JobStatus.QUEUED.value).strip().lower()
             extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
-            raw_id = str(extra.get("job_id") or payload.get("url") or f"job-{position}")
+            raw_id = str(payload.get("job_id") or extra.get("job_id") or payload.get("url") or f"job-{position}")
             job_id = raw_id if raw_id not in seen_ids else f"{raw_id}#{position}"
             seen_ids.add(job_id)
             rows.append((

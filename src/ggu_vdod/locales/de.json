@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#109 Entwicklungs-Build : v0.4.5",
+    "dev_build": "#110 Entwicklungs-Build : v0.4.6",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "Details",
     "log_filter_errors": "Fehler",
     "cleaned_links_toast": "Links bereinigt · {count} Duplikat(e) entfernt",
-    "preset_lbl": "Vorlage:"
+    "preset_lbl": "Vorlage:",
+    "pause_btn": "Pause",
+    "resume_btn": "Fortsetzen",
+    "pause_resume_tooltip": "Aktive Downloads pausieren oder fortsetzen, ohne Teildateien zu verwerfen."
   },
   "preview": {
     "prev": "◄ Zurück",
@@ -289,7 +292,18 @@
     "shorts_all": "Alle einbeziehen",
     "shorts_exclude": "Shorts ausschließen",
     "shorts_only": "Nur Shorts",
-    "shorts_filter_tooltip": "YouTube Shorts, TikToks und Reels beim Erweitern von Playlists herausfiltern oder isolieren."
+    "shorts_filter_tooltip": "YouTube Shorts, TikToks und Reels beim Erweitern von Playlists herausfiltern oder isolieren.",
+    "max_concurrent": "Gleichzeitige Downloads (1–8):",
+    "max_concurrent_tooltip": "Maximale gleichzeitige Downloads (1–8). Limit pro Host bleibt 2.",
+    "speed_limit": "Geschwindigkeitslimit:",
+    "speed_limit_tooltip": "Kombinierte Download-Bandbreite aktiver Worker begrenzen.",
+    "speed_unlimited": "Unbegrenzt",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "Benutzerdefiniert KB/s",
+    "speed_custom_tooltip": "Benutzerdefiniertes Gesamtlimit in KB/s."
   },
   "converter": {
     "title": "Lokaler FFmpeg-Medienkonverter",
@@ -403,7 +417,22 @@
     "dismiss_btn": "Verwerfen",
     "status_skipped_duplicate": "Übersprungen (Duplikat)",
     "status_skipped_best": "Übersprungen (Bereits beste Qualität)",
-    "status_skipped": "Übersprungen"
+    "status_skipped": "Übersprungen",
+    "status_paused": "Pausiert",
+    "after_queue_lbl": "Nach Warteschlange:",
+    "after_queue_tooltip": "Aktion, die nach Abschluss aller Downloads automatisch ausgeführt wird.",
+    "after_none": "Nichts tun",
+    "after_open_folder": "Ordner öffnen",
+    "after_sleep": "Energie sparen",
+    "after_hibernate": "Ruhezustand",
+    "after_shutdown": "Herunterfahren",
+    "ctx_pause": "Pausieren",
+    "ctx_resume": "Fortsetzen",
+    "ctx_move_to_top": "Nach oben",
+    "ctx_retry": "Wiederholen",
+    "ctx_copy_url": "URL kopieren",
+    "ctx_remove": "Aus Warteschlange entfernen",
+    "ctx_open_folder": "Zielordner öffnen"
   },
   "clipboard": {
     "queue_btn": "Warteschlange",
@@ -479,5 +508,17 @@
     "search_placeholder": "Befehl, Preset oder Design eingeben…",
     "footer_hint": "↑/↓ navigieren  •  Enter ausführen  •  Esc schließen",
     "result_count": "{count} Befehl(e)"
+  },
+  "power": {
+    "dialog_title": "Geplante Energieaktion",
+    "header_title": "Warteschlange fertig — Energieaktion geplant",
+    "action_sleep": "in den Energiesparmodus wechseln",
+    "action_hibernate": "in den Ruhezustand wechseln",
+    "action_shutdown": "herunterfahren",
+    "badge_sleep": "Energie sparen",
+    "badge_hibernate": "Ruhezustand",
+    "badge_shutdown": "Herunterfahren",
+    "countdown_msg": "Alle Downloads abgeschlossen. PC wird in {s}s {action}.",
+    "execute_now": "Jetzt ausführen"
   }
 }

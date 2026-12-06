@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#109 ডেভেলপমেন্ট বিল্ড : v0.4.5",
+    "dev_build": "#110 ডেভেলপমেন্ট বিল্ড : v0.4.6",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "বিস্তারিত",
     "log_filter_errors": "ত্রুটি",
     "cleaned_links_toast": "লিঙ্ক পরিষ্কার হয়েছে · {count}টি ডুপ্লিকেট সরানো হয়েছে",
-    "preset_lbl": "প্রিসেট:"
+    "preset_lbl": "প্রিসেট:",
+    "pause_btn": "বিরতি",
+    "resume_btn": "পুনরায় চালু",
+    "pause_resume_tooltip": "আংশিক ফাইল না হারিয়ে সক্রিয় ডাউনলোড বিরতি দিন বা পুনরায় চালু করুন।"
   },
   "preview": {
     "prev": "◄ পূর্ববর্তী",
@@ -289,7 +292,18 @@
     "shorts_all": "সব অন্তর্ভুক্ত করুন",
     "shorts_exclude": "শর্টস বাদ দিন",
     "shorts_only": "শুধু শর্টস",
-    "shorts_filter_tooltip": "প্লেলিস্ট প্রসারিত করার সময় YouTube Shorts, TikTok এবং Reels বাদ দিন বা আলাদা করুন।"
+    "shorts_filter_tooltip": "প্লেলিস্ট প্রসারিত করার সময় YouTube Shorts, TikTok এবং Reels বাদ দিন বা আলাদা করুন।",
+    "max_concurrent": "একসাথে ডাউনলোড (1–8):",
+    "max_concurrent_tooltip": "সর্বোচ্চ যুগপৎ ডাউনলোড (1–8)। প্রতি হোস্ট সীমা 2 থাকে।",
+    "speed_limit": "গতির সীমা:",
+    "speed_limit_tooltip": "সক্রিয় কর্মীদের মধ্যে সম্মিলিত ডাউনলোড ব্যান্ডউইথ সীমিত করুন।",
+    "speed_unlimited": "সীমাহীন",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "কাস্টম KB/s",
+    "speed_custom_tooltip": "KB/s এককে কাস্টম সম্মিলিত ব্যান্ডউইথ সীমা।"
   },
   "converter": {
     "title": "লোকাল FFmpeg মিডিয়া কনভার্টার",
@@ -403,7 +417,22 @@
     "dismiss_btn": "বাতিল করুন",
     "status_skipped_duplicate": "এড়িয়ে যাওয়া হয়েছে (ডুপ্লিকেট)",
     "status_skipped_best": "এড়িয়ে যাওয়া হয়েছে (ইতিমধ্যেই সেরা মান)",
-    "status_skipped": "এড়িয়ে যাওয়া হয়েছে"
+    "status_skipped": "এড়িয়ে যাওয়া হয়েছে",
+    "status_paused": "বিরতি",
+    "after_queue_lbl": "সারির পর:",
+    "after_queue_tooltip": "সব সারিভুক্ত ডাউনলোড শেষ হলে স্বয়ংক্রিয়ভাবে চলবে এমন কাজ।",
+    "after_none": "কিছুই নয়",
+    "after_open_folder": "ফোল্ডার খুলুন",
+    "after_sleep": "পিসি স্লিপ",
+    "after_hibernate": "পিসি হাইবারনেট",
+    "after_shutdown": "পিসি শাট ডাউন",
+    "ctx_pause": "বিরতি",
+    "ctx_resume": "পুনরায় চালু",
+    "ctx_move_to_top": "সবার উপরে নিন",
+    "ctx_retry": "পুনরায় চেষ্টা",
+    "ctx_copy_url": "URL কপি করুন",
+    "ctx_remove": "সারি থেকে সরান",
+    "ctx_open_folder": "সংরক্ষণ ফোল্ডার খুলুন"
   },
   "clipboard": {
     "queue_btn": "কিউ করুন",
@@ -479,5 +508,17 @@
     "search_placeholder": "একটি কমান্ড, প্রিসেট বা থিম লিখুন…",
     "footer_hint": "↑/↓ নেভিগেট  •  Enter চালান  •  Esc বন্ধ",
     "result_count": "{count} টি কমান্ড"
+  },
+  "power": {
+    "dialog_title": "নির্ধারিত পাওয়ার অ্যাকশন",
+    "header_title": "সারি সম্পন্ন — পাওয়ার অ্যাকশন নির্ধারিত",
+    "action_sleep": "স্লিপ",
+    "action_hibernate": "হাইবারনেট",
+    "action_shutdown": "শাট ডাউন",
+    "badge_sleep": "পিসি স্লিপ",
+    "badge_hibernate": "পিসি হাইবারনেট",
+    "badge_shutdown": "পিসি শাট ডাউন",
+    "countdown_msg": "সব ডাউনলোড শেষ হয়েছে। পিসি {s} সেকেন্ডে {action} হবে।",
+    "execute_now": "এখনই চালান"
   }
 }

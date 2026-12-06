@@ -382,6 +382,48 @@ class TransferStatusBar(QFrame):
         self._last_pct = int(round(self.progress.target_progress))
         self._update_text()
 
+    def set_aggregate_telemetry(self, telemetry: dict) -> None:
+        """Apply aggregate DownloadEngine telemetry onto status, combined speed, transferred, and progress."""
+        data = dict(telemetry) if isinstance(telemetry, dict) else {}
+        try:
+            active = max(0, int(data.get("active", 0) or 0))
+        except (TypeError, ValueError):
+            active = 0
+        try:
+            total = max(0, int(data.get("total", 0) or 0))
+        except (TypeError, ValueError):
+            total = 0
+
+        raw_status = str(data.get("status") or "").strip()
+        if not raw_status:
+            raw_status = f"Downloading {active} / {max(active, total)}" if active > 0 else "Ready"
+
+        speed_bps = data.get("speed_bps")
+        if speed_bps is not None:
+            try:
+                dl_rate = max(0.0, float(speed_bps))
+            except (TypeError, ValueError):
+                dl_rate = str(data.get("download_rate") or "0 B/s")
+        else:
+            dl_rate = str(data.get("download_rate") or "0 B/s")
+
+        transferred = str(data.get("transferred") or "0 B")
+        raw_pct = data.get("pct") if data.get("pct") is not None else data.get("progress", 0.0)
+        try:
+            pct = max(0.0, min(100.0, float(raw_pct or 0.0)))
+        except (TypeError, ValueError):
+            pct = 0.0
+        eta = str(data.get("eta") or "—")
+
+        self.set_transfer_state(
+            status=raw_status,
+            download_rate=dl_rate,
+            upload_rate="0 B/s",
+            transferred=transferred,
+            eta=eta,
+            progress=pct,
+        )
+
     def _update_text(self):
         if not (
             _is_qt_valid(self)

@@ -843,6 +843,27 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             padding: 4px 30px 4px 10px;
         }}
 
+        QFrame#LowerDock QComboBox#AfterQueueCombo {{
+            min-height: 18px;
+            padding: 4px 28px 4px 10px;
+        }}
+
+        QFrame#LowerDock QComboBox#AfterQueueCombo::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            width: 26px;
+            border: none;
+            background: transparent;
+            margin: 0px;
+        }}
+
+        QFrame#LowerDock QComboBox#AfterQueueCombo::down-arrow {{
+            {down_arrow_image_rule}
+            width: 12px;
+            height: 12px;
+            margin: 0px;
+        }}
+
         QPushButton#DownloadPlanPill[planMode="instant_remux"] {{
             background: {remux_bg};
             color: {remux_fg};

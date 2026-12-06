@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
+import uuid
 
 
 class JobStatus(str, Enum):
@@ -57,10 +58,18 @@ class DownloadJob:
     attempt: int = 0
     extra: dict = field(default_factory=dict)
     status_label: str = ""
+    job_id: str = ""
+
+    def __post_init__(self) -> None:
+        raw_id = str(self.job_id or "").strip()
+        if not raw_id and isinstance(self.extra, dict):
+            raw_id = str(self.extra.get("job_id") or "").strip()
+        self.job_id = raw_id or uuid.uuid4().hex[:12]
 
     def snapshot(self) -> dict:
         """Thread-safe plain-dict view of the job for signal/slot transport."""
         return {
+            "job_id": self.job_id,
             "url": self.url,
             "title": self.title,
             "format": self.format,
@@ -102,6 +111,7 @@ class DownloadJob:
             attempt = int(payload.get("attempt", 0) or 0)
         except (TypeError, ValueError):
             attempt = 0
+        raw_job_id = str(payload.get("job_id") or extra.get("job_id") or "").strip()
         return cls(
             url=str(payload.get("url") or ""),
             title=str(payload.get("title") or ""),
@@ -123,6 +133,7 @@ class DownloadJob:
             attempt=attempt,
             extra=extra,
             status_label=str(payload.get("status_label") or ""),
+            job_id=raw_job_id,
         )
 
     @property
@@ -148,6 +159,13 @@ class DownloadJob:
     def mark_processing(self) -> None:
         """Transition job into post-processing state."""
         self.status = JobStatus.PROCESSING
+
+    def mark_paused(self, status_label: str = "Paused") -> None:
+        """Transition job into paused state while preserving partial progress."""
+        self.status = JobStatus.PAUSED
+        self.status_label = str(status_label or "Paused")
+        self.speed = "0 B/s"
+        self.eta = "—"
 
     def mark_completed(self, final_file: str = "", title: str = "", output_dir: str = "") -> None:
         """Finalize job as completed and update resolved artifact metadata."""
@@ -217,7 +235,7 @@ class DownloadJob:
         self.error_action_type = ""
 
 
-def make_job(url: str, settings: dict, title: str = "") -> DownloadJob:
+def make_job(url: str, settings: dict, title: str = "", job_id: str = "") -> DownloadJob:
     """Build a job from the flat settings dict currently produced by the UI."""
     return DownloadJob(
         url=url,
@@ -226,4 +244,5 @@ def make_job(url: str, settings: dict, title: str = "") -> DownloadJob:
         quality=str(settings.get("quality", "")),
         output_format=str(settings.get("output_format", "")),
         output_dir=str(settings.get("output_dir", "")),
+        job_id=str(job_id or ""),
     )

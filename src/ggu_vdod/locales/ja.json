@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#109 開発ビルド : v0.4.5",
+    "dev_build": "#110 開発ビルド : v0.4.6",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "詳細",
     "log_filter_errors": "エラー",
     "cleaned_links_toast": "リンクを整理しました · {count} 件の重複を削除",
-    "preset_lbl": "プリセット:"
+    "preset_lbl": "プリセット:",
+    "pause_btn": "一時停止",
+    "resume_btn": "再開",
+    "pause_resume_tooltip": "部分ファイルを破棄せずにアクティブなダウンロードを一時停止または再開します。"
   },
   "preview": {
     "prev": "◄ 前へ",
@@ -289,7 +292,18 @@
     "shorts_all": "すべて含める",
     "shorts_exclude": "ショートを除外",
     "shorts_only": "ショートのみ",
-    "shorts_filter_tooltip": "プレイリスト展開時に YouTube Shorts・TikTok・Reels を除外または抽出します。"
+    "shorts_filter_tooltip": "プレイリスト展開時に YouTube Shorts・TikTok・Reels を除外または抽出します。",
+    "max_concurrent": "同時ダウンロード数 (1–8):",
+    "max_concurrent_tooltip": "最大同時ダウンロード数 (1–8)。ホストごとの上限は2のままです。",
+    "speed_limit": "速度制限:",
+    "speed_limit_tooltip": "アクティブなワーカー全体の合計ダウンロード帯域幅を制限します。",
+    "speed_unlimited": "無制限",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "カスタム KB/s",
+    "speed_custom_tooltip": "KB/s単位のカスタム合計帯域幅制限。"
   },
   "converter": {
     "title": "ローカルFFmpegメディアコンバーター",
@@ -403,7 +417,22 @@
     "dismiss_btn": "閉じる",
     "status_skipped_duplicate": "スキップ済み (重複)",
     "status_skipped_best": "スキップ済み (既に最高品質)",
-    "status_skipped": "スキップ済み"
+    "status_skipped": "スキップ済み",
+    "status_paused": "一時停止",
+    "after_queue_lbl": "完了後の動作:",
+    "after_queue_tooltip": "すべてのキュー項目が完了した後に自動実行するアクション。",
+    "after_none": "何もしない",
+    "after_open_folder": "フォルダを開く",
+    "after_sleep": "スリープ",
+    "after_hibernate": "休止状態",
+    "after_shutdown": "シャットダウン",
+    "ctx_pause": "一時停止",
+    "ctx_resume": "再開",
+    "ctx_move_to_top": "先頭へ移動",
+    "ctx_retry": "再試行",
+    "ctx_copy_url": "URLをコピー",
+    "ctx_remove": "キューから削除",
+    "ctx_open_folder": "保存フォルダを開く"
   },
   "clipboard": {
     "queue_btn": "キューに追加",
@@ -479,5 +508,17 @@
     "search_placeholder": "コマンド、プリセット、テーマを入力…",
     "footer_hint": "↑/↓ 移動  •  Enter 実行  •  Esc 閉じる",
     "result_count": "{count} 件のコマンド"
+  },
+  "power": {
+    "dialog_title": "電源アクションの予定",
+    "header_title": "キュー完了 — 電源アクションが予定されています",
+    "action_sleep": "スリープ",
+    "action_hibernate": "休止状態",
+    "action_shutdown": "シャットダウン",
+    "badge_sleep": "スリープ",
+    "badge_hibernate": "休止状態",
+    "badge_shutdown": "シャットダウン",
+    "countdown_msg": "すべてのダウンロードが完了しました。{s}秒後にPCを{action}します。",
+    "execute_now": "今すぐ実行"
   }
 }

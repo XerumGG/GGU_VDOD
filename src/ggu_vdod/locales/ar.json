@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#109 إصدار التطوير : v0.4.5",
+    "dev_build": "#110 إصدار التطوير : v0.4.6",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "التفاصيل",
     "log_filter_errors": "الأخطاء",
     "cleaned_links_toast": "تم تنظيف الروابط · إزالة {count} رابط مكرر",
-    "preset_lbl": "الإعداد المسبق:"
+    "preset_lbl": "الإعداد المسبق:",
+    "pause_btn": "إيقاف مؤقت",
+    "resume_btn": "استئناف",
+    "pause_resume_tooltip": "إيقاف التنزيلات النشطة مؤقتاً أو استئنافها دون حذف الملفات الجزئية."
   },
   "preview": {
     "prev": "◄ السابق",
@@ -289,7 +292,18 @@
     "shorts_all": "تضمين الكل",
     "shorts_exclude": "استبعاد المقاطع القصيرة",
     "shorts_only": "المقاطع القصيرة فقط",
-    "shorts_filter_tooltip": "استبعاد أو عزل YouTube Shorts وTikTok وReels عند توسيع قوائم التشغيل."
+    "shorts_filter_tooltip": "استبعاد أو عزل YouTube Shorts وTikTok وReels عند توسيع قوائم التشغيل.",
+    "max_concurrent": "التنزيلات المتزامنة (1–8):",
+    "max_concurrent_tooltip": "الحد الأقصى للتنزيلات المتزامنة (1–8). الحد لكل مضيف يبقى 2.",
+    "speed_limit": "حد السرعة:",
+    "speed_limit_tooltip": "تحديد إجمالي سرعة التنزيل عبر جميع المهام النشطة.",
+    "speed_unlimited": "غير محدود",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "مخصص KB/s",
+    "speed_custom_tooltip": "حد سرعة إجمالي مخصص بوحدة كيلوبايت/ثانية."
   },
   "converter": {
     "title": "محول الوسائط المحلي FFmpeg",
@@ -403,7 +417,22 @@
     "dismiss_btn": "تجاهل",
     "status_skipped_duplicate": "تم التخطي (مكرر)",
     "status_skipped_best": "تم التخطي (أعلى جودة متوفرة بالفعل)",
-    "status_skipped": "تم التخطي"
+    "status_skipped": "تم التخطي",
+    "status_paused": "متوقف مؤقتاً",
+    "after_queue_lbl": "بعد الانتهاء:",
+    "after_queue_tooltip": "إجراء يتم تنفيذه تلقائياً بعد اكتمال جميع التنزيلات.",
+    "after_none": "لا شيء",
+    "after_open_folder": "فتح المجلد",
+    "after_sleep": "وضع السكون",
+    "after_hibernate": "وضع السبات",
+    "after_shutdown": "إيقاف التشغيل",
+    "ctx_pause": "إيقاف مؤقت",
+    "ctx_resume": "استئناف",
+    "ctx_move_to_top": "نقل إلى الأعلى",
+    "ctx_retry": "إعادة المحاولة",
+    "ctx_copy_url": "نسخ الرابط",
+    "ctx_remove": "إزالة من القائمة",
+    "ctx_open_folder": "فتح مجلد الحفظ"
   },
   "clipboard": {
     "queue_btn": "إضافة للقائمة",
@@ -479,5 +508,17 @@
     "search_placeholder": "اكتب أمراً أو إعداداً مسبقاً أو سمة…",
     "footer_hint": "↑/↓ تنقل  •  Enter تشغيل  •  Esc إغلاق",
     "result_count": "{count} أمر"
+  },
+  "power": {
+    "dialog_title": "إجراء طاقة مجدول",
+    "header_title": "اكتملت القائمة — إجراء الطاقة مجدول",
+    "action_sleep": "السكون",
+    "action_hibernate": "السبات",
+    "action_shutdown": "إيقاف التشغيل",
+    "badge_sleep": "وضع السكون",
+    "badge_hibernate": "وضع السبات",
+    "badge_shutdown": "إيقاف التشغيل",
+    "countdown_msg": "اكتملت جميع التنزيلات. سيدخل الحاسوب في وضع {action} خلال {s}ث.",
+    "execute_now": "تنفيذ الآن"
   }
 }

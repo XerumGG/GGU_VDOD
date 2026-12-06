@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
     QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -49,6 +49,13 @@ from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.log_buffer import LogBuffer, matches_filter_mode
 from ...core.plan_preview import build_download_plan
 from ...core.playlist_filter import normalize_shorts_filter
+from ...core.power_actions import (
+    POST_QUEUE_ACTIONS,
+    execute_power_action,
+    is_power_transition_action,
+    normalize_post_queue_action,
+    should_trigger_post_queue_action,
+)
 from ...core.presets import (
     CREATOR_PRESETS,
     SMART_PRESETS,
@@ -84,7 +91,7 @@ from .playlist_picker_dialog import PlaylistPickerDialog
 from .dialogs import (
     AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog, DownloadPlanDialog,
     ErrorAlertDialog, FontPreferencesDialog, HelpCenterDialog, KeyBindingsDialog, LibraryDialog,
-    LinkHistoryDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
+    LinkHistoryDialog, PowerCountdownDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
     ThemePreferencesDialog, UpdateCheckDialog,
     _build_batch_recovery_report_compat, _format_batch_recovery_text_compat,
 )
@@ -345,6 +352,8 @@ class QtDownloadWorker(QThread):
     """Thin Qt adapter: owns a DownloadEngine and maps its events to signals."""
     log_emitted = Signal(str)
     progress_updated = Signal(dict)
+    aggregate_progress_updated = Signal(dict)
+    queue_snapshot_updated = Signal(list)
     status_updated = Signal(str)
     items_planned = Signal(list)  # list of (title, url) after playlist expansion
     item_started = Signal(str, int, int)
@@ -369,6 +378,7 @@ class QtDownloadWorker(QThread):
         self._current_index = 0
         self._current_url = ""
         self.expanded_items = []
+        self._caller_on_queue_snapshot = on_queue_snapshot
         worker = self
 
         def _emit_item_finished(url, succeeded, format_type, result):
@@ -378,6 +388,15 @@ class QtDownloadWorker(QThread):
                 str(format_type or worker.settings.get("format", "video")),
                 dict(result) if isinstance(result, dict) else {},
             )
+
+        def _emit_queue_snapshot(jobs):
+            snap_list = [
+                job.snapshot() if hasattr(job, "snapshot") else dict(job)
+                for job in (jobs or ())
+            ]
+            worker.queue_snapshot_updated.emit(snap_list)
+            if worker._caller_on_queue_snapshot is not None:
+                worker._caller_on_queue_snapshot(jobs)
 
         class _Engine(DownloadEngine):
             def _on_item_started(self, url, index, total):
@@ -402,8 +421,10 @@ class QtDownloadWorker(QThread):
             engine_kwargs["archive_db"] = archive_db
         if "archive_db_path" in engine_params and archive_db_path is not None:
             engine_kwargs["archive_db_path"] = archive_db_path
-        if "on_queue_snapshot" in engine_params and on_queue_snapshot is not None:
-            engine_kwargs["on_queue_snapshot"] = on_queue_snapshot
+        if "on_queue_snapshot" in engine_params:
+            engine_kwargs["on_queue_snapshot"] = _emit_queue_snapshot
+        if "on_aggregate_progress" in engine_params:
+            engine_kwargs["on_aggregate_progress"] = self.aggregate_progress_updated.emit
         if "on_item_finished" in engine_params:
             engine_kwargs["on_item_finished"] = _emit_item_finished
         else:
@@ -420,6 +441,21 @@ class QtDownloadWorker(QThread):
 
     def cancel(self):
         self.cancelled = True
+
+    def pause_job(self, job_id: str) -> bool:
+        return bool(self.engine.pause_job(job_id))
+
+    def resume_job(self, job_id: str) -> bool:
+        return bool(self.engine.resume_job(job_id))
+
+    def pause_all(self) -> int:
+        return int(self.engine.pause_all())
+
+    def resume_all(self) -> int:
+        return int(self.engine.resume_all())
+
+    def move_job_to_top(self, job_id: str) -> bool:
+        return bool(self.engine.move_job_to_top(job_id))
 
     def run(self):
         success_count = 0
@@ -615,7 +651,11 @@ class QtMainWindow(FramelessMainWindow):
         self._suppressed_error_alerts = 0
         self._error_overflow_notified = False
         self._queue_rows = {}
+        self._queue_job_ids = {}
         self._active_queue_url = ""
+        self._queue_paused = False
+        self._last_run_cancelled = False
+        self._active_power_dialog = None
         self._current_preview_data = None
         self._active_preset_id = ""
         self._applying_preset = False
@@ -1312,16 +1352,24 @@ class QtMainWindow(FramelessMainWindow):
 
         # Row 3: Primary download actions
         row3 = QHBoxLayout()
-        row3.setSpacing(10)
+        row3.setSpacing(8)
         self.download_button = QPushButton(t("home.download_btn", "Start Download Queue"))
         self.download_button.setObjectName("primary")
         self.download_button.setToolTip("Start downloading all links currently in the queue.")
+
+        self.pause_resume_button = QPushButton(t("home.pause_btn", "Pause"))
+        self.pause_resume_button.setObjectName("PauseResumeBtn")
+        self.pause_resume_button.setEnabled(False)
+        self.pause_resume_button.setToolTip(
+            t("home.pause_resume_tooltip", "Pause or resume active downloads without discarding partial files.")
+        )
 
         self.cancel_button = QPushButton(t("home.stop_btn", "Cancel Active Queue"))
         self.cancel_button.setEnabled(False)
         self.cancel_button.setToolTip("Cancel ongoing download operations.")
 
         row3.addWidget(self.download_button)
+        row3.addWidget(self.pause_resume_button)
         row3.addWidget(self.cancel_button)
         row3.addStretch(1)
         vbox.addLayout(row3)
@@ -1397,7 +1445,22 @@ class QtMainWindow(FramelessMainWindow):
         self.dock_actions_queue = QWidget()
         q_act_row = QHBoxLayout(self.dock_actions_queue)
         q_act_row.setContentsMargins(0, 0, 0, 0)
-        q_act_row.setSpacing(10)
+        q_act_row.setSpacing(8)
+        self.post_queue_lbl = QLabel(t("queue.after_queue_lbl", "After queue:"))
+        self.post_queue_lbl.setObjectName("muted")
+        self.post_queue_action_combo = QComboBox()
+        self.post_queue_action_combo.setObjectName("AfterQueueCombo")
+        self.post_queue_action_combo.setMinimumWidth(115)
+        self.post_queue_action_combo.setMaximumWidth(145)
+        self.post_queue_action_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.post_queue_action_combo.addItem(t("queue.after_none", "Do nothing"), "none")
+        self.post_queue_action_combo.addItem(t("queue.after_open_folder", "Open folder"), "open_folder")
+        self.post_queue_action_combo.addItem(t("queue.after_sleep", "Sleep PC"), "sleep")
+        self.post_queue_action_combo.addItem(t("queue.after_hibernate", "Hibernate PC"), "hibernate")
+        self.post_queue_action_combo.addItem(t("queue.after_shutdown", "Shut down PC"), "shutdown")
+        self.post_queue_action_combo.setToolTip(
+            t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
+        )
         self.queue_recovery_btn = QPushButton(t("home.queue_recovery_btn", "Recovery Report"))
         self.queue_recovery_btn.setEnabled(False)
         self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
@@ -1410,6 +1473,8 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_clear_btn = QPushButton(t("home.queue_clear_btn", "Clear Queue"))
         self.queue_clear_btn.setEnabled(False)
         self.queue_clear_btn.clicked.connect(self._clear_queue_view)
+        q_act_row.addWidget(self.post_queue_lbl)
+        q_act_row.addWidget(self.post_queue_action_combo)
         q_act_row.addWidget(self.queue_recovery_btn)
         q_act_row.addWidget(self.queue_retry_btn)
         q_act_row.addWidget(self.queue_clear_btn)
@@ -1532,6 +1597,8 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_table.setAlternatingRowColors(False)
         self.queue_table.setMouseTracking(True)
         self.queue_table.setItemDelegate(QueueItemDelegate(self.queue_table))
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
         queue_grid.addWidget(self.queue_table, 0, 0)
 
         self.queue_empty_overlay = QWidget(queue_container)
@@ -1636,6 +1703,47 @@ class QtMainWindow(FramelessMainWindow):
         self.proxy_input.setToolTip("Route downloads through HTTP/HTTPS/SOCKS proxy server.")
         _configure_drawer_input(self.proxy_input)
 
+        self.max_concurrent_lbl = QLabel(t("advanced.max_concurrent", "Concurrent downloads (1–8):"))
+        self.max_concurrent_spin = QSpinBox()
+        self.max_concurrent_spin.setObjectName("MaxConcurrentSpin")
+        self.max_concurrent_spin.setRange(1, 8)
+        self.max_concurrent_spin.setValue(3)
+        self.max_concurrent_spin.setMinimumWidth(0)
+        self.max_concurrent_spin.setMaximumWidth(90)
+        self.max_concurrent_spin.setToolTip(
+            t("advanced.max_concurrent_tooltip", "Maximum simultaneous downloads (1–8). Per-host cap remains 2.")
+        )
+
+        self.speed_limit_lbl = QLabel(t("advanced.speed_limit", "Speed limit:"))
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(8)
+        self.speed_limit_combo = QComboBox()
+        self.speed_limit_combo.setObjectName("SpeedLimitCombo")
+        self.speed_limit_combo.addItem(t("advanced.speed_unlimited", "Unlimited"), 0)
+        self.speed_limit_combo.addItem(t("advanced.speed_1m", "1 MB/s"), 1024)
+        self.speed_limit_combo.addItem(t("advanced.speed_2m", "2 MB/s"), 2048)
+        self.speed_limit_combo.addItem(t("advanced.speed_5m", "5 MB/s"), 5120)
+        self.speed_limit_combo.addItem(t("advanced.speed_10m", "10 MB/s"), 10240)
+        self.speed_limit_combo.addItem(t("advanced.speed_custom", "Custom KB/s"), "custom")
+        self.speed_limit_combo.setToolTip(
+            t("advanced.speed_limit_tooltip", "Limit combined download bandwidth across active workers.")
+        )
+        _configure_drawer_input(self.speed_limit_combo)
+
+        self.speed_limit_custom_spin = QSpinBox()
+        self.speed_limit_custom_spin.setObjectName("SpeedLimitCustomSpin")
+        self.speed_limit_custom_spin.setRange(1, 1000000)
+        self.speed_limit_custom_spin.setValue(512)
+        self.speed_limit_custom_spin.setSuffix(" KB/s")
+        self.speed_limit_custom_spin.setMinimumWidth(0)
+        self.speed_limit_custom_spin.setMaximumWidth(130)
+        self.speed_limit_custom_spin.setToolTip(
+            t("advanced.speed_custom_tooltip", "Custom combined bandwidth limit in KB/s.")
+        )
+        self.speed_limit_custom_spin.setVisible(False)
+        speed_row.addWidget(self.speed_limit_combo, 1)
+        speed_row.addWidget(self.speed_limit_custom_spin, 0)
+
         auth_grid.addWidget(self.browser_cookies_lbl, 0, 0)
         auth_grid.addWidget(self.cookie_browser_combo, 0, 1)
         auth_grid.addWidget(self.cookies_file_lbl, 1, 0)
@@ -1643,6 +1751,10 @@ class QtMainWindow(FramelessMainWindow):
         auth_grid.addWidget(self.remember_cookie_path_check, 2, 1)
         auth_grid.addWidget(self.proxy_optional_lbl, 3, 0)
         auth_grid.addWidget(self.proxy_input, 3, 1)
+        auth_grid.addWidget(self.max_concurrent_lbl, 4, 0)
+        auth_grid.addWidget(self.max_concurrent_spin, 4, 1)
+        auth_grid.addWidget(self.speed_limit_lbl, 5, 0)
+        auth_grid.addLayout(speed_row, 5, 1)
         auth_grid.setColumnStretch(1, 1)
         auth_vbox.addWidget(self.auth_box)
 
@@ -1993,8 +2105,14 @@ class QtMainWindow(FramelessMainWindow):
         self.browse_button.clicked.connect(self._choose_output_folder)
         self.open_folder_button.clicked.connect(self._open_output_folder)
         self.download_button.clicked.connect(self._start_download)
+        self.pause_resume_button.clicked.connect(self._toggle_pause_resume_queue)
         self.cancel_button.clicked.connect(self._cancel_download)
         self.log_box.textChanged.connect(self._update_dock_counts)
+
+        self.max_concurrent_spin.valueChanged.connect(self._update_advanced_override_indicators)
+        self.speed_limit_combo.currentIndexChanged.connect(self._on_speed_limit_combo_changed)
+        self.speed_limit_custom_spin.valueChanged.connect(self._update_advanced_override_indicators)
+        self.post_queue_action_combo.currentIndexChanged.connect(self._on_post_queue_action_changed)
 
         # Track advanced override counts live
         for line_edit in (
@@ -2092,6 +2210,19 @@ class QtMainWindow(FramelessMainWindow):
             self._cookie_file_approved = False
             self._cookie_summary = None
             self.proxy_input.setText(self._config.get("proxy", ""))
+            raw_conc = self._config.get("max_concurrent_downloads", 3)
+            if isinstance(raw_conc, bool):
+                conc_val = 3
+            else:
+                try:
+                    conc_val = max(1, min(8, int(raw_conc)))
+                except (TypeError, ValueError):
+                    conc_val = 3
+            self.max_concurrent_spin.setValue(conc_val)
+            self._apply_speed_limit_kbps_to_ui(self._config.get("speed_limit_kbps", 0))
+            pq_action = normalize_post_queue_action(self._config.get("post_queue_action", "none"))
+            pq_idx = self.post_queue_action_combo.findData(pq_action)
+            self.post_queue_action_combo.setCurrentIndex(pq_idx if pq_idx >= 0 else 0)
             self.download_subs_check.setChecked(self._config.get("embed_subtitles", self._config.get("subtitles", False)))
             self.auto_subs_check.setChecked(self._config.get("auto_subtitles", False))
             self.sub_lang_input.setText(self._config.get("subtitle_langs", self._config.get("subtitle_languages", "en.*")))
@@ -2372,6 +2503,11 @@ class QtMainWindow(FramelessMainWindow):
             "output_dir": self.output_path.text().strip(),
             "single_only": self.single_only_check.isChecked(),
             "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
+            "max_concurrent_downloads": int(self.max_concurrent_spin.value()),
+            "speed_limit_kbps": self._current_speed_limit_kbps(),
+            "post_queue_action": normalize_post_queue_action(
+                str(self.post_queue_action_combo.currentData() or "none")
+            ),
             "ffmpeg_path": ffmpeg_path,
             "cookies_browser": self.cookie_browser_combo.currentText(),
             "cookies_file": cookie_file if include_cookie_file or remember_cookie_file else "",
@@ -2809,6 +2945,10 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if self.proxy_input.text().strip():
             count += 1
+        if hasattr(self, "max_concurrent_spin") and self.max_concurrent_spin.value() != 3:
+            count += 1
+        if hasattr(self, "speed_limit_combo") and self._current_speed_limit_kbps() != 0:
+            count += 1
         if self.download_subs_check.isChecked():
             count += 1
         if self.auto_subs_check.isChecked():
@@ -2877,6 +3017,13 @@ class QtMainWindow(FramelessMainWindow):
             self.remember_cookie_path_check.setChecked(False)
             self._invalidate_cookie_consent()
             self.proxy_input.clear()
+            if hasattr(self, "max_concurrent_spin"):
+                self.max_concurrent_spin.setValue(3)
+            if hasattr(self, "speed_limit_combo"):
+                self._apply_speed_limit_kbps_to_ui(0)
+            if hasattr(self, "post_queue_action_combo"):
+                none_idx = self.post_queue_action_combo.findData("none")
+                self.post_queue_action_combo.setCurrentIndex(none_idx if none_idx >= 0 else 0)
             self.download_subs_check.setChecked(False)
             self.auto_subs_check.setChecked(False)
             self.sub_lang_input.setText("en.*")
@@ -2916,6 +3063,66 @@ class QtMainWindow(FramelessMainWindow):
             self._config["active_preset_id"] = ""
             self._sync_preset_combo_selection()
         self._update_advanced_override_indicators()
+        if self._persist_settings:
+            self._save_settings()
+
+    def _current_speed_limit_kbps(self) -> int:
+        combo = getattr(self, "speed_limit_combo", None)
+        if combo is None:
+            return 0
+        data = combo.currentData()
+        if data == "custom":
+            spin = getattr(self, "speed_limit_custom_spin", None)
+            return max(1, int(spin.value())) if spin is not None else 512
+        if isinstance(data, bool):
+            return 0
+        try:
+            return max(0, int(data or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _apply_speed_limit_kbps_to_ui(self, raw_kbps) -> None:
+        combo = getattr(self, "speed_limit_combo", None)
+        spin = getattr(self, "speed_limit_custom_spin", None)
+        if combo is None:
+            return
+        if isinstance(raw_kbps, bool):
+            kbps = 0
+        else:
+            try:
+                kbps = max(0, int(raw_kbps or 0))
+            except (TypeError, ValueError):
+                kbps = 0
+
+        preset_idx = combo.findData(kbps)
+        with QSignalBlocker(combo):
+            if preset_idx >= 0:
+                combo.setCurrentIndex(preset_idx)
+            else:
+                custom_idx = combo.findData("custom")
+                combo.setCurrentIndex(custom_idx if custom_idx >= 0 else 0)
+        is_custom = combo.currentData() == "custom"
+        if spin is not None:
+            if is_custom and kbps > 0:
+                with QSignalBlocker(spin):
+                    spin.setValue(kbps)
+            spin.setVisible(is_custom)
+
+    def _on_speed_limit_combo_changed(self, _index: int = 0) -> None:
+        combo = getattr(self, "speed_limit_combo", None)
+        spin = getattr(self, "speed_limit_custom_spin", None)
+        if combo is not None and spin is not None:
+            spin.setVisible(combo.currentData() == "custom")
+        self._update_advanced_override_indicators()
+
+    def _on_post_queue_action_changed(self, _index: int = 0) -> None:
+        if getattr(self, "_restoring_settings", False):
+            return
+        combo = getattr(self, "post_queue_action_combo", None)
+        if combo is None:
+            return
+        action = normalize_post_queue_action(str(combo.currentData() or "none"))
+        self._config["post_queue_action"] = action
         if self._persist_settings:
             self._save_settings()
 
@@ -3511,6 +3718,7 @@ class QtMainWindow(FramelessMainWindow):
 
         button_specs = (
             ("download_button", "download", tokens["accent_text"]),
+            ("pause_resume_button", "download" if getattr(self, "_queue_paused", False) else "pause", tokens["text"]),
             ("cancel_button", "cancel", tokens["text"]),
             ("open_folder_button", "folder", tokens["text"]),
             ("browse_button", "folder", tokens["text"]),
@@ -4168,7 +4376,9 @@ class QtMainWindow(FramelessMainWindow):
                 "output_dir": out_dir,
                 "ffmpeg_path": self.ffmpeg_path_input.text().strip() or get_default_ffmpeg_path(),
                 "single_only": self.single_only_check.isChecked(),
-            "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
+                "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
+                "max_concurrent_downloads": int(self.max_concurrent_spin.value()),
+                "speed_limit_kbps": self._current_speed_limit_kbps(),
                 "filename_pattern": self.pattern_input.text().strip(),
                 "cookies_browser": "None" if browser_choice == "Custom cookies.txt file..." else browser_choice,
                 "cookies_file": cookies_file_path,
@@ -4242,6 +4452,10 @@ class QtMainWindow(FramelessMainWindow):
             )
 
             self.download_button.setEnabled(False)
+            self._last_run_cancelled = False
+            self._queue_paused = False
+            self.pause_resume_button.setEnabled(True)
+            self._sync_pause_resume_button()
             self.cancel_button.setEnabled(True)
             self.log_box.appendPlainText(f"\n=== Starting Download Operation for {len(urls)} item(s) ===")
             self._failed_this_run = []
@@ -4264,8 +4478,13 @@ class QtMainWindow(FramelessMainWindow):
             worker.finished.connect(lambda w=worker: self._clear_download_worker(w))
             worker.finished.connect(worker.deleteLater)
             worker.log_emitted.connect(self.log_box.appendPlainText)
-            worker.progress_updated.connect(self._on_progress_update)
             worker.progress_updated.connect(self._on_queue_progress)
+            if hasattr(worker, "aggregate_progress_updated"):
+                worker.aggregate_progress_updated.connect(self._on_aggregate_progress)
+            else:
+                worker.progress_updated.connect(self._on_progress_update)
+            if hasattr(worker, "queue_snapshot_updated"):
+                worker.queue_snapshot_updated.connect(self._on_queue_snapshot_updated)
             worker.status_updated.connect(self._on_status_update)
             worker.items_planned.connect(self._on_queue_items_planned)
             worker.item_started.connect(self._on_queue_item_started)
@@ -4283,6 +4502,7 @@ class QtMainWindow(FramelessMainWindow):
             self._set_tray_state("error")
             self.log_box.appendPlainText(f"[ERROR] Could not start download: {err}")
             self.download_button.setEnabled(True)
+            self.pause_resume_button.setEnabled(False)
             self.cancel_button.setEnabled(False)
             from ...services.errors import classify_error
             err_details = classify_error(err)
@@ -4296,8 +4516,11 @@ class QtMainWindow(FramelessMainWindow):
 
     def _cancel_download(self):
         if self._download_worker:
+            self._last_run_cancelled = True
+            self._queue_paused = False
             self._download_worker.cancel()
             self.cancel_button.setEnabled(False)
+            self.pause_resume_button.setEnabled(False)
             self._pending_transfer_state = None
             if hasattr(self, "_pending_queue_progress"):
                 self._pending_queue_progress.clear()
@@ -4323,6 +4546,9 @@ class QtMainWindow(FramelessMainWindow):
             ).start()
 
     def _apply_transfer_state_payload(self, data: dict):
+        if isinstance(data, dict) and ("active" in data or "speed_bps" in data):
+            self.transfer_status.set_aggregate_telemetry(data)
+            return
         raw_status = str(data.get("status") or "Downloading...").strip() or "Downloading..."
         status_text = raw_status if raw_status.startswith("Status:") else f"Status: {raw_status}"
         try:
@@ -4338,9 +4564,15 @@ class QtMainWindow(FramelessMainWindow):
             progress=progress,
         )
 
+    def _on_aggregate_progress(self, telemetry: dict):
+        self._on_progress_update(telemetry)
+
     def _resolve_queue_row(self, data: dict):
+        job_id = str(data.get("job_id") or "").strip()
         url = data.get("url")
-        if url:
+        if job_id:
+            row = self._queue_row_for_job(job_id, url)
+        elif url:
             row = self._queue_row_for_url(url)
         else:
             index = data.get("item_index") or 0
@@ -4442,16 +4674,29 @@ class QtMainWindow(FramelessMainWindow):
                 progress=0,
             )
         self._queue_rows = {}
+        self._queue_job_ids = {}
         self._active_queue_url = ""
+        self._queue_paused = False
         self.queue_table.setRowCount(0)
         self.queue_retry_btn.setEnabled(False)
         # Keep Clear Queue disabled while downloads are in progress to prevent
         # table corruption; it is re-enabled in _on_queue_completed.
         self.queue_clear_btn.setEnabled(False)
-        for index, (title, url) in enumerate(pairs, 1):
+        for index, entry in enumerate(pairs, 1):
+            if isinstance(entry, DownloadJob):
+                title = entry.title or entry.url
+                url = entry.url
+                job_id = entry.job_id
+            elif len(entry) >= 3:
+                title, url, job_id = entry[0], entry[1], str(entry[2] or "").strip()
+            else:
+                title, url = entry[0], entry[1]
+                job_id = ""
             row = self.queue_table.rowCount()
             self.queue_table.insertRow(row)
             num_item = QTableWidgetItem(str(index))
+            if job_id:
+                num_item.setData(Qt.ItemDataRole.UserRole, job_id)
             title_item = QTableWidgetItem(title or url)
             title_item.setToolTip(url)
             title_item.setData(Qt.ItemDataRole.UserRole, url)
@@ -4461,9 +4706,52 @@ class QtMainWindow(FramelessMainWindow):
                                            QTableWidgetItem("\u2014"),
                                            QTableWidgetItem("\u2014"))):
                 self.queue_table.setItem(row, column, item)
-            self._queue_rows.setdefault(url, row)
+        self._rebuild_queue_row_indices()
+        self._sync_pause_resume_button()
         self._update_dock_counts()
         self._schedule_queue_snapshot(immediate=True)
+
+    def _rebuild_queue_row_indices(self) -> None:
+        self._queue_rows = {}
+        self._queue_job_ids = {}
+        if not hasattr(self, "queue_table"):
+            return
+        for row in range(self.queue_table.rowCount()):
+            num_item = self.queue_table.item(row, 0)
+            if num_item is not None:
+                num_item.setText(str(row + 1))
+                jid = str(num_item.data(Qt.ItemDataRole.UserRole) or "").strip()
+                if jid:
+                    self._queue_job_ids[jid] = row
+            title_item = self.queue_table.item(row, 1)
+            if title_item is not None:
+                url = str(title_item.data(Qt.ItemDataRole.UserRole) or "").strip()
+                if url:
+                    self._queue_rows.setdefault(url, row)
+
+    def _row_job_id(self, row: int) -> str:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return ""
+        num_item = self.queue_table.item(row, 0)
+        return str(num_item.data(Qt.ItemDataRole.UserRole) or "").strip() if num_item is not None else ""
+
+    def _row_url(self, row: int) -> str:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return ""
+        title_item = self.queue_table.item(row, 1)
+        if title_item is None:
+            return ""
+        return str(title_item.data(Qt.ItemDataRole.UserRole) or title_item.text() or "").strip()
+
+    def _queue_row_for_job(self, job_id: str | None = None, url: str | None = None):
+        jid = str(job_id or "").strip()
+        if jid:
+            row = self._queue_job_ids.get(jid)
+            if row is not None and row < self.queue_table.rowCount():
+                return row
+        if url:
+            return self._queue_row_for_url(url)
+        return None
 
     def _queue_row_for_url(self, url):
         row = self._queue_rows.get(url)
@@ -4508,9 +4796,7 @@ class QtMainWindow(FramelessMainWindow):
             return tokens["info"]
         if role == "completed":
             return tokens["success"]
-        if role == "cancelled":
-            return tokens["warning"]
-        if role == "skipped":
+        if role in ("cancelled", "paused", "skipped"):
             return tokens["warning"]
         if role == "failed":
             return tokens["danger"]
@@ -4527,11 +4813,12 @@ class QtMainWindow(FramelessMainWindow):
             if role:
                 item.setForeground(QColor(self._queue_status_color(str(role))))
 
-    def _queue_set_status(self, url, status, color_role=None):
-        row = self._queue_row_for_url(url)
-        if row is None:
+    def _queue_set_status_by_row(self, row, status, color_role=None):
+        if row is None or row < 0 or row >= self.queue_table.rowCount():
             return
         item = self.queue_table.item(row, 2)
+        if item is None:
+            return
         item.setText(status)
         if color_role:
             role = str(color_role)
@@ -4540,6 +4827,95 @@ class QtMainWindow(FramelessMainWindow):
             else:
                 item.setData(Qt.ItemDataRole.UserRole, role)
                 item.setForeground(QColor(self._queue_status_color(role)))
+
+    def _queue_set_status(self, url, status, color_role=None):
+        row = self._queue_row_for_url(url)
+        self._queue_set_status_by_row(row, status, color_role=color_role)
+
+    def _reorder_queue_rows(self, new_row_order: list[int]) -> None:
+        row_count = self.queue_table.rowCount()
+        if len(new_row_order) != row_count or new_row_order == list(range(row_count)):
+            return
+        col_count = self.queue_table.columnCount()
+        taken_rows: list[list[QTableWidgetItem | None]] = []
+        for r in range(row_count):
+            taken_rows.append([self.queue_table.takeItem(r, c) for c in range(col_count)])
+        for target_r, src_r in enumerate(new_row_order):
+            for c in range(col_count):
+                item = taken_rows[src_r][c]
+                if item is not None:
+                    self.queue_table.setItem(target_r, c, item)
+        self._rebuild_queue_row_indices()
+
+    def _on_queue_snapshot_updated(self, snapshots: list) -> None:
+        if not hasattr(self, "queue_table") or not isinstance(snapshots, list):
+            return
+        row_count = self.queue_table.rowCount()
+        if row_count == 0 or not snapshots:
+            return
+
+        used_rows: set[int] = set()
+        matched_rows: list[int] = []
+        matched_snaps: list[tuple[int, dict]] = []
+
+        for snap in snapshots:
+            if not isinstance(snap, dict):
+                continue
+            jid = str(snap.get("job_id") or "").strip()
+            url = str(snap.get("url") or "").strip()
+            found_row = None
+            if jid:
+                candidate = self._queue_job_ids.get(jid)
+                if candidate is not None and candidate not in used_rows and candidate < row_count:
+                    found_row = candidate
+            if found_row is None and url:
+                for r in range(row_count):
+                    if r not in used_rows and self._row_url(r) == url:
+                        found_row = r
+                        break
+            if found_row is not None:
+                used_rows.add(found_row)
+                if jid:
+                    num_item = self.queue_table.item(found_row, 0)
+                    if num_item is not None and not str(num_item.data(Qt.ItemDataRole.UserRole) or "").strip():
+                        num_item.setData(Qt.ItemDataRole.UserRole, jid)
+                        self._queue_job_ids[jid] = found_row
+                matched_rows.append(found_row)
+                matched_snaps.append((found_row, snap))
+
+        if len(matched_rows) == row_count and matched_rows != list(range(row_count)):
+            self._reorder_queue_rows(matched_rows)
+            matched_snaps = [(idx, snap) for idx, (_old, snap) in enumerate(matched_snaps)]
+        else:
+            self._rebuild_queue_row_indices()
+
+        for row, snap in matched_snaps:
+            if row >= self.queue_table.rowCount():
+                continue
+            raw_title = str(snap.get("title") or "").strip()
+            if raw_title:
+                title_item = self.queue_table.item(row, 1)
+                if title_item is not None and (not title_item.text() or title_item.text() == self._row_url(row)):
+                    title_item.setText(raw_title)
+            status_val = str(snap.get("status") or "").strip().lower()
+            status_item = self.queue_table.item(row, 2)
+            cur_role = str(status_item.data(Qt.ItemDataRole.UserRole) or "").strip().lower() if status_item else ""
+            if status_val == "paused":
+                self._queue_set_status_by_row(row, t("queue.status_paused", "Paused"), "paused")
+                speed_item = self.queue_table.item(row, 4)
+                eta_item = self.queue_table.item(row, 5)
+                if speed_item is not None:
+                    speed_item.setText("\u2014")
+                if eta_item is not None:
+                    eta_item.setText("\u2014")
+            elif status_val == "queued" and cur_role in ("paused", "", "queued"):
+                self._queue_set_status_by_row(row, "Queued", "queued")
+            elif status_val == "downloading" and cur_role not in ("completed", "failed", "skipped", "cancelled"):
+                self._queue_set_status_by_row(row, "Downloading", "downloading")
+            elif status_val == "retrying":
+                self._queue_set_status_by_row(row, "Retrying", "downloading")
+
+        self._sync_pause_resume_button()
 
     def _on_queue_items_planned(self, pairs):
         self._queue_reset(pairs)
@@ -4571,7 +4947,7 @@ class QtMainWindow(FramelessMainWindow):
             self._apply_queue_progress_payload(payload)
             self._last_queue_flush_at = now
         else:
-            key = payload.get("url") or payload.get("item_index") or getattr(self, "_active_queue_url", "") or 0
+            key = payload.get("job_id") or payload.get("url") or payload.get("item_index") or getattr(self, "_active_queue_url", "") or 0
             self._pending_queue_progress[key] = payload
             if not self._progress_flush_timer.isActive():
                 self._progress_flush_timer.start()
@@ -4596,10 +4972,16 @@ class QtMainWindow(FramelessMainWindow):
         )
 
     def _on_queue_item_finished(self, url, succeeded, _format_type, result=None):
-        row = self._queue_row_for_url(url)
-        self._flush_pending_progress(drop_url=url, drop_row=row)
         payload = result if isinstance(result, dict) else {}
+        job_id = str((payload.get("job") or {}).get("job_id") or payload.get("job_id") or "").strip()
+        row = self._queue_row_for_job(job_id, url)
+        self._flush_pending_progress(drop_url=url, drop_row=row)
         if row is not None:
+            if job_id:
+                num_item = self.queue_table.item(row, 0)
+                if num_item is not None:
+                    num_item.setData(Qt.ItemDataRole.UserRole, job_id)
+                    self._queue_job_ids[job_id] = row
             if payload.get("title"):
                 title_item = self.queue_table.item(row, 1)
                 if title_item is not None and (not title_item.text() or title_item.text() == url):
@@ -4624,16 +5006,17 @@ class QtMainWindow(FramelessMainWindow):
                     status_text = t("queue.status_skipped_duplicate", "Skipped (Duplicate)")
                 else:
                     status_text = raw_label
-                self._queue_set_status(url, status_text, "skipped")
+                self._queue_set_status_by_row(row, status_text, "skipped")
             else:
-                self._queue_set_status(url, "Completed", "completed")
+                self._queue_set_status_by_row(row, "Completed", "completed")
         else:
             is_cancelled = bool(
                 (payload.get("job") or {}).get("status") == "cancelled"
                 or (self._download_worker is not None and self._download_worker.cancelled)
             )
             if is_cancelled:
-                self._queue_set_status(url, "Cancelled", "cancelled")
+                self._queue_set_status_by_row(row, "Cancelled", "cancelled")
+                self._sync_pause_resume_button()
                 self._schedule_queue_snapshot(immediate=True)
                 return
             details = self._failed_by_url.get(url)
@@ -4643,7 +5026,8 @@ class QtMainWindow(FramelessMainWindow):
             if details is not None:
                 self._apply_queue_failure_details(url, details)
             else:
-                self._queue_set_status(url, "Failed", "failed")
+                self._queue_set_status_by_row(row, "Failed", "failed")
+        self._sync_pause_resume_button()
         self._schedule_queue_snapshot(immediate=True)
         if self._tray_state == "downloading":
             self._refresh_tray_appearance()
@@ -4694,9 +5078,12 @@ class QtMainWindow(FramelessMainWindow):
                 progress=0,
             )
         self._queue_rows = {}
+        self._queue_job_ids = {}
+        self._queue_paused = False
         self.queue_table.setRowCount(0)
         self.queue_clear_btn.setEnabled(False)
         self.queue_retry_btn.setEnabled(False)
+        self._sync_pause_resume_button()
         self._update_dock_counts()
         snap_timer = getattr(self, "_queue_snapshot_timer", None)
         if snap_timer is not None and snap_timer.isActive():
@@ -4775,6 +5162,7 @@ class QtMainWindow(FramelessMainWindow):
                 except ValueError:
                     progress = 0.0
 
+            stored_job_id = self._row_job_id(row)
             jobs.append(
                 DownloadJob(
                     url=url,
@@ -4788,7 +5176,8 @@ class QtMainWindow(FramelessMainWindow):
                     progress=progress,
                     speed=str(speed_item.text() or "0 B/s") if speed_item else "0 B/s",
                     eta=str(eta_item.text() or "—") if eta_item else "—",
-                    extra={"job_id": f"ui-row-{row}:{url}"},
+                    job_id=stored_job_id,
+                    extra={"job_id": stored_job_id or f"ui-row-{row}:{url}"},
                 )
             )
         return jobs
@@ -4860,21 +5249,22 @@ class QtMainWindow(FramelessMainWindow):
         if not jobs:
             return
 
-        pairs = [(job.title or job.url, job.url) for job in jobs if job.url]
+        pairs = [(job.title or job.url, job.url, job.job_id) for job in jobs if job.url]
         if pairs:
             self._queue_reset(pairs)
             for row, job in enumerate(jobs):
                 if row >= self.queue_table.rowCount():
                     break
                 if job.status == JobStatus.PAUSED:
-                    self._queue_set_status(job.url, "Paused")
+                    self._queue_set_status_by_row(row, t("queue.status_paused", "Paused"), "paused")
                 elif job.status == JobStatus.RETRYING:
-                    self._queue_set_status(job.url, "Retrying")
+                    self._queue_set_status_by_row(row, "Retrying", "downloading")
                 if job.progress > 0:
                     prog_item = self.queue_table.item(row, 3)
                     if prog_item is not None:
                         prog_item.setText(f"{job.progress:.0f}%")
             self.queue_clear_btn.setEnabled(True)
+            self._sync_pause_resume_button()
             if hasattr(self, "transfer_status"):
                 self.transfer_status.set_transfer_state(
                     status="Status: Ready",
@@ -4885,7 +5275,7 @@ class QtMainWindow(FramelessMainWindow):
                     progress=0,
                 )
             existing = [line.strip() for line in self.url_text.toPlainText().splitlines() if line.strip()]
-            merged_urls = list(dict.fromkeys([*existing, *(url for _title, url in pairs)]))
+            merged_urls = list(dict.fromkeys([*existing, *(entry[1] for entry in pairs)]))
             self.url_text.setPlainText("\n".join(merged_urls))
             self.log_box.appendPlainText(
                 f"[INFO] Restored {len(pairs)} unfinished download(s) from previous session."
@@ -4924,6 +5314,269 @@ class QtMainWindow(FramelessMainWindow):
             return
         self.url_text.setPlainText("\n".join(failed))
         self._start_download()
+
+    # ---- Pause/Resume & Queue Context Menu -----------------------------------
+
+    def _row_status_info(self, row: int) -> tuple[str, str]:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return "", ""
+        item = self.queue_table.item(row, 2)
+        if item is None:
+            return "", ""
+        role = str(item.data(Qt.ItemDataRole.UserRole) or "").strip().lower()
+        text = str(item.text() or "").strip().lower()
+        return role, text
+
+    @staticmethod
+    def _is_row_paused(role: str, text: str) -> bool:
+        return role == "paused" or text.startswith("paused")
+
+    @staticmethod
+    def _is_row_downloading(role: str, text: str) -> bool:
+        return role == "downloading" or text.startswith("downloading") or text.startswith("retrying")
+
+    @staticmethod
+    def _is_row_terminal(role: str, text: str) -> bool:
+        return role in ("completed", "skipped", "failed", "cancelled") or any(
+            text.startswith(prefix) for prefix in ("completed", "skipped", "failed", "cancelled")
+        )
+
+    def _sync_pause_resume_button(self) -> None:
+        btn = getattr(self, "pause_resume_button", None)
+        if btn is None:
+            return
+        worker = getattr(self, "_download_worker", None)
+        worker_active = worker is not None
+        has_paused = False
+        has_active_or_queued = False
+        if hasattr(self, "queue_table"):
+            for row in range(self.queue_table.rowCount()):
+                role, text = self._row_status_info(row)
+                if self._is_row_paused(role, text):
+                    has_paused = True
+                elif not self._is_row_terminal(role, text):
+                    has_active_or_queued = True
+
+        if worker_active:
+            btn.setEnabled(has_paused or has_active_or_queued or bool(getattr(self, "_queue_paused", False)))
+            paused_mode = bool(getattr(self, "_queue_paused", False)) or (has_paused and not has_active_or_queued)
+        else:
+            paused_mode = has_paused
+            btn.setEnabled(has_paused)
+
+        self._queue_paused = paused_mode
+        btn.setText(t("home.resume_btn", "Resume") if paused_mode else t("home.pause_btn", "Pause"))
+        resolved_theme = normalize_theme(self._config.get("theme_colors"))
+        tokens = theme_palette_tokens(resolved_theme)
+        icon_name = "download" if paused_mode else "pause"
+        btn.setIcon(themed_icon(icon_name, theme=resolved_theme, color=tokens["text"], size=18))
+
+    def _toggle_pause_resume_queue(self) -> None:
+        worker = getattr(self, "_download_worker", None)
+        if worker is not None:
+            if getattr(self, "_queue_paused", False):
+                if hasattr(worker, "resume_all"):
+                    worker.resume_all()
+                elif hasattr(worker, "engine"):
+                    worker.engine.resume_all()
+                for row in range(self.queue_table.rowCount()):
+                    role, text = self._row_status_info(row)
+                    if self._is_row_paused(role, text):
+                        self._queue_set_status_by_row(row, "Queued", "queued")
+                self._queue_paused = False
+                self.log_box.appendPlainText("[INFO] Resumed paused queue items.")
+            else:
+                if hasattr(worker, "pause_all"):
+                    worker.pause_all()
+                elif hasattr(worker, "engine"):
+                    worker.engine.pause_all()
+                for row in range(self.queue_table.rowCount()):
+                    role, text = self._row_status_info(row)
+                    if not self._is_row_terminal(role, text) and not self._is_row_paused(role, text):
+                        self._queue_set_status_by_row(row, t("queue.status_paused", "Paused"), "paused")
+                self._queue_paused = True
+                self.log_box.appendPlainText("[INFO] Pausing active queue items...")
+            self._sync_pause_resume_button()
+            self._schedule_queue_snapshot(immediate=True)
+            return
+
+        # Idle with paused rows: resume them by starting the queue
+        resume_urls: list[str] = []
+        if hasattr(self, "queue_table"):
+            for row in range(self.queue_table.rowCount()):
+                role, text = self._row_status_info(row)
+                if self._is_row_paused(role, text) or not self._is_row_terminal(role, text):
+                    u = self._row_url(row)
+                    if u and u not in resume_urls:
+                        resume_urls.append(u)
+        if resume_urls:
+            self.url_text.setPlainText("\n".join(resume_urls))
+            self._start_download()
+
+    def _build_queue_context_menu(self, row: int) -> QMenu:
+        menu = QMenu(self)
+        role, text = self._row_status_info(row)
+        url = self._row_url(row)
+        worker = getattr(self, "_download_worker", None)
+        worker_running = bool(worker is not None and (not hasattr(worker, "isRunning") or worker.isRunning()))
+        is_paused = self._is_row_paused(role, text)
+        is_downloading = self._is_row_downloading(role, text)
+        is_terminal = self._is_row_terminal(role, text)
+        is_failed_or_cancelled = role in ("failed", "cancelled") or text.startswith("failed") or text.startswith("cancelled")
+
+        act_pause = menu.addAction(t("queue.ctx_pause", "Pause"))
+        act_pause.setEnabled(worker is not None and not is_terminal and not is_paused)
+        act_pause.triggered.connect(lambda _checked=False, r=row: self._pause_queue_row(r))
+
+        act_resume = menu.addAction(t("queue.ctx_resume", "Resume"))
+        act_resume.setEnabled(is_paused)
+        act_resume.triggered.connect(lambda _checked=False, r=row: self._resume_queue_row(r))
+
+        act_move_top = menu.addAction(t("queue.ctx_move_to_top", "Move to Top"))
+        act_move_top.setEnabled(row > 0 and not is_terminal and not is_downloading)
+        act_move_top.triggered.connect(lambda _checked=False, r=row: self._move_queue_row_to_top(r))
+
+        act_retry = menu.addAction(t("queue.ctx_retry", "Retry"))
+        act_retry.setEnabled(is_failed_or_cancelled and not worker_running and bool(url))
+        act_retry.triggered.connect(lambda _checked=False, r=row: self._retry_queue_row(r))
+
+        menu.addSeparator()
+
+        act_copy = menu.addAction(t("queue.ctx_copy_url", "Copy URL"))
+        act_copy.setEnabled(bool(url))
+        act_copy.triggered.connect(lambda _checked=False, r=row: self._copy_queue_row_url(r))
+
+        act_remove = menu.addAction(t("queue.ctx_remove", "Remove from Queue"))
+        act_remove.setEnabled(not is_downloading)
+        act_remove.triggered.connect(lambda _checked=False, r=row: self._remove_queue_row(r))
+
+        act_open_folder = menu.addAction(t("queue.ctx_open_folder", "Open Save Folder"))
+        act_open_folder.triggered.connect(lambda _checked=False, r=row: self._open_queue_row_folder(r))
+
+        menu._queue_actions = {  # type: ignore[attr-defined]
+            "pause": act_pause,
+            "resume": act_resume,
+            "move_to_top": act_move_top,
+            "retry": act_retry,
+            "copy_url": act_copy,
+            "remove": act_remove,
+            "open_folder": act_open_folder,
+        }
+        return menu
+
+    def _show_queue_context_menu(self, pos) -> None:
+        if not hasattr(self, "queue_table"):
+            return
+        index = self.queue_table.indexAt(pos)
+        row = index.row() if index.isValid() else self.queue_table.currentRow()
+        if row < 0 or row >= self.queue_table.rowCount():
+            return
+        menu = self._build_queue_context_menu(row)
+        menu.exec(self.queue_table.viewport().mapToGlobal(pos))
+
+    def _pause_queue_row(self, row: int) -> bool:
+        if row < 0 or row >= self.queue_table.rowCount():
+            return False
+        key = self._row_job_id(row) or self._row_url(row)
+        worker = getattr(self, "_download_worker", None)
+        ok = False
+        if worker is not None:
+            if hasattr(worker, "pause_job"):
+                ok = bool(worker.pause_job(key))
+            elif hasattr(worker, "engine"):
+                ok = bool(worker.engine.pause_job(key))
+        if ok or worker is not None:
+            self._queue_set_status_by_row(row, t("queue.status_paused", "Paused"), "paused")
+            self._sync_pause_resume_button()
+            self._schedule_queue_snapshot(immediate=True)
+        return ok
+
+    def _resume_queue_row(self, row: int) -> bool:
+        if row < 0 or row >= self.queue_table.rowCount():
+            return False
+        url = self._row_url(row)
+        key = self._row_job_id(row) or url
+        worker = getattr(self, "_download_worker", None)
+        if worker is not None:
+            ok = False
+            if hasattr(worker, "resume_job"):
+                ok = bool(worker.resume_job(key))
+            elif hasattr(worker, "engine"):
+                ok = bool(worker.engine.resume_job(key))
+            self._queue_set_status_by_row(row, "Queued", "queued")
+            self._sync_pause_resume_button()
+            self._schedule_queue_snapshot(immediate=True)
+            return ok
+        if url:
+            self.url_text.setPlainText(url)
+            self._start_download()
+            return True
+        return False
+
+    def _move_queue_row_to_top(self, row: int) -> bool:
+        row_count = self.queue_table.rowCount()
+        if row <= 0 or row >= row_count:
+            return False
+        role, text = self._row_status_info(row)
+        if self._is_row_terminal(role, text) or self._is_row_downloading(role, text):
+            return False
+        key = self._row_job_id(row) or self._row_url(row)
+        worker = getattr(self, "_download_worker", None)
+        if worker is not None:
+            if hasattr(worker, "move_job_to_top"):
+                worker.move_job_to_top(key)
+            elif hasattr(worker, "engine"):
+                worker.engine.move_job_to_top(key)
+
+        target_row = 0
+        for r in range(row_count):
+            r_role, r_text = self._row_status_info(r)
+            if not self._is_row_terminal(r_role, r_text) and not self._is_row_downloading(r_role, r_text):
+                target_row = r
+                break
+        if row > target_row:
+            order = list(range(row_count))
+            moved = order.pop(row)
+            order.insert(target_row, moved)
+            self._reorder_queue_rows(order)
+            self._schedule_queue_snapshot(immediate=True)
+            return True
+        return False
+
+    def _retry_queue_row(self, row: int) -> bool:
+        url = self._row_url(row)
+        if not url:
+            return False
+        self.url_text.setPlainText(url)
+        self._start_download()
+        return True
+
+    def _copy_queue_row_url(self, row: int) -> bool:
+        url = self._row_url(row)
+        if not url:
+            return False
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            self.suppress_clipboard_watcher()
+            clipboard.setText(url)
+            return True
+        return False
+
+    def _remove_queue_row(self, row: int) -> bool:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return False
+        role, text = self._row_status_info(row)
+        if self._is_row_downloading(role, text):
+            return False
+        self.queue_table.removeRow(row)
+        self._rebuild_queue_row_indices()
+        self._sync_pause_resume_button()
+        self._update_dock_counts()
+        self._schedule_queue_snapshot(immediate=True)
+        return True
+
+    def _open_queue_row_folder(self, _row: int) -> None:
+        self._open_output_folder()
 
     # ---- Batch import / export ------------------------------------------------
 
@@ -5322,6 +5975,8 @@ class QtMainWindow(FramelessMainWindow):
         self._sleep_inhibitor.release("Active download queue")
         self.download_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        self._queue_paused = False
+        self._sync_pause_resume_button()
         self.queue_clear_btn.setEnabled(True)
         self.queue_recovery_btn.setEnabled(bool(self._failed_this_run) or failure_count > 0)
         self.log_box.appendPlainText(f"\n[FINISHED] Queue finished: {success_count} succeeded, {failure_count} failed.")
@@ -5381,6 +6036,52 @@ class QtMainWindow(FramelessMainWindow):
                     ),
                     QSystemTrayIcon.MessageIcon.Information,
                 )
+
+        was_cancelled = bool(
+            getattr(self, "_last_run_cancelled", False)
+            or (getattr(self, "_download_worker", None) is not None and getattr(self._download_worker, "cancelled", False))
+        )
+        self._last_run_cancelled = False
+        self._trigger_post_queue_action(success_count=success_count, cancelled=was_cancelled)
+
+    def _trigger_post_queue_action(self, *, success_count: int, cancelled: bool) -> None:
+        combo = getattr(self, "post_queue_action_combo", None)
+        raw_action = (
+            str(combo.currentData() or "none")
+            if combo is not None
+            else str(self._config.get("post_queue_action", "none"))
+        )
+        action = normalize_post_queue_action(raw_action)
+        if not should_trigger_post_queue_action(action, cancelled=cancelled, completed_count=success_count):
+            return
+
+        # Reset immediately in UI & SettingsManager before executing or showing countdown.
+        if combo is not None:
+            with QSignalBlocker(combo):
+                none_idx = combo.findData("none")
+                combo.setCurrentIndex(none_idx if none_idx >= 0 else 0)
+        self._config["post_queue_action"] = "none"
+        if self._persist_settings:
+            mgr = getattr(self, "settings_manager", None) or settings_manager
+            mgr.set("post_queue_action", "none")
+
+        if action == "open_folder":
+            folder = self.output_path.text().strip() or get_default_output_dir()
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError as exc:
+                logger.warning("Failed ensuring output directory %r before opening: %s", folder, exc)
+            execute_power_action("open_folder", folder_path=folder)
+            return
+
+        if is_power_transition_action(action):
+            dlg = PowerCountdownDialog(action, parent=self)
+            self._active_power_dialog = dlg
+            try:
+                dlg.exec()
+            finally:
+                if getattr(self, "_active_power_dialog", None) is dlg:
+                    self._active_power_dialog = None
 
     def _queue_error_alert(self, url, error_message):
         """Always record every failure and show classified alerts up to the modal cap."""
@@ -5544,6 +6245,13 @@ class QtMainWindow(FramelessMainWindow):
             except Exception as exc:
                 logger.debug("Could not close active error alert on shutdown: %s", exc)
             self._active_error_alert = None
+        active_power_dlg = getattr(self, "_active_power_dialog", None)
+        if active_power_dlg is not None:
+            try:
+                active_power_dlg.close()
+            except Exception as exc:
+                logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
+            self._active_power_dialog = None
 
         for child_name in ("account_widget", "test_inbox_widget", "transfer_status"):
             child = getattr(self, child_name, None)
@@ -6251,6 +6959,28 @@ class QtMainWindow(FramelessMainWindow):
             self.cookie_browse_btn.setText(t("advanced.browse_cookie", "Import and validate"))
         if hasattr(self, "proxy_optional_lbl"):
             self.proxy_optional_lbl.setText(t("advanced.proxy_lbl", "Proxy (optional):"))
+        if hasattr(self, "max_concurrent_lbl"):
+            self.max_concurrent_lbl.setText(t("advanced.max_concurrent", "Concurrent downloads (1–8):"))
+        if hasattr(self, "max_concurrent_spin"):
+            self.max_concurrent_spin.setToolTip(
+                t("advanced.max_concurrent_tooltip", "Maximum simultaneous downloads (1–8). Per-host cap remains 2.")
+            )
+        if hasattr(self, "speed_limit_lbl"):
+            self.speed_limit_lbl.setText(t("advanced.speed_limit", "Speed limit:"))
+        if hasattr(self, "speed_limit_combo") and self.speed_limit_combo.count() >= 6:
+            self.speed_limit_combo.setItemText(0, t("advanced.speed_unlimited", "Unlimited"))
+            self.speed_limit_combo.setItemText(1, t("advanced.speed_1m", "1 MB/s"))
+            self.speed_limit_combo.setItemText(2, t("advanced.speed_2m", "2 MB/s"))
+            self.speed_limit_combo.setItemText(3, t("advanced.speed_5m", "5 MB/s"))
+            self.speed_limit_combo.setItemText(4, t("advanced.speed_10m", "10 MB/s"))
+            self.speed_limit_combo.setItemText(5, t("advanced.speed_custom", "Custom KB/s"))
+            self.speed_limit_combo.setToolTip(
+                t("advanced.speed_limit_tooltip", "Limit combined download bandwidth across active workers.")
+            )
+        if hasattr(self, "speed_limit_custom_spin"):
+            self.speed_limit_custom_spin.setToolTip(
+                t("advanced.speed_custom_tooltip", "Custom combined bandwidth limit in KB/s.")
+            )
         if hasattr(self, "check_library_btn"):
             self.check_library_btn.setText(t("advanced.check_library", "Check library updates"))
         if hasattr(self, "download_subs_check"):
@@ -6344,8 +7074,28 @@ class QtMainWindow(FramelessMainWindow):
         # Bottom Actions & Lower Dock
         if hasattr(self, "download_button"):
             self.download_button.setText(t("home.download_btn", "Start Download Queue"))
+        if hasattr(self, "pause_resume_button"):
+            self.pause_resume_button.setText(
+                t("home.resume_btn", "Resume")
+                if getattr(self, "_queue_paused", False)
+                else t("home.pause_btn", "Pause")
+            )
+            self.pause_resume_button.setToolTip(
+                t("home.pause_resume_tooltip", "Pause or resume active downloads without discarding partial files.")
+            )
         if hasattr(self, "cancel_button"):
             self.cancel_button.setText(t("home.stop_btn", "Cancel Active Queue"))
+        if hasattr(self, "post_queue_lbl"):
+            self.post_queue_lbl.setText(t("queue.after_queue_lbl", "After queue:"))
+        if hasattr(self, "post_queue_action_combo") and self.post_queue_action_combo.count() >= 5:
+            self.post_queue_action_combo.setItemText(0, t("queue.after_none", "Do nothing"))
+            self.post_queue_action_combo.setItemText(1, t("queue.after_open_folder", "Open folder"))
+            self.post_queue_action_combo.setItemText(2, t("queue.after_sleep", "Sleep PC"))
+            self.post_queue_action_combo.setItemText(3, t("queue.after_hibernate", "Hibernate PC"))
+            self.post_queue_action_combo.setItemText(4, t("queue.after_shutdown", "Shut down PC"))
+            self.post_queue_action_combo.setToolTip(
+                t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
+            )
         if hasattr(self, "open_folder_button"):
             self.open_folder_button.setText(t("home.open_folder_short", "Open Folder"))
         if hasattr(self, "copy_log_btn"):

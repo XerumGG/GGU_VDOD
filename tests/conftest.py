@@ -1,0 +1,24 @@
+"""Global pytest fixtures ensuring tests never read or mutate live user config/data."""
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_appdata(monkeypatch, tmp_path):
+    """Redirect LOCALAPPDATA/APPDATA/XDG_CONFIG_HOME to a per-test temp directory."""
+    local_root = tmp_path / "pytest_localappdata"
+    roaming_root = tmp_path / "pytest_appdata"
+    xdg_root = tmp_path / "pytest_xdg"
+    local_root.mkdir(parents=True, exist_ok=True)
+    roaming_root.mkdir(parents=True, exist_ok=True)
+    xdg_root.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("LOCALAPPDATA", str(local_root))
+    monkeypatch.setenv("APPDATA", str(roaming_root))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_root))
+
+    from ggu_vdod.config import paths
+
+    monkeypatch.setattr(paths, "_ACTIVE_CONFIG_DIR", None)
+    monkeypatch.setattr(paths, "_ACTIVE_PROFILE", "")
+    yield

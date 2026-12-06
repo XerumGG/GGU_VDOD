@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#109 开发版本 : v0.4.5",
+    "dev_build": "#110 开发版本 : v0.4.6",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -122,7 +122,10 @@
     "log_filter_details": "详细",
     "log_filter_errors": "错误",
     "cleaned_links_toast": "已清理链接 · 移除了 {count} 个重复项",
-    "preset_lbl": "预设:"
+    "preset_lbl": "预设:",
+    "pause_btn": "暂停",
+    "resume_btn": "继续",
+    "pause_resume_tooltip": "暂停或继续活动下载，保留已下载的部分文件。"
   },
   "preview": {
     "prev": "◄ 上一个",
@@ -289,7 +292,18 @@
     "shorts_all": "包含全部",
     "shorts_exclude": "排除 Shorts",
     "shorts_only": "仅限 Shorts",
-    "shorts_filter_tooltip": "展开播放列表时过滤或仅保留 YouTube Shorts、TikTok 和 Reels。"
+    "shorts_filter_tooltip": "展开播放列表时过滤或仅保留 YouTube Shorts、TikTok 和 Reels。",
+    "max_concurrent": "并发下载数 (1–8):",
+    "max_concurrent_tooltip": "最大同时下载数量 (1–8)。单主机并发上限保持为 2。",
+    "speed_limit": "速度限制:",
+    "speed_limit_tooltip": "限制所有活动下载任务的总带宽。",
+    "speed_unlimited": "无限制",
+    "speed_1m": "1 MB/s",
+    "speed_2m": "2 MB/s",
+    "speed_5m": "5 MB/s",
+    "speed_10m": "10 MB/s",
+    "speed_custom": "自定义 KB/s",
+    "speed_custom_tooltip": "以 KB/s 为单位的自定义总带宽上限。"
   },
   "converter": {
     "title": "本地 FFmpeg 媒体转换器",
@@ -403,7 +417,22 @@
     "dismiss_btn": "忽略",
     "status_skipped_duplicate": "已跳过 (重复)",
     "status_skipped_best": "已跳过 (已是最佳画质)",
-    "status_skipped": "已跳过"
+    "status_skipped": "已跳过",
+    "status_paused": "已暂停",
+    "after_queue_lbl": "队列完成后:",
+    "after_queue_tooltip": "所有队列下载完成后自动执行的操作。",
+    "after_none": "无操作",
+    "after_open_folder": "打开文件夹",
+    "after_sleep": "睡眠",
+    "after_hibernate": "休眠",
+    "after_shutdown": "关机",
+    "ctx_pause": "暂停",
+    "ctx_resume": "继续",
+    "ctx_move_to_top": "移至顶部",
+    "ctx_retry": "重试",
+    "ctx_copy_url": "复制链接",
+    "ctx_remove": "从队列移除",
+    "ctx_open_folder": "打开保存文件夹"
   },
   "clipboard": {
     "queue_btn": "加入队列",
@@ -479,5 +508,17 @@
     "search_placeholder": "输入命令、预设或主题…",
     "footer_hint": "↑/↓ 导航  •  Enter 执行  •  Esc 关闭",
     "result_count": "{count} 条命令"
+  },
+  "power": {
+    "dialog_title": "计划电源操作",
+    "header_title": "队列已完成 — 已计划电源操作",
+    "action_sleep": "睡眠",
+    "action_hibernate": "休眠",
+    "action_shutdown": "关机",
+    "badge_sleep": "睡眠",
+    "badge_hibernate": "休眠",
+    "badge_shutdown": "关机",
+    "countdown_msg": "所有下载已完成。电脑将在 {s} 秒后{action}。",
+    "execute_now": "立即执行"
   }
 }
