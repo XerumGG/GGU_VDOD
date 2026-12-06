@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#107 Development build : v0.4.3",
+    "dev_build": "#108 Development build : v0.4.4",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "Simple",
     "log_filter_details": "Details",
     "log_filter_errors": "Errors",
-    "cleaned_links_toast": "Cleaned links · removed {count} duplicate(s)"
+    "cleaned_links_toast": "Cleaned links · removed {count} duplicate(s)",
+    "preset_lbl": "Preset:"
   },
   "preview": {
     "prev": "◄ Prev",
@@ -403,5 +404,38 @@
     "indicator_badge": "Clipboard",
     "indicator_tooltip": "Smart Clipboard Watcher active — monitoring copied media URLs",
     "queued_toast": "Added {platform} link to queue"
+  },
+  "presets": {
+    "combo_tooltip": "Apply a Smart or Creator preset, or manage custom profiles.",
+    "none_selected": "Custom / Manual",
+    "group_smart": "Smart Presets",
+    "group_creator": "Creator Presets",
+    "group_custom": "Custom Profiles",
+    "no_custom": "No custom profiles",
+    "save_current": "Save Current as Preset...",
+    "delete_active": "Delete Active Custom Preset...",
+    "applied_toast": "Preset applied: {name}",
+    "save_dialog_title": "Save Custom Preset",
+    "save_dialog_prompt": "Enter a name for this custom profile:",
+    "saved_toast": "Saved custom preset: {name}",
+    "delete_dialog_title": "Delete Custom Preset",
+    "delete_dialog_confirm": "Delete custom preset '{name}'?",
+    "deleted_toast": "Deleted custom preset: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ Instant Remux",
+    "pill_reencode": "⚙ Re-Encode",
+    "pill_tooltip_hint": "Click to inspect Download Plan & yt-dlp CLI command",
+    "dialog_title": "Download Plan & yt-dlp Command",
+    "header_title": "Pre-Download Execution Plan",
+    "format_summary_lbl": "Matched Format",
+    "execution_reason_lbl": "Execution Mode",
+    "active_overrides_lbl": "Active Overrides",
+    "no_overrides": "None — using direct stream defaults",
+    "raw_cli_lbl": "Raw yt-dlp Command",
+    "secrets_redacted": "Secrets redacted",
+    "include_secrets": "Include Secrets",
+    "include_secrets_tooltip": "Reveal proxy credentials and cookie file paths in the command preview.",
+    "copy_command": "Copy Command"
   }
 }

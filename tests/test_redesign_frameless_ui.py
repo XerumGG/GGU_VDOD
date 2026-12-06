@@ -72,6 +72,8 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "clipboard_auto_start",
     "developer_mode",
     "last_update_check",
+    "custom_presets",
+    "active_preset_id",
 })
 
 
@@ -423,9 +425,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 49 _settings_from_ui() keys
+        # Preserve all 51 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 49
+        assert len(snapshot) == 51
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -1195,3 +1197,244 @@ def test_smart_clipboard_watcher_menu_toggle_statusbar_and_self_copy(qt_app, iso
     except Exception:
         _cleanup_window(win, qt_app)
         raise
+
+
+def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_env):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from ggu_vdod.services.i18n import i18n
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS
+
+    win = _make_window(qt_app, persist_settings=True)
+    reloaded = None
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Compact Preset QComboBox width (155px-175px) & centered chevron QSS
+        assert win.preset_combo.minimumWidth() == 155
+        assert win.preset_combo.maximumWidth() == 175
+        assert 155 <= win.preset_combo.width() <= 175
+
+        # Group headers exist and are non-selectable
+        combo = win.preset_combo
+        model = combo.model()
+        headers = {}
+        for idx in range(combo.count()):
+            data = str(combo.itemData(idx) or "")
+            if data.startswith("header:"):
+                headers[data.split(":", 1)[1]] = model.item(idx)
+        assert {"Smart Presets", "Creator Presets", "Custom Profiles"}.issubset(set(headers))
+        for header_item in headers.values():
+            assert header_item.flags() == Qt.ItemFlag.NoItemFlags
+
+        # Default Video MP4 -> Instant Remux pill
+        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+        assert "Instant Remux" in win.plan_pill_btn.text()
+
+        # Selecting creator_premiere updates Mode/Quality/Save As/Drawer + persists + Re-Encode pill + toast
+        premiere_idx = combo.findData("preset:creator_premiere")
+        assert premiere_idx >= 0
+        combo.setCurrentIndex(premiere_idx)
+        qt_app.processEvents()
+
+        assert win.video_radio.isChecked() is True
+        assert win.quality_combo.currentText() == "Best available"
+        assert win.output_format_combo.currentText() == "MP4"
+        assert win.video_codec_combo.currentText() == "H.264"
+        assert win.sample_rate_combo.currentText() == "48000"
+        assert win.channel_combo.currentText() == "Stereo"
+        assert win._settings_from_ui()["active_preset_id"] == "creator_premiere"
+        assert isolated_env["manager"].get("active_preset_id") == "creator_premiere"
+        assert win.plan_pill_btn.property("planMode") == "transcode"
+        assert "Re-Encode" in win.plan_pill_btn.text()
+        assert win._inline_toast is not None
+        assert win._inline_toast.isVisible() is True
+        assert "Premiere Pro" in win._inline_toast.text()
+
+        # Selecting smart_mp3 switches to Audio MP3 320 kbps + thumbnail embed
+        mp3_idx = combo.findData("preset:smart_mp3")
+        assert mp3_idx >= 0
+        combo.setCurrentIndex(mp3_idx)
+        qt_app.processEvents()
+
+        assert win.audio_radio.isChecked() is True
+        assert win.quality_combo.currentText() == "320 kbps (Best)"
+        assert win.output_format_combo.currentText() == "MP3"
+        assert win.embed_thumb_check.isChecked() is True
+        assert win._settings_from_ui()["active_preset_id"] == "smart_mp3"
+        assert win.plan_pill_btn.property("planMode") == "transcode"
+
+        # Save Current as Preset... -> creates custom preset, persists, and enables Delete
+        save_idx = combo.findData("action:save_custom")
+        assert save_idx >= 0
+        with patch.object(QInputDialog, "getText", return_value=("Studio MP3 320", True)):
+            combo.setCurrentIndex(save_idx)
+        qt_app.processEvents()
+
+        custom_list = isolated_env["manager"].get("custom_presets")
+        assert len(custom_list) == 1
+        saved_id = custom_list[0]["preset_id"]
+        assert custom_list[0]["name"] == "Studio MP3 320"
+        assert win._settings_from_ui()["active_preset_id"] == saved_id
+        assert combo.findData(f"preset:{saved_id}") >= 0
+        del_idx = combo.findData("action:delete_custom")
+        assert del_idx >= 0
+        assert model.item(del_idx).isEnabled() is True
+
+        # Reload into fresh window verifies custom preset + active_preset_id restore
+        reloaded = _make_window(qt_app, persist_settings=False)
+        reloaded._config = isolated_env["manager"].snapshot()
+        reloaded._restore_settings()
+        assert reloaded._settings_from_ui()["active_preset_id"] == saved_id
+        assert reloaded.preset_combo.currentData() == f"preset:{saved_id}"
+
+        # Delete Active Custom Preset... removes custom profile and resets active_preset_id
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            combo.setCurrentIndex(del_idx)
+        qt_app.processEvents()
+
+        assert isolated_env["manager"].get("custom_presets") == []
+        assert isolated_env["manager"].get("active_preset_id") == ""
+        assert combo.findData(f"preset:{saved_id}") == -1
+        del_idx_after = combo.findData("action:delete_custom")
+        assert model.item(del_idx_after).isEnabled() is False
+
+        # Live pill update: Video MP4 Auto -> Instant Remux; changing video_codec -> Re-Encode; M4A passthrough -> Instant Remux
+        win.video_radio.click()
+        qt_app.processEvents()
+        win._set_combo_value(win.output_format_combo, "MP4")
+        win._set_combo_value(win.video_codec_combo, "Auto")
+        win._set_combo_value(win.sample_rate_combo, "Source")
+        win._set_combo_value(win.channel_combo, "Source")
+        qt_app.processEvents()
+        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+
+        win._set_combo_value(win.resolution_combo, "1280x720")
+        qt_app.processEvents()
+        assert win.plan_pill_btn.property("planMode") == "transcode"
+
+        win._set_combo_value(win.resolution_combo, "Source")
+        qt_app.processEvents()
+        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+
+        # Preview metadata passthrough check for M4A audio
+        win.audio_radio.click()
+        win._set_combo_value(win.output_format_combo, "M4A")
+        win._set_combo_value(win.quality_combo, "128 kbps")
+        win._apply_preview(
+            win._preview_token,
+            {
+                "title": "Sample Audio",
+                "details": "Creator • 3:00",
+                "source": "YouTube",
+                "ext": "m4a",
+                "abr": 128,
+            },
+        )
+        qt_app.processEvents()
+        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+
+        # Theme & Arabic RTL retranslation
+        win._config["theme_name"] = "White"
+        win._config["theme_colors"] = THEME_PRESETS["White"]
+        win._apply_ui_theme()
+        i18n.set_language("ar", save_pref=False)
+        qt_app.processEvents()
+        assert win.preset_lbl_widget.text() != "Preset:"
+        assert win.plan_pill_btn.text() != "⚡ Instant Remux"
+        assert qt_app.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        i18n.set_language("en", save_pref=False)
+        qt_app.processEvents()
+        assert qt_app.layoutDirection() == Qt.LayoutDirection.LeftToRight
+    finally:
+        if reloaded is not None:
+            _cleanup_window(reloaded, qt_app)
+        _cleanup_window(win, qt_app)
+
+
+def test_v044_download_plan_dialog_secrets_copy_theme_and_zero_hscroll(qt_app, isolated_env, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from ggu_vdod.ui.qt.dialogs import DownloadPlanDialog
+    from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
+
+    cookies_file = tmp_path / "secret_cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    win = _make_window(qt_app, persist_settings=False)
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        win.url_text.setPlainText("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        win.proxy_input.setText("http://alice:TopSecret123@proxy.local:8080")
+        win.cookie_file_input.setText(str(cookies_file))
+        win._set_combo_value(win.video_codec_combo, "H.264")
+        win.download_subs_check.setChecked(True)
+        qt_app.processEvents()
+
+        # Verify clicking plan_pill_btn launches DownloadPlanDialog
+        launched = []
+        with patch.object(
+            DownloadPlanDialog,
+            "exec",
+            new=lambda dlg_self: (launched.append(dlg_self), 0)[1],
+        ):
+            win.plan_pill_btn.click()
+            qt_app.processEvents()
+
+        assert len(launched) == 1
+        dlg = launched[0]
+        assert isinstance(dlg, DownloadPlanDialog)
+        dlg.resize(680, 540)
+        dlg.show()
+        qt_app.processEvents()
+
+        # Zero horizontal scrollbars & redacted by default
+        assert dlg.overrides_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert dlg.cli_box.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert dlg.overrides_list.horizontalScrollBar().maximum() == 0
+        assert dlg.cli_box.horizontalScrollBar().maximum() == 0
+
+        assert dlg.include_secrets_check.isChecked() is False
+        assert dlg.redacted_badge.isVisible() is True
+        redacted_cmd = dlg.cli_box.toPlainText()
+        assert "TopSecret123" not in redacted_cmd
+        assert "http://alice:***@proxy.local:8080" in redacted_cmd
+        assert "secret_cookies.txt" not in redacted_cmd
+        assert "<REDACTED_COOKIES_PATH>" in redacted_cmd
+        assert "H.264" in dlg.format_summary_val.text()
+        assert "Video codec override: H.264" in dlg.reason_val.text()
+
+        # Toggle [Include Secrets] ON reveals credentials & path live
+        dlg.include_secrets_check.setChecked(True)
+        qt_app.processEvents()
+        assert dlg.redacted_badge.isVisible() is False
+        unredacted_cmd = dlg.cli_box.toPlainText()
+        assert "http://alice:TopSecret123@proxy.local:8080" in unredacted_cmd
+        assert str(cookies_file) in unredacted_cmd
+
+        # [Copy Command] calls clipboard_watcher.suppress_next_change() and copies CLI text
+        win.clipboard_watcher.set_enabled(True)
+        with patch.object(
+            win.clipboard_watcher,
+            "suppress_next_change",
+            wraps=win.clipboard_watcher.suppress_next_change,
+        ) as sup_spy:
+            dlg.copy_cmd_btn.click()
+            qt_app.processEvents()
+        assert sup_spy.call_count == 1
+        assert QApplication.clipboard().text() == unredacted_cmd
+        assert dlg.copy_cmd_btn.text() == "Copied!"
+
+        # Theme-aware refresh across Dark & White themes
+        for theme_name in ("Dark", "White"):
+            apply_theme(qt_app, THEME_PRESETS[theme_name])
+            qt_app.processEvents()
+            assert "DownloadPlanModeBadge" in dlg.mode_badge_lbl.styleSheet()
+
+        dlg.close()
+        dlg.deleteLater()
+    finally:
+        _cleanup_window(win, qt_app)

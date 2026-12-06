@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Descargador y Convertidor de Medios",
-    "dev_build": "#107 Versión de desarrollo : v0.4.3",
+    "dev_build": "#108 Versión de desarrollo : v0.4.4",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "Simple",
     "log_filter_details": "Detalles",
     "log_filter_errors": "Errores",
-    "cleaned_links_toast": "Enlaces limpiados · {count} duplicado(s) eliminado(s)"
+    "cleaned_links_toast": "Enlaces limpiados · {count} duplicado(s) eliminado(s)",
+    "preset_lbl": "Preajuste:"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -403,5 +404,38 @@
     "indicator_badge": "Portapapeles",
     "indicator_tooltip": "Monitor inteligente del portapapeles activo — detectando URLs multimedia copiadas",
     "queued_toast": "Enlace de {platform} añadido a la cola"
+  },
+  "presets": {
+    "combo_tooltip": "Aplica un preajuste inteligente o de creador, o gestiona perfiles personalizados.",
+    "none_selected": "Personalizado / Manual",
+    "group_smart": "Preajustes inteligentes",
+    "group_creator": "Preajustes para creadores",
+    "group_custom": "Perfiles personalizados",
+    "no_custom": "Sin perfiles personalizados",
+    "save_current": "Guardar actual como preajuste...",
+    "delete_active": "Eliminar preajuste personalizado activo...",
+    "applied_toast": "Preajuste aplicado: {name}",
+    "save_dialog_title": "Guardar preajuste personalizado",
+    "save_dialog_prompt": "Introduce un nombre para este perfil:",
+    "saved_toast": "Preajuste personalizado guardado: {name}",
+    "delete_dialog_title": "Eliminar preajuste personalizado",
+    "delete_dialog_confirm": "¿Eliminar el preajuste personalizado '{name}'?",
+    "deleted_toast": "Preajuste personalizado eliminado: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ Remux instantáneo",
+    "pill_reencode": "⚙ Recodificar",
+    "pill_tooltip_hint": "Haz clic para ver el plan de descarga y el comando yt-dlp",
+    "dialog_title": "Plan de descarga y comando yt-dlp",
+    "header_title": "Plan de ejecución previo a la descarga",
+    "format_summary_lbl": "Formato coincidente",
+    "execution_reason_lbl": "Modo de ejecución",
+    "active_overrides_lbl": "Anulaciones activas",
+    "no_overrides": "Ninguna — usando valores directos del flujo",
+    "raw_cli_lbl": "Comando yt-dlp sin procesar",
+    "secrets_redacted": "Secretos ocultos",
+    "include_secrets": "Incluir secretos",
+    "include_secrets_tooltip": "Mostrar credenciales de proxy y rutas de cookies en la vista previa del comando.",
+    "copy_command": "Copiar comando"
   }
 }

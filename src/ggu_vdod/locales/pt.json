@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Downloader e Conversor de Mídia",
-    "dev_build": "#107 Versão de desenvolvimento : v0.4.3",
+    "dev_build": "#108 Versão de desenvolvimento : v0.4.4",
     "subtitle": "Cole um ou mais links de vídeo abaixo (um por linha)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "Simples",
     "log_filter_details": "Detalhes",
     "log_filter_errors": "Erros",
-    "cleaned_links_toast": "Links limpos · {count} duplicado(s) removido(s)"
+    "cleaned_links_toast": "Links limpos · {count} duplicado(s) removido(s)",
+    "preset_lbl": "Predefinição:"
   },
   "preview": {
     "prev": "◄ Anterior",
@@ -403,5 +404,38 @@
     "indicator_badge": "Área de transf.",
     "indicator_tooltip": "Monitor inteligente da área de transferência ativo — observando URLs de mídia copiadas",
     "queued_toast": "Link do {platform} adicionado à fila"
+  },
+  "presets": {
+    "combo_tooltip": "Aplique uma predefinição inteligente ou de criador, ou gerencie perfis personalizados.",
+    "none_selected": "Personalizado / Manual",
+    "group_smart": "Predefinições inteligentes",
+    "group_creator": "Predefinições de criador",
+    "group_custom": "Perfis personalizados",
+    "no_custom": "Sem perfis personalizados",
+    "save_current": "Salvar atual como predefinição...",
+    "delete_active": "Excluir predefinição personalizada ativa...",
+    "applied_toast": "Predefinição aplicada: {name}",
+    "save_dialog_title": "Salvar predefinição personalizada",
+    "save_dialog_prompt": "Digite um nome para este perfil personalizado:",
+    "saved_toast": "Predefinição personalizada salva: {name}",
+    "delete_dialog_title": "Excluir predefinição personalizada",
+    "delete_dialog_confirm": "Excluir a predefinição personalizada '{name}'?",
+    "deleted_toast": "Predefinição personalizada excluída: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ Remux instantâneo",
+    "pill_reencode": "⚙ Recodificar",
+    "pill_tooltip_hint": "Clique para inspecionar o Plano de Download e o comando yt-dlp",
+    "dialog_title": "Plano de Download e Comando yt-dlp",
+    "header_title": "Plano de Execução Pré-Download",
+    "format_summary_lbl": "Formato Correspondente",
+    "execution_reason_lbl": "Modo de Execução",
+    "active_overrides_lbl": "Substituições Ativas",
+    "no_overrides": "Nenhuma — usando padrões diretos do fluxo",
+    "raw_cli_lbl": "Comando yt-dlp bruto",
+    "secrets_redacted": "Segredos ocultados",
+    "include_secrets": "Incluir Segredos",
+    "include_secrets_tooltip": "Revelar credenciais de proxy e caminhos de cookies na visualização do comando.",
+    "copy_command": "Copiar Comando"
   }
 }

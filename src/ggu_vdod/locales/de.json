@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#107 Entwicklungs-Build : v0.4.3",
+    "dev_build": "#108 Entwicklungs-Build : v0.4.4",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "Einfach",
     "log_filter_details": "Details",
     "log_filter_errors": "Fehler",
-    "cleaned_links_toast": "Links bereinigt · {count} Duplikat(e) entfernt"
+    "cleaned_links_toast": "Links bereinigt · {count} Duplikat(e) entfernt",
+    "preset_lbl": "Vorlage:"
   },
   "preview": {
     "prev": "◄ Zurück",
@@ -403,5 +404,38 @@
     "indicator_badge": "Zwischenablage",
     "indicator_tooltip": "Smarte Zwischenablage-Überwachung aktiv — überwacht kopierte Medien-URLs",
     "queued_toast": "{platform}-Link zur Warteschlange hinzugefügt"
+  },
+  "presets": {
+    "combo_tooltip": "Smart- oder Creator-Vorlage anwenden oder eigene Profile verwalten.",
+    "none_selected": "Benutzerdefiniert / Manuell",
+    "group_smart": "Smart-Vorlagen",
+    "group_creator": "Creator-Vorlagen",
+    "group_custom": "Eigene Profile",
+    "no_custom": "Keine eigenen Profile",
+    "save_current": "Aktuelle als Vorlage speichern...",
+    "delete_active": "Aktive eigene Vorlage löschen...",
+    "applied_toast": "Vorlage angewendet: {name}",
+    "save_dialog_title": "Eigene Vorlage speichern",
+    "save_dialog_prompt": "Namen für dieses Profil eingeben:",
+    "saved_toast": "Eigene Vorlage gespeichert: {name}",
+    "delete_dialog_title": "Eigene Vorlage löschen",
+    "delete_dialog_confirm": "Eigene Vorlage '{name}' löschen?",
+    "deleted_toast": "Eigene Vorlage gelöscht: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ Sofort-Remux",
+    "pill_reencode": "⚙ Neu kodieren",
+    "pill_tooltip_hint": "Klicken, um Download-Plan & yt-dlp-CLI-Befehl zu prüfen",
+    "dialog_title": "Download-Plan & yt-dlp-Befehl",
+    "header_title": "Ausführungsplan vor dem Download",
+    "format_summary_lbl": "Passendes Format",
+    "execution_reason_lbl": "Ausführungsmodus",
+    "active_overrides_lbl": "Aktive Überschreibungen",
+    "no_overrides": "Keine — direkte Stream-Standards",
+    "raw_cli_lbl": "Roher yt-dlp-Befehl",
+    "secrets_redacted": "Geheimnisse geschwärzt",
+    "include_secrets": "Geheimnisse einschließen",
+    "include_secrets_tooltip": "Proxy-Zugangsdaten und Cookie-Dateipfade in der Befehlsvorschau anzeigen.",
+    "copy_command": "Befehl kopieren"
   }
 }

@@ -420,6 +420,15 @@ def theme_palette_tokens(theme=None):
     danger_soft = _rgba_string(danger, 0.14)
     warn_soft = _rgba_string(warn, 0.14)
 
+    remux_bg = "rgba(16, 185, 129, 0.12)" if is_light else "rgba(16, 185, 129, 0.16)"
+    remux_hover = "rgba(16, 185, 129, 0.22)" if is_light else "rgba(16, 185, 129, 0.26)"
+    remux_border = "rgba(16, 185, 129, 0.45)"
+    remux_fg = "#047857" if is_light else "#34d399"
+    transcode_bg = "rgba(245, 158, 11, 0.12)" if is_light else "rgba(245, 158, 11, 0.16)"
+    transcode_hover = "rgba(245, 158, 11, 0.22)" if is_light else "rgba(245, 158, 11, 0.26)"
+    transcode_border = "rgba(245, 158, 11, 0.45)"
+    transcode_fg = "#b45309" if is_light else "#fbbf24"
+
     if _contrast_ratio(panel_qcolor, accent_qcolor) >= 4.5:
         info = accent
     else:
@@ -449,6 +458,14 @@ def theme_palette_tokens(theme=None):
         "danger_soft": danger_soft,
         "warn": warn,
         "warn_soft": warn_soft,
+        "remux_bg": remux_bg,
+        "remux_hover": remux_hover,
+        "remux_border": remux_border,
+        "remux_fg": remux_fg,
+        "transcode_bg": transcode_bg,
+        "transcode_hover": transcode_hover,
+        "transcode_border": transcode_border,
+        "transcode_fg": transcode_fg,
     }
     tokens.update(
         {
@@ -528,6 +545,14 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     danger_bg = tokens["danger_bg"]
     danger_hover_bg = tokens["danger_hover_bg"]
     media = tokens["media_background"]
+    remux_bg = tokens["remux_bg"]
+    remux_hover = tokens["remux_hover"]
+    remux_border = tokens["remux_border"]
+    remux_fg = tokens["remux_fg"]
+    transcode_bg = tokens["transcode_bg"]
+    transcode_hover = tokens["transcode_hover"]
+    transcode_border = tokens["transcode_border"]
+    transcode_fg = tokens["transcode_fg"]
 
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(bg))
@@ -741,13 +766,66 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QPlainTextEdit#logBox,
-        QPlainTextEdit#LogStream {{
+        QPlainTextEdit#LogStream,
+        QPlainTextEdit#DownloadPlanCliBox {{
             background: {log_bg};
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
             font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
+        }}
+
+        QListWidget#DownloadPlanOverrides {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 4px;
+            font-size: {fz_sm}pt;
+        }}
+
+        QPushButton#DownloadPlanPill {{
+            border-radius: 14px;
+            padding: 4px 12px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+            min-height: 18px;
+        }}
+
+        QFrame#OptionsCard QPushButton,
+        QFrame#OptionsCard QToolButton {{
+            min-height: 18px;
+            padding: 4px 12px;
+        }}
+
+        QFrame#OptionsCard QComboBox#PresetCombo {{
+            min-height: 18px;
+            padding: 4px 30px 4px 10px;
+        }}
+
+        QPushButton#DownloadPlanPill[planMode="instant_remux"] {{
+            background: {remux_bg};
+            color: {remux_fg};
+            border: 1px solid {remux_border};
+        }}
+
+        QPushButton#DownloadPlanPill[planMode="instant_remux"]:hover {{
+            background: {remux_hover};
+            color: {remux_fg};
+            border: 1px solid {remux_border};
+        }}
+
+        QPushButton#DownloadPlanPill[planMode="transcode"] {{
+            background: {transcode_bg};
+            color: {transcode_fg};
+            border: 1px solid {transcode_border};
+        }}
+
+        QPushButton#DownloadPlanPill[planMode="transcode"]:hover {{
+            background: {transcode_hover};
+            color: {transcode_fg};
+            border: 1px solid {transcode_border};
         }}
 
         QPushButton, QToolButton {{

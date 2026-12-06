@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#107 إصدار التطوير : v0.4.3",
+    "dev_build": "#108 إصدار التطوير : v0.4.4",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "مبسط",
     "log_filter_details": "التفاصيل",
     "log_filter_errors": "الأخطاء",
-    "cleaned_links_toast": "تم تنظيف الروابط · إزالة {count} رابط مكرر"
+    "cleaned_links_toast": "تم تنظيف الروابط · إزالة {count} رابط مكرر",
+    "preset_lbl": "الإعداد المسبق:"
   },
   "preview": {
     "prev": "◄ السابق",
@@ -403,5 +404,38 @@
     "indicator_badge": "الحافظة",
     "indicator_tooltip": "مراقب الحافظة الذكي نشط — يراقب روابط الوسائط المنسوخة",
     "queued_toast": "تمت إضافة رابط {platform} إلى قائمة الانتظار"
+  },
+  "presets": {
+    "combo_tooltip": "طبّق إعداداً ذكياً أو احترافياً، أو أدر ملفات التعريف المخصصة.",
+    "none_selected": "مخصص / يدوي",
+    "group_smart": "إعدادات ذكية",
+    "group_creator": "إعدادات المبدعين",
+    "group_custom": "ملفات مخصصة",
+    "no_custom": "لا توجد ملفات مخصصة",
+    "save_current": "حفظ الإعدادات الحالية كإعداد مسبق...",
+    "delete_active": "حذف الإعداد المخصص النشط...",
+    "applied_toast": "تم تطبيق الإعداد المسبق: {name}",
+    "save_dialog_title": "حفظ إعداد مخصص",
+    "save_dialog_prompt": "أدخل اسماً لهذا الملف المخصص:",
+    "saved_toast": "تم حفظ الإعداد المخصص: {name}",
+    "delete_dialog_title": "حذف الإعداد المخصص",
+    "delete_dialog_confirm": "هل تريد حذف الإعداد المخصص '{name}'؟",
+    "deleted_toast": "تم حذف الإعداد المخصص: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ دمج فوري",
+    "pill_reencode": "⚙ إعادة ترميز",
+    "pill_tooltip_hint": "انقر لفحص خطة التنزيل وأمر yt-dlp",
+    "dialog_title": "خطة التنزيل وأمر yt-dlp",
+    "header_title": "خطة التنفيذ قبل التنزيل",
+    "format_summary_lbl": "التنسيق المطابق",
+    "execution_reason_lbl": "وضع التنفيذ",
+    "active_overrides_lbl": "التجاوزات النشطة",
+    "no_overrides": "لا يوجد — استخدام إعدادات البث المباشر الافتراضية",
+    "raw_cli_lbl": "أمر yt-dlp الخام",
+    "secrets_redacted": "البيانات السرية مخفية",
+    "include_secrets": "تضمين البيانات السرية",
+    "include_secrets_tooltip": "إظهار بيانات اعتماد الوكيل ومسارات ملفات تعريف الارتباط في معاينة الأمر.",
+    "copy_command": "نسخ الأمر"
   }
 }

@@ -37,13 +37,14 @@ UI, updates, auth & localization
 - Crash-Safe Queue Persistence & Restore Banner (v0.4.2): debounced (250ms) + status-change `queue_snapshot` persistence with startup `QueueRestoreBanner` (`Restore Queue` / `Dismiss`) and clean snapshot clear on completion. #Feat #Done
 - Smart Clipboard Watcher (v0.4.3): debounced (350ms) clipboard monitor with non-activating quick-queue corner toast (`Queue` / `Download Now` / `×`), hover auto-fade pause, self-copy suppression, and URL cleaning. #Feat #Done
 - SponsorBlock & Chapter Controls (v0.4.3): SponsorBlock `off` / `mark` / `remove` modes with 8 selectable categories plus chapter embedding and chapter splitting (`FFmpegSplitChapters`) wired through Advanced Options and `DownloadEngine`. #Feat #Done
+- Smart & Creator Presets, Download Plan Preview & Raw CLI Copy (v0.4.4): 6 built-in Smart Presets (`Best MP4`, `Small / Shareable`, `MP3 Audio`, `Archival MKV`, `Mobile Ready`, `Editing Universal`), 5 Creator Presets (`Premiere Pro`, `DaVinci Resolve`, `Unreal Engine`, `Blender VSE`, `FL Studio Audio`), custom profile CRUD in `SettingsManager`, live `Instant Remux` / `Re-Encode` execution pill in `OptionsCard`, and theme-aware `DownloadPlanDialog` with redacted-by-default raw `yt-dlp` CLI preview, `[Include Secrets]` toggle, and watcher-safe `[Copy Command]`. #Feat #Done
 
 IN PROGRESS #WIP
 - Test matrix expansion: live YouTube integration cases, cookie content, network failure. #Test
 
 PLANNED
 Queue: pause/resume partials #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
-Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat
+Formats: live quality preview #Feat · format compare #Feat · filename organizer #Feat · loudness normalization #Feat
 UI: richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
 Extras: per-site rules #Feat · thumbnail gallery #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
 Security: privacy cleanup center #Security

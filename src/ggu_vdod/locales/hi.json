@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#107 विकास संस्करण : v0.4.3",
+    "dev_build": "#108 विकास संस्करण : v0.4.4",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "सरल",
     "log_filter_details": "विवरण",
     "log_filter_errors": "त्रुटियाँ",
-    "cleaned_links_toast": "लिंक साफ़ किए गए · {count} डुप्लिकेट हटाए गए"
+    "cleaned_links_toast": "लिंक साफ़ किए गए · {count} डुप्लिकेट हटाए गए",
+    "preset_lbl": "प्रीसेट:"
   },
   "preview": {
     "prev": "◄ पिछला",
@@ -403,5 +404,38 @@
     "indicator_badge": "क्लिपबोर्ड",
     "indicator_tooltip": "स्मार्ट क्लिपबोर्ड वॉचर सक्रिय — कॉपी किए गए मीडिया URL की निगरानी कर रहा है",
     "queued_toast": "{platform} लिंक कतार में जोड़ा गया"
+  },
+  "presets": {
+    "combo_tooltip": "स्मार्ट या क्रिएटर प्रीसेट लागू करें, या कस्टम प्रोफ़ाइल प्रबंधित करें।",
+    "none_selected": "कस्टम / मैनुअल",
+    "group_smart": "स्मार्ट प्रीसेट",
+    "group_creator": "क्रिएटर प्रीसेट",
+    "group_custom": "कस्टम प्रोफ़ाइल",
+    "no_custom": "कोई कस्टम प्रोफ़ाइल नहीं",
+    "save_current": "वर्तमान को प्रीसेट के रूप में सहेजें...",
+    "delete_active": "सक्रिय कस्टम प्रीसेट हटाएं...",
+    "applied_toast": "प्रीसेट लागू हुआ: {name}",
+    "save_dialog_title": "कस्टम प्रीसेट सहेजें",
+    "save_dialog_prompt": "इस कस्टम प्रोफ़ाइल के लिए नाम दर्ज करें:",
+    "saved_toast": "कस्टम प्रीसेट सहेजा गया: {name}",
+    "delete_dialog_title": "कस्टम प्रीसेट हटाएं",
+    "delete_dialog_confirm": "क्या कस्टम प्रीसेट '{name}' को हटाना है?",
+    "deleted_toast": "कस्टम प्रीसेट हटाया गया: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ त्वरित रीमक्स",
+    "pill_reencode": "⚙ री-एनकोड",
+    "pill_tooltip_hint": "डाउनलोड योजना और yt-dlp कमांड देखने के लिए क्लिक करें",
+    "dialog_title": "डाउनलोड योजना और yt-dlp कमांड",
+    "header_title": "प्री-डाउनलोड निष्पादन योजना",
+    "format_summary_lbl": "मिलान प्रारूप",
+    "execution_reason_lbl": "निष्पादन मोड",
+    "active_overrides_lbl": "सक्रिय ओवरराइड",
+    "no_overrides": "कोई नहीं — प्रत्यक्ष स्ट्रीम डिफ़ॉल्ट उपयोग में",
+    "raw_cli_lbl": "रॉ yt-dlp कमांड",
+    "secrets_redacted": "गोपनीय जानकारी छिपी है",
+    "include_secrets": "गोपनीय जानकारी शामिल करें",
+    "include_secrets_tooltip": "कमांड पूर्वावलोकन में प्रॉक्सी क्रेडेंशियल और कुकी फ़ाइल पथ दिखाएं।",
+    "copy_command": "कमांड कॉपी करें"
   }
 }

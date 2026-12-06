@@ -11,10 +11,10 @@ import sys
 import urllib.parse
 import urllib.request
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, Signal, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFontDatabase, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
+    QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -24,10 +24,11 @@ from ...core.constants import (
     APP_NAME, DEFAULT_KEY_BINDINGS, KEY_BINDING_CHOICES, SCROLL_SPEED_DEFAULT,
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
+from ...core.plan_preview import DownloadPlan, build_download_plan
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
 from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
-    THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, is_valid_theme_color,
+    THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, get_mono_font_family, is_valid_theme_color,
     normalize_theme, theme_name, theme_palette_tokens,
 )
 from .widgets import detach_running_worker
@@ -3028,6 +3029,219 @@ class ThemePreferencesDialog(QDialog):
     def get_theme_settings(self):
         """Return the selected name and a complete validated theme dictionary."""
         return theme_name(self._draft), dict(self._draft)
+
+
+class DownloadPlanDialog(QDialog):
+    """Theme-aware pre-download execution plan inspector with live redacted CLI preview."""
+
+    def __init__(self, config: dict | None, preview_meta: dict | None = None, parent=None):
+        super().__init__(parent)
+        from ...services.i18n import t
+
+        self._config = dict(config or {})
+        self._preview_meta = dict(preview_meta) if isinstance(preview_meta, dict) else None
+        self._plan: DownloadPlan = build_download_plan(
+            self._config,
+            self._preview_meta,
+            include_secrets=False,
+        )
+
+        self.setObjectName("DownloadPlanDialog")
+        self.setWindowTitle(t("plan.dialog_title", "Download Plan & yt-dlp Command"))
+        self.resize(680, 540)
+        self.setMinimumSize(520, 420)
+        self._build_ui()
+
+    @property
+    def current_plan(self) -> DownloadPlan:
+        """Return the currently rendered DownloadPlan snapshot."""
+        return self._plan
+
+    def _build_ui(self):
+        from ...services.i18n import t
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        # Header row: status pill + title
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+
+        self.mode_badge_lbl = QLabel(self)
+        self.mode_badge_lbl.setObjectName("DownloadPlanModeBadge")
+        header_row.addWidget(self.mode_badge_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.title_lbl = QLabel(t("plan.header_title", "Pre-Download Execution Plan"), self)
+        self.title_lbl.setObjectName("sectionTitle")
+        header_row.addWidget(self.title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(header_row)
+
+        # Summary & reason card
+        summary_card = QFrame(self)
+        summary_card.setObjectName("panel")
+        summary_vbox = QVBoxLayout(summary_card)
+        summary_vbox.setContentsMargins(14, 12, 14, 12)
+        summary_vbox.setSpacing(8)
+
+        self.format_summary_lbl = QLabel(t("plan.format_summary_lbl", "Matched Format"), summary_card)
+        self.format_summary_lbl.setObjectName("muted")
+        self.format_summary_val = QLabel(self._plan.format_summary, summary_card)
+        self.format_summary_val.setWordWrap(True)
+        self.format_summary_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.format_summary_val.setStyleSheet("font-weight: 600; background: transparent;")
+
+        self.reason_lbl = QLabel(t("plan.execution_reason_lbl", "Execution Mode"), summary_card)
+        self.reason_lbl.setObjectName("muted")
+        self.reason_val = QLabel(self._plan.reason, summary_card)
+        self.reason_val.setWordWrap(True)
+        self.reason_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.reason_val.setStyleSheet("background: transparent;")
+
+        summary_vbox.addWidget(self.format_summary_lbl)
+        summary_vbox.addWidget(self.format_summary_val)
+        summary_vbox.addWidget(self.reason_lbl)
+        summary_vbox.addWidget(self.reason_val)
+        layout.addWidget(summary_card)
+
+        # Active overrides section (zero horizontal scrollbars)
+        self.overrides_lbl = QLabel(t("plan.active_overrides_lbl", "Active Overrides"), self)
+        self.overrides_lbl.setObjectName("muted")
+        layout.addWidget(self.overrides_lbl)
+
+        self.overrides_list = QListWidget(self)
+        self.overrides_list.setObjectName("DownloadPlanOverrides")
+        self.overrides_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.overrides_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.overrides_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.overrides_list.setWordWrap(True)
+        self.overrides_list.setMaximumHeight(110)
+        if self._plan.active_overrides:
+            for item_text in self._plan.active_overrides:
+                QListWidgetItem(f"• {item_text}", self.overrides_list)
+        else:
+            placeholder = QListWidgetItem(
+                t("plan.no_overrides", "None — using direct stream defaults"),
+                self.overrides_list,
+            )
+            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+        layout.addWidget(self.overrides_list)
+
+        # Raw yt-dlp CLI command header + [Include Secrets] toggle
+        cli_header = QHBoxLayout()
+        cli_header.setSpacing(10)
+        self.cli_lbl = QLabel(t("plan.raw_cli_lbl", "Raw yt-dlp Command"), self)
+        self.cli_lbl.setObjectName("sectionTitle")
+        cli_header.addWidget(self.cli_lbl)
+
+        self.redacted_badge = QLabel(t("plan.secrets_redacted", "Secrets redacted"), self)
+        self.redacted_badge.setObjectName("muted")
+        cli_header.addWidget(self.redacted_badge)
+        cli_header.addStretch(1)
+
+        self.include_secrets_check = QCheckBox(t("plan.include_secrets", "Include Secrets"), self)
+        self.include_secrets_check.setChecked(False)
+        self.include_secrets_check.setToolTip(
+            t(
+                "plan.include_secrets_tooltip",
+                "Reveal proxy credentials and cookie file paths in the command preview.",
+            )
+        )
+        self.include_secrets_check.toggled.connect(self._on_include_secrets_toggled)
+        cli_header.addWidget(self.include_secrets_check)
+        layout.addLayout(cli_header)
+
+        # Monospace command preview box (zero horizontal scrollbars)
+        self.cli_box = QPlainTextEdit(self)
+        self.cli_box.setObjectName("DownloadPlanCliBox")
+        self.cli_box.setReadOnly(True)
+        self.cli_box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.cli_box.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        self.cli_box.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cli_box.setMinimumHeight(110)
+        layout.addWidget(self.cli_box, 1)
+
+        # Footer buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        self.copy_cmd_btn = QPushButton(t("plan.copy_command", "Copy Command"), self)
+        self.copy_cmd_btn.setObjectName("primary")
+        self.copy_cmd_btn.clicked.connect(self._copy_command)
+        btn_row.addWidget(self.copy_cmd_btn)
+
+        btn_row.addStretch(1)
+
+        self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
+        layout.addLayout(btn_row)
+
+        self._render_plan()
+        self._apply_theme_styles()
+
+    def _render_plan(self):
+        from ...services.i18n import t
+
+        is_remux = self._plan.execution_mode == "instant_remux"
+        badge_text = (
+            t("plan.pill_instant_remux", "⚡ Instant Remux")
+            if is_remux
+            else t("plan.pill_reencode", "⚙ Re-Encode")
+        )
+        self.mode_badge_lbl.setText(badge_text)
+        self.format_summary_val.setText(self._plan.format_summary)
+        self.reason_val.setText(self._plan.reason)
+        self.cli_box.setPlainText(self._plan.cli_command)
+        self.redacted_badge.setVisible(bool(self._plan.has_redacted_secrets))
+
+    def _on_include_secrets_toggled(self, checked: bool):
+        self._plan = build_download_plan(
+            self._config,
+            self._preview_meta,
+            include_secrets=bool(checked),
+        )
+        self._render_plan()
+
+    def _copy_command(self):
+        from ...services.i18n import t
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            parent_win = self.parent()
+            if hasattr(parent_win, "suppress_clipboard_watcher"):
+                parent_win.suppress_clipboard_watcher()
+            elif hasattr(parent_win, "clipboard_watcher") and hasattr(
+                parent_win.clipboard_watcher, "suppress_next_change"
+            ):
+                parent_win.clipboard_watcher.suppress_next_change()
+            clipboard.setText(self.cli_box.toPlainText())
+        self.copy_cmd_btn.setText(t("dialogs.copied", "Copied!"))
+
+    def _apply_theme_styles(self):
+        active_theme = _active_qt_theme()
+        tokens = theme_palette_tokens(active_theme)
+        font_tokens = app_font_tokens()
+
+        is_remux = self._plan.execution_mode == "instant_remux"
+        bg = tokens["remux_bg"] if is_remux else tokens["transcode_bg"]
+        fg = tokens["remux_fg"] if is_remux else tokens["transcode_fg"]
+        border = tokens["remux_border"] if is_remux else tokens["transcode_border"]
+        self.mode_badge_lbl.setStyleSheet(
+            f"QLabel#DownloadPlanModeBadge {{ background: {bg}; color: {fg}; "
+            f"border: 1px solid {border}; border-radius: 12px; "
+            f"padding: 4px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
+        )
+
+        mono = QFont(get_mono_font_family(), font_tokens["pt_sm"])
+        self.cli_box.setFont(mono)
+        _apply_button_icon(self.copy_cmd_btn, "copy", theme=active_theme, tokens=tokens)
+        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
+
 
 
 

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#107 Сборка для разработчиков : v0.4.3",
+    "dev_build": "#108 Сборка для разработчиков : v0.4.4",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "Кратко",
     "log_filter_details": "Подробно",
     "log_filter_errors": "Ошибки",
-    "cleaned_links_toast": "Ссылки очищены · удалено дубликатов: {count}"
+    "cleaned_links_toast": "Ссылки очищены · удалено дубликатов: {count}",
+    "preset_lbl": "Пресет:"
   },
   "preview": {
     "prev": "◄ Пред.",
@@ -403,5 +404,38 @@
     "indicator_badge": "Буфер обмена",
     "indicator_tooltip": "Умный мониторинг буфера обмена активен — отслеживаются скопированные URL медиа",
     "queued_toast": "Ссылка {platform} добавлена в очередь"
+  },
+  "presets": {
+    "combo_tooltip": "Примените умный или авторский пресет либо управляйте своими профилями.",
+    "none_selected": "Пользовательский / Вручную",
+    "group_smart": "Умные пресеты",
+    "group_creator": "Пресеты для авторов",
+    "group_custom": "Пользовательские профили",
+    "no_custom": "Нет пользовательских профилей",
+    "save_current": "Сохранить текущие как пресет...",
+    "delete_active": "Удалить активный пресет...",
+    "applied_toast": "Применён пресет: {name}",
+    "save_dialog_title": "Сохранить пользовательский пресет",
+    "save_dialog_prompt": "Введите название для профиля:",
+    "saved_toast": "Пресет сохранён: {name}",
+    "delete_dialog_title": "Удалить пользовательский пресет",
+    "delete_dialog_confirm": "Удалить пользовательский пресет '{name}'?",
+    "deleted_toast": "Пресет удалён: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ Мгновенный ремукс",
+    "pill_reencode": "⚙ Перекодирование",
+    "pill_tooltip_hint": "Нажмите, чтобы открыть план загрузки и команду yt-dlp",
+    "dialog_title": "План загрузки и команда yt-dlp",
+    "header_title": "План выполнения перед загрузкой",
+    "format_summary_lbl": "Подобранный формат",
+    "execution_reason_lbl": "Режим выполнения",
+    "active_overrides_lbl": "Активные переопределения",
+    "no_overrides": "Нет — используются исходные параметры потока",
+    "raw_cli_lbl": "Команда yt-dlp",
+    "secrets_redacted": "Секреты скрыты",
+    "include_secrets": "Показать секреты",
+    "include_secrets_tooltip": "Показать учётные данные прокси и пути к файлам cookies в команде.",
+    "copy_command": "Копировать команду"
   }
 }

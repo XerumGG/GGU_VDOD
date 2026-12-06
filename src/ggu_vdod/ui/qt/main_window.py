@@ -13,7 +13,7 @@ from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, 
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
-    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
     QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
@@ -45,6 +45,19 @@ from ...core.constants import (
 )
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.log_buffer import LogBuffer, matches_filter_mode
+from ...core.plan_preview import build_download_plan
+from ...core.presets import (
+    CREATOR_PRESETS,
+    SMART_PRESETS,
+    apply_preset_to_settings,
+    build_preset_from_settings,
+    delete_custom_preset,
+    get_preset_by_id,
+    is_builtin_preset_id,
+    list_all_presets,
+    sanitize_custom_presets,
+    save_custom_preset,
+)
 from ...core.url_utils import detect_platform_label, normalize_and_dedupe_urls
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...download.model import DownloadJob, JobStatus
@@ -64,7 +77,7 @@ from .controls import (
 from .frameless import CustomTitleBar, FramelessMainWindow
 from .mailpit_inbox import MailpitTestInboxWidget
 from .dialogs import (
-    AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog,
+    AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog, DownloadPlanDialog,
     ErrorAlertDialog, FontPreferencesDialog, HelpCenterDialog, KeyBindingsDialog, LibraryDialog,
     LinkHistoryDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
     ThemePreferencesDialog, UpdateCheckDialog,
@@ -599,6 +612,9 @@ class QtMainWindow(FramelessMainWindow):
         self._queue_rows = {}
         self._active_queue_url = ""
         self._current_preview_data = None
+        self._active_preset_id = ""
+        self._applying_preset = False
+        self._restoring_settings = False
         self._cookie_file_approved = False
         self._cookie_summary = None
         self._verified_installer_meta = None
@@ -1159,7 +1175,29 @@ class QtMainWindow(FramelessMainWindow):
         card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 16, 16, 16)
-        vbox.setSpacing(12)
+        vbox.setSpacing(4)
+
+        # Row 0: Compact Preset selector
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        self.preset_lbl_widget = QLabel(t("home.preset_lbl", "Preset:"))
+        self.preset_lbl_widget.setObjectName("muted")
+        self.preset_combo = QComboBox()
+        self.preset_combo.setObjectName("PresetCombo")
+        self.preset_combo.setMinimumWidth(155)
+        self.preset_combo.setMaximumWidth(175)
+        self.preset_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.preset_combo.setMaxVisibleItems(18)
+        if self.preset_combo.view() is not None:
+            self.preset_combo.view().setMinimumWidth(240)
+        self.preset_combo.setToolTip(
+            t("presets.combo_tooltip", "Apply a Smart or Creator preset, or manage custom profiles.")
+        )
+        self._rebuild_preset_combo()
+        preset_row.addWidget(self.preset_lbl_widget)
+        preset_row.addWidget(self.preset_combo)
+        preset_row.addStretch(1)
+        vbox.addLayout(preset_row)
 
         # Row 1: 3 columns — Mode segmented pill | Quality | Save as
         row1 = QHBoxLayout()
@@ -1250,18 +1288,14 @@ class QtMainWindow(FramelessMainWindow):
         row2.addWidget(self.single_only_check)
         vbox.addLayout(row2)
 
-        vbox.addStretch(1)
-
         # Row 3: Primary download actions
         row3 = QHBoxLayout()
         row3.setSpacing(10)
         self.download_button = QPushButton(t("home.download_btn", "Start Download Queue"))
         self.download_button.setObjectName("primary")
-        self.download_button.setMinimumHeight(34)
         self.download_button.setToolTip("Start downloading all links currently in the queue.")
 
         self.cancel_button = QPushButton(t("home.stop_btn", "Cancel Active Queue"))
-        self.cancel_button.setMinimumHeight(34)
         self.cancel_button.setEnabled(False)
         self.cancel_button.setToolTip("Cancel ongoing download operations.")
 
@@ -1270,18 +1304,23 @@ class QtMainWindow(FramelessMainWindow):
         row3.addStretch(1)
         vbox.addLayout(row3)
 
-        # Row 4: Folder shortcut + right-aligned Advanced drawer toggle
+        # Row 4: Folder shortcut + right-aligned Plan pill & Advanced drawer toggle
         row4 = QHBoxLayout()
-        row4.setSpacing(10)
+        row4.setSpacing(8)
         self.open_folder_button = QPushButton(t("home.open_folder_short", "Open Folder"))
-        self.open_folder_button.setMinimumHeight(34)
         self.open_folder_button.setToolTip("Open the save directory in Windows File Explorer.")
+
+        self.plan_pill_btn = QPushButton(t("plan.pill_instant_remux", "⚡ Instant Remux"), self)
+        self.plan_pill_btn.setObjectName("DownloadPlanPill")
+        self.plan_pill_btn.setProperty("planMode", "instant_remux")
+        self.plan_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plan_pill_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.plan_pill_btn.clicked.connect(self._show_download_plan_dialog)
 
         self.advanced_toggle = QToolButton(self)
         self.advanced_toggle.setCheckable(True)
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setIconSize(QSize(15, 15))
-        self.advanced_toggle.setMinimumHeight(34)
         self.advanced_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.advanced_toggle.setText(t("home.advanced_btn", "Advanced"))
         self.advanced_toggle.setToolTip(t("home.advanced_options", "Advanced download & conversion options"))
@@ -1289,6 +1328,7 @@ class QtMainWindow(FramelessMainWindow):
 
         row4.addWidget(self.open_folder_button)
         row4.addStretch(1)
+        row4.addWidget(self.plan_pill_btn)
         row4.addWidget(self.advanced_toggle)
         vbox.addLayout(row4)
         return card
@@ -1902,7 +1942,13 @@ class QtMainWindow(FramelessMainWindow):
 
     def _connect_ui(self):
         self.url_text.textChanged.connect(self._schedule_preview)
+        self.url_text.textChanged.connect(self._refresh_download_plan_pill)
         self.video_radio.toggled.connect(self._sync_format_controls)
+        self.quality_combo.currentIndexChanged.connect(self._on_manual_option_changed)
+        self.output_format_combo.currentIndexChanged.connect(self._on_manual_option_changed)
+        self.output_path.textChanged.connect(self._refresh_download_plan_pill)
+        self.single_only_check.toggled.connect(self._refresh_download_plan_pill)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         self.cookie_file_input.textChanged.connect(self._invalidate_cookie_consent)
         self.browse_button.clicked.connect(self._choose_output_folder)
         self.open_folder_button.clicked.connect(self._open_output_folder)
@@ -1923,6 +1969,8 @@ class QtMainWindow(FramelessMainWindow):
             self.pattern_input,
         ):
             line_edit.textChanged.connect(self._update_advanced_override_indicators)
+        for line_edit in (self.format_id_input, self.video_bitrate_input):
+            line_edit.textChanged.connect(self._on_manual_option_changed)
         self.ffmpeg_path_input.textChanged.connect(self._update_ffmpeg_status_label)
         for combo in (
             self.cookie_browser_combo,
@@ -1936,9 +1984,20 @@ class QtMainWindow(FramelessMainWindow):
             self.compression_combo,
         ):
             combo.currentIndexChanged.connect(self._update_advanced_override_indicators)
+        for combo in (
+            self.video_codec_combo,
+            self.resolution_combo,
+            self.frame_rate_combo,
+            self.sample_rate_combo,
+            self.channel_combo,
+            self.compression_combo,
+        ):
+            combo.currentIndexChanged.connect(self._on_manual_option_changed)
         self.sponsorblock_mode_combo.currentIndexChanged.connect(
             self._sync_sponsorblock_categories_enabled
         )
+        for cb in getattr(self, "sponsorblock_category_checks", {}).values():
+            cb.toggled.connect(self._refresh_download_plan_pill)
         for check in (
             self.remember_cookie_path_check,
             self.download_subs_check,
@@ -1951,62 +2010,84 @@ class QtMainWindow(FramelessMainWindow):
             self.clean_sidecars_check,
         ):
             check.toggled.connect(self._update_advanced_override_indicators)
+        for check in (
+            self.embed_metadata_check,
+            self.embed_thumb_check,
+            self.embed_chapters_check,
+        ):
+            check.toggled.connect(self._on_manual_option_changed)
 
     def _restore_settings(self):
-        is_audio = self._config.get("format", "video") == "audio"
-        if is_audio:
-            self.audio_radio.setChecked(True)
-        else:
-            self.video_radio.setChecked(True)
-        self._sync_format_controls(not is_audio)
-        self._set_combo_value(self.quality_combo, self._config.get("quality"))
-        self._set_combo_value(self.output_format_combo, self._config.get("output_format"))
-        self.output_path.setText(self._config.get("output_dir") or get_default_output_dir())
-        self.single_only_check.setChecked(self._config.get("single_only", self._config.get("only_this_video", True)))
-        self._auto_ffmpeg_path = get_default_ffmpeg_path()
-        custom_ffmpeg = (self._config.get("ffmpeg_path") or "").strip()
-        self.ffmpeg_path_input.setText(custom_ffmpeg or self._auto_ffmpeg_path)
-        self._update_ffmpeg_status_label()
-        self._set_combo_value(self.cookie_browser_combo, self._config.get("cookies_browser"))
-        self.remember_cookie_path_check.setChecked(self._config.get("remember_cookie_file", False))
-        self.cookie_file_input.setText(self._config.get("cookies_file", ""))
-        self._cookie_file_approved = False
-        self._cookie_summary = None
-        self.proxy_input.setText(self._config.get("proxy", ""))
-        self.download_subs_check.setChecked(self._config.get("embed_subtitles", self._config.get("subtitles", False)))
-        self.auto_subs_check.setChecked(self._config.get("auto_subtitles", False))
-        self.sub_lang_input.setText(self._config.get("subtitle_langs", self._config.get("subtitle_languages", "en.*")))
-        self.embed_metadata_check.setChecked(self._config.get("embed_metadata", True))
-        self.embed_thumb_check.setChecked(self._config.get("embed_thumbnail", False))
-        self.live_start_check.setChecked(self._config.get("live_start_from_beginning", self._config.get("live_from_start", False)))
-        self.format_id_input.setText(self._config.get("exact_format_id", self._config.get("format_id", "")))
-        dup_policy = str(self._config.get("duplicate_policy") or "skip").strip().lower()
-        dup_idx = self.duplicate_policy_combo.findData(dup_policy)
-        self.duplicate_policy_combo.setCurrentIndex(dup_idx if dup_idx >= 0 else 0)
-        sb_mode = normalize_sponsorblock_mode(self._config.get("sponsorblock_mode", "off"))
-        sb_idx = self.sponsorblock_mode_combo.findData(sb_mode)
-        self.sponsorblock_mode_combo.setCurrentIndex(sb_idx if sb_idx >= 0 else 0)
-        if "sponsorblock_categories" in self._config:
-            sb_cats = normalize_sponsorblock_categories(self._config.get("sponsorblock_categories"))
-        else:
-            sb_cats = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
-        sb_cat_set = set(sb_cats)
-        for cat_key, cb in self.sponsorblock_category_checks.items():
-            cb.setChecked(cat_key in sb_cat_set)
-        self._sync_sponsorblock_categories_enabled()
-        self._set_combo_value(self.video_codec_combo, self._config.get("video_codec"))
-        self.video_bitrate_input.setText(self._config.get("video_bitrate", ""))
-        self._set_combo_value(self.resolution_combo, self._config.get("conversion_resolution"))
-        self._set_combo_value(self.frame_rate_combo, self._config.get("frame_rate"))
-        self._set_combo_value(self.sample_rate_combo, self._config.get("sample_rate"))
-        self._set_combo_value(self.channel_combo, self._config.get("channels"))
-        self._set_combo_value(self.compression_combo, self._config.get("compression_level"))
-        self.start_time_input.setText(self._config.get("start_time", ""))
-        self.end_time_input.setText(self._config.get("end_time", ""))
-        self.pattern_input.setText(self._config.get("filename_pattern", ""))
-        self.embed_chapters_check.setChecked(bool(self._config.get("embed_chapters", True)))
-        self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
-        self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
+        self._restoring_settings = True
+        try:
+            self._config["custom_presets"] = sanitize_custom_presets(
+                self._config.get("custom_presets", [])
+            )
+            saved_preset_id = str(self._config.get("active_preset_id") or "").strip()
+            if saved_preset_id and get_preset_by_id(saved_preset_id, self._config["custom_presets"]) is None:
+                saved_preset_id = ""
+            self._active_preset_id = saved_preset_id
+
+            is_audio = self._config.get("format", "video") == "audio"
+            with QSignalBlocker(self.video_radio), QSignalBlocker(self.audio_radio):
+                if is_audio:
+                    self.audio_radio.setChecked(True)
+                else:
+                    self.video_radio.setChecked(True)
+            self._sync_format_controls(not is_audio)
+            with QSignalBlocker(self.quality_combo):
+                self._set_combo_value(self.quality_combo, self._config.get("quality"))
+            with QSignalBlocker(self.output_format_combo):
+                self._set_combo_value(self.output_format_combo, self._config.get("output_format"))
+            self.output_path.setText(self._config.get("output_dir") or get_default_output_dir())
+            self.single_only_check.setChecked(self._config.get("single_only", self._config.get("only_this_video", True)))
+            self._auto_ffmpeg_path = get_default_ffmpeg_path()
+            custom_ffmpeg = (self._config.get("ffmpeg_path") or "").strip()
+            self.ffmpeg_path_input.setText(custom_ffmpeg or self._auto_ffmpeg_path)
+            self._update_ffmpeg_status_label()
+            self._set_combo_value(self.cookie_browser_combo, self._config.get("cookies_browser"))
+            self.remember_cookie_path_check.setChecked(self._config.get("remember_cookie_file", False))
+            self.cookie_file_input.setText(self._config.get("cookies_file", ""))
+            self._cookie_file_approved = False
+            self._cookie_summary = None
+            self.proxy_input.setText(self._config.get("proxy", ""))
+            self.download_subs_check.setChecked(self._config.get("embed_subtitles", self._config.get("subtitles", False)))
+            self.auto_subs_check.setChecked(self._config.get("auto_subtitles", False))
+            self.sub_lang_input.setText(self._config.get("subtitle_langs", self._config.get("subtitle_languages", "en.*")))
+            self.embed_metadata_check.setChecked(self._config.get("embed_metadata", True))
+            self.embed_thumb_check.setChecked(self._config.get("embed_thumbnail", False))
+            self.live_start_check.setChecked(self._config.get("live_start_from_beginning", self._config.get("live_from_start", False)))
+            self.format_id_input.setText(self._config.get("exact_format_id", self._config.get("format_id", "")))
+            dup_policy = str(self._config.get("duplicate_policy") or "skip").strip().lower()
+            dup_idx = self.duplicate_policy_combo.findData(dup_policy)
+            self.duplicate_policy_combo.setCurrentIndex(dup_idx if dup_idx >= 0 else 0)
+            sb_mode = normalize_sponsorblock_mode(self._config.get("sponsorblock_mode", "off"))
+            sb_idx = self.sponsorblock_mode_combo.findData(sb_mode)
+            self.sponsorblock_mode_combo.setCurrentIndex(sb_idx if sb_idx >= 0 else 0)
+            if "sponsorblock_categories" in self._config:
+                sb_cats = normalize_sponsorblock_categories(self._config.get("sponsorblock_categories"))
+            else:
+                sb_cats = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+            sb_cat_set = set(sb_cats)
+            for cat_key, cb in self.sponsorblock_category_checks.items():
+                cb.setChecked(cat_key in sb_cat_set)
+            self._sync_sponsorblock_categories_enabled()
+            self._set_combo_value(self.video_codec_combo, self._config.get("video_codec"))
+            self.video_bitrate_input.setText(self._config.get("video_bitrate", ""))
+            self._set_combo_value(self.resolution_combo, self._config.get("conversion_resolution"))
+            self._set_combo_value(self.frame_rate_combo, self._config.get("frame_rate"))
+            self._set_combo_value(self.sample_rate_combo, self._config.get("sample_rate"))
+            self._set_combo_value(self.channel_combo, self._config.get("channels"))
+            self._set_combo_value(self.compression_combo, self._config.get("compression_level"))
+            self.start_time_input.setText(self._config.get("start_time", ""))
+            self.end_time_input.setText(self._config.get("end_time", ""))
+            self.pattern_input.setText(self._config.get("filename_pattern", ""))
+            self.embed_chapters_check.setChecked(bool(self._config.get("embed_chapters", True)))
+            self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
+            self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
+        finally:
+            self._restoring_settings = False
+        self._rebuild_preset_combo()
         if hasattr(self, "audio_alerts_act"):
             self.audio_alerts_act.blockSignals(True)
             self.audio_alerts_act.setChecked(bool(self._config.get("audio_alerts", True)))
@@ -2195,20 +2276,23 @@ class QtMainWindow(FramelessMainWindow):
     def _sync_format_controls(self, video_selected):
         previous_quality = self.quality_combo.currentText()
         previous_output = self.output_format_combo.currentText()
-        self.quality_combo.clear()
-        self.output_format_combo.clear()
-        if video_selected:
-            self.quality_combo.addItems(VIDEO_QUALITIES)
-            self.output_format_combo.addItems(VIDEO_OUTPUT_FORMATS)
-        else:
-            self.quality_combo.addItems(AUDIO_QUALITIES)
-            self.output_format_combo.addItems(AUDIO_OUTPUT_FORMATS)
-        self._set_combo_value(self.quality_combo, previous_quality)
-        self._set_combo_value(self.output_format_combo, previous_output)
+        with QSignalBlocker(self.quality_combo), QSignalBlocker(self.output_format_combo):
+            self.quality_combo.clear()
+            self.output_format_combo.clear()
+            if video_selected:
+                self.quality_combo.addItems(VIDEO_QUALITIES)
+                self.output_format_combo.addItems(VIDEO_OUTPUT_FORMATS)
+            else:
+                self.quality_combo.addItems(AUDIO_QUALITIES)
+                self.output_format_combo.addItems(AUDIO_OUTPUT_FORMATS)
+            self._set_combo_value(self.quality_combo, previous_quality)
+            self._set_combo_value(self.output_format_combo, previous_output)
         for btn, is_active in ((self.video_radio, bool(video_selected)), (self.audio_radio, not bool(video_selected))):
             btn.setProperty("active", "true" if is_active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if not getattr(self, "_applying_preset", False) and not getattr(self, "_restoring_settings", False):
+            self._on_manual_option_changed()
 
     def _settings_from_ui(self, include_cookie_file=False):
         """Return every user-facing setting using the stable Qt configuration schema."""
@@ -2287,6 +2371,8 @@ class QtMainWindow(FramelessMainWindow):
             "clipboard_auto_start": bool(self._config.get("clipboard_auto_start", False)),
             "developer_mode": self._is_developer_mode_enabled(),
             "last_update_check": last_update_check,
+            "custom_presets": sanitize_custom_presets(self._config.get("custom_presets", [])),
+            "active_preset_id": str(getattr(self, "_active_preset_id", "") or "").strip(),
         }
 
     def _is_audio_alerts_enabled(self) -> bool:
@@ -2731,49 +2817,349 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "advanced_toggle"):
             base_label = t("home.advanced_btn", "Advanced")
             self.advanced_toggle.setText(f"{base_label} ({count})" if count > 0 else base_label)
+        self._refresh_download_plan_pill()
 
     def _reset_advanced_defaults(self):
-        auto_ffmpeg = getattr(self, "_auto_ffmpeg_path", "") or get_default_ffmpeg_path()
-        self.ffmpeg_path_input.setText(auto_ffmpeg)
-        self._update_ffmpeg_status_label()
-        self.cookie_browser_combo.setCurrentIndex(0)
-        self.cookie_file_input.clear()
-        self.remember_cookie_path_check.setChecked(False)
-        self._invalidate_cookie_consent()
-        self.proxy_input.clear()
-        self.download_subs_check.setChecked(False)
-        self.auto_subs_check.setChecked(False)
-        self.sub_lang_input.setText("en.*")
-        self.embed_metadata_check.setChecked(True)
-        self.embed_thumb_check.setChecked(False)
-        self.live_start_check.setChecked(False)
-        self.format_id_input.clear()
-        self.duplicate_policy_combo.setCurrentIndex(0)
-        if hasattr(self, "sponsorblock_mode_combo"):
-            self.sponsorblock_mode_combo.setCurrentIndex(0)
-        for cat_key, cb in getattr(self, "sponsorblock_category_checks", {}).items():
-            cb.setChecked(cat_key in DEFAULT_SPONSORBLOCK_CATEGORIES)
-        self._sync_sponsorblock_categories_enabled()
-        self.video_codec_combo.setCurrentIndex(0)
-        self.video_bitrate_input.clear()
-        self.resolution_combo.setCurrentIndex(0)
-        self.frame_rate_combo.setCurrentIndex(0)
-        self.sample_rate_combo.setCurrentIndex(0)
-        self.channel_combo.setCurrentIndex(0)
-        self.compression_combo.setCurrentIndex(0)
-        self.start_time_input.clear()
-        self.end_time_input.clear()
-        self.pattern_input.clear()
-        with QSignalBlocker(self.pattern_preset_combo):
-            self.pattern_preset_combo.setCurrentIndex(0)
-        if hasattr(self, "embed_chapters_check"):
-            self.embed_chapters_check.setChecked(True)
-        if hasattr(self, "split_chapters_check"):
-            self.split_chapters_check.setChecked(False)
-        self.clean_sidecars_check.setChecked(True)
+        self._restoring_settings = True
+        try:
+            auto_ffmpeg = getattr(self, "_auto_ffmpeg_path", "") or get_default_ffmpeg_path()
+            self.ffmpeg_path_input.setText(auto_ffmpeg)
+            self._update_ffmpeg_status_label()
+            self.cookie_browser_combo.setCurrentIndex(0)
+            self.cookie_file_input.clear()
+            self.remember_cookie_path_check.setChecked(False)
+            self._invalidate_cookie_consent()
+            self.proxy_input.clear()
+            self.download_subs_check.setChecked(False)
+            self.auto_subs_check.setChecked(False)
+            self.sub_lang_input.setText("en.*")
+            self.embed_metadata_check.setChecked(True)
+            self.embed_thumb_check.setChecked(False)
+            self.live_start_check.setChecked(False)
+            self.format_id_input.clear()
+            self.duplicate_policy_combo.setCurrentIndex(0)
+            if hasattr(self, "sponsorblock_mode_combo"):
+                self.sponsorblock_mode_combo.setCurrentIndex(0)
+            for cat_key, cb in getattr(self, "sponsorblock_category_checks", {}).items():
+                cb.setChecked(cat_key in DEFAULT_SPONSORBLOCK_CATEGORIES)
+            self._sync_sponsorblock_categories_enabled()
+            self.video_codec_combo.setCurrentIndex(0)
+            self.video_bitrate_input.clear()
+            self.resolution_combo.setCurrentIndex(0)
+            self.frame_rate_combo.setCurrentIndex(0)
+            self.sample_rate_combo.setCurrentIndex(0)
+            self.channel_combo.setCurrentIndex(0)
+            self.compression_combo.setCurrentIndex(0)
+            self.start_time_input.clear()
+            self.end_time_input.clear()
+            self.pattern_input.clear()
+            with QSignalBlocker(self.pattern_preset_combo):
+                self.pattern_preset_combo.setCurrentIndex(0)
+            if hasattr(self, "embed_chapters_check"):
+                self.embed_chapters_check.setChecked(True)
+            if hasattr(self, "split_chapters_check"):
+                self.split_chapters_check.setChecked(False)
+            self.clean_sidecars_check.setChecked(True)
+        finally:
+            self._restoring_settings = False
+        if getattr(self, "_active_preset_id", ""):
+            self._active_preset_id = ""
+            self._config["active_preset_id"] = ""
+            self._sync_preset_combo_selection()
         self._update_advanced_override_indicators()
         if self._persist_settings:
             self._save_settings()
+
+    # ------------------------------------------------------------------
+    # Smart / Creator / Custom Presets & Download Plan Pill
+    # ------------------------------------------------------------------
+
+    def _custom_presets_list(self) -> list[dict]:
+        cleaned = sanitize_custom_presets(self._config.get("custom_presets", []))
+        self._config["custom_presets"] = cleaned
+        return cleaned
+
+    def _add_preset_group_header(self, label: str) -> None:
+        combo = self.preset_combo
+        idx = combo.count()
+        combo.addItem(label, f"header:{label}")
+        model = combo.model()
+        item = model.item(idx) if hasattr(model, "item") else None
+        if item is not None:
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+
+    def _rebuild_preset_combo(self) -> None:
+        combo = getattr(self, "preset_combo", None)
+        if combo is None:
+            return
+        custom_dicts = self._custom_presets_list()
+        all_presets = list_all_presets(custom_dicts)
+        custom_presets = [p for p in all_presets if p.category == "custom"]
+
+        active_id = str(getattr(self, "_active_preset_id", "") or "").strip()
+        if active_id and get_preset_by_id(active_id, custom_dicts) is None:
+            active_id = ""
+            self._active_preset_id = ""
+
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem(t("presets.none_selected", "Custom / Manual"), "none:")
+
+            combo.insertSeparator(combo.count())
+            self._add_preset_group_header(t("presets.group_smart", "Smart Presets"))
+            for preset in SMART_PRESETS:
+                idx = combo.count()
+                combo.addItem(preset.name, f"preset:{preset.preset_id}")
+                if preset.notes:
+                    combo.setItemData(idx, preset.notes, Qt.ItemDataRole.ToolTipRole)
+
+            combo.insertSeparator(combo.count())
+            self._add_preset_group_header(t("presets.group_creator", "Creator Presets"))
+            for preset in CREATOR_PRESETS:
+                idx = combo.count()
+                combo.addItem(preset.name, f"preset:{preset.preset_id}")
+                if preset.notes:
+                    combo.setItemData(idx, preset.notes, Qt.ItemDataRole.ToolTipRole)
+
+            combo.insertSeparator(combo.count())
+            self._add_preset_group_header(t("presets.group_custom", "Custom Profiles"))
+            if custom_presets:
+                for preset in custom_presets:
+                    idx = combo.count()
+                    combo.addItem(preset.name, f"preset:{preset.preset_id}")
+                    if preset.notes:
+                        combo.setItemData(idx, preset.notes, Qt.ItemDataRole.ToolTipRole)
+            else:
+                empty_idx = combo.count()
+                combo.addItem(t("presets.no_custom", "No custom profiles"), "empty:")
+                model = combo.model()
+                item = model.item(empty_idx) if hasattr(model, "item") else None
+                if item is not None:
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+
+            combo.insertSeparator(combo.count())
+            combo.addItem(t("presets.save_current", "Save Current as Preset..."), "action:save_custom")
+            del_idx = combo.count()
+            combo.addItem(
+                t("presets.delete_active", "Delete Active Custom Preset..."),
+                "action:delete_custom",
+            )
+            self._update_delete_preset_item_enabled(del_idx)
+            self._select_preset_combo_by_id(active_id)
+
+    def _update_delete_preset_item_enabled(self, del_idx: int | None = None) -> None:
+        combo = getattr(self, "preset_combo", None)
+        if combo is None:
+            return
+        if del_idx is None:
+            del_idx = combo.findData("action:delete_custom")
+        if del_idx < 0:
+            return
+        active_id = str(getattr(self, "_active_preset_id", "") or "").strip()
+        can_delete = bool(
+            active_id
+            and not is_builtin_preset_id(active_id)
+            and get_preset_by_id(active_id, self._custom_presets_list()) is not None
+        )
+        model = combo.model()
+        item = model.item(del_idx) if hasattr(model, "item") else None
+        if item is not None:
+            item.setEnabled(can_delete)
+
+    def _select_preset_combo_by_id(self, preset_id: str) -> None:
+        combo = getattr(self, "preset_combo", None)
+        if combo is None:
+            return
+        target = f"preset:{preset_id}" if preset_id else "none:"
+        idx = combo.findData(target)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._update_delete_preset_item_enabled()
+
+    def _sync_preset_combo_selection(self) -> None:
+        combo = getattr(self, "preset_combo", None)
+        if combo is None:
+            return
+        with QSignalBlocker(combo):
+            self._select_preset_combo_by_id(str(getattr(self, "_active_preset_id", "") or "").strip())
+
+    def _on_manual_option_changed(self, *_args) -> None:
+        if not getattr(self, "_applying_preset", False) and not getattr(self, "_restoring_settings", False):
+            if getattr(self, "_active_preset_id", ""):
+                self._active_preset_id = ""
+                self._config["active_preset_id"] = ""
+                self._sync_preset_combo_selection()
+                if self._persist_settings:
+                    self._save_settings()
+        self._refresh_download_plan_pill()
+
+    def _on_preset_combo_changed(self, index: int) -> None:
+        combo = getattr(self, "preset_combo", None)
+        if combo is None or index < 0:
+            return
+        raw = str(combo.itemData(index) or "")
+        if ":" not in raw:
+            return
+        kind, value = raw.split(":", 1)
+        if kind == "none":
+            self._active_preset_id = ""
+            self._config["active_preset_id"] = ""
+            self._update_delete_preset_item_enabled()
+            self._refresh_download_plan_pill()
+            if self._persist_settings:
+                self._save_settings()
+            return
+        if kind == "preset":
+            self.apply_preset(value)
+            return
+        if kind == "action":
+            self._sync_preset_combo_selection()
+            if value == "save_custom":
+                self._prompt_save_custom_preset()
+            elif value == "delete_custom":
+                self._prompt_delete_active_custom_preset()
+
+    def apply_preset(self, preset_id: str) -> bool:
+        """Apply a built-in or custom preset by ID to the UI and persist selection."""
+        custom_dicts = self._custom_presets_list()
+        preset = get_preset_by_id(preset_id, custom_dicts)
+        if preset is None:
+            return False
+
+        updated = apply_preset_to_settings(preset, self._settings_from_ui())
+        self._applying_preset = True
+        try:
+            is_audio = updated.get("format", "video") == "audio"
+            with QSignalBlocker(self.video_radio), QSignalBlocker(self.audio_radio):
+                if is_audio:
+                    self.audio_radio.setChecked(True)
+                else:
+                    self.video_radio.setChecked(True)
+            self._sync_format_controls(not is_audio)
+            with QSignalBlocker(self.quality_combo):
+                self._set_combo_value(self.quality_combo, updated.get("quality"))
+            with QSignalBlocker(self.output_format_combo):
+                self._set_combo_value(self.output_format_combo, updated.get("output_format"))
+
+            self._set_combo_value(self.video_codec_combo, updated.get("video_codec"))
+            self.video_bitrate_input.setText(updated.get("video_bitrate", ""))
+            self._set_combo_value(self.resolution_combo, updated.get("conversion_resolution"))
+            self._set_combo_value(self.frame_rate_combo, updated.get("frame_rate"))
+            self._set_combo_value(self.sample_rate_combo, updated.get("sample_rate"))
+            self._set_combo_value(self.channel_combo, updated.get("channels"))
+            self._set_combo_value(self.compression_combo, updated.get("compression_level"))
+            self.embed_metadata_check.setChecked(bool(updated.get("embed_metadata", True)))
+            self.embed_thumb_check.setChecked(bool(updated.get("embed_thumbnail", False)))
+            self.embed_chapters_check.setChecked(bool(updated.get("embed_chapters", True)))
+            self.format_id_input.setText("")
+
+            self._active_preset_id = preset.preset_id
+            self._config["active_preset_id"] = preset.preset_id
+            self._sync_preset_combo_selection()
+        finally:
+            self._applying_preset = False
+
+        self._update_advanced_override_indicators()
+        if self._persist_settings:
+            self._save_settings()
+        self._show_inline_toast(
+            t("presets.applied_toast", "Preset applied: {name}", name=preset.name)
+        )
+        return True
+
+    def _prompt_save_custom_preset(self) -> bool:
+        name, ok = QInputDialog.getText(
+            self,
+            t("presets.save_dialog_title", "Save Custom Preset"),
+            t("presets.save_dialog_prompt", "Enter a name for this custom profile:"),
+        )
+        clean_name = str(name or "").strip()
+        if not ok or not clean_name:
+            return False
+        preset = build_preset_from_settings(clean_name, self._settings_from_ui())
+        self._config["custom_presets"] = save_custom_preset(self._custom_presets_list(), preset)
+        self._active_preset_id = preset.preset_id
+        self._config["active_preset_id"] = preset.preset_id
+        self._rebuild_preset_combo()
+        self._refresh_download_plan_pill()
+        if self._persist_settings:
+            self._save_settings()
+        self._show_inline_toast(
+            t("presets.saved_toast", "Saved custom preset: {name}", name=preset.name)
+        )
+        return True
+
+    def _prompt_delete_active_custom_preset(self) -> bool:
+        active_id = str(getattr(self, "_active_preset_id", "") or "").strip()
+        custom_dicts = self._custom_presets_list()
+        if not active_id or is_builtin_preset_id(active_id):
+            return False
+        preset = get_preset_by_id(active_id, custom_dicts)
+        if preset is None:
+            return False
+        answer = QMessageBox.question(
+            self,
+            t("presets.delete_dialog_title", "Delete Custom Preset"),
+            t(
+                "presets.delete_dialog_confirm",
+                "Delete custom preset '{name}'?",
+                name=preset.name,
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._config["custom_presets"] = delete_custom_preset(custom_dicts, active_id)
+        self._active_preset_id = ""
+        self._config["active_preset_id"] = ""
+        self._rebuild_preset_combo()
+        self._refresh_download_plan_pill()
+        if self._persist_settings:
+            self._save_settings()
+        self._show_inline_toast(
+            t("presets.deleted_toast", "Deleted custom preset: {name}", name=preset.name)
+        )
+        return True
+
+    def _current_preview_meta(self) -> dict | None:
+        preview = getattr(self, "_current_preview_data", None)
+        meta = dict(preview) if isinstance(preview, dict) else {}
+        first_url = self._first_url() if hasattr(self, "_first_url") else ""
+        if first_url and not meta.get("webpage_url") and not meta.get("url"):
+            meta["webpage_url"] = first_url
+        return meta or None
+
+    def _refresh_download_plan_pill(self, *_args) -> None:
+        pill = getattr(self, "plan_pill_btn", None)
+        if pill is None:
+            return
+        plan = build_download_plan(
+            self._settings_from_ui(),
+            preview_meta=self._current_preview_meta(),
+        )
+        is_remux = plan.execution_mode == "instant_remux"
+        pill.setText(
+            t("plan.pill_instant_remux", "⚡ Instant Remux")
+            if is_remux
+            else t("plan.pill_reencode", "⚙ Re-Encode")
+        )
+        if pill.property("planMode") != plan.execution_mode:
+            pill.setProperty("planMode", plan.execution_mode)
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
+        hint = t("plan.pill_tooltip_hint", "Click to inspect Download Plan & yt-dlp CLI command")
+        pill.setToolTip(f"{plan.format_summary}\n{plan.reason}\n\n{hint}")
+
+    def _show_download_plan_dialog(self) -> None:
+        dlg = DownloadPlanDialog(
+            self._settings_from_ui(include_cookie_file=True),
+            preview_meta=self._current_preview_meta(),
+            parent=self,
+        )
+        dlg.exec()
 
     def _on_title_theme_selected(self, name: str):
         if name in THEME_PRESETS:
@@ -3314,6 +3700,7 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_status.setText("Waiting for a link")
         self.download_thumbnail_btn.setEnabled(False)
         self._show_preview_placeholder()
+        self._refresh_download_plan_pill()
 
     def _set_preview_loading(self):
         self._showing_preview_placeholder = False
@@ -3350,6 +3737,7 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "preview_image"):
             self.preview_image.setPixmap(QPixmap())
             self.preview_image.setText("Thumbnail unavailable")
+        self._refresh_download_plan_pill()
 
     def _apply_preview(self, token, preview):
         if token != self._preview_token:
@@ -3377,6 +3765,7 @@ class QtMainWindow(FramelessMainWindow):
                 self.preview_image.setText("")
         else:
             self._show_preview_placeholder()
+        self._refresh_download_plan_pill()
 
     def _download_thumbnail_file(self):
         if not self._current_preview_data or not self._current_preview_data.get("thumbnail_url"):
@@ -5494,6 +5883,13 @@ class QtMainWindow(FramelessMainWindow):
             self.preview_status.setText(t("preview.waiting_status", "Waiting for a link"))
         if hasattr(self, "mode_lbl_widget"):
             self.mode_lbl_widget.setText(t("home.mode_label", "Mode"))
+        if hasattr(self, "preset_lbl_widget"):
+            self.preset_lbl_widget.setText(t("home.preset_lbl", "Preset:"))
+        if hasattr(self, "preset_combo"):
+            self.preset_combo.setToolTip(
+                t("presets.combo_tooltip", "Apply a Smart or Creator preset, or manage custom profiles.")
+            )
+            self._rebuild_preset_combo()
         if hasattr(self, "video_radio"):
             self.video_radio.setText(t("home.video_radio", "Video"))
         if hasattr(self, "audio_radio"):

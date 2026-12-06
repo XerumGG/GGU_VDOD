@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#107 开发版本 : v0.4.3",
+    "dev_build": "#108 开发版本 : v0.4.4",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "简洁",
     "log_filter_details": "详细",
     "log_filter_errors": "错误",
-    "cleaned_links_toast": "已清理链接 · 移除了 {count} 个重复项"
+    "cleaned_links_toast": "已清理链接 · 移除了 {count} 个重复项",
+    "preset_lbl": "预设:"
   },
   "preview": {
     "prev": "◄ 上一个",
@@ -403,5 +404,38 @@
     "indicator_badge": "剪贴板",
     "indicator_tooltip": "智能剪贴板监控已启用 — 正在监听复制的媒体链接",
     "queued_toast": "已将 {platform} 链接加入队列"
+  },
+  "presets": {
+    "combo_tooltip": "应用智能或创作者预设，或管理自定义配置。",
+    "none_selected": "自定义 / 手动",
+    "group_smart": "智能预设",
+    "group_creator": "创作者预设",
+    "group_custom": "自定义配置",
+    "no_custom": "暂无自定义配置",
+    "save_current": "将当前设置保存为预设...",
+    "delete_active": "删除当前自定义预设...",
+    "applied_toast": "已应用预设：{name}",
+    "save_dialog_title": "保存自定义预设",
+    "save_dialog_prompt": "请输入此自定义配置的名称：",
+    "saved_toast": "已保存自定义预设：{name}",
+    "delete_dialog_title": "删除自定义预设",
+    "delete_dialog_confirm": "确定要删除自定义预设“{name}”吗？",
+    "deleted_toast": "已删除自定义预设：{name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ 即时封装",
+    "pill_reencode": "⚙ 重新编码",
+    "pill_tooltip_hint": "点击查看下载计划和 yt-dlp 命令行",
+    "dialog_title": "下载计划与 yt-dlp 命令",
+    "header_title": "下载前执行计划",
+    "format_summary_lbl": "匹配格式",
+    "execution_reason_lbl": "执行模式",
+    "active_overrides_lbl": "生效的覆盖选项",
+    "no_overrides": "无 — 使用直出流默认设置",
+    "raw_cli_lbl": "原始 yt-dlp 命令",
+    "secrets_redacted": "敏感信息已脱敏",
+    "include_secrets": "包含敏感信息",
+    "include_secrets_tooltip": "在命令预览中显示代理凭据和 Cookie 文件路径。",
+    "copy_command": "复制命令"
   }
 }

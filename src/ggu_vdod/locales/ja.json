@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#107 開発ビルド : v0.4.3",
+    "dev_build": "#108 開発ビルド : v0.4.4",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -120,7 +120,8 @@
     "log_filter_simple": "簡易",
     "log_filter_details": "詳細",
     "log_filter_errors": "エラー",
-    "cleaned_links_toast": "リンクを整理しました · {count} 件の重複を削除"
+    "cleaned_links_toast": "リンクを整理しました · {count} 件の重複を削除",
+    "preset_lbl": "プリセット:"
   },
   "preview": {
     "prev": "◄ 前へ",
@@ -403,5 +404,38 @@
     "indicator_badge": "クリップボード",
     "indicator_tooltip": "スマートクリップボード監視が有効 — コピーされたメディアURLを監視中",
     "queued_toast": "{platform} のリンクをキューに追加しました"
+  },
+  "presets": {
+    "combo_tooltip": "スマートまたはクリエイタープリセットを適用するか、カスタムプロファイルを管理します。",
+    "none_selected": "カスタム / 手動",
+    "group_smart": "スマートプリセット",
+    "group_creator": "クリエイタープリセット",
+    "group_custom": "カスタムプロファイル",
+    "no_custom": "カスタムプロファイルなし",
+    "save_current": "現在の設定をプリセットとして保存...",
+    "delete_active": "選択中のカスタムプリセットを削除...",
+    "applied_toast": "プリセットを適用しました: {name}",
+    "save_dialog_title": "カスタムプリセットを保存",
+    "save_dialog_prompt": "このカスタムプロファイルの名前を入力してください:",
+    "saved_toast": "カスタムプリセットを保存しました: {name}",
+    "delete_dialog_title": "カスタムプリセットを削除",
+    "delete_dialog_confirm": "カスタムプリセット '{name}' を削除しますか？",
+    "deleted_toast": "カスタムプリセットを削除しました: {name}"
+  },
+  "plan": {
+    "pill_instant_remux": "⚡ 高速リマックス",
+    "pill_reencode": "⚙ 再エンコード",
+    "pill_tooltip_hint": "クリックしてダウンロードプランと yt-dlp CLI コマンドを確認",
+    "dialog_title": "ダウンロードプラン & yt-dlp コマンド",
+    "header_title": "ダウンロード前の実行プラン",
+    "format_summary_lbl": "一致フォーマット",
+    "execution_reason_lbl": "実行モード",
+    "active_overrides_lbl": "有効な上書き設定",
+    "no_overrides": "なし — ストリーム既定値を使用",
+    "raw_cli_lbl": "生の yt-dlp コマンド",
+    "secrets_redacted": "機密情報はマスク済み",
+    "include_secrets": "機密情報を含める",
+    "include_secrets_tooltip": "コマンドプレビューにプロキシ認証情報と Cookie ファイルパスを表示します。",
+    "copy_command": "コマンドをコピー"
   }
 }

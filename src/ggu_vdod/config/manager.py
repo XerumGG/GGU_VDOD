@@ -20,6 +20,7 @@ from ..core.constants import (
     clamp_scroll_speed,
     clamp_zoom_percent,
 )
+from ..core.presets import sanitize_custom_presets
 from .paths import get_default_output_dir
 from .store import config_lock, get_config_file, load_config, save_config
 
@@ -74,6 +75,7 @@ _OPTIONAL_STR_KEYS = frozenset({
     "start_time",
     "end_time",
     "filename_pattern",
+    "active_preset_id",
 })
 
 
@@ -189,6 +191,8 @@ def _normalize_settings(data) -> dict:
             merged["sponsorblock_categories"] = normalize_sponsorblock_categories(value)
         elif key == "theme_colors":
             merged["theme_colors"] = _coerce_theme_colors(value)
+        elif key == "custom_presets":
+            merged["custom_presets"] = sanitize_custom_presets(value)
         elif key in _BOOL_KEYS:
             merged[key] = _coerce_bool(value, merged[key])
         elif key in _NON_EMPTY_STR_KEYS:
@@ -246,6 +250,9 @@ def default_settings() -> dict:
         "start_time": "",
         "end_time": "",
         "filename_pattern": "",
+        # Presets
+        "custom_presets": [],
+        "active_preset_id": "",
         # Appearance & input
         "zoom_percent": ZOOM_DEFAULT_PERCENT,
         "font_family": "Segoe UI",
