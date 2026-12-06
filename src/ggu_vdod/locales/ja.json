@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#105 開発ビルド : v0.4.1",
+    "dev_build": "#106 開発ビルド : v0.4.2",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -259,7 +259,12 @@
     "channels": "音声チャンネル：",
     "compression": "圧縮率：",
     "pattern_lbl": "ファイル名パターン：",
-    "clean_sidecars": "変換完了後に一時ファイルを削除"
+    "clean_sidecars": "変換完了後に一時ファイルを削除",
+    "duplicate_policy": "重複時の処理:",
+    "duplicate_skip": "既存をスキップ",
+    "duplicate_better_only": "高画質のみ上書き",
+    "duplicate_rename": "自動リネーム",
+    "duplicate_overwrite": "上書き"
   },
   "converter": {
     "title": "ローカルFFmpegメディアコンバーター",
@@ -366,5 +371,13 @@
     "close_tooltip": "閉じる (Esc)",
     "start_time": "開始時刻",
     "end_time": "終了時刻"
+  },
+  "queue": {
+    "restore_banner_msg": "前回のセッションから未完了のダウンロードが {n} 件見つかりました。",
+    "restore_btn": "キューを復元",
+    "dismiss_btn": "閉じる",
+    "status_skipped_duplicate": "スキップ済み (重複)",
+    "status_skipped_best": "スキップ済み (既に最高品質)",
+    "status_skipped": "スキップ済み"
   }
 }

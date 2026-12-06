@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#105 विकास संस्करण : v0.4.1",
+    "dev_build": "#106 विकास संस्करण : v0.4.2",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -259,7 +259,12 @@
     "channels": "चैनल (Channels):",
     "compression": "संपीड़न (Compression):",
     "pattern_lbl": "फ़ाइल नाम पैटर्न (वैकल्पिक):",
-    "clean_sidecars": "रूपांतरण के बाद मध्यवर्ती फ़ाइलें हटाएं"
+    "clean_sidecars": "रूपांतरण के बाद मध्यवर्ती फ़ाइलें हटाएं",
+    "duplicate_policy": "डुप्लिकेट प्रबंधन:",
+    "duplicate_skip": "मौजूदा छोड़ें",
+    "duplicate_better_only": "केवल बेहतर गुणवत्ता",
+    "duplicate_rename": "स्वतः नाम बदलें",
+    "duplicate_overwrite": "ओवरराइट करें"
   },
   "converter": {
     "title": "लोकल एफएफएमपीईजी मीडिया कनवर्टर",
@@ -366,5 +371,13 @@
     "close_tooltip": "बंद करें (Esc)",
     "start_time": "प्रारंभ समय",
     "end_time": "समाप्ति समय"
+  },
+  "queue": {
+    "restore_banner_msg": "पिछले सत्र से {n} अधूरा/अधूरे डाउनलोड मिले।",
+    "restore_btn": "कतार पुनर्स्थापित करें",
+    "dismiss_btn": "खारिज करें",
+    "status_skipped_duplicate": "छोड़ा गया (डुप्लिकेट)",
+    "status_skipped_best": "छोड़ा गया (पहले से सर्वोत्तम गुणवत्ता)",
+    "status_skipped": "छोड़ा गया"
   }
 }

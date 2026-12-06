@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#105 开发版本 : v0.4.1",
+    "dev_build": "#106 开发版本 : v0.4.2",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -259,7 +259,12 @@
     "channels": "声道：",
     "compression": "压缩率：",
     "pattern_lbl": "文件名命名规则：",
-    "clean_sidecars": "转换完成后自动清理临时文件"
+    "clean_sidecars": "转换完成后自动清理临时文件",
+    "duplicate_policy": "重复处理:",
+    "duplicate_skip": "跳过已存在",
+    "duplicate_better_only": "仅更高画质",
+    "duplicate_rename": "自动重命名",
+    "duplicate_overwrite": "覆盖"
   },
   "converter": {
     "title": "本地 FFmpeg 媒体转换器",
@@ -366,5 +371,13 @@
     "close_tooltip": "关闭 (Esc)",
     "start_time": "开始时间",
     "end_time": "结束时间"
+  },
+  "queue": {
+    "restore_banner_msg": "发现上一次会话中有 {n} 个未完成的下载。",
+    "restore_btn": "恢复队列",
+    "dismiss_btn": "忽略",
+    "status_skipped_duplicate": "已跳过 (重复)",
+    "status_skipped_best": "已跳过 (已是最佳画质)",
+    "status_skipped": "已跳过"
   }
 }

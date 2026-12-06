@@ -40,6 +40,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "embed_thumbnail",
     "live_start_from_beginning",
     "exact_format_id",
+    "duplicate_policy",
     "video_codec",
     "video_bitrate",
     "conversion_resolution",
@@ -416,9 +417,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 42 _settings_from_ui() keys
+        # Preserve all 43 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 42
+        assert len(snapshot) == 43
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -899,3 +900,170 @@ def test_polish_preview_dimensions_card_symmetry_and_uniform_spacing(qt_app, iso
             assert (m.left(), m.top(), m.right(), m.bottom()) == (16, 16, 16, 16)
     finally:
         _cleanup_window(win, qt_app)
+
+
+def test_duplicate_policy_drawer_control_persistence_and_skipped_rendering(qt_app, isolated_env):
+    from ggu_vdod.ui.qt.controls import QueueItemDelegate
+
+    win = _make_window(qt_app, persist_settings=True)
+    reloaded = None
+    try:
+        win.resize(1280, 760)
+        win.show()
+        qt_app.processEvents()
+
+        # Archive DB must stay isolated inside tmp cfg_dir (never %LOCALAPPDATA%\GGU_VDOD)
+        assert win.archive_db.db_path == isolated_env["cfg_dir"] / "archive.db"
+
+        combo = win.duplicate_policy_combo
+        assert [combo.itemData(i) for i in range(combo.count())] == [
+            "skip",
+            "better_only",
+            "rename",
+            "overwrite",
+        ]
+        assert combo.currentData() == "skip"
+        assert win._settings_from_ui()["duplicate_policy"] == "skip"
+
+        # Selecting non-default policy updates override counter and persists to config.json
+        idx = combo.findData("better_only")
+        assert idx >= 0
+        combo.setCurrentIndex(idx)
+        qt_app.processEvents()
+        assert win._count_advanced_overrides() >= 1
+        assert win._settings_from_ui()["duplicate_policy"] == "better_only"
+        win._save_settings()
+
+        reloaded = _make_window(qt_app, persist_settings=False)
+        reloaded._config = isolated_env["manager"].snapshot()
+        reloaded._restore_settings()
+        assert reloaded.duplicate_policy_combo.currentData() == "better_only"
+        _cleanup_window(reloaded, qt_app)
+        reloaded = None
+
+        # Skipped job rendering: status_label, "skipped" role, and 100% progress
+        url = "https://example.com/watch?v=dup-skip"
+        win._queue_reset([("Duplicate Clip", url)])
+        win._on_queue_item_finished(
+            url,
+            True,
+            "video",
+            {
+                "skipped": True,
+                "status_label": "Skipped (Already best quality)",
+                "job": {"status": "skipped", "status_label": "Skipped (Already best quality)"},
+            },
+        )
+        assert win.queue_table.item(0, 2).text() == "Skipped (Already best quality)"
+        assert win.queue_table.item(0, 2).data(Qt.ItemDataRole.UserRole) == "skipped"
+        assert win.queue_table.item(0, 3).text() == "100%"
+
+        delegate = win.queue_table.itemDelegate()
+        assert isinstance(delegate, QueueItemDelegate)
+        img = QImage(640, 48, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        painter = QPainter(img)
+        try:
+            opt = QStyleOptionViewItem()
+            opt.rect = QRect(0, 0, 160, QueueItemDelegate.ROW_HEIGHT)
+            delegate.paint(painter, opt, win.queue_table.model().index(0, 2))
+        finally:
+            painter.end()
+
+        # Reset Defaults restores "skip"
+        win.advanced_drawer.reset_btn.click()
+        qt_app.processEvents()
+        assert win.duplicate_policy_combo.currentData() == "skip"
+    finally:
+        if reloaded is not None:
+            _cleanup_window(reloaded, qt_app)
+        _cleanup_window(win, qt_app)
+        assert win.archive_db._closed is True
+
+
+def test_startup_queue_restore_banner_show_restore_and_dismiss(qt_app, isolated_env):
+    from ggu_vdod.core.archive_db import ArchiveDB
+    from ggu_vdod.download.model import DownloadJob, JobStatus
+    from ggu_vdod.services.i18n import i18n
+
+    db_path = isolated_env["cfg_dir"] / "archive.db"
+    seed_jobs = [
+        DownloadJob(url="https://example.com/done", title="Done", status=JobStatus.COMPLETED, progress=100.0),
+        DownloadJob(url="https://example.com/one", title="Unfinished 1", status=JobStatus.DOWNLOADING, progress=42.0),
+        DownloadJob(url="https://example.com/two", title="Unfinished 2", status=JobStatus.QUEUED),
+    ]
+    with ArchiveDB(db_path) as seed_db:
+        seed_db.save_queue_snapshot(seed_jobs)
+
+    # 1. Startup detects unfinished jobs, shows banner above UrlInputCard without adding scrollbars, and Restore loads queue
+    win1 = _make_window(qt_app)
+    try:
+        win1.resize(1280, 760)
+        win1.show()
+        qt_app.processEvents()
+
+        assert win1.archive_db.db_path == db_path
+        banner = win1.queue_restore_banner
+        assert banner.isVisible() is True
+        assert "2" in banner.message_label.text()
+        assert win1.content_scroll.verticalScrollBar().maximum() == 0
+        assert win1.content_scroll.horizontalScrollBar().maximum() == 0
+
+        # Arabic RTL retranslation preserves {n} placeholder cleanly
+        i18n.set_language("ar", save_pref=False)
+        qt_app.processEvents()
+        assert "2" in banner.message_label.text()
+        i18n.set_language("en", save_pref=False)
+        qt_app.processEvents()
+
+        banner.restore_btn.click()
+        qt_app.processEvents()
+        assert banner.isVisible() is False
+        assert win1.queue_table.rowCount() == 2
+        assert win1.url_text.toPlainText().splitlines() == [
+            "https://example.com/one",
+            "https://example.com/two",
+        ]
+        assert win1.queue_clear_btn.isEnabled() is True
+
+        # Debounced 250ms timer schedules and persists progress updates, then completion clears snapshot
+        win1._apply_queue_progress_payload({
+            "url": "https://example.com/one",
+            "progress": 65,
+            "download_rate": "3 MiB/s",
+            "eta": "00:08",
+        })
+        assert win1._queue_snapshot_timer.interval() == 250
+        assert win1._queue_snapshot_timer.isActive() is True
+        win1._persist_queue_snapshot_now()
+        win1._queue_snapshot_timer.stop()
+        assert len(win1.archive_db.load_unfinished_queue()) == 2
+
+        win1._on_queue_item_finished("https://example.com/one", True, "video")
+        win1._on_queue_item_finished("https://example.com/two", True, "video")
+        win1._on_queue_completed(2, 0)
+        assert win1.archive_db.load_unfinished_queue() == []
+    finally:
+        _cleanup_window(win1, qt_app)
+        assert win1.archive_db._closed is True
+
+    # 2. Dismiss clears persisted snapshot and hides banner
+    with ArchiveDB(db_path) as seed_db:
+        seed_db.save_queue_snapshot([
+            DownloadJob(url="https://example.com/dismiss-me", title="Dismiss Me", status=JobStatus.QUEUED),
+        ])
+
+    win2 = _make_window(qt_app)
+    try:
+        win2.resize(1280, 760)
+        win2.show()
+        qt_app.processEvents()
+        assert win2.queue_restore_banner.isVisible() is True
+
+        win2.queue_restore_banner.dismiss_btn.click()
+        qt_app.processEvents()
+        assert win2.queue_restore_banner.isVisible() is False
+        assert win2.archive_db.load_unfinished_queue() == []
+    finally:
+        _cleanup_window(win2, qt_app)
+        assert win2.archive_db._closed is True

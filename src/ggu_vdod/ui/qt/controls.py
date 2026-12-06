@@ -596,6 +596,8 @@ class QueueItemDelegate(QStyledItemDelegate):
             return QColor(tokens["success"])
         if role == "cancelled" or text.startswith("cancelled"):
             return QColor(tokens["warn"])
+        if role == "skipped" or text.startswith("skipped"):
+            return QColor(tokens["warn"])
         if role == "failed" or text.startswith("failed"):
             return QColor(tokens["danger"])
         return QColor(tokens["text"])
@@ -1117,5 +1119,153 @@ class AdvancedOptionsDrawer(QWidget):
                 themed_icon("check", theme=active_theme, color=done_icon_color, size=15)
             )
             self.done_btn.setIconSize(QSize(15, 15))
+        finally:
+            self._applying_theme = False
+
+
+class QueueRestoreBanner(QFrame):
+    """Inline theme-aware banner offering crash-safe recovery of unfinished queue jobs."""
+
+    restore_requested = Signal()
+    dismiss_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("queueRestoreBanner")
+        self._unfinished_count = 0
+        self._applying_theme = False
+        self._i18n_connected = False
+
+        self.hide()
+        self._build_ui()
+        self.refresh_theme()
+        self._update_text()
+
+        try:
+            i18n.language_changed.connect(self.retranslate_ui)
+            self._i18n_connected = True
+        except Exception:
+            pass
+        self.destroyed.connect(self._disconnect_i18n)
+
+    def _disconnect_i18n(self, *_args):
+        if not getattr(self, "_i18n_connected", False):
+            return
+        self._i18n_connected = False
+        try:
+            i18n.language_changed.disconnect(self.retranslate_ui)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _build_ui(self):
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 5, 12, 5)
+        row.setSpacing(10)
+
+        self.icon_label = QLabel(self)
+        self.icon_label.setObjectName("restoreIcon")
+        self.icon_label.setFixedSize(20, 20)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.message_label = QLabel(self)
+        self.message_label.setObjectName("restoreMessage")
+        self.message_label.setWordWrap(True)
+        row.addWidget(self.message_label, 1)
+
+        self.restore_btn = QPushButton(self)
+        self.restore_btn.setObjectName("primary")
+        self.restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_btn.clicked.connect(self.restore_requested.emit)
+        row.addWidget(self.restore_btn, 0)
+
+        self.dismiss_btn = QPushButton(self)
+        self.dismiss_btn.setObjectName("restoreDismissBtn")
+        self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dismiss_btn.clicked.connect(self._on_dismiss_clicked)
+        row.addWidget(self.dismiss_btn, 0)
+
+    def _on_dismiss_clicked(self):
+        self._unfinished_count = 0
+        self.hide()
+        self.dismiss_requested.emit()
+
+    def _update_text(self):
+        count = max(0, int(self._unfinished_count))
+        self.message_label.setText(
+            t(
+                "queue.restore_banner_msg",
+                "Found {n} unfinished download(s) from your previous session.",
+                n=count,
+            )
+        )
+        self.restore_btn.setText(t("queue.restore_btn", "Restore Queue"))
+        self.dismiss_btn.setText(t("queue.dismiss_btn", "Dismiss"))
+
+    def show_unfinished(self, count: int) -> None:
+        self._unfinished_count = max(0, int(count))
+        if self._unfinished_count <= 0:
+            self.hide()
+            return
+        self._update_text()
+        self.refresh_theme()
+        self.show()
+
+    def retranslate_ui(self, _lang_code=None) -> None:
+        if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "message_label", None)):
+            self._disconnect_i18n()
+            return
+        self._update_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.FontChange,
+        ):
+            self.refresh_theme()
+
+    def refresh_theme(self, theme=None) -> None:
+        if getattr(self, "_applying_theme", False) or not _is_qt_valid(self):
+            return
+        self._applying_theme = True
+        try:
+            active_theme, tokens = _active_tokens(theme)
+            font_tokens = app_font_tokens()
+            base_pt = max(8, int(font_tokens["pt"]))
+            self.setStyleSheet(
+                f"""
+                QFrame#queueRestoreBanner {{
+                    background-color: {tokens['panel_bg']};
+                    border: 1px solid {tokens['border_strong']};
+                    border-radius: 6px;
+                }}
+                QFrame#queueRestoreBanner QLabel#restoreMessage {{
+                    background: transparent;
+                    color: {tokens['text']};
+                    font-size: {base_pt}pt;
+                    font-weight: 600;
+                }}
+                QFrame#queueRestoreBanner QPushButton {{
+                    padding: 4px 12px;
+                    min-height: 18px;
+                }}
+                """
+            )
+            pm = themed_icon("history", theme=active_theme, color=tokens["info"], size=18).pixmap(18, 18)
+            if not pm.isNull():
+                self.icon_label.setText("")
+                self.icon_label.setPixmap(pm)
+            if hasattr(self, "restore_btn"):
+                self.restore_btn.setIcon(
+                    themed_icon("history", theme=active_theme, color=tokens["accent_fg"], size=15)
+                )
+                self.restore_btn.setIconSize(QSize(15, 15))
+            if hasattr(self, "dismiss_btn"):
+                self.dismiss_btn.setIcon(
+                    themed_icon("cancel", theme=active_theme, color=tokens["text"], size=15)
+                )
+                self.dismiss_btn.setIconSize(QSize(15, 15))
         finally:
             self._applying_theme = False

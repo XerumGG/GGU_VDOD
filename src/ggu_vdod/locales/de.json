@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#105 Entwicklungs-Build : v0.4.1",
+    "dev_build": "#106 Entwicklungs-Build : v0.4.2",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -259,7 +259,12 @@
     "channels": "Audio-Kanäle:",
     "compression": "Komprimierung:",
     "pattern_lbl": "Dateinamensmuster:",
-    "clean_sidecars": "Temporäre Dateien nach Konvertierung löschen"
+    "clean_sidecars": "Temporäre Dateien nach Konvertierung löschen",
+    "duplicate_policy": "Duplikat-Behandlung:",
+    "duplicate_skip": "Vorhandene überspringen",
+    "duplicate_better_only": "Nur bessere Qualität",
+    "duplicate_rename": "Automatisch umbenennen",
+    "duplicate_overwrite": "Überschreiben"
   },
   "converter": {
     "title": "Lokaler FFmpeg-Medienkonverter",
@@ -366,5 +371,13 @@
     "close_tooltip": "Schließen (Esc)",
     "start_time": "Startzeit",
     "end_time": "Endzeit"
+  },
+  "queue": {
+    "restore_banner_msg": "{n} unvollständige(r) Download(s) aus der vorherigen Sitzung gefunden.",
+    "restore_btn": "Warteschlange wiederherstellen",
+    "dismiss_btn": "Verwerfen",
+    "status_skipped_duplicate": "Übersprungen (Duplikat)",
+    "status_skipped_best": "Übersprungen (Bereits beste Qualität)",
+    "status_skipped": "Übersprungen"
   }
 }

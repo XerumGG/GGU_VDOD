@@ -18,6 +18,7 @@ hiddenimports = [
     'pywintypes',
     'ggu_vdod.app',
     'ggu_vdod.core',
+    'ggu_vdod.core.archive_db',
     'ggu_vdod.core.constants',
     'ggu_vdod.core.formatting',
     'ggu_vdod.core.ingest',

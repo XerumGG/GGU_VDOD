@@ -21,13 +21,14 @@ from PySide6.QtWidgets import (
 )
 
 from ...config.paths import (
-    get_default_ffmpeg_path, get_default_output_dir,
+    get_config_dir, get_default_ffmpeg_path, get_default_output_dir,
 )
 from ...config.manager import settings_manager
 from ...config.store import (
-    compute_settings_fingerprint, load_history,
+    compute_settings_fingerprint, get_config_file, load_history,
     save_history, update_history_entry,
 )
+from ...core.archive_db import ArchiveDB
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
@@ -42,6 +43,7 @@ from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.log_buffer import LogBuffer, matches_filter_mode
 from ...core.url_utils import normalize_and_dedupe_urls
 from ...core.version import DEVELOPMENT_BUILD_LABEL
+from ...download.model import DownloadJob, JobStatus
 from ...preview.metadata import download_thumbnail_bytes
 from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
@@ -51,6 +53,7 @@ from .controls import (
     AnimatedToggleSwitch,
     NavigationRail,
     QueueItemDelegate,
+    QueueRestoreBanner,
     _escape_qt_amp,
 )
 from .frameless import CustomTitleBar, FramelessMainWindow
@@ -315,7 +318,16 @@ class QtDownloadWorker(QThread):
     error_occurred = Signal(str, str)
     queue_completed = Signal(int, int)
 
-    def __init__(self, urls, settings, parent=None):
+    def __init__(
+        self,
+        urls,
+        settings,
+        parent=None,
+        *,
+        archive_db=None,
+        archive_db_path=None,
+        on_queue_snapshot=None,
+    ):
         super().__init__(parent)
         self.urls = list(urls)
         self.settings = dict(settings or {})
@@ -340,6 +352,7 @@ class QtDownloadWorker(QThread):
                 worker.item_started.emit(url, index, total)
 
         import inspect
+        engine_params = inspect.signature(DownloadEngine.__init__).parameters
         engine_kwargs = {
             "log": self.log_emitted.emit,
             "status": self.status_updated.emit,
@@ -351,7 +364,13 @@ class QtDownloadWorker(QThread):
             "error": self.error_occurred.emit,
             "cancel": lambda: self.cancelled,
         }
-        if "on_item_finished" in inspect.signature(DownloadEngine.__init__).parameters:
+        if "archive_db" in engine_params and archive_db is not None:
+            engine_kwargs["archive_db"] = archive_db
+        if "archive_db_path" in engine_params and archive_db_path is not None:
+            engine_kwargs["archive_db_path"] = archive_db_path
+        if "on_queue_snapshot" in engine_params and on_queue_snapshot is not None:
+            engine_kwargs["on_queue_snapshot"] = on_queue_snapshot
+        if "on_item_finished" in engine_params:
             engine_kwargs["on_item_finished"] = _emit_item_finished
         else:
             def _fallback_item_finished(self_eng, url, success, format_type=None, result=None):
@@ -540,11 +559,15 @@ class QtMainWindow(FramelessMainWindow):
 
     def __init__(self, settings=None, persist_settings=True):
         super().__init__()
+        self.settings_manager = settings_manager
         if settings is None:
             self._config = settings_manager.snapshot()
         else:
             self._config = dict(settings)
         self._persist_settings = persist_settings
+        self._archive_db_path = self._resolve_archive_db_path()
+        self.archive_db = ArchiveDB(self._archive_db_path)
+        self._pending_restore_jobs = []
         self._preview_token = 0
         self._preview_workers = set()
         self._pending_preview_url = ""
@@ -593,6 +616,11 @@ class QtMainWindow(FramelessMainWindow):
         self._progress_flush_timer.setInterval(100)
         self._progress_flush_timer.timeout.connect(self._flush_pending_progress)
 
+        self._queue_snapshot_timer = QTimer(self)
+        self._queue_snapshot_timer.setSingleShot(True)
+        self._queue_snapshot_timer.setInterval(250)
+        self._queue_snapshot_timer.timeout.connect(self._persist_queue_snapshot_now)
+
         self.zoom_percent = clamp_zoom_percent(self._config.get("zoom_percent", ZOOM_DEFAULT_PERCENT))
         self.base_font_size = self._clamp_font_size(self._config.get("font_size", BASE_FONT_SIZE))
         self.font_family = self._config.get("font_family") or "Segoe UI"
@@ -627,6 +655,7 @@ class QtMainWindow(FramelessMainWindow):
         self._restore_settings()
         self._connect_ui()
         self._apply_preferences()
+        self._check_unfinished_queue_on_startup()
         self._i18n_connected = False
         try:
             i18n.language_changed.connect(self._retranslate_ui)
@@ -903,8 +932,18 @@ class QtMainWindow(FramelessMainWindow):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
+        self._top_zone_layout = QVBoxLayout()
+        self._top_zone_layout.setContentsMargins(0, 0, 0, 0)
+        self._top_zone_layout.setSpacing(0)
+
+        self.queue_restore_banner = QueueRestoreBanner(self)
+        self.queue_restore_banner.restore_requested.connect(self._restore_unfinished_queue)
+        self.queue_restore_banner.dismiss_requested.connect(self._dismiss_unfinished_queue)
+        self._top_zone_layout.addWidget(self.queue_restore_banner)
+
         self.url_card = self._build_url_input_card()
-        layout.addWidget(self.url_card)
+        self._top_zone_layout.addWidget(self.url_card)
+        layout.addLayout(self._top_zone_layout)
 
         middle_row = QHBoxLayout()
         middle_row.setContentsMargins(0, 0, 0, 0)
@@ -1225,7 +1264,7 @@ class QtMainWindow(FramelessMainWindow):
     def _build_lower_dock(self) -> QFrame:
         dock = QFrame()
         dock.setObjectName("LowerDock")
-        dock.setMinimumHeight(210)
+        dock.setMinimumHeight(140)
         vbox = QVBoxLayout(dock)
         vbox.setContentsMargins(16, 16, 16, 16)
         vbox.setSpacing(12)
@@ -1366,7 +1405,7 @@ class QtMainWindow(FramelessMainWindow):
         class _CompactQueueTable(QTableWidget):
             def sizeHint(self) -> QSize:
                 hint = super().sizeHint()
-                return QSize(hint.width(), 120)
+                return QSize(hint.width(), 72)
 
         self.queue_table = _CompactQueueTable()
         self.queue_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1580,6 +1619,22 @@ class QtMainWindow(FramelessMainWindow):
         fmt_id_row.addWidget(self.format_id_input, 1)
         fmt_id_row.addWidget(self.list_formats_btn)
         meta_vbox.addLayout(fmt_id_row)
+
+        dup_row = QHBoxLayout()
+        dup_row.setSpacing(10)
+        self.duplicate_policy_lbl = QLabel(t("advanced.duplicate_policy", "Duplicate handling:"))
+        self.duplicate_policy_combo = QComboBox()
+        self.duplicate_policy_combo.addItem(t("advanced.duplicate_skip", "Skip existing"), "skip")
+        self.duplicate_policy_combo.addItem(t("advanced.duplicate_better_only", "Better quality only"), "better_only")
+        self.duplicate_policy_combo.addItem(t("advanced.duplicate_rename", "Auto-rename"), "rename")
+        self.duplicate_policy_combo.addItem(t("advanced.duplicate_overwrite", "Overwrite"), "overwrite")
+        self.duplicate_policy_combo.setToolTip(
+            "Choose how previously downloaded media in your archive is handled."
+        )
+        _configure_drawer_input(self.duplicate_policy_combo)
+        dup_row.addWidget(self.duplicate_policy_lbl)
+        dup_row.addWidget(self.duplicate_policy_combo, 1)
+        meta_vbox.addLayout(dup_row)
         auth_vbox.addWidget(self.meta_box)
 
         # Page 1: Conversion & Trim
@@ -1787,6 +1842,7 @@ class QtMainWindow(FramelessMainWindow):
         self.ffmpeg_path_input.textChanged.connect(self._update_ffmpeg_status_label)
         for combo in (
             self.cookie_browser_combo,
+            self.duplicate_policy_combo,
             self.video_codec_combo,
             self.resolution_combo,
             self.frame_rate_combo,
@@ -1834,6 +1890,9 @@ class QtMainWindow(FramelessMainWindow):
         self.embed_thumb_check.setChecked(self._config.get("embed_thumbnail", False))
         self.live_start_check.setChecked(self._config.get("live_start_from_beginning", self._config.get("live_from_start", False)))
         self.format_id_input.setText(self._config.get("exact_format_id", self._config.get("format_id", "")))
+        dup_policy = str(self._config.get("duplicate_policy") or "skip").strip().lower()
+        dup_idx = self.duplicate_policy_combo.findData(dup_policy)
+        self.duplicate_policy_combo.setCurrentIndex(dup_idx if dup_idx >= 0 else 0)
         self._set_combo_value(self.video_codec_combo, self._config.get("video_codec"))
         self.video_bitrate_input.setText(self._config.get("video_bitrate", ""))
         self._set_combo_value(self.resolution_combo, self._config.get("conversion_resolution"))
@@ -2084,6 +2143,7 @@ class QtMainWindow(FramelessMainWindow):
             "embed_thumbnail": self.embed_thumb_check.isChecked(),
             "live_start_from_beginning": self.live_start_check.isChecked(),
             "exact_format_id": self.format_id_input.text().strip(),
+            "duplicate_policy": str(self.duplicate_policy_combo.currentData() or "skip"),
             "video_codec": self.video_codec_combo.currentText(),
             "video_bitrate": self.video_bitrate_input.text().strip(),
             "conversion_resolution": self.resolution_combo.currentText(),
@@ -2460,6 +2520,8 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if self.format_id_input.text().strip():
             count += 1
+        if str(self.duplicate_policy_combo.currentData() or "skip") != "skip":
+            count += 1
         if self.video_codec_combo.currentText() != "Auto":
             count += 1
         if self.video_bitrate_input.text().strip():
@@ -2508,6 +2570,7 @@ class QtMainWindow(FramelessMainWindow):
         self.embed_thumb_check.setChecked(False)
         self.live_start_check.setChecked(False)
         self.format_id_input.clear()
+        self.duplicate_policy_combo.setCurrentIndex(0)
         self.video_codec_combo.setCurrentIndex(0)
         self.video_bitrate_input.clear()
         self.resolution_combo.setCurrentIndex(0)
@@ -2563,6 +2626,8 @@ class QtMainWindow(FramelessMainWindow):
             self.nav_rail.refresh_theme(resolved_theme)
         if hasattr(self, "advanced_drawer"):
             self.advanced_drawer.refresh_theme(resolved_theme)
+        if hasattr(self, "queue_restore_banner"):
+            self.queue_restore_banner.refresh_theme(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 9px;"
@@ -3228,6 +3293,8 @@ class QtMainWindow(FramelessMainWindow):
                 "embed_thumbnail": self.embed_thumb_check.isChecked(),
                 "live_start_from_beginning": self.live_start_check.isChecked(),
                 "exact_format_id": self.format_id_input.text().strip(),
+                "duplicate_policy": str(self.duplicate_policy_combo.currentData() or "skip"),
+                "archive_db_path": str(self._archive_db_path),
                 "video_codec": self.video_codec_combo.currentText(),
                 "video_bitrate": self.video_bitrate_input.text().strip(),
                 "conversion_resolution": self.resolution_combo.currentText(),
@@ -3251,7 +3318,7 @@ class QtMainWindow(FramelessMainWindow):
                 u for u in urls
                 if completed_by_url.get(u, {}).get("fingerprint") == current_fingerprint
             ]
-            if duplicates:
+            if duplicates and settings.get("duplicate_policy", "skip") == "skip":
                 shown = "\n".join(duplicates[:6]) + ("\n…" if len(duplicates) > 6 else "")
                 box = QMessageBox(
                     QMessageBox.Icon.Warning,
@@ -3295,7 +3362,13 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_recovery_btn.setEnabled(False)
             self._queue_reset([("", u) for u in urls])
 
-            worker = QtDownloadWorker(urls, settings, self)
+            worker = QtDownloadWorker(
+                urls,
+                settings,
+                self,
+                archive_db=self.archive_db,
+                archive_db_path=self._archive_db_path,
+            )
             self._download_worker = worker
             worker.finished.connect(lambda w=worker: self._clear_download_worker(w))
             worker.finished.connect(worker.deleteLater)
@@ -3397,6 +3470,7 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_table.item(row, 3).setText(f"{progress:.0f}%")
         self.queue_table.item(row, 4).setText(data.get("download_rate") or "\u2014")
         self.queue_table.item(row, 5).setText(data.get("eta") or "\u2014")
+        self._schedule_queue_snapshot(immediate=False)
 
     def _flush_pending_progress(self, drop_url: str | None = None, drop_row: int | None = None):
         timer = getattr(self, "_progress_flush_timer", None)
@@ -3498,6 +3572,7 @@ class QtMainWindow(FramelessMainWindow):
                 self.queue_table.setItem(row, column, item)
             self._queue_rows.setdefault(url, row)
         self._update_dock_counts()
+        self._schedule_queue_snapshot(immediate=True)
 
     def _queue_row_for_url(self, url):
         row = self._queue_rows.get(url)
@@ -3543,6 +3618,8 @@ class QtMainWindow(FramelessMainWindow):
         if role == "completed":
             return tokens["success"]
         if role == "cancelled":
+            return tokens["warning"]
+        if role == "skipped":
             return tokens["warning"]
         if role == "failed":
             return tokens["danger"]
@@ -3592,6 +3669,7 @@ class QtMainWindow(FramelessMainWindow):
         row = self._queue_row_for_url(url)
         if row is not None:
             self.queue_table.item(row, 3).setText("0%")
+        self._schedule_queue_snapshot(immediate=True)
         if self._tray_state == "downloading":
             self._refresh_tray_appearance()
 
@@ -3639,7 +3717,25 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_table.item(row, 4).setText("\u2014")
             self.queue_table.item(row, 5).setText("\u2014")
         if succeeded:
-            self._queue_set_status(url, "Completed", "completed")
+            is_skipped = bool(
+                payload.get("skipped")
+                or (payload.get("job") or {}).get("status") == "skipped"
+            )
+            if is_skipped:
+                raw_label = str(
+                    payload.get("status_label")
+                    or (payload.get("job") or {}).get("status_label")
+                    or ""
+                ).strip()
+                if raw_label == "Skipped (Already best quality)":
+                    status_text = t("queue.status_skipped_best", "Skipped (Already best quality)")
+                elif raw_label == "Skipped (Duplicate)" or not raw_label:
+                    status_text = t("queue.status_skipped_duplicate", "Skipped (Duplicate)")
+                else:
+                    status_text = raw_label
+                self._queue_set_status(url, status_text, "skipped")
+            else:
+                self._queue_set_status(url, "Completed", "completed")
         else:
             is_cancelled = bool(
                 (payload.get("job") or {}).get("status") == "cancelled"
@@ -3647,6 +3743,7 @@ class QtMainWindow(FramelessMainWindow):
             )
             if is_cancelled:
                 self._queue_set_status(url, "Cancelled", "cancelled")
+                self._schedule_queue_snapshot(immediate=True)
                 return
             details = self._failed_by_url.get(url)
             if details is None and (payload.get("error") or payload.get("error_code")):
@@ -3656,6 +3753,7 @@ class QtMainWindow(FramelessMainWindow):
                 self._apply_queue_failure_details(url, details)
             else:
                 self._queue_set_status(url, "Failed", "failed")
+        self._schedule_queue_snapshot(immediate=True)
         if self._tray_state == "downloading":
             self._refresh_tray_appearance()
 
@@ -3665,13 +3763,26 @@ class QtMainWindow(FramelessMainWindow):
         for row in range(self.queue_table.rowCount()):
             item = self.queue_table.item(row, 2)
             if item and item.text() == "Queued":
-                item.setText("Skipped")
+                item.setText(t("queue.status_skipped", "Skipped"))
         has_failures = any(
             (self.queue_table.item(r, 2) or QTableWidgetItem("")).text().startswith("Failed")
             for r in range(self.queue_table.rowCount())
         ) or bool(self._failed_this_run)
         self.queue_retry_btn.setEnabled(has_failures)
         self.queue_recovery_btn.setEnabled(bool(self._failed_this_run))
+        unfinished_jobs = [j for j in self._collect_queue_jobs_from_table() if not j.is_terminal]
+        if not unfinished_jobs:
+            snap_timer = getattr(self, "_queue_snapshot_timer", None)
+            if snap_timer is not None and snap_timer.isActive():
+                snap_timer.stop()
+            db = getattr(self, "archive_db", None)
+            if db is not None and not getattr(db, "_closed", False):
+                try:
+                    db.clear_queue_snapshot()
+                except Exception as exc:
+                    logger.warning("Failed clearing queue snapshot on completion: %s", exc)
+        else:
+            self._schedule_queue_snapshot(immediate=True)
 
     def _clear_queue_view(self):
         self._pending_transfer_state = None
@@ -3696,6 +3807,211 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_clear_btn.setEnabled(False)
         self.queue_retry_btn.setEnabled(False)
         self._update_dock_counts()
+        snap_timer = getattr(self, "_queue_snapshot_timer", None)
+        if snap_timer is not None and snap_timer.isActive():
+            snap_timer.stop()
+        db = getattr(self, "archive_db", None)
+        if db is not None and not getattr(db, "_closed", False):
+            try:
+                db.clear_queue_snapshot()
+            except Exception as exc:
+                logger.warning("Failed clearing queue snapshot: %s", exc)
+
+    def _resolve_archive_db_path(self) -> Path:
+        explicit = self._config.get("archive_db_path")
+        if explicit:
+            return Path(explicit)
+        mgr = getattr(self, "settings_manager", None) or settings_manager
+        mgr_path = getattr(mgr, "path", None)
+        if mgr_path:
+            return Path(mgr_path).parent / "archive.db"
+        loaded_source = getattr(mgr, "_loaded_source", None)
+        if loaded_source:
+            return Path(loaded_source).parent / "archive.db"
+        cfg_file = get_config_file()
+        if cfg_file:
+            return Path(cfg_file).parent / "archive.db"
+        return Path(get_config_dir()) / "archive.db"
+
+    def _collect_queue_jobs_from_table(self) -> list[DownloadJob]:
+        if not hasattr(self, "queue_table"):
+            return []
+        jobs: list[DownloadJob] = []
+        fmt = str(self._config.get("format", "video"))
+        quality = str(self._config.get("quality", ""))
+        out_fmt = str(self._config.get("output_format", ""))
+        out_dir = str(self._config.get("output_dir", ""))
+        for row in range(self.queue_table.rowCount()):
+            title_item = self.queue_table.item(row, 1)
+            status_item = self.queue_table.item(row, 2)
+            prog_item = self.queue_table.item(row, 3)
+            speed_item = self.queue_table.item(row, 4)
+            eta_item = self.queue_table.item(row, 5)
+
+            url = ""
+            title = ""
+            if title_item is not None:
+                url = str(title_item.data(Qt.ItemDataRole.UserRole) or title_item.text() or "").strip()
+                title = str(title_item.text() or "").strip()
+            if not url:
+                continue
+
+            role = str(status_item.data(Qt.ItemDataRole.UserRole) or "").strip().lower() if status_item else ""
+            raw_status = str(status_item.text() or "").strip() if status_item else ""
+            lower_status = raw_status.lower()
+            if role == "downloading" or lower_status.startswith("downloading"):
+                status = JobStatus.DOWNLOADING
+            elif role == "completed" or lower_status.startswith("completed"):
+                status = JobStatus.COMPLETED
+            elif role == "skipped" or lower_status.startswith("skipped"):
+                status = JobStatus.SKIPPED
+            elif role == "failed" or lower_status.startswith("failed"):
+                status = JobStatus.FAILED
+            elif role == "cancelled" or lower_status.startswith("cancelled"):
+                status = JobStatus.CANCELLED
+            elif lower_status.startswith("paused"):
+                status = JobStatus.PAUSED
+            elif lower_status.startswith("retrying"):
+                status = JobStatus.RETRYING
+            else:
+                status = JobStatus.QUEUED
+
+            progress = 0.0
+            if prog_item is not None:
+                raw_prog = str(prog_item.text() or "").replace("%", "").strip()
+                try:
+                    progress = float(raw_prog)
+                except ValueError:
+                    progress = 0.0
+
+            jobs.append(
+                DownloadJob(
+                    url=url,
+                    title="" if title == url else title,
+                    format=fmt,
+                    quality=quality,
+                    output_format=out_fmt,
+                    output_dir=out_dir,
+                    status=status,
+                    status_label=raw_status if status == JobStatus.SKIPPED else "",
+                    progress=progress,
+                    speed=str(speed_item.text() or "0 B/s") if speed_item else "0 B/s",
+                    eta=str(eta_item.text() or "—") if eta_item else "—",
+                    extra={"job_id": f"ui-row-{row}:{url}"},
+                )
+            )
+        return jobs
+
+    def _schedule_queue_snapshot(self, *, immediate: bool = False) -> None:
+        db = getattr(self, "archive_db", None)
+        if db is None or getattr(db, "_closed", False):
+            return
+        timer = getattr(self, "_queue_snapshot_timer", None)
+        if immediate:
+            if timer is not None and timer.isActive():
+                timer.stop()
+            self._persist_queue_snapshot_now()
+        elif timer is not None:
+            timer.start()
+
+    def _persist_queue_snapshot_now(self) -> None:
+        db = getattr(self, "archive_db", None)
+        if db is None or getattr(db, "_closed", False):
+            return
+        jobs = self._collect_queue_jobs_from_table()
+        try:
+            if jobs:
+                db.save_queue_snapshot(jobs)
+            else:
+                db.clear_queue_snapshot()
+        except Exception as exc:
+            logger.warning("Failed persisting UI queue snapshot: %s", exc)
+
+    def _sync_top_zone_spacing(self) -> None:
+        top_zone = getattr(self, "_top_zone_layout", None)
+        banner = getattr(self, "queue_restore_banner", None)
+        if top_zone is not None and banner is not None:
+            top_zone.setSpacing(6 if not banner.isHidden() else 0)
+
+    def _check_unfinished_queue_on_startup(self) -> None:
+        db = getattr(self, "archive_db", None)
+        banner = getattr(self, "queue_restore_banner", None)
+        if db is None or banner is None or getattr(db, "_closed", False):
+            self._pending_restore_jobs = []
+            return
+        try:
+            unfinished = db.load_unfinished_queue()
+        except Exception as exc:
+            logger.warning("Failed loading unfinished queue snapshot: %s", exc)
+            unfinished = []
+        self._pending_restore_jobs = list(unfinished)
+        if self._pending_restore_jobs:
+            banner.show_unfinished(len(self._pending_restore_jobs))
+        else:
+            banner.hide()
+        self._sync_top_zone_spacing()
+
+    def _restore_unfinished_queue(self) -> None:
+        jobs = list(getattr(self, "_pending_restore_jobs", []) or [])
+        if not jobs:
+            db = getattr(self, "archive_db", None)
+            if db is not None and not getattr(db, "_closed", False):
+                try:
+                    jobs = db.load_unfinished_queue()
+                except Exception as exc:
+                    logger.warning("Failed reloading unfinished queue: %s", exc)
+                    jobs = []
+        banner = getattr(self, "queue_restore_banner", None)
+        if banner is not None:
+            banner.hide()
+        self._sync_top_zone_spacing()
+        self._pending_restore_jobs = []
+        if not jobs:
+            return
+
+        pairs = [(job.title or job.url, job.url) for job in jobs if job.url]
+        if pairs:
+            self._queue_reset(pairs)
+            for row, job in enumerate(jobs):
+                if row >= self.queue_table.rowCount():
+                    break
+                if job.status == JobStatus.PAUSED:
+                    self._queue_set_status(job.url, "Paused")
+                elif job.status == JobStatus.RETRYING:
+                    self._queue_set_status(job.url, "Retrying")
+                if job.progress > 0:
+                    prog_item = self.queue_table.item(row, 3)
+                    if prog_item is not None:
+                        prog_item.setText(f"{job.progress:.0f}%")
+            self.queue_clear_btn.setEnabled(True)
+            if hasattr(self, "transfer_status"):
+                self.transfer_status.set_transfer_state(
+                    status="Status: Ready",
+                    download_rate="0 B/s",
+                    upload_rate="0 B/s",
+                    transferred="0 B",
+                    eta="—",
+                    progress=0,
+                )
+            existing = [line.strip() for line in self.url_text.toPlainText().splitlines() if line.strip()]
+            merged_urls = list(dict.fromkeys([*existing, *(url for _title, url in pairs)]))
+            self.url_text.setPlainText("\n".join(merged_urls))
+            self.log_box.appendPlainText(
+                f"[INFO] Restored {len(pairs)} unfinished download(s) from previous session."
+            )
+
+    def _dismiss_unfinished_queue(self) -> None:
+        self._pending_restore_jobs = []
+        banner = getattr(self, "queue_restore_banner", None)
+        if banner is not None:
+            banner.hide()
+        self._sync_top_zone_spacing()
+        db = getattr(self, "archive_db", None)
+        if db is not None and not getattr(db, "_closed", False):
+            try:
+                db.clear_queue_snapshot()
+            except Exception as exc:
+                logger.warning("Failed clearing dismissed queue snapshot: %s", exc)
 
     def _retry_failed_from_queue(self):
         failed = []
@@ -4282,7 +4598,7 @@ class QtMainWindow(FramelessMainWindow):
         output_dir = str(payload.get("output_dir") or "")
         final_file = str(payload.get("final_file") or "")
         if succeeded:
-            history_status = "Completed"
+            history_status = "Skipped" if payload.get("skipped") else "Completed"
         else:
             is_cancelled = bool(
                 (payload.get("job") or {}).get("status") == "cancelled"
@@ -4327,6 +4643,9 @@ class QtMainWindow(FramelessMainWindow):
         sched_timer = getattr(self, "_scheduled_update_timer", None)
         if sched_timer is not None:
             sched_timer.stop()
+        snap_timer = getattr(self, "_queue_snapshot_timer", None)
+        if snap_timer is not None:
+            snap_timer.stop()
         self._pending_error_alerts.clear()
         if self._active_error_alert is not None:
             try:
@@ -4352,6 +4671,9 @@ class QtMainWindow(FramelessMainWindow):
                 i18n.language_changed.disconnect(banner.retranslate_ui)
             except (RuntimeError, TypeError):
                 pass
+        restore_banner = getattr(self, "queue_restore_banner", None)
+        if restore_banner is not None and hasattr(restore_banner, "_disconnect_i18n"):
+            restore_banner._disconnect_i18n()
         if self._download_worker and self._download_worker.isRunning():
             self._download_worker.cancel()
             detach_running_worker(self._download_worker, grace_ms=2500)
@@ -4369,6 +4691,13 @@ class QtMainWindow(FramelessMainWindow):
         for worker_attr in ("_verify_worker", "_uninstall_worker", "_restart_worker"):
             detach_running_worker(getattr(self, worker_attr, None), grace_ms=400)
         self._save_settings()
+
+        db = getattr(self, "archive_db", None)
+        if db is not None:
+            try:
+                db.close()
+            except Exception as exc:
+                logger.debug("Failed closing archive DB during close: %s", exc)
 
         try:
             self._sleep_inhibitor.release_all()
@@ -5026,6 +5355,13 @@ class QtMainWindow(FramelessMainWindow):
             self.exact_format_lbl.setText(t("advanced.custom_format", "Exact format ID(s) (optional):"))
         if hasattr(self, "list_formats_btn"):
             self.list_formats_btn.setText(t("advanced.list_formats", "List formats"))
+        if hasattr(self, "duplicate_policy_lbl"):
+            self.duplicate_policy_lbl.setText(t("advanced.duplicate_policy", "Duplicate handling:"))
+        if hasattr(self, "duplicate_policy_combo") and self.duplicate_policy_combo.count() >= 4:
+            self.duplicate_policy_combo.setItemText(0, t("advanced.duplicate_skip", "Skip existing"))
+            self.duplicate_policy_combo.setItemText(1, t("advanced.duplicate_better_only", "Better quality only"))
+            self.duplicate_policy_combo.setItemText(2, t("advanced.duplicate_rename", "Auto-rename"))
+            self.duplicate_policy_combo.setItemText(3, t("advanced.duplicate_overwrite", "Overwrite"))
         if hasattr(self, "conv_box"):
             self.conv_box.setTitle(_escape_qt_amp(t("advanced.conversion_group", "Local conversion settings")))
         if hasattr(self, "trim_box"):
@@ -5098,6 +5434,8 @@ class QtMainWindow(FramelessMainWindow):
             ])
         if hasattr(self, "update_banner") and hasattr(self.update_banner, "retranslate_ui"):
             self.update_banner.retranslate_ui()
+        if hasattr(self, "queue_restore_banner") and hasattr(self.queue_restore_banner, "retranslate_ui"):
+            self.queue_restore_banner.retranslate_ui()
 
         # Navigation Rail & Adapter Tabs
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):

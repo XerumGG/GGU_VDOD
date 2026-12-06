@@ -9,6 +9,7 @@ from copy import deepcopy
 import logging
 import threading
 
+from ..core.archive_db import DUPLICATE_POLICIES
 from ..core.constants import (
     DEFAULT_KEY_BINDINGS,
     SCROLL_SPEED_DEFAULT,
@@ -137,6 +138,11 @@ def _normalize_settings(data) -> dict:
             )
         elif key == "format":
             merged["format"] = value if value in ("video", "audio") else merged["format"]
+        elif key == "duplicate_policy":
+            if isinstance(value, str):
+                candidate = value.strip().lower()
+                if candidate in DUPLICATE_POLICIES:
+                    merged["duplicate_policy"] = candidate
         elif key == "theme_colors":
             merged["theme_colors"] = _coerce_theme_colors(value)
         elif key in _BOOL_KEYS:
@@ -164,6 +170,7 @@ def default_settings() -> dict:
         "single_only": True,
         "exact_format_id": "",
         "clean_sidecars": True,
+        "duplicate_policy": "skip",
         # Tools & network
         "ffmpeg_path": "",
         "cookies_browser": "None",

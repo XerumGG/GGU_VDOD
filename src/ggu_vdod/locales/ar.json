@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#105 إصدار التطوير : v0.4.1",
+    "dev_build": "#106 إصدار التطوير : v0.4.2",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -259,7 +259,12 @@
     "channels": "القنوات:",
     "compression": "الضغط:",
     "pattern_lbl": "نمط اسم الملف (اختياري):",
-    "clean_sidecars": "حذف الملفات المؤقتة بعد اكتمال التحويل"
+    "clean_sidecars": "حذف الملفات المؤقتة بعد اكتمال التحويل",
+    "duplicate_policy": "معالجة التكرار:",
+    "duplicate_skip": "تخطي الموجود",
+    "duplicate_better_only": "الجودة الأفضل فقط",
+    "duplicate_rename": "إعادة التسمية تلقائيًا",
+    "duplicate_overwrite": "الكتابة فوق الملف"
   },
   "converter": {
     "title": "محول الوسائط المحلي FFmpeg",
@@ -366,5 +371,13 @@
     "close_tooltip": "إغلاق (Esc)",
     "start_time": "وقت البدء",
     "end_time": "وقت الانتهاء"
+  },
+  "queue": {
+    "restore_banner_msg": "تم العثور على {n} تنزيل(ات) غير مكتملة من جلستك السابقة.",
+    "restore_btn": "استعادة القائمة",
+    "dismiss_btn": "تجاهل",
+    "status_skipped_duplicate": "تم التخطي (مكرر)",
+    "status_skipped_best": "تم التخطي (أعلى جودة متوفرة بالفعل)",
+    "status_skipped": "تم التخطي"
   }
 }

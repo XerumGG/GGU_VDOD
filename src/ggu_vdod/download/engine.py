@@ -9,6 +9,7 @@ import contextlib
 import inspect
 import logging
 import os
+from pathlib import Path
 import re
 import shlex
 import shutil
@@ -31,6 +32,12 @@ from ..conversion.options import (
     FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, _extract_sidecar_stem,
     audio_conversion_args, clean_video_sidecars, output_template, video_conversion_args,
 )
+from ..core.archive_db import (
+    ArchiveDB,
+    ArchivedRecord,
+    build_media_key,
+    evaluate_duplicate_policy,
+)
 from ..core.constants import (
     AUDIO_FORMAT_EXTENSIONS, HEIGHT_MAP, MAX_RETRIES, RETRY_WAIT_SECONDS,
     VIDEO_FORMAT_EXTENSIONS,
@@ -42,7 +49,7 @@ from ..services.network import (
     explain_download_error, looks_like_bot_check, looks_like_connection_error,
     looks_like_cookie_database_error, looks_like_subtitle_rate_limit,
 )
-from .model import DownloadJob, make_job
+from .model import DownloadJob, JobStatus, make_job
 
 logger = logging.getLogger(__name__)
 
@@ -801,6 +808,9 @@ class DownloadEngine:
         cancel=None,
         on_item_started=None,
         on_item_finished=None,
+        archive_db: ArchiveDB | None = None,
+        archive_db_path: Path | str | None = None,
+        on_queue_snapshot=None,
     ):
         self.settings = dict(settings or {})
         self._log = log or (lambda message: None)
@@ -811,8 +821,97 @@ class DownloadEngine:
         self._cancel = cancel or (lambda: False)
         self._on_item_started_cb = on_item_started
         self._on_item_finished_cb = on_item_finished
+        self._archive_db: ArchiveDB | None = archive_db
+        self._archive_db_path: Path | str | None = archive_db_path
+        self._active_archive_db: ArchiveDB | None = None
+        self._on_queue_snapshot_cb = on_queue_snapshot
+        self._queue_jobs: list[DownloadJob] = []
         self.jobs: dict[str, DownloadJob] = {}
         self.current_job: DownloadJob | None = None
+
+    @property
+    def archive_db(self) -> ArchiveDB | None:
+        """Return the caller-supplied or active ArchiveDB instance, if any."""
+        return self._archive_db or self._active_archive_db
+
+    def _resolve_archive_db_path(self) -> Path | None:
+        raw = self._archive_db_path or self.settings.get("archive_db_path")
+        return Path(raw) if raw else None
+
+    @contextlib.contextmanager
+    def _open_archive_db(self):
+        """Yield an ArchiveDB instance, closing it on exit only if opened internally."""
+        if self._archive_db is not None:
+            yield self._archive_db
+            return
+        if self._active_archive_db is not None:
+            yield self._active_archive_db
+            return
+        db = ArchiveDB(self._resolve_archive_db_path())
+        self._active_archive_db = db
+        try:
+            yield db
+        finally:
+            self._active_archive_db = None
+            db.close()
+
+    @staticmethod
+    def _extract_media_metadata(info, is_audio: bool = False) -> tuple[str, str, str, int, int]:
+        """Extract (extractor, video_id, format_id, height, abr) from yt-dlp info dict."""
+        if not isinstance(info, dict):
+            return "", "", "", 0, 0
+        extractor = str(
+            info.get("extractor")
+            or info.get("extractor_key")
+            or info.get("ie_key")
+            or ""
+        ).strip()
+        video_id = str(info.get("id") or "").strip()
+
+        candidates = [info]
+        for list_key in ("requested_formats", "requested_downloads"):
+            items = info.get(list_key)
+            if isinstance(items, (list, tuple)):
+                candidates.extend(item for item in items if isinstance(item, dict))
+
+        heights: list[int] = []
+        abrs: list[int] = []
+        for item in candidates:
+            raw_h = item.get("height")
+            if raw_h is not None and not isinstance(raw_h, bool):
+                try:
+                    h_val = int(round(float(raw_h)))
+                    if h_val > 0:
+                        heights.append(h_val)
+                except (TypeError, ValueError):
+                    pass
+            raw_abr = item.get("abr")
+            if raw_abr is None and is_audio and item.get("vcodec") in (None, "none"):
+                raw_abr = item.get("tbr")
+            if raw_abr is not None and not isinstance(raw_abr, bool):
+                try:
+                    abr_val = int(round(float(raw_abr)))
+                    if abr_val > 0:
+                        abrs.append(abr_val)
+                except (TypeError, ValueError):
+                    pass
+
+        format_id = str(info.get("format_id") or "").strip()
+        if not format_id:
+            fmt_ids = [
+                str(item.get("format_id")).strip()
+                for item in (info.get("requested_formats") or [])
+                if isinstance(item, dict) and item.get("format_id")
+            ]
+            format_id = "+".join(fmt_ids)
+
+        return (
+            extractor,
+            video_id,
+            format_id,
+            max(heights, default=0),
+            max(abrs, default=0),
+        )
 
     def cancelled(self) -> bool:
         return bool(self._cancel())
@@ -969,57 +1068,85 @@ class DownloadEngine:
         success_count = 0
         failure_count = 0
         format_type = str(self.settings.get("format", "video"))
+        queue_jobs: list[DownloadJob] = [make_job(u, self.settings) for u in urls]
+        for u, qj in zip(urls, queue_jobs):
+            self.jobs[u] = qj
+        self._queue_jobs = queue_jobs
 
-        for index, url in enumerate(urls, 1):
-            if self.cancelled():
-                self._log("[INFO] Download operation cancelled by user.")
-                break
+        with self._open_archive_db() as active_db:
+            if queue_jobs:
+                self._emit_queue_snapshot(queue_jobs, db=active_db)
+            try:
+                for index, url in enumerate(urls, 1):
+                    if self.cancelled():
+                        self._log("[INFO] Download operation cancelled by user.")
+                        break
 
-            job = make_job(url, self.settings)
-            self.jobs[url] = job
-            self.current_job = job
+                    job = queue_jobs[index - 1]
+                    self.jobs[url] = job
+                    self.current_job = job
 
-            self._on_item_started(url, index, len(urls))
-            if self._on_item_started_cb is not None:
-                self._on_item_started_cb(url, index, len(urls))
-            self._log(f"\n--- [Queue {index}/{len(urls)}] Processing {url} ---")
-            self._status(f"Downloading item {index} of {len(urls)}...")
+                    self._on_item_started(url, index, len(urls))
+                    if self._on_item_started_cb is not None:
+                        self._on_item_started_cb(url, index, len(urls))
+                    self._log(f"\n--- [Queue {index}/{len(urls)}] Processing {url} ---")
+                    self._status(f"Downloading item {index} of {len(urls)}...")
+                    job.mark_downloading(attempt=1)
+                    self._emit_queue_snapshot(queue_jobs, db=active_db)
 
-            success = self._download_with_retries(url)
-            if success:
-                base_res = self.last_result if isinstance(self.last_result, dict) else {}
-                item_result = {
-                    "title": base_res.get("title") or job.title,
-                    "output_dir": base_res.get("output_dir") or job.output_dir,
-                    "final_file": base_res.get("final_file") or job.final_file,
-                    "error": "",
-                    "error_code": "",
-                    "error_title": "",
-                    "error_recommendation": "",
-                    "error_action_type": "",
-                    "job": job.snapshot(),
-                }
+                    success = self._download_with_retries(url)
+                    if success:
+                        base_res = self.last_result if isinstance(self.last_result, dict) else {}
+                        item_result = {
+                            "title": base_res.get("title") or job.title,
+                            "output_dir": base_res.get("output_dir") or job.output_dir,
+                            "final_file": base_res.get("final_file") or job.final_file,
+                            "skipped": bool(base_res.get("skipped", False)),
+                            "status_label": str(base_res.get("status_label") or job.status_label or ""),
+                            "duplicate_policy": str(base_res.get("duplicate_policy") or ""),
+                            "duplicate_action": str(base_res.get("duplicate_action") or ""),
+                            "error": "",
+                            "error_code": "",
+                            "error_title": "",
+                            "error_recommendation": "",
+                            "error_action_type": "",
+                            "job": job.snapshot(),
+                        }
+                    else:
+                        item_result = {
+                            "title": job.title,
+                            "output_dir": job.output_dir,
+                            "final_file": job.final_file,
+                            "skipped": False,
+                            "status_label": job.status_label,
+                            "error": job.error,
+                            "error_code": job.error_code,
+                            "error_title": job.error_title,
+                            "error_recommendation": job.error_recommendation,
+                            "error_action_type": job.error_action_type,
+                            "job": job.snapshot(),
+                        }
+
+                    self._emit_queue_snapshot(queue_jobs, db=active_db)
+                    _call_with_arity(self._on_item_finished, (url, success, format_type, dict(item_result)))
+                    if self._on_item_finished_cb is not None:
+                        _call_with_arity(self._on_item_finished_cb, (url, success, format_type, dict(item_result)))
+
+                    if success:
+                        success_count += 1
+                    else:
+                        failure_count += 1
+            except BaseException:
+                # Preserve the in-flight queue snapshot on unexpected interruption/crash.
+                raise
             else:
-                item_result = {
-                    "title": job.title,
-                    "output_dir": job.output_dir,
-                    "final_file": job.final_file,
-                    "error": job.error,
-                    "error_code": job.error_code,
-                    "error_title": job.error_title,
-                    "error_recommendation": job.error_recommendation,
-                    "error_action_type": job.error_action_type,
-                    "job": job.snapshot(),
-                }
-
-            _call_with_arity(self._on_item_finished, (url, success, format_type, dict(item_result)))
-            if self._on_item_finished_cb is not None:
-                _call_with_arity(self._on_item_finished_cb, (url, success, format_type, dict(item_result)))
-
-            if success:
-                success_count += 1
-            else:
-                failure_count += 1
+                if queue_jobs:
+                    try:
+                        active_db.clear_queue_snapshot()
+                    except Exception as exc:
+                        logger.warning("Failed clearing queue snapshot: %s", exc)
+            finally:
+                self._queue_jobs = []
 
         return success_count, failure_count
 
@@ -1028,6 +1155,23 @@ class DownloadEngine:
 
     def _on_item_finished(self, url, success, format_type="video", result=None):
         pass  # overridden by adapters that need per-item completion events
+
+    def _on_queue_snapshot(self, jobs: list[DownloadJob]) -> None:
+        pass  # overridden by adapters that want queue snapshot notifications
+
+    def _emit_queue_snapshot(self, jobs: list[DownloadJob], db: ArchiveDB | None = None) -> None:
+        snapshot_jobs = list(jobs)
+        if db is not None:
+            try:
+                db.save_queue_snapshot(snapshot_jobs)
+            except Exception as exc:
+                logger.warning("Failed persisting queue snapshot: %s", exc)
+        self._on_queue_snapshot(snapshot_jobs)
+        if self._on_queue_snapshot_cb is not None:
+            try:
+                self._on_queue_snapshot_cb(snapshot_jobs)
+            except Exception as exc:
+                logger.warning("Queue snapshot callback failed: %s", exc)
 
     def _download_with_retries(self, url):
         """Retry recoverable failures while preserving the genuine error on failure."""
@@ -1066,7 +1210,15 @@ class DownloadEngine:
                     title = str(self.last_result.get("title") or "")
                     output_dir = str(self.last_result.get("output_dir") or "")
                     final_file = str(self.last_result.get("final_file") or "")
-                job.mark_completed(final_file=final_file, title=title, output_dir=output_dir)
+                if isinstance(self.last_result, dict) and self.last_result.get("skipped"):
+                    job.mark_skipped(
+                        status_label=str(self.last_result.get("status_label") or "Skipped (Duplicate)"),
+                        final_file=final_file,
+                        title=title,
+                        output_dir=output_dir,
+                    )
+                else:
+                    job.mark_completed(final_file=final_file, title=title, output_dir=output_dir)
                 if isinstance(self.last_result, dict) and self.last_result:
                     self.last_result["job"] = job.snapshot()
                 return True
@@ -1174,6 +1326,7 @@ class DownloadEngine:
 
         job = self.current_job if (self.current_job is not None and self.current_job.url == url) else None
         last_emit = [0.0]
+        last_snapshot = [0.0]
         disk_state = {"checked": False, "needs_conversion": False}
 
         def progress_hook(d):
@@ -1224,6 +1377,9 @@ class DownloadEngine:
                     "transferred": transferred_str,
                     "eta": eta_str,
                 })
+                if self._queue_jobs and (now - last_snapshot[0] >= 2.0):
+                    last_snapshot[0] = now
+                    self._emit_queue_snapshot(self._queue_jobs, db=self.archive_db)
             elif status == "finished":
                 if job is not None:
                     job.mark_processing()
@@ -1408,85 +1564,201 @@ class DownloadEngine:
                 ydl_opts["recode_video"] = target_ext
 
         disk_state["needs_conversion"] = bool(is_audio or video_args or trim_args)
+        duplicate_policy = str(settings.get("duplicate_policy") or "skip").strip().lower()
         started_at = time.time()
         job_track_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
         try:
-            with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
-                with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
-                    if is_audio:
-                        pp_kwargs = {"trim_args": trim_args} if trim_args else {}
-                        ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
-                    elif video_args or trim_args:
-                        pp_kwargs = {"trim_args": trim_args} if trim_args else {}
-                        ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
-                    info = ydl.extract_info(url, download=True)
+            with self._open_archive_db() as active_db:
+                with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
+                    with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
+                        if is_audio:
+                            pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                            ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
+                        elif video_args or trim_args:
+                            pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                            ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
 
-            protected_paths: list[str] = []
-            job_stems: set[str] = set()
+                        can_pre_extract = callable(getattr(ydl, "prepare_filename", None))
+                        if can_pre_extract:
+                            pre_info = ydl.extract_info(url, download=False)
+                            if isinstance(pre_info, dict) and pre_info.get("_type", "video") == "video":
+                                ext_name, vid_id, _fmt_id, inc_height, inc_abr = self._extract_media_metadata(
+                                    pre_info,
+                                    is_audio=is_audio,
+                                )
+                                media_key = build_media_key(ext_name, vid_id, url)
+                                existing = active_db.lookup(media_key)
+                                prepared_name = ydl.prepare_filename(pre_info)
+                                target_path: Path | None = None
+                                if prepared_name:
+                                    prep_path = Path(prepared_name)
+                                    target_path = prep_path.with_suffix(f".{target_ext}") if target_ext else prep_path
 
-            def _record_job_path(candidate):
-                if not isinstance(candidate, str) or not candidate:
-                    return
-                base = os.path.basename(candidate)
-                if base:
-                    raw_stem = os.path.splitext(base)[0].casefold()
-                    if raw_stem:
-                        job_stems.add(raw_stem)
-                    norm_stem = _extract_sidecar_stem(base)
-                    if norm_stem:
-                        job_stems.add(norm_stem)
-                if os.path.isfile(candidate) and candidate not in protected_paths:
-                    protected_paths.append(candidate)
+                                decision = evaluate_duplicate_policy(
+                                    duplicate_policy,
+                                    existing,
+                                    target_path=target_path,
+                                    new_height=inc_height,
+                                    new_abr=inc_abr,
+                                )
+                                if not decision.should_download:
+                                    resolved_title = str(pre_info.get("title") or "").strip()
+                                    resolved_file = str(
+                                        decision.resolved_path
+                                        or (existing.file_path if existing else "")
+                                    )
+                                    self._log(f"[INFO] {decision.log_message}")
+                                    self._status(decision.status_text)
+                                    self._progress({
+                                        "status": decision.status_text,
+                                        "progress": 100.0,
+                                        "download_rate": "0 B/s",
+                                        "upload_rate": "0 B/s",
+                                        "transferred": "0 B",
+                                        "eta": "—",
+                                    })
+                                    if job is not None:
+                                        job.mark_skipped(
+                                            status_label=decision.status_text,
+                                            final_file=resolved_file,
+                                            title=resolved_title,
+                                            output_dir=output_dir,
+                                        )
+                                    self.last_result = {
+                                        "title": resolved_title,
+                                        "output_dir": output_dir,
+                                        "final_file": resolved_file,
+                                        "skipped": True,
+                                        "status_label": decision.status_text,
+                                        "duplicate_policy": duplicate_policy,
+                                        "duplicate_action": decision.action,
+                                        "job": (
+                                            job.snapshot()
+                                            if job is not None
+                                            else make_job(url, settings, title=resolved_title).snapshot()
+                                        ),
+                                    }
+                                    return
 
-            if isinstance(info, dict):
-                for key in ("filepath", "_filename"):
-                    _record_job_path(info.get(key))
-                for item in info.get("requested_downloads") or []:
-                    if isinstance(item, dict):
-                        _record_job_path(item.get("filepath"))
-                        _record_job_path(item.get("_filename"))
-                for source, destination in (info.get("__files_to_move") or {}).items():
-                    _record_job_path(destination)
-                    _record_job_path(source)
+                                if decision.log_message:
+                                    self._log(f"[INFO] {decision.log_message}")
+                                if decision.overwrites:
+                                    ydl_opts["overwrites"] = True
+                                    if isinstance(getattr(ydl, "params", None), dict):
+                                        ydl.params["overwrites"] = True
+                                    if isinstance(getattr(ydl, "options", None), dict):
+                                        ydl.options["overwrites"] = True
+                                if decision.action == "rename" and decision.resolved_path is not None:
+                                    new_outtmpl = str(decision.resolved_path.with_suffix(".%(ext)s"))
+                                    ydl_opts["outtmpl"] = new_outtmpl
+                                    for attr_name in ("params", "options"):
+                                        container = getattr(ydl, attr_name, None)
+                                        if isinstance(container, dict):
+                                            if isinstance(container.get("outtmpl"), dict):
+                                                container["outtmpl"]["default"] = new_outtmpl
+                                            else:
+                                                container["outtmpl"] = new_outtmpl
 
-            final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
-            if final_file:
-                _record_job_path(final_file)
+                        info = ydl.extract_info(url, download=True)
 
-            if settings.get("clean_sidecars", True):
+                protected_paths: list[str] = []
+                job_stems: set[str] = set()
+
+                def _record_job_path(candidate):
+                    if not isinstance(candidate, str) or not candidate:
+                        return
+                    base = os.path.basename(candidate)
+                    if base:
+                        raw_stem = os.path.splitext(base)[0].casefold()
+                        if raw_stem:
+                            job_stems.add(raw_stem)
+                        norm_stem = _extract_sidecar_stem(base)
+                        if norm_stem:
+                            job_stems.add(norm_stem)
+                    if os.path.isfile(candidate) and candidate not in protected_paths:
+                        protected_paths.append(candidate)
+
+                if isinstance(info, dict):
+                    for key in ("filepath", "_filename"):
+                        _record_job_path(info.get(key))
+                    for item in info.get("requested_downloads") or []:
+                        if isinstance(item, dict):
+                            _record_job_path(item.get("filepath"))
+                            _record_job_path(item.get("_filename"))
+                    for source, destination in (info.get("__files_to_move") or {}).items():
+                        _record_job_path(destination)
+                        _record_job_path(source)
+
+                final_file = self._resolve_final_file(info, output_dir, started_at, target_ext)
+                if final_file:
+                    _record_job_path(final_file)
+
+                if settings.get("clean_sidecars", True):
+                    try:
+                        sig = inspect.signature(clean_video_sidecars)
+                        params = sig.parameters
+                        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                        clean_kwargs = {}
+                        if "protected_paths" in params or has_varkw:
+                            clean_kwargs["protected_paths"] = protected_paths
+                        if "allowed_stems" in params or has_varkw:
+                            clean_kwargs["allowed_stems"] = job_stems
+                        if "include_active_parts" in params or has_varkw:
+                            clean_kwargs["include_active_parts"] = bool(job_stems)
+                        if "owner_pid" in params or has_varkw:
+                            clean_kwargs["owner_pid"] = os.getpid()
+                        clean_video_sidecars(output_dir, started_at, target_ext, **clean_kwargs)
+                    except (ValueError, TypeError):
+                        clean_video_sidecars(output_dir, started_at, target_ext)
+
+                self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
+
+                resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
+                ext_name, vid_id, format_id, resolved_height, resolved_abr = self._extract_media_metadata(
+                    info,
+                    is_audio=is_audio,
+                )
+                media_key = build_media_key(ext_name, vid_id, url)
+                filesize_bytes = 0
+                if final_file and os.path.isfile(final_file):
+                    try:
+                        filesize_bytes = int(os.path.getsize(final_file))
+                    except OSError:
+                        filesize_bytes = 0
                 try:
-                    sig = inspect.signature(clean_video_sidecars)
-                    params = sig.parameters
-                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                    clean_kwargs = {}
-                    if "protected_paths" in params or has_varkw:
-                        clean_kwargs["protected_paths"] = protected_paths
-                    if "allowed_stems" in params or has_varkw:
-                        clean_kwargs["allowed_stems"] = job_stems
-                    if "include_active_parts" in params or has_varkw:
-                        clean_kwargs["include_active_parts"] = bool(job_stems)
-                    if "owner_pid" in params or has_varkw:
-                        clean_kwargs["owner_pid"] = os.getpid()
-                    clean_video_sidecars(output_dir, started_at, target_ext, **clean_kwargs)
-                except (ValueError, TypeError):
-                    clean_video_sidecars(output_dir, started_at, target_ext)
+                    active_db.record_download(
+                        ArchivedRecord(
+                            media_key=media_key,
+                            extractor=ext_name,
+                            video_id=vid_id,
+                            url=url,
+                            title=resolved_title or url,
+                            file_path=final_file or "",
+                            format_id=format_id,
+                            height=resolved_height,
+                            abr=resolved_abr,
+                            ext=target_ext,
+                            filesize_bytes=filesize_bytes,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("Failed recording download to archive DB: %s", exc)
 
-            self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
+                if job is not None:
+                    job.title = resolved_title or job.title
+                    job.output_dir = output_dir
+                    job.final_file = final_file or ""
+                self.last_result = {
+                    "title": resolved_title,
+                    "output_dir": output_dir,
+                    "final_file": final_file or "",
+                    "skipped": False,
+                    "status_label": "",
+                    "job": job.snapshot() if job is not None else make_job(url, settings, title=resolved_title).snapshot(),
+                }
 
-            resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
-            if job is not None:
-                job.title = resolved_title or job.title
-                job.output_dir = output_dir
-                job.final_file = final_file or ""
-            self.last_result = {
-                "title": resolved_title,
-                "output_dir": output_dir,
-                "final_file": final_file or "",
-                "job": job.snapshot() if job is not None else make_job(url, settings, title=resolved_title).snapshot(),
-            }
-
-            self._report_selected_format(info, settings, target_ext, final_file)
-            self._log(f"[SUCCESS] Successfully processed: {url}")
+                self._report_selected_format(info, settings, target_ext, final_file)
+                self._log(f"[SUCCESS] Successfully processed: {url}")
         finally:
             _clear_job_ffmpeg_pids(job_track_id)
             if job_temp_dir and os.path.isdir(job_temp_dir):

@@ -33,12 +33,14 @@ UI, updates, auth & localization
 - Log Stream Filter Pills: All / Simple / Details / Errors live filtering backed by a 2000-entry ring buffer with scroll preservation. #UI #Done
 - URL Cleaner & Batch Deduplicator: strips tracking params, normalizes mobile hosts, preserves essential query keys, and shows duplicate-removal inline toast. #Feat #Done
 - Drag-and-Drop & Bookmark Ingest: drop URLs or link files onto URL card + File -> Import browser bookmarks (.html)... (.txt/.m3u8/.csv/.url/.html/.json). #Feat #Done
+- SQLite Archive & Duplicate Policy (v0.4.2): cross-session SQLite WAL download archive (`archive.db`), `duplicate_policy` (`skip` / `better_only` / `rename` / `overwrite`) wired from Advanced Options -> Auth & Media into `DownloadEngine`, plus skipped-job queue status rendering. #Feat #Done
+- Crash-Safe Queue Persistence & Restore Banner (v0.4.2): debounced (250ms) + status-change `queue_snapshot` persistence with startup `QueueRestoreBanner` (`Restore Queue` / `Dismiss`) and clean snapshot clear on completion. #Feat #Done
 
 IN PROGRESS #WIP
 - Test matrix expansion: live YouTube integration cases, cookie content, network failure. #Test
 
 PLANNED
-Queue: pause/resume partials #Feat · duplicate upgrade (skip/overwrite/rename/better-only) #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
+Queue: pause/resume partials #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
 Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat · chapter split #Feat · sponsor skipping #Feat
 UI: richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
 Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
