@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#104 開発ビルド : v0.4.0",
+    "dev_build": "#105 開発ビルド : v0.4.1",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "サイドバーを切り替え",
     "open_advanced": "詳細オプション...",
     "focus_logs": "ログにフォーカス",
-    "uninstall_app": "GGU_VDODをアンインストール..."
+    "uninstall_app": "GGU_VDODをアンインストール...",
+    "developer_mode": "開発者モード",
+    "import_bookmarks": "ブラウザのブックマークをインポート (.html)..."
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -112,7 +114,12 @@
     "copy_log": "ログをコピー",
     "queue_empty_title": "キューは空です",
     "queue_empty_hint": "上にリンクを貼り付けてダウンロード開始をクリックしてください",
-    "open_folder_short": "フォルダを開く"
+    "open_folder_short": "フォルダを開く",
+    "log_filter_all": "すべて",
+    "log_filter_simple": "簡易",
+    "log_filter_details": "詳細",
+    "log_filter_errors": "エラー",
+    "cleaned_links_toast": "リンクを整理しました · {count} 件の重複を削除"
   },
   "preview": {
     "prev": "◄ 前へ",

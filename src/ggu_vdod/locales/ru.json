@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#104 Сборка для разработчиков : v0.4.0",
+    "dev_build": "#105 Сборка для разработчиков : v0.4.1",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "Показать/скрыть боковую панель",
     "open_advanced": "Дополнительные параметры...",
     "focus_logs": "Перейти к журналу",
-    "uninstall_app": "Удалить GGU_VDOD..."
+    "uninstall_app": "Удалить GGU_VDOD...",
+    "developer_mode": "Режим разработчика",
+    "import_bookmarks": "Импорт закладок браузера (.html)..."
   },
   "home": {
     "url_label": "Введите ссылки на видео или плейлист (по одной на строку):",
@@ -112,7 +114,12 @@
     "copy_log": "Копировать журнал",
     "queue_empty_title": "Очередь пуста",
     "queue_empty_hint": "Вставьте ссылки выше и нажмите Начать загрузку",
-    "open_folder_short": "Открыть папку"
+    "open_folder_short": "Открыть папку",
+    "log_filter_all": "Все",
+    "log_filter_simple": "Кратко",
+    "log_filter_details": "Подробно",
+    "log_filter_errors": "Ошибки",
+    "cleaned_links_toast": "Ссылки очищены · удалено дубликатов: {count}"
   },
   "preview": {
     "prev": "◄ Пред.",

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#104 开发版本 : v0.4.0",
+    "dev_build": "#105 开发版本 : v0.4.1",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "切换侧边栏",
     "open_advanced": "高级选项...",
     "focus_logs": "聚焦活动日志",
-    "uninstall_app": "卸载 GGU_VDOD..."
+    "uninstall_app": "卸载 GGU_VDOD...",
+    "developer_mode": "开发者模式",
+    "import_bookmarks": "导入浏览器书签 (.html)..."
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -112,7 +114,12 @@
     "copy_log": "复制日志",
     "queue_empty_title": "队列为空",
     "queue_empty_hint": "在上方粘贴链接并点击开始下载队列",
-    "open_folder_short": "打开文件夹"
+    "open_folder_short": "打开文件夹",
+    "log_filter_all": "全部",
+    "log_filter_simple": "简洁",
+    "log_filter_details": "详细",
+    "log_filter_errors": "错误",
+    "cleaned_links_toast": "已清理链接 · 移除了 {count} 个重复项"
   },
   "preview": {
     "prev": "◄ 上一个",

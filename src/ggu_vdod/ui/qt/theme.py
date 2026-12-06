@@ -584,6 +584,10 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border-radius: 10px;
         }}
 
+        QFrame#UrlInputCard[dragActive="true"] {{
+            border: 1px solid {accent};
+        }}
+
         QFrame#DrawerPanel {{
             background: {panel_bg};
             border-left: 1px solid {border_strong};
@@ -719,7 +723,8 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz_sm}pt;
         }}
 
-        QPlainTextEdit#logBox {{
+        QPlainTextEdit#logBox,
+        QPlainTextEdit#LogStream {{
             background: {log_bg};
             color: {text};
             border: 1px solid {border};

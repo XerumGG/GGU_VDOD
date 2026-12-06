@@ -29,6 +29,10 @@ UI, updates, auth & localization
 - Inline UpdateBanner with SHA-256 + PE verification, HTTPS redirect checks, and Releases-page fallback. #Feat #Done
 - 11 complete locales (100% key & placeholder parity) with Arabic RTL layout support. #Feat #Done
 - Optional local DPAPI / Windows Credential Manager domain sessions & built-in Mailpit test inbox (HTTP POST /api/v1/send + SMTP listener). #Feat #Done
+- View -> Developer Mode: hides Mailpit Test Inbox & developer navigation rail section unless explicitly enabled. #UI #Done
+- Log Stream Filter Pills: All / Simple / Details / Errors live filtering backed by a 2000-entry ring buffer with scroll preservation. #UI #Done
+- URL Cleaner & Batch Deduplicator: strips tracking params, normalizes mobile hosts, preserves essential query keys, and shows duplicate-removal inline toast. #Feat #Done
+- Drag-and-Drop & Bookmark Ingest: drop URLs or link files onto URL card + File -> Import browser bookmarks (.html)... (.txt/.m3u8/.csv/.url/.html/.json). #Feat #Done
 
 IN PROGRESS #WIP
 - Test matrix expansion: live YouTube integration cases, cookie content, network failure. #Test
@@ -36,7 +40,7 @@ IN PROGRESS #WIP
 PLANNED
 Queue: pause/resume partials #Feat · duplicate upgrade (skip/overwrite/rename/better-only) #Feat · broken-link pre-check #Feat · speed limit #Feat · auto shutdown/sleep/open-folder #Feat
 Formats: live quality preview #Feat · format compare #Feat · download plan preview #Feat · smart presets (Best MP4/Small/MP3/Archive/Mobile/Editing) #Feat · creator presets (Premiere/DaVinci/Unreal/Blender/FL Studio) #Feat · filename organizer #Feat · loudness normalization #Feat · chapter split #Feat · sponsor skipping #Feat
-UI: log filters (Simple/Details/Errors) #UI · richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
-Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · browser bookmark import #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
+UI: richer status bar #UI · post-download preview card #UI · split advanced panel #UI · font/spacing system #UI · theme stability + reset #UI
+Extras: clipboard watcher #Feat · per-site rules #Feat · thumbnail gallery #Feat · portable mode #Feat · background action #Feat · audio player #Feat · in-app streaming #Feat
 Security: privacy cleanup center #Security
 Policy: universal coverage via user's own sessions; DRM/private/geo circumvention out of scope — see USP.md. #USP

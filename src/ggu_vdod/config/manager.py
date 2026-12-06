@@ -35,6 +35,7 @@ _BOOL_KEYS = frozenset({
     "minimize_to_tray",
     "tray_notifications",
     "prevent_sleep",
+    "developer_mode",
 })
 
 _NON_EMPTY_STR_KEYS = frozenset({
@@ -202,6 +203,7 @@ def default_settings() -> dict:
         "minimize_to_tray": False,
         "tray_notifications": True,
         "prevent_sleep": True,
+        "developer_mode": False,
     }
 
 

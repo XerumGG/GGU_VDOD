@@ -266,18 +266,18 @@ class ExtractUrlsTests(unittest.TestCase):
 
         text = (
             "name,url,notes\n"
-            "ep1,https://site/watch/1?q=a,good\n"
-            "ep2,https://site/watch/2,\n"
+            "ep1,https://site.example/watch/1?q=a,good\n"
+            "ep2,https://site.example/watch/2,\n"
             "bare www.example.com/page. link\n"
-            "dup https://site/watch/1?q=a again\n"
+            "dup https://site.example/watch/1?q=a again\n"
         )
         urls = QtMainWindow._extract_urls_from_text(text)
         self.assertEqual(
             urls,
             [
-                "https://site/watch/1?q=a",
-                "https://site/watch/2",
-                "www.example.com/page",
+                "https://site.example/watch/1?q=a",
+                "https://site.example/watch/2",
+                "https://www.example.com/page",
             ],
         )
 

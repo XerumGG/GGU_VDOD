@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#104 Version de développement : v0.4.0",
+    "dev_build": "#105 Version de développement : v0.4.1",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "Afficher/masquer la barre latérale",
     "open_advanced": "Options avancées...",
     "focus_logs": "Aller au journal d'activité",
-    "uninstall_app": "Désinstaller GGU_VDOD..."
+    "uninstall_app": "Désinstaller GGU_VDOD...",
+    "developer_mode": "Mode développeur",
+    "import_bookmarks": "Importer les favoris du navigateur (.html)..."
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -112,7 +114,12 @@
     "copy_log": "Copier le journal",
     "queue_empty_title": "La file d'attente est vide",
     "queue_empty_hint": "Collez un ou plusieurs liens ci-dessus et cliquez sur Démarrer",
-    "open_folder_short": "Ouvrir le dossier"
+    "open_folder_short": "Ouvrir le dossier",
+    "log_filter_all": "Tout",
+    "log_filter_simple": "Simple",
+    "log_filter_details": "Détails",
+    "log_filter_errors": "Erreurs",
+    "cleaned_links_toast": "Liens nettoyés · {count} doublon(s) supprimé(s)"
   },
   "preview": {
     "prev": "◄ Précédent",

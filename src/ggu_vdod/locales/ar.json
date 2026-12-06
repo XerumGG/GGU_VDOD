@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#104 إصدار التطوير : v0.4.0",
+    "dev_build": "#105 إصدار التطوير : v0.4.1",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "إظهار/إخفاء الشريط الجانبي",
     "open_advanced": "خيارات متقدمة...",
     "focus_logs": "الانتقال إلى سجل العمليات",
-    "uninstall_app": "إلغاء تثبيت GGU_VDOD..."
+    "uninstall_app": "إلغاء تثبيت GGU_VDOD...",
+    "developer_mode": "وضع المطور",
+    "import_bookmarks": "استيراد إشارات المتصفح (.html)..."
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -112,7 +114,12 @@
     "copy_log": "نسخ السجل",
     "queue_empty_title": "قائمة الانتظار فارغة",
     "queue_empty_hint": "الصق رابطًا أو أكثر أعلاه ثم اضغط بدء قائمة التنزيل",
-    "open_folder_short": "فتح المجلد"
+    "open_folder_short": "فتح المجلد",
+    "log_filter_all": "الكل",
+    "log_filter_simple": "مبسط",
+    "log_filter_details": "التفاصيل",
+    "log_filter_errors": "الأخطاء",
+    "cleaned_links_toast": "تم تنظيف الروابط · إزالة {count} رابط مكرر"
   },
   "preview": {
     "prev": "◄ السابق",

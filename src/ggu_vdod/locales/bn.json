@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#104 ডেভেলপমেন্ট বিল্ড : v0.4.0",
+    "dev_build": "#105 ডেভেলপমেন্ট বিল্ড : v0.4.1",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "সাইডবার টগল করুন",
     "open_advanced": "উন্নত বিকল্প...",
     "focus_logs": "লগ দেখুন",
-    "uninstall_app": "GGU_VDOD আনইনস্টল করুন..."
+    "uninstall_app": "GGU_VDOD আনইনস্টল করুন...",
+    "developer_mode": "ডেভেলপার মোড",
+    "import_bookmarks": "ব্রাউজার বুকমার্ক ইমপোর্ট (.html)..."
   },
   "home": {
     "url_label": "ভিডিও বা প্লেলিস্ট লিংক প্রবেশ করান (প্রতি লাইনে একটি):",
@@ -112,7 +114,12 @@
     "copy_log": "লগ কপি করুন",
     "queue_empty_title": "সারি খালি",
     "queue_empty_hint": "উপরে এক বা একাধিক লিংক পেস্ট করে ডাউনলোড শুরু করুন ক্লিক করুন",
-    "open_folder_short": "ফোল্ডার খুলুন"
+    "open_folder_short": "ফোল্ডার খুলুন",
+    "log_filter_all": "সব",
+    "log_filter_simple": "সাধারণ",
+    "log_filter_details": "বিস্তারিত",
+    "log_filter_errors": "ত্রুটি",
+    "cleaned_links_toast": "লিঙ্ক পরিষ্কার হয়েছে · {count}টি ডুপ্লিকেট সরানো হয়েছে"
   },
   "preview": {
     "prev": "◄ পূর্ববর্তী",

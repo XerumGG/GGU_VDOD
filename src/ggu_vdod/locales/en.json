@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#104 Development build : v0.4.0",
+    "dev_build": "#105 Development build : v0.4.1",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "Toggle sidebar",
     "open_advanced": "Advanced options...",
     "focus_logs": "Focus activity log",
-    "uninstall_app": "Uninstall GGU_VDOD..."
+    "uninstall_app": "Uninstall GGU_VDOD...",
+    "developer_mode": "Developer Mode",
+    "import_bookmarks": "Import browser bookmarks (.html)..."
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -112,7 +114,12 @@
     "copy_log": "Copy Log",
     "queue_empty_title": "Queue is empty",
     "queue_empty_hint": "Paste one or more links above and click Start Download Queue",
-    "open_folder_short": "Open Folder"
+    "open_folder_short": "Open Folder",
+    "log_filter_all": "All",
+    "log_filter_simple": "Simple",
+    "log_filter_details": "Details",
+    "log_filter_errors": "Errors",
+    "cleaned_links_toast": "Cleaned links · removed {count} duplicate(s)"
   },
   "preview": {
     "prev": "◄ Prev",

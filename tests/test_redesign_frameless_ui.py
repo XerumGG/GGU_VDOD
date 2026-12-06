@@ -63,6 +63,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "minimize_to_tray",
     "tray_notifications",
     "prevent_sleep",
+    "developer_mode",
     "last_update_check",
 })
 
@@ -262,11 +263,36 @@ def test_navigation_rail_collapse_badges_and_status_dots(qt_app, isolated_env):
         assert rail.width() == 200
         assert rail.queue_badge.isVisible() is True
 
+        # Developer Mode defaults to False: hides inbox_btn and developer header
+        assert win.developer_mode_act.isChecked() is False
+        assert rail.is_developer_mode() is False
+        assert rail.inbox_btn.isVisible() is False
+        assert rail.developer_header.isVisible() is False
+
+        # Toggling Developer Mode ON reveals Mailpit inbox button and lets it switch to Mailpit
+        win.developer_mode_act.setChecked(True)
+        qt_app.processEvents()
+        assert rail.is_developer_mode() is True
+        assert rail.inbox_btn.isVisible() is True
+        assert rail.developer_header.isVisible() is True
+
         # Clicking rail pages switches stacked page
         rail.sessions_btn.click()
         assert win.page_stack.currentWidget() is win.account_widget
         rail.inbox_btn.click()
         assert win.page_stack.currentWidget() is win.test_inbox_widget
+
+        # Toggling Developer Mode OFF hides inbox_btn and redirects Mailpit back to Downloader (index 0)
+        win.developer_mode_act.setChecked(False)
+        qt_app.processEvents()
+        assert rail.is_developer_mode() is False
+        assert rail.inbox_btn.isVisible() is False
+        assert rail.developer_header.isVisible() is False
+        assert win.page_stack.currentIndex() == 0
+        assert win.page_stack.currentWidget() is win.content_scroll
+
+        rail.sessions_btn.click()
+        assert win.page_stack.currentWidget() is win.account_widget
         rail.downloader_btn.click()
         assert win.page_stack.currentWidget() is win.content_scroll
     finally:
@@ -379,7 +405,7 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         _cleanup_window(win, qt_app)
 
 
-def test_advanced_drawer_tabs_esc_reset_override_counter_and_41_keys(qt_app, isolated_env, tmp_path):
+def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, isolated_env, tmp_path):
     win = _make_window(qt_app)
     try:
         win.resize(1280, 760)
@@ -390,9 +416,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_41_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 41 _settings_from_ui() keys
+        # Preserve all 42 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 41
+        assert len(snapshot) == 42
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync

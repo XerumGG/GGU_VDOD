@@ -235,6 +235,7 @@ class NavigationRail(QFrame):
         super().__init__(parent)
         self.setObjectName("NavigationRail")
         self._compact = False
+        self._developer_mode = False
         self._active_index = 0
         self._queue_count = 0
         self._session_count = 0
@@ -386,6 +387,7 @@ class NavigationRail(QFrame):
 
         self._nav_buttons = (self.downloader_btn, self.sessions_btn, self.inbox_btn)
         self.set_active_index(0)
+        self._sync_developer_visibility()
 
     def _on_nav_clicked(self, idx: int) -> None:
         self.set_active_index(idx)
@@ -425,11 +427,26 @@ class NavigationRail(QFrame):
             self.setMaximumWidth(target_w)
 
         self.workspace_header.setVisible(not compact)
-        self.developer_header.setVisible(not compact)
+        self._sync_developer_visibility()
         self.ffmpeg_label.setVisible(not compact)
         self._apply_button_labels()
         self._update_badges()
         self.refresh_theme()
+
+    def is_developer_mode(self) -> bool:
+        return bool(self._developer_mode)
+
+    def set_developer_mode(self, enabled: bool) -> None:
+        self._developer_mode = bool(enabled)
+        self._sync_developer_visibility()
+        self._update_badges()
+
+    def _sync_developer_visibility(self) -> None:
+        show_dev = bool(getattr(self, "_developer_mode", False))
+        if hasattr(self, "developer_header"):
+            self.developer_header.setVisible(show_dev and not self._compact)
+        if hasattr(self, "inbox_btn"):
+            self.inbox_btn.setVisible(show_dev)
 
     def set_queue_count(self, count: int) -> None:
         self._queue_count = max(0, int(count))
@@ -463,7 +480,7 @@ class NavigationRail(QFrame):
         self.advanced_badge.setText(str(self._advanced_override_count))
         self.advanced_badge.setVisible(not compact and self._advanced_override_count > 0)
 
-        self.mailpit_dot.setVisible(not compact)
+        self.mailpit_dot.setVisible(self._developer_mode and not compact)
 
     def _apply_button_labels(self) -> None:
         dl_text = t("nav.downloader", "Downloader")

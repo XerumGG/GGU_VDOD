@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#104 विकास संस्करण : v0.4.0",
+    "dev_build": "#105 विकास संस्करण : v0.4.1",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -59,7 +59,9 @@
     "toggle_sidebar": "साइडबार टॉगल करें",
     "open_advanced": "उन्नत विकल्प...",
     "focus_logs": "गतिविधि लॉग पर जाएं",
-    "uninstall_app": "GGU_VDOD अनइंस्टॉल करें..."
+    "uninstall_app": "GGU_VDOD अनइंस्टॉल करें...",
+    "developer_mode": "डेवलपर मोड",
+    "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)..."
   },
   "home": {
     "url_label": "वीडियो या प्लेलिस्ट के लिंक दर्ज करें (प्रति पंक्ति एक):",
@@ -112,7 +114,12 @@
     "copy_log": "लॉग कॉपी करें",
     "queue_empty_title": "कतार खाली है",
     "queue_empty_hint": "ऊपर एक या अधिक लिंक पेस्ट करें और डाउनलोड प्रारंभ करें पर क्लिक करें",
-    "open_folder_short": "फ़ोल्डर खोलें"
+    "open_folder_short": "फ़ोल्डर खोलें",
+    "log_filter_all": "सभी",
+    "log_filter_simple": "सरल",
+    "log_filter_details": "विवरण",
+    "log_filter_errors": "त्रुटियाँ",
+    "cleaned_links_toast": "लिंक साफ़ किए गए · {count} डुप्लिकेट हटाए गए"
   },
   "preview": {
     "prev": "◄ पिछला",

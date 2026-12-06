@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -37,6 +38,9 @@ from ...core.constants import (
     ZOOM_DEFAULT_PERCENT,
     ZOOM_STEP_PERCENT, clamp_scroll_speed, clamp_zoom_percent,
 )
+from ...core.ingest import extract_urls_from_file, extract_urls_from_text
+from ...core.log_buffer import LogBuffer, matches_filter_mode
+from ...core.url_utils import normalize_and_dedupe_urls
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...preview.metadata import download_thumbnail_bytes
 from ...preview.service import fetch_preview
@@ -601,6 +605,13 @@ class QtMainWindow(FramelessMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(1280, 760)
         self.setMinimumSize(980, 620)
+        self.setAcceptDrops(True)
+
+        self._inline_toast = None
+        self._inline_toast_timer = QTimer(self)
+        self._inline_toast_timer.setSingleShot(True)
+        self._inline_toast_timer.setInterval(3500)
+        self._inline_toast_timer.timeout.connect(self._hide_inline_toast)
 
         self.title_bar = CustomTitleBar(self)
         self.setTitleBar(self.title_bar)
@@ -628,6 +639,8 @@ class QtMainWindow(FramelessMainWindow):
         drawer = getattr(self, "advanced_drawer", None)
         if drawer is not None:
             drawer.sync_geometry()
+        if getattr(self, "_inline_toast", None) is not None and self._inline_toast.isVisible():
+            self._position_inline_toast()
 
     def _build_menu(self):
         menubar = self.title_bar.menu_bar
@@ -647,6 +660,12 @@ class QtMainWindow(FramelessMainWindow):
         self.import_file_act = QAction(t("menu.import_file", "Import link list from file..."), self)
         self.import_file_act.triggered.connect(self._import_links_from_file)
         self.file_menu.addAction(self.import_file_act)
+
+        self.import_bookmarks_act = QAction(
+            t("menu.import_bookmarks", "Import browser bookmarks (.html)..."), self
+        )
+        self.import_bookmarks_act.triggered.connect(self._import_bookmarks_html)
+        self.file_menu.addAction(self.import_bookmarks_act)
 
         self.import_clip_act = QAction(t("menu.import_clip", "Import links from clipboard"), self)
         self.import_clip_act.triggered.connect(self._import_links_from_clipboard)
@@ -765,6 +784,12 @@ class QtMainWindow(FramelessMainWindow):
         self.focus_logs_act.triggered.connect(self._focus_activity_log)
         self.view_menu.addAction(self.focus_logs_act)
 
+        self.developer_mode_act = QAction(t("menu.developer_mode", "Developer Mode"), self)
+        self.developer_mode_act.setCheckable(True)
+        self.developer_mode_act.setChecked(bool(self._config.get("developer_mode", False)))
+        self.developer_mode_act.toggled.connect(self._on_developer_mode_toggled)
+        self.view_menu.addAction(self.developer_mode_act)
+
         self.view_menu.addSeparator()
         self.library_act = QAction(t("menu.library", "Downloaded content library..."), self)
         self.library_act.setShortcut(QKeySequence("Ctrl+L"))
@@ -878,7 +903,8 @@ class QtMainWindow(FramelessMainWindow):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(14)
 
-        layout.addWidget(self._build_url_input_card())
+        self.url_card = self._build_url_input_card()
+        layout.addWidget(self.url_card)
 
         middle_row = QHBoxLayout()
         middle_row.setContentsMargins(0, 0, 0, 0)
@@ -927,6 +953,9 @@ class QtMainWindow(FramelessMainWindow):
     def _build_url_input_card(self) -> QFrame:
         card = QFrame()
         card.setObjectName("UrlInputCard")
+        card.setAcceptDrops(True)
+        card.setProperty("dragActive", "false")
+        card.installEventFilter(self)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 16, 16, 16)
         vbox.setSpacing(12)
@@ -955,9 +984,14 @@ class QtMainWindow(FramelessMainWindow):
 
         self.url_text = QPlainTextEdit()
         self.url_text.setObjectName("UrlInput")
+        self.url_text.setAcceptDrops(True)
+        self.url_text.installEventFilter(self)
+        if self.url_text.viewport() is not None:
+            self.url_text.viewport().setAcceptDrops(True)
+            self.url_text.viewport().installEventFilter(self)
         self.url_text.setPlaceholderText(t("home.url_placeholder", "https://www.youtube.com/watch?v=..."))
         self.url_text.setFixedHeight(72)
-        self.url_text.setToolTip("Paste one or multiple video/audio URLs (one per line) or playlist links here.")
+        self.url_text.setToolTip("Paste or drop video/audio URLs or bookmark/playlist files here.")
         vbox.addWidget(self.url_text)
         return card
 
@@ -1250,7 +1284,39 @@ class QtMainWindow(FramelessMainWindow):
         self.dock_actions_logs = QWidget()
         l_act_row = QHBoxLayout(self.dock_actions_logs)
         l_act_row.setContentsMargins(0, 0, 0, 0)
-        l_act_row.setSpacing(10)
+        l_act_row.setSpacing(6)
+
+        self._active_log_filter = "all"
+        self.log_buffer = LogBuffer(maxlen=2000)
+        self._log_filter_frame = QFrame()
+        self._log_filter_frame.setObjectName("DockTabBar")
+        lf_row = QHBoxLayout(self._log_filter_frame)
+        lf_row.setContentsMargins(2, 2, 2, 2)
+        lf_row.setSpacing(2)
+        self._log_filter_group = QButtonGroup(self)
+        self._log_filter_group.setExclusive(True)
+        self.log_filter_all_btn = QPushButton(t("home.log_filter_all", "All"))
+        self.log_filter_simple_btn = QPushButton(t("home.log_filter_simple", "Simple"))
+        self.log_filter_details_btn = QPushButton(t("home.log_filter_details", "Details"))
+        self.log_filter_errors_btn = QPushButton(t("home.log_filter_errors", "Errors"))
+        self._log_filter_buttons = (
+            ("all", self.log_filter_all_btn),
+            ("simple", self.log_filter_simple_btn),
+            ("details", self.log_filter_details_btn),
+            ("errors", self.log_filter_errors_btn),
+        )
+        for mode_key, btn in self._log_filter_buttons:
+            btn.setObjectName("pillTab")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, m=mode_key: self._set_log_filter(m))
+            self._log_filter_group.addButton(btn)
+            lf_row.addWidget(btn)
+        self.log_filter_all_btn.setChecked(True)
+        self.log_filter_all_btn.setProperty("active", "true")
+        l_act_row.addWidget(self._log_filter_frame)
+        l_act_row.addSpacing(4)
+
         self.copy_log_btn = QPushButton(t("home.copy_log", "Copy Log"))
         self.copy_log_btn.setToolTip("Copy all log lines to the clipboard.")
         self.copy_log_btn.clicked.connect(self._copy_log_text)
@@ -1355,10 +1421,24 @@ class QtMainWindow(FramelessMainWindow):
         empty_vbox.addWidget(self.queue_empty_hint_lbl)
         queue_grid.addWidget(self.queue_empty_overlay, 0, 0, Qt.AlignmentFlag.AlignCenter)
 
+        window_ref = self
+
         class _CompactLogBox(QPlainTextEdit):
             def sizeHint(self) -> QSize:
                 hint = super().sizeHint()
                 return QSize(hint.width(), 120)
+
+            def appendPlainText(self, text: str) -> None:  # noqa: N802
+                window_ref._append_buffered_log(text)
+
+            def append_raw_line(self, text: str) -> None:
+                QPlainTextEdit.appendPlainText(self, text)
+
+            def set_raw_text(self, text: str) -> None:
+                QPlainTextEdit.setPlainText(self, text)
+
+            def clear(self) -> None:
+                window_ref._clear_buffered_log()
 
         self.log_box = _CompactLogBox()
         self.log_box.setObjectName("logBox")
@@ -1773,12 +1853,19 @@ class QtMainWindow(FramelessMainWindow):
             ("minimize_to_tray_act", "minimize_to_tray", False),
             ("tray_notifications_act", "tray_notifications", True),
             ("prevent_sleep_act", "prevent_sleep", True),
+            ("developer_mode_act", "developer_mode", False),
         ):
             act = getattr(self, act_name, None)
             if act is not None:
                 act.blockSignals(True)
                 act.setChecked(bool(self._config.get(cfg_key, default_val)))
                 act.blockSignals(False)
+
+        dev_enabled = bool(self._config.get("developer_mode", False))
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_developer_mode(dev_enabled)
+        if not dev_enabled and hasattr(self, "page_stack") and self.page_stack.currentIndex() == 2:
+            self.set_active_page(0)
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
@@ -2020,6 +2107,7 @@ class QtMainWindow(FramelessMainWindow):
             "minimize_to_tray": self._is_minimize_to_tray_enabled(),
             "tray_notifications": self._is_tray_notifications_enabled(),
             "prevent_sleep": self._is_prevent_sleep_enabled(),
+            "developer_mode": self._is_developer_mode_enabled(),
             "last_update_check": last_update_check,
         }
 
@@ -2081,6 +2169,23 @@ class QtMainWindow(FramelessMainWindow):
                 self._sleep_inhibitor.release("Active download queue")
         state = "enabled" if enabled else "disabled"
         self.log_box.appendPlainText(f"[INFO] Prevent system sleep while downloading {state}.")
+
+    def _is_developer_mode_enabled(self) -> bool:
+        if hasattr(self, "developer_mode_act"):
+            return bool(self.developer_mode_act.isChecked())
+        return bool(self._config.get("developer_mode", False))
+
+    def _on_developer_mode_toggled(self, checked: bool):
+        enabled = bool(checked)
+        self._config["developer_mode"] = enabled
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_developer_mode(enabled)
+        if not enabled and hasattr(self, "page_stack") and self.page_stack.currentIndex() == 2:
+            self.set_active_page(0)
+        if self._persist_settings:
+            self._save_settings()
+        state = "enabled" if enabled else "disabled"
+        self.log_box.appendPlainText(f"[INFO] Developer Mode {state}.")
 
     def _save_settings(self):
         if not self._persist_settings:
@@ -2161,7 +2266,9 @@ class QtMainWindow(FramelessMainWindow):
 
     def _update_dock_counts(self):
         q_count = self.queue_table.rowCount() if hasattr(self, "queue_table") else 0
-        if hasattr(self, "log_box"):
+        if hasattr(self, "log_buffer"):
+            l_count = len(self.log_buffer)
+        elif hasattr(self, "log_box"):
             has_text = bool(self.log_box.toPlainText().strip())
             l_count = self.log_box.document().blockCount() if has_text else 0
         else:
@@ -2175,6 +2282,97 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "nav_rail"):
             self.nav_rail.set_queue_count(q_count)
 
+    def _set_log_filter(self, mode: str):
+        normalized = str(mode or "all").strip().lower()
+        if normalized not in ("all", "simple", "details", "errors"):
+            normalized = "all"
+        self._active_log_filter = normalized
+        for key, btn in getattr(self, "_log_filter_buttons", ()):
+            active = key == normalized
+            with QSignalBlocker(btn):
+                btn.setChecked(active)
+            btn.setProperty("active", "true" if active else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        if hasattr(self, "log_box") and hasattr(self, "log_buffer"):
+            vbar = self.log_box.verticalScrollBar()
+            at_bottom = vbar.value() >= vbar.maximum() - 4
+            prev_val = vbar.value()
+            rendered = self.log_buffer.render(normalized)
+            if hasattr(self.log_box, "set_raw_text"):
+                self.log_box.set_raw_text(rendered)
+            else:
+                QPlainTextEdit.setPlainText(self.log_box, rendered)
+            if at_bottom:
+                vbar.setValue(vbar.maximum())
+            else:
+                vbar.setValue(min(prev_val, vbar.maximum()))
+        self._update_dock_counts()
+
+    def _append_buffered_log(self, text: str):
+        if not hasattr(self, "log_box"):
+            return
+        if not hasattr(self, "log_buffer"):
+            QPlainTextEdit.appendPlainText(self.log_box, text)
+            self._update_dock_counts()
+            return
+        vbar = self.log_box.verticalScrollBar()
+        at_bottom = vbar.value() >= vbar.maximum() - 4
+        entries = self.log_buffer.append(text)
+        active_mode = getattr(self, "_active_log_filter", "all")
+        visible_lines = [entry.text for entry in entries if matches_filter_mode(entry, active_mode)]
+        if visible_lines:
+            chunk = "\n".join(visible_lines)
+            if hasattr(self.log_box, "append_raw_line"):
+                self.log_box.append_raw_line(chunk)
+            else:
+                QPlainTextEdit.appendPlainText(self.log_box, chunk)
+            if at_bottom:
+                vbar.setValue(vbar.maximum())
+        self._update_dock_counts()
+
+    def _clear_buffered_log(self):
+        if hasattr(self, "log_buffer"):
+            self.log_buffer.clear()
+        if hasattr(self, "log_box"):
+            QPlainTextEdit.clear(self.log_box)
+        self._update_dock_counts()
+
+    def _show_inline_toast(self, message: str, duration_ms: int = 3500):
+        text = str(message or "").strip()
+        if not text:
+            return
+        if self._inline_toast is None:
+            toast = QLabel(self)
+            toast.setObjectName("inlineToast")
+            toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self._inline_toast = toast
+        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        self._inline_toast.setStyleSheet(
+            f"QLabel#inlineToast {{ background: {tokens['surface_2']}; color: {tokens['text']}; "
+            f"border: 1px solid {tokens['border_strong']}; border-radius: 8px; "
+            f"padding: 7px 12px; font-weight: 500; }}"
+        )
+        self._inline_toast.setText(text)
+        self._inline_toast.adjustSize()
+        self._position_inline_toast()
+        self._inline_toast.show()
+        self._inline_toast.raise_()
+        self._inline_toast_timer.start(max(500, int(duration_ms)))
+
+    def _hide_inline_toast(self):
+        if self._inline_toast is not None:
+            self._inline_toast.hide()
+
+    def _position_inline_toast(self):
+        toast = getattr(self, "_inline_toast", None)
+        if toast is None:
+            return
+        status_h = self.transfer_status.height() if hasattr(self, "transfer_status") else 38
+        x = max(16, self.width() - toast.width() - 18)
+        y = max(48, self.height() - status_h - toast.height() - 12)
+        toast.move(x, y)
+
     def _paste_urls_from_clipboard(self):
         clipboard = QApplication.clipboard()
         raw = clipboard.text() if clipboard is not None else ""
@@ -2182,9 +2380,10 @@ class QtMainWindow(FramelessMainWindow):
             return
         urls = self._extract_urls_from_text(raw)
         if not urls:
-            urls = [line.strip() for line in raw.splitlines() if line.strip()]
+            res = normalize_and_dedupe_urls(raw)
+            urls = res.urls
         if urls:
-            self._append_urls_to_box(urls, log_prefix="Pasted")
+            self._append_urls_to_box(urls, log_prefix="Pasted", raw_count=len([u for u in raw.splitlines() if u.strip()]))
             self._schedule_preview()
 
     def _copy_log_text(self):
@@ -2417,6 +2616,7 @@ class QtMainWindow(FramelessMainWindow):
             ("new_list_act", "paste", tokens["text"]),
             ("open_folder_act", "folder", tokens["text"]),
             ("import_file_act", "folder", tokens["text"]),
+            ("import_bookmarks_act", "globe", tokens["text"]),
             ("import_clip_act", "paste", tokens["text"]),
             ("export_failed_act", "alert", tokens["text"]),
             ("history_act", "history", tokens["text"]),
@@ -2610,15 +2810,105 @@ class QtMainWindow(FramelessMainWindow):
         self.log_box.appendPlainText(f"[INFO] UI Zoom set to {self.zoom_percent}%")
 
     def eventFilter(self, watched, event):
-        """Provide Ctrl + mouse-wheel zoom over every widget without
-        interfering with normal scrolling."""
-        if event.type() == QEvent.Type.Wheel:
+        """Provide Ctrl + mouse-wheel zoom and URL/file drag-and-drop over UrlInput."""
+        etype = event.type()
+        url_targets = (
+            getattr(self, "url_card", None),
+            getattr(self, "url_text", None),
+            getattr(self.url_text, "viewport", lambda: None)() if hasattr(self, "url_text") else None,
+        )
+        if watched in url_targets:
+            if etype in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+                if self._can_accept_mime(event.mimeData()):
+                    self._set_drag_highlight(True)
+                    event.acceptProposedAction()
+                    return True
+            elif etype == QEvent.Type.DragLeave:
+                self._set_drag_highlight(False)
+                return True
+            elif etype == QEvent.Type.Drop:
+                self._set_drag_highlight(False)
+                if self._handle_mime_drop(event.mimeData()):
+                    event.acceptProposedAction()
+                    return True
+        if etype == QEvent.Type.Wheel:
             delta = event.angleDelta().y()
             if delta and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
                 self._change_zoom(ZOOM_STEP_PERCENT if delta > 0 else -ZOOM_STEP_PERCENT)
                 event.accept()
                 return True
         return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _can_accept_mime(mime) -> bool:
+        if mime is None:
+            return False
+        if mime.hasUrls():
+            for qurl in mime.urls():
+                if qurl.isLocalFile() or qurl.scheme().lower() in ("http", "https"):
+                    return True
+        if mime.hasText() and mime.text().strip():
+            return True
+        return False
+
+    def _set_drag_highlight(self, active: bool) -> None:
+        card = getattr(self, "url_card", None)
+        if card is None:
+            return
+        val = "true" if active else "false"
+        if card.property("dragActive") != val:
+            card.setProperty("dragActive", val)
+            card.style().unpolish(card)
+            card.style().polish(card)
+
+    def _handle_mime_drop(self, mime) -> bool:
+        if mime is None:
+            return False
+        collected_raw: list[str] = []
+        if mime.hasUrls():
+            for qurl in mime.urls():
+                if qurl.isLocalFile():
+                    local_path = qurl.toLocalFile()
+                    if local_path:
+                        try:
+                            collected_raw.extend(extract_urls_from_file(Path(local_path)))
+                        except Exception as exc:
+                            logger.warning("Failed to ingest dropped file %s: %s", local_path, exc)
+                elif qurl.scheme().lower() in ("http", "https"):
+                    collected_raw.append(qurl.toString())
+        elif mime.hasText():
+            collected_raw.extend(extract_urls_from_text(mime.text()))
+
+        if not collected_raw:
+            return False
+        self._append_urls_to_box(collected_raw, log_prefix="Dropped", raw_count=len(collected_raw))
+        self._schedule_preview()
+        return True
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if self._can_accept_mime(event.mimeData()):
+            self._set_drag_highlight(True)
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if self._can_accept_mime(event.mimeData()):
+            self._set_drag_highlight(True)
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):  # noqa: N802
+        self._set_drag_highlight(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):  # noqa: N802
+        self._set_drag_highlight(False)
+        if self._handle_mime_drop(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
 
     def _preview_urls(self):
         """Return the distinct, non-empty URLs currently entered for preview."""
@@ -2877,25 +3167,26 @@ class QtMainWindow(FramelessMainWindow):
     def _start_download(self):
         try:
             raw_text = self.url_text.toPlainText()
-            urls = []
-            for token in re.split(r"[\r\n,\s]+", raw_text):
-                cleaned = token.strip(" \"'\t\r\n,;")
-                if cleaned and (cleaned.startswith("http://") or cleaned.startswith("https://") or "www." in cleaned or "youtu" in cleaned):
-                    urls.append(cleaned)
-                elif cleaned and len(cleaned) > 5 and "." in cleaned:
-                    urls.append("https://" + cleaned if not cleaned.startswith("http") else cleaned)
+            clean_res = normalize_and_dedupe_urls(raw_text)
+            urls = list(clean_res.urls)
 
             if not urls:
                 self.log_box.appendPlainText("[WARNING] Download clicked but no valid video links found in input box.")
                 QMessageBox.warning(self, "No links provided", "Please paste at least one valid video link before clicking Download.")
                 return
 
-            unique_urls = list(dict.fromkeys(urls))
-            if len(unique_urls) != len(urls):
-                self.log_box.appendPlainText(
-                    f"[INFO] Removed {len(urls) - len(unique_urls)} duplicate link(s) from the queue."
+            if clean_res.removed_duplicates > 0:
+                msg = t(
+                    "home.cleaned_links_toast",
+                    "Cleaned links · removed {count} duplicate(s)",
+                    count=clean_res.removed_duplicates,
                 )
-            urls = unique_urls
+                self._show_inline_toast(msg)
+                self.log_box.appendPlainText(
+                    f"[INFO] Removed {clean_res.removed_duplicates} duplicate link(s) from the queue."
+                )
+            if "\n".join(urls) != raw_text.strip():
+                self.url_text.setPlainText("\n".join(urls))
 
             if not self._ensure_cookie_file_consent():
                 return
@@ -3431,27 +3722,39 @@ class QtMainWindow(FramelessMainWindow):
 
     @staticmethod
     def _extract_urls_from_text(text):
-        """Pull unique http(s)/www URLs out of arbitrary text, CSV, or JSON."""
-        pattern = re.compile(r"https?://[^\s\"'<>)\],]+|www\.[^\s\"'<>)\],]+", re.IGNORECASE)
-        cleaned = []
-        for url in pattern.findall(text or ""):
-            url = url.rstrip(".,;:")
-            if url not in cleaned:
-                cleaned.append(url)
-        return cleaned
+        """Pull unique cleaned http(s)/www URLs out of arbitrary text, CSV, or JSON."""
+        return extract_urls_from_text(text)
 
-    def _append_urls_to_box(self, urls, log_prefix="Imported"):
-        existing = [line.strip() for line in self.url_text.toPlainText().splitlines() if line.strip()]
+    def _append_urls_to_box(self, urls, log_prefix="Imported", raw_count=None):
+        existing_res = normalize_and_dedupe_urls(self.url_text.toPlainText())
+        existing = list(existing_res.urls)
+        incoming_lines = [str(raw_url or "").strip() for raw_url in (urls or ()) if str(raw_url or "").strip()]
+        incoming_res = normalize_and_dedupe_urls("\n".join(incoming_lines))
+
         seen = set(existing)
         added = []
-        for raw_url in urls or ():
-            cleaned = str(raw_url or "").strip()
-            if cleaned and cleaned not in seen:
+        cross_dupes = 0
+        for cleaned in incoming_res.urls:
+            if cleaned in seen:
+                cross_dupes += 1
+            else:
                 seen.add(cleaned)
                 added.append(cleaned)
+
+        extra_dupes = max(0, int(raw_count or 0) - len(incoming_res.urls)) if raw_count else 0
+        removed_dupes = existing_res.removed_duplicates + incoming_res.removed_duplicates + cross_dupes + extra_dupes
+
         if added:
             self.url_text.setPlainText("\n".join(existing + added))
             self.log_box.appendPlainText(f"[INFO] {log_prefix} {len(added)} link(s) into the download box.")
+        if removed_dupes > 0:
+            self._show_inline_toast(
+                t(
+                    "home.cleaned_links_toast",
+                    "Cleaned links · removed {count} duplicate(s)",
+                    count=removed_dupes,
+                )
+            )
         return added
 
     def _init_tray_icon(self):
@@ -3652,13 +3955,12 @@ class QtMainWindow(FramelessMainWindow):
     def _import_links_from_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import link list", "",
-            "Link lists (*.txt *.csv *.json);;All files (*.*)",
+            "Supported link sources (*.txt *.m3u *.m3u8 *.csv *.url *.html *.htm *.json);;All files (*.*)",
         )
         if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
+            urls = extract_urls_from_file(Path(path))
         except Exception as err:
             from ...services.errors import classify_error
             details = classify_error(err, context=path)
@@ -3671,19 +3973,48 @@ class QtMainWindow(FramelessMainWindow):
                 f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
             )
             return
-        urls = self._extract_urls_from_text(content)
         if not urls:
             QMessageBox.information(self, "No links found", "No http(s) links were found in that file.")
             return
         self._append_urls_to_box(urls)
         QMessageBox.information(self, "Links imported", f"{len(urls)} link(s) added to the download box.")
 
+    def _import_bookmarks_html(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            t("menu.import_bookmarks", "Import browser bookmarks (.html)..."),
+            "",
+            "HTML Bookmarks (*.html *.htm);;All files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            urls = extract_urls_from_file(Path(path))
+        except Exception as err:
+            from ...services.errors import classify_error
+            details = classify_error(err, context=path)
+            self.log_box.appendPlainText(
+                f"[ERROR] Failed to import bookmarks [{details.code}]: {details.simple_message}"
+            )
+            QMessageBox.warning(
+                self,
+                f"Import failed: {details.title}",
+                f"[{details.code}] {details.simple_message}\n\n{details.recommendation}\n\n{details.raw_log}",
+            )
+            return
+        if not urls:
+            QMessageBox.information(self, "No links found", "No http(s) links were found in that bookmark file.")
+            return
+        self._append_urls_to_box(urls, log_prefix="Imported bookmark")
+        QMessageBox.information(self, "Bookmarks imported", f"{len(urls)} link(s) imported from bookmarks.")
+
     def _import_links_from_clipboard(self):
-        urls = self._extract_urls_from_text(QApplication.clipboard().text())
+        raw_clip = QApplication.clipboard().text()
+        urls = self._extract_urls_from_text(raw_clip)
         if not urls:
             QMessageBox.information(self, "Clipboard empty", "No http(s) links were found on the clipboard.")
             return
-        self._append_urls_to_box(urls)
+        self._append_urls_to_box(urls, raw_count=len([u for u in (raw_clip or "").splitlines() if u.strip()]))
         QMessageBox.information(self, "Links imported", f"{len(urls)} link(s) added to the download box.")
 
     def _collect_failures_for_recovery(self):
@@ -4509,6 +4840,8 @@ class QtMainWindow(FramelessMainWindow):
             self.open_folder_act.setText(t("menu.open_folder", "Open save folder"))
         if hasattr(self, "import_file_act"):
             self.import_file_act.setText(t("menu.import_file", "Import link list from file..."))
+        if hasattr(self, "import_bookmarks_act"):
+            self.import_bookmarks_act.setText(t("menu.import_bookmarks", "Import browser bookmarks (.html)..."))
         if hasattr(self, "import_clip_act"):
             self.import_clip_act.setText(t("menu.import_clip", "Import links from clipboard"))
         if hasattr(self, "export_failed_act"):
@@ -4553,6 +4886,8 @@ class QtMainWindow(FramelessMainWindow):
             self.open_advanced_act.setText(t("menu.open_advanced", "Advanced options..."))
         if hasattr(self, "focus_logs_act"):
             self.focus_logs_act.setText(t("menu.focus_logs", "Focus activity log"))
+        if hasattr(self, "developer_mode_act"):
+            self.developer_mode_act.setText(t("menu.developer_mode", "Developer Mode"))
         if hasattr(self, "library_act"):
             self.library_act.setText(t("menu.library", "Downloaded content library..."))
         if hasattr(self, "inspect_act"):
@@ -4731,6 +5066,14 @@ class QtMainWindow(FramelessMainWindow):
             self.copy_log_btn.setText(t("home.copy_log", "Copy Log"))
         if hasattr(self, "clear_log_btn"):
             self.clear_log_btn.setText(t("home.clear_log", "Clear Log"))
+        if hasattr(self, "log_filter_all_btn"):
+            self.log_filter_all_btn.setText(t("home.log_filter_all", "All"))
+        if hasattr(self, "log_filter_simple_btn"):
+            self.log_filter_simple_btn.setText(t("home.log_filter_simple", "Simple"))
+        if hasattr(self, "log_filter_details_btn"):
+            self.log_filter_details_btn.setText(t("home.log_filter_details", "Details"))
+        if hasattr(self, "log_filter_errors_btn"):
+            self.log_filter_errors_btn.setText(t("home.log_filter_errors", "Errors"))
         if hasattr(self, "queue_recovery_btn"):
             self.queue_recovery_btn.setText(t("home.queue_recovery_btn", "Recovery Report"))
         if hasattr(self, "queue_retry_btn"):
