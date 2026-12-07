@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPropertyAnimation, QRect, Q
 from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QLabel, QVBoxLayout, QWidget
 
-from .theme import normalize_theme
+from .theme import theme_palette_tokens
 
 
 class SmoothAnimatedToolTip(QFrame):
@@ -46,10 +46,10 @@ class SmoothAnimatedToolTip(QFrame):
         app = QApplication.instance()
         theme_data = app.property("ggu_theme") if app is not None else None
         if isinstance(theme_data, dict):
-            colors = normalize_theme(theme_data)
-            bg = colors["panel_background"]
-            fg = colors["text"]
-            border = colors["border"]
+            tokens = theme_palette_tokens(theme_data)
+            bg = tokens["panel_bg"]
+            fg = tokens["text"]
+            border = tokens["border_strong"]
         else:
             pal = app.palette() if app is not None else self.palette()
             bg = pal.color(QPalette.ColorRole.ToolTipBase).name()

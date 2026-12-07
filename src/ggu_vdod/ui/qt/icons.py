@@ -26,6 +26,14 @@ logger = logging.getLogger(__name__)
 _WINDOW_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 _TRAY_ICON_SIZES = (16, 24, 32, 48)
 _VALID_TRAY_STATES = frozenset({"idle", "downloading", "error"})
+_BUILTIN_SVG_TEMPLATES: dict[str, str] = {
+    "svg/icons/checkbox_check.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" '
+        'stroke="{{CHECKBOX_FG}}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M3.5 8.5L6.5 11.5L12.5 4.5"/>'
+        "</svg>"
+    ),
+}
 
 
 def get_branding_dir() -> Path:
@@ -124,6 +132,7 @@ def theme_svg_replacements(
         "{{ACCENT_FG}}": tokens["accent_fg"],
         "{{ACCENT_TEXT}}": tokens["accent_text"],
         "{{ACCENT_SOFT}}": tokens["accent_soft"],
+        "{{CHECKBOX_FG}}": explicit_color or tokens["accent_fg"],
         "{{SUCCESS}}": tokens["success"],
         "{{DANGER}}": tokens["danger"],
         "{{WARN}}": tokens["warn"],
@@ -150,6 +159,9 @@ def _apply_svg_replacements(
 
 @lru_cache(maxsize=128)
 def _read_svg_template_cached(path_str: str) -> str:
+    if path_str.startswith("builtin://"):
+        key = path_str[len("builtin://"):]
+        return _BUILTIN_SVG_TEMPLATES[key]
     return Path(path_str).read_text(encoding="utf-8")
 
 
@@ -207,13 +219,17 @@ def render_svg_string(
     light_taskbar: bool | None = None,
 ) -> str:
     """Load an SVG under ``assets/branding`` and apply theme token replacements."""
+    norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
     asset_path = get_asset_path(rel_path)
-    if asset_path is None:
-        return ""
-    try:
-        svg_text = _read_svg_template_cached(str(asset_path))
-    except (OSError, UnicodeDecodeError) as exc:
-        logger.warning("Failed to read SVG asset %s: %s", asset_path, exc)
+    if asset_path is not None:
+        try:
+            svg_text = _read_svg_template_cached(str(asset_path))
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Failed to read SVG asset %s: %s", asset_path, exc)
+            return ""
+    elif norm_rel in _BUILTIN_SVG_TEMPLATES:
+        svg_text = _read_svg_template_cached(f"builtin://{norm_rel}")
+    else:
         return ""
 
     replacements = theme_svg_replacements(theme, color=color, light_taskbar=light_taskbar)
@@ -276,9 +292,14 @@ def render_svg_pixmap(
     resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
 
     if QSvgRenderer is not None:
+        norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
         asset_path = get_asset_path(rel_path)
-        if asset_path is not None:
-            norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
+        template_key = (
+            str(asset_path)
+            if asset_path is not None
+            else (f"builtin://{norm_rel}" if norm_rel in _BUILTIN_SVG_TEMPLATES else "")
+        )
+        if template_key:
             replacements = theme_svg_replacements(
                 theme,
                 color=color,
@@ -288,7 +309,7 @@ def render_svg_pixmap(
             try:
                 cached = _render_svg_pixmap_cached(
                     norm_rel,
-                    str(asset_path),
+                    template_key,
                     target_w,
                     target_h,
                     round(scale, 4),

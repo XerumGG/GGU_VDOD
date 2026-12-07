@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QColor, QFontDatabase, QPalette
 
 from ...config.paths import get_app_dir
@@ -407,7 +408,7 @@ def theme_palette_tokens(theme=None):
         sidebar_bg = _blend_hex(bg, "#000000" if is_light else "#ffffff", 0.04)
 
     surface_hover = _blend_hex(surface_2, text, 0.07 if is_light else 0.10)
-    border_strong = _blend_hex(border, text, 0.22)
+    border_strong = _blend_hex(border, text, 0.30 if is_light else 0.24)
     subtle = _blend_hex(muted, bg, 0.35)
 
     danger = "#b71c1c" if is_light else "#ff6b6b"
@@ -419,15 +420,22 @@ def theme_palette_tokens(theme=None):
     accent_soft_hex = _blend_hex(panel_bg, accent, 0.14)
     danger_soft = _rgba_string(danger, 0.14)
     warn_soft = _rgba_string(warn, 0.14)
+    warn_fg = (
+        "#121212"
+        if _contrast_ratio(QColor("#121212"), QColor(warn))
+        >= _contrast_ratio(QColor("#ffffff"), QColor(warn))
+        else "#ffffff"
+    )
+    warn_hover = _blend_hex(warn, "#000000" if is_light else "#ffffff", 0.14)
 
     remux_bg = "rgba(16, 185, 129, 0.12)" if is_light else "rgba(16, 185, 129, 0.16)"
     remux_hover = "rgba(16, 185, 129, 0.22)" if is_light else "rgba(16, 185, 129, 0.26)"
     remux_border = "rgba(16, 185, 129, 0.45)"
-    remux_fg = "#047857" if is_light else "#34d399"
+    remux_fg = "#065f46" if is_light else "#34d399"
     transcode_bg = "rgba(245, 158, 11, 0.12)" if is_light else "rgba(245, 158, 11, 0.16)"
     transcode_hover = "rgba(245, 158, 11, 0.22)" if is_light else "rgba(245, 158, 11, 0.26)"
     transcode_border = "rgba(245, 158, 11, 0.45)"
-    transcode_fg = "#b45309" if is_light else "#fbbf24"
+    transcode_fg = "#92400e" if is_light else "#fbbf24"
 
     if _contrast_ratio(panel_qcolor, accent_qcolor) >= 4.5:
         info = accent
@@ -457,6 +465,8 @@ def theme_palette_tokens(theme=None):
         "accent_soft_hex": accent_soft_hex,
         "danger_soft": danger_soft,
         "warn": warn,
+        "warn_fg": warn_fg,
+        "warn_hover": warn_hover,
         "warn_soft": warn_soft,
         "remux_bg": remux_bg,
         "remux_hover": remux_hover,
@@ -488,6 +498,8 @@ def theme_palette_tokens(theme=None):
             "DANGER": danger,
             "DANGER_SOFT": danger_soft,
             "WARN": warn,
+            "WARN_FG": warn_fg,
+            "WARN_HOVER": warn_hover,
             "WARN_SOFT": warn_soft,
         }
     )
@@ -517,6 +529,172 @@ def app_font_tokens(application=None):
     }
 
 
+def _build_theme_palette(tokens, *, base_color=None, window_color=None) -> QPalette:
+    """Build a complete ``QPalette`` from semantic *tokens*."""
+    palette = QPalette()
+    bg_qcolor = QColor(window_color or tokens["bg"])
+    panel_qcolor = QColor(tokens["panel_bg"])
+    base_qcolor = QColor(base_color or tokens["surface_2"])
+    text_qcolor = QColor(tokens["text"])
+    muted_qcolor = QColor(tokens["muted"])
+    border_qcolor = QColor(tokens["border"])
+    border_strong_qcolor = QColor(tokens["border_strong"])
+    accent_qcolor = QColor(tokens["accent"])
+    accent_fg_qcolor = QColor(tokens["accent_fg"])
+    link_qcolor = QColor(tokens["link"])
+
+    palette.setColor(QPalette.ColorRole.Window, bg_qcolor)
+    palette.setColor(QPalette.ColorRole.WindowText, text_qcolor)
+    palette.setColor(QPalette.ColorRole.Base, base_qcolor)
+    palette.setColor(QPalette.ColorRole.AlternateBase, panel_qcolor)
+    palette.setColor(QPalette.ColorRole.Text, text_qcolor)
+    palette.setColor(QPalette.ColorRole.Button, panel_qcolor)
+    palette.setColor(QPalette.ColorRole.ButtonText, text_qcolor)
+    palette.setColor(QPalette.ColorRole.Highlight, accent_qcolor)
+    palette.setColor(QPalette.ColorRole.HighlightedText, accent_fg_qcolor)
+    palette.setColor(QPalette.ColorRole.ToolTipBase, panel_qcolor)
+    palette.setColor(QPalette.ColorRole.ToolTipText, text_qcolor)
+    palette.setColor(QPalette.ColorRole.Mid, border_qcolor)
+    palette.setColor(QPalette.ColorRole.Midlight, border_strong_qcolor)
+    palette.setColor(QPalette.ColorRole.Dark, border_strong_qcolor)
+    palette.setColor(QPalette.ColorRole.PlaceholderText, muted_qcolor)
+    palette.setColor(QPalette.ColorRole.Link, link_qcolor)
+
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, muted_qcolor)
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, muted_qcolor)
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, muted_qcolor)
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.PlaceholderText, muted_qcolor)
+    return palette
+
+
+def sync_widget_tree_palettes(root, theme_data=None) -> None:
+    """Propagate active theme palettes to hidden/popup widgets (combos, views, menus)."""
+    if root is None:
+        return
+
+    from PySide6.QtWidgets import (
+        QApplication,
+        QComboBox,
+        QListView,
+        QListWidget,
+        QMenu,
+        QMenuBar,
+        QWidget,
+    )
+
+    app = QApplication.instance()
+    resolved = theme_data
+    if not isinstance(resolved, dict) and app is not None:
+        raw_prop = app.property("ggu_theme")
+        if isinstance(raw_prop, dict):
+            resolved = raw_prop
+
+    tokens = theme_palette_tokens(resolved)
+    control_palette = _build_theme_palette(tokens)
+    popup_palette = _build_theme_palette(
+        tokens,
+        base_color=tokens["panel_bg"],
+        window_color=tokens["panel_bg"],
+    )
+
+    if isinstance(root, QApplication):
+        for top in root.topLevelWidgets():
+            sync_widget_tree_palettes(top, tokens)
+        return
+
+    if not isinstance(root, QWidget):
+        return
+
+    candidates = [root, *root.findChildren(QWidget)]
+    synced_popup_views: set[int] = set()
+
+    for widget in candidates:
+        meta = widget.metaObject()
+        class_name = meta.className() if meta is not None else ""
+        if class_name == "QComboBoxPrivateContainer":
+            widget.setPalette(popup_palette)
+
+        if isinstance(widget, QComboBox):
+            widget.setPalette(control_palette)
+            line_edit = widget.lineEdit()
+            if line_edit is not None:
+                line_edit.setPalette(control_palette)
+            view = widget.view()
+            if view is not None:
+                view.setPalette(popup_palette)
+                synced_popup_views.add(id(view))
+                viewport = view.viewport()
+                if viewport is not None:
+                    viewport.setPalette(popup_palette)
+                    synced_popup_views.add(id(viewport))
+                container = view.parentWidget()
+                if container is not None and container is not widget:
+                    container.setPalette(popup_palette)
+        elif isinstance(widget, QMenu):
+            widget.setPalette(popup_palette)
+        elif isinstance(widget, QMenuBar):
+            widget.setPalette(control_palette)
+        elif isinstance(widget, (QListView, QListWidget)) and id(widget) not in synced_popup_views:
+            parent = widget.parentWidget()
+            parent_cls = parent.metaObject().className() if parent is not None and parent.metaObject() is not None else ""
+            target_pal = (
+                popup_palette
+                if isinstance(parent, QComboBox) or parent_cls == "QComboBoxPrivateContainer"
+                else control_palette
+            )
+            widget.setPalette(target_pal)
+            viewport = widget.viewport()
+            if viewport is not None:
+                viewport.setPalette(target_pal)
+
+
+class _ThemePopupSyncFilter(QObject):
+    """Ensure dynamically opened combo popups, menus, and dialogs carry the active theme palette."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._syncing = False
+
+    def eventFilter(self, watched, event):
+        if self._syncing or event is None:
+            return super().eventFilter(watched, event)
+
+        etype = event.type()
+        if etype in (QEvent.Type.Show, QEvent.Type.Polish, QEvent.Type.MouseButtonPress):
+            from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QMenu
+
+            cls_name = watched.metaObject().className() if hasattr(watched, "metaObject") and watched.metaObject() else ""
+            should_sync = False
+            if etype == QEvent.Type.MouseButtonPress:
+                should_sync = isinstance(watched, QComboBox)
+            elif isinstance(watched, (QComboBox, QMenu, QDialog)) or cls_name == "QComboBoxPrivateContainer":
+                should_sync = True
+            elif isinstance(watched, QAbstractItemView):
+                win = watched.window()
+                win_cls = win.metaObject().className() if win is not None and win.metaObject() is not None else ""
+                should_sync = win_cls == "QComboBoxPrivateContainer"
+
+            if should_sync:
+                app = QApplication.instance()
+                theme_data = app.property("ggu_theme") if app is not None else None
+                self._syncing = True
+                try:
+                    sync_widget_tree_palettes(watched, theme_data)
+                finally:
+                    self._syncing = False
+
+        return super().eventFilter(watched, event)
+
+
+def _ensure_popup_sync_filter(application) -> None:
+    if application is None:
+        return
+    if application.property("ggu_theme_popup_sync_filter") is None:
+        filt = _ThemePopupSyncFilter(application)
+        application.installEventFilter(filt)
+        application.setProperty("ggu_theme_popup_sync_filter", filt)
+
+
 def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     """Apply palette, flat minimal stylesheet, and bundled font policy."""
     ensure_app_fonts_loaded(application)
@@ -539,7 +717,10 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     accent_fg = tokens["accent_fg"]
     accent_soft = tokens["accent_soft"]
     success = tokens["success"]
-    warning = tokens["warn"]
+    warn = tokens["warn"]
+    warning = warn
+    warn_fg = tokens["warn_fg"]
+    warn_hover = tokens["warn_hover"]
     danger = tokens["danger"]
     danger_border = tokens["danger_border"]
     danger_bg = tokens["danger_bg"]
@@ -554,24 +735,10 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     transcode_border = tokens["transcode_border"]
     transcode_fg = tokens["transcode_fg"]
 
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(bg))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(text))
-    palette.setColor(QPalette.ColorRole.Base, QColor(surface_2))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(panel_bg))
-    palette.setColor(QPalette.ColorRole.Text, QColor(text))
-    palette.setColor(QPalette.ColorRole.Button, QColor(panel_bg))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(text))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(accent))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(accent_fg))
-
-    disabled = QColor(muted)
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled)
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, disabled)
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, disabled)
-
+    palette = _build_theme_palette(tokens)
     application.setPalette(palette)
     application.setProperty("ggu_theme", deepcopy(colors))
+    _ensure_popup_sync_filter(application)
 
     fz = _font_size(base_font_size)
     fz_sm = max(MIN_FONT_SIZE, fz - 1)
@@ -589,6 +756,10 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
     chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
     down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
+    checkbox_check_url = themed_svg_qss_path("checkbox_check", theme=colors, color=accent_fg)
+    checkbox_check_image_rule = f"image: url({checkbox_check_url});" if checkbox_check_url else ""
+    checkbox_disabled_url = themed_svg_qss_path("checkbox_check", theme=colors, color=muted)
+    checkbox_disabled_image_rule = f"image: url({checkbox_disabled_url});" if checkbox_disabled_url else ""
 
     application.setStyleSheet(
         f"""
@@ -599,6 +770,11 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz}pt;
         }}
 
+        QLabel {{
+            background: transparent;
+            color: {text};
+        }}
+
         QFrame#panel,
         QFrame#UrlInputCard,
         QFrame#PreviewCard,
@@ -606,7 +782,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QFrame#LowerDock {{
             background: {panel_bg};
             border: 1px solid {border};
-            border-radius: 10px;
+            border-radius: 12px;
         }}
 
         QFrame#UrlInputCard[dragActive="true"] {{
@@ -733,6 +909,45 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             margin-right: 4px;
         }}
 
+        TitleBar QComboBox#titleThemeCombo,
+        QWidget#TitleBar QComboBox#titleThemeCombo,
+        QComboBox#titleThemeCombo {{
+            background-color: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 6px;
+            padding: 2px 28px 2px 10px;
+            min-height: 20px;
+            font-size: {fz_sm}pt;
+        }}
+
+        TitleBar QComboBox#titleThemeCombo:hover,
+        QWidget#TitleBar QComboBox#titleThemeCombo:hover,
+        QComboBox#titleThemeCombo:hover {{
+            background-color: {surface_hover};
+            border-color: {border_strong};
+        }}
+
+        TitleBar QComboBox#titleThemeCombo::drop-down,
+        QWidget#TitleBar QComboBox#titleThemeCombo::drop-down,
+        QComboBox#titleThemeCombo::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            width: 28px;
+            border: none;
+            background: transparent;
+            margin: 0px;
+        }}
+
+        TitleBar QComboBox#titleThemeCombo::down-arrow,
+        QWidget#TitleBar QComboBox#titleThemeCombo::down-arrow,
+        QComboBox#titleThemeCombo::down-arrow {{
+            {down_arrow_image_rule}
+            width: 12px;
+            height: 12px;
+            margin: 0px;
+        }}
+
         QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QComboBox:hover, QSpinBox:hover {{
             border-color: {border_strong};
         }}
@@ -832,10 +1047,35 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             min-height: 18px;
         }}
 
+        QFrame#ModeSwitch,
+        QFrame#ModeSwitchFrame,
+        QFrame#DockTabBar,
+        QFrame#DrawerTabBar {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 8px;
+        }}
+
+        QLabel#PreviewSpecChip {{
+            background-color: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+        }}
+
         QFrame#OptionsCard QPushButton,
         QFrame#OptionsCard QToolButton {{
             min-height: 18px;
             padding: 4px 12px;
+        }}
+
+        QFrame#OptionsCard QPushButton#pillTab,
+        QFrame#OptionsCard QToolButton#pillTab {{
+            min-height: 18px;
+            padding: 4px 8px;
         }}
 
         QFrame#OptionsCard QComboBox#PresetCombo {{
@@ -921,6 +1161,19 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             background: {accent_hover};
             border-color: {accent_hover};
             color: {accent_fg};
+        }}
+
+        QPushButton#QueueRetryBtn[hasFailed="true"] {{
+            background-color: {warn};
+            color: {warn_fg};
+            border: 1px solid {warn};
+            font-weight: 600;
+        }}
+
+        QPushButton#QueueRetryBtn[hasFailed="true"]:hover {{
+            background-color: {warn_hover};
+            color: {warn_fg};
+            border-color: {warn_hover};
         }}
 
         QPushButton#danger, QToolButton#danger {{
@@ -1039,25 +1292,27 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QMenuBar {{
-            background: {sidebar_bg};
+            background-color: {sidebar_bg};
             color: {text};
             font-size: {fz}pt;
             border-bottom: 1px solid {border};
         }}
 
         QMenuBar::item {{
-            background: transparent;
+            background-color: transparent;
+            color: {text};
             padding: 5px 9px;
             border-radius: 6px;
         }}
 
-        QMenuBar::item:selected {{
-            background: {surface_hover};
+        QMenuBar::item:selected,
+        QMenuBar::item:pressed {{
+            background-color: {surface_hover};
             color: {text};
         }}
 
         QMenu {{
-            background: {panel_bg};
+            background-color: {panel_bg};
             color: {text};
             border: 1px solid {border_strong};
             border-radius: 8px;
@@ -1066,13 +1321,20 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         }}
 
         QMenu::item {{
+            background-color: transparent;
+            color: {text};
             padding: 6px 24px 6px 10px;
             border-radius: 6px;
         }}
 
         QMenu::item:selected {{
-            background: {accent};
+            background-color: {accent};
             color: {accent_fg};
+        }}
+
+        QMenu::item:disabled {{
+            color: {muted};
+            background-color: transparent;
         }}
 
         QMenu::separator {{
@@ -1110,6 +1372,49 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QCheckBox:hover, QRadioButton:hover {{
             color: {accent};
+        }}
+
+        QCheckBox:disabled, QRadioButton:disabled {{
+            color: {muted};
+        }}
+
+        QCheckBox::indicator {{
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+        }}
+
+        QCheckBox::indicator:unchecked {{
+            border: 1.5px solid {border_strong};
+            background-color: {surface_2};
+        }}
+
+        QCheckBox::indicator:unchecked:hover {{
+            border: 1.5px solid {accent};
+            background-color: {surface_hover};
+        }}
+
+        QCheckBox::indicator:checked {{
+            border: 1.5px solid {accent};
+            background-color: {accent};
+            {checkbox_check_image_rule}
+        }}
+
+        QCheckBox::indicator:checked:hover {{
+            border: 1.5px solid {accent_hover};
+            background-color: {accent_hover};
+            {checkbox_check_image_rule}
+        }}
+
+        QCheckBox::indicator:disabled {{
+            border: 1.5px solid {border};
+            background-color: {bg};
+        }}
+
+        QCheckBox::indicator:checked:disabled {{
+            border: 1.5px solid {border};
+            background-color: {border_strong};
+            {checkbox_disabled_image_rule}
         }}
 
         QTabWidget::pane {{
@@ -1211,17 +1516,50 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz_sm}pt;
         }}
 
-        QComboBox QAbstractItemView {{
-            background: {panel_bg};
+        QComboBoxPrivateContainer,
+        QComboBox QAbstractItemView,
+        QComboBox QListView {{
+            background-color: {panel_bg};
             color: {text};
             border: 1px solid {border_strong};
-            border-radius: 6px;
+            border-radius: 8px;
+            padding: 4px;
+            outline: none;
             selection-background-color: {accent};
             selection-color: {accent_fg};
-            outline: none;
+        }}
+
+        QComboBox QAbstractItemView::item,
+        QComboBox QListView::item {{
+            min-height: 28px;
+            padding: 5px 10px;
+            border-radius: 6px;
+            color: {text};
+            background: transparent;
+        }}
+
+        QComboBox QAbstractItemView::item:hover,
+        QComboBox QListView::item:hover {{
+            background-color: {surface_hover};
+            color: {text};
+        }}
+
+        QComboBox QAbstractItemView::item:selected,
+        QComboBox QListView::item:selected {{
+            background-color: {accent};
+            color: {accent_fg};
+        }}
+
+        QComboBox QAbstractItemView::item:disabled,
+        QComboBox QListView::item:disabled {{
+            color: {muted};
+            background: transparent;
         }}
         """
     )
+
+    for top_widget in application.topLevelWidgets():
+        sync_widget_tree_palettes(top_widget, colors)
 
 
 def apply_dark_theme(application, base_font_size=BASE_FONT_SIZE):

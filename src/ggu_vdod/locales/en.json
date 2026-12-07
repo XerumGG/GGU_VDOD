@@ -63,7 +63,8 @@
     "developer_mode": "Developer Mode",
     "import_bookmarks": "Import browser bookmarks (.html)...",
     "clipboard_watcher": "Smart Clipboard Watcher",
-    "command_palette": "Command Palette..."
+    "command_palette": "Command Palette...",
+    "download_plan": "Download Plan & Raw CLI..."
   },
   "home": {
     "url_label": "Enter Video or Playlist URLs (one per line):",
@@ -75,9 +76,9 @@
     "format_label": "Format & Quality:",
     "video_radio": "Video",
     "audio_radio": "Audio",
-    "quality_lbl": "Quality:",
-    "save_as_lbl": "Save as:",
-    "save_to_lbl": "Save to:",
+    "quality_lbl": "Quality",
+    "save_as_lbl": "Save as",
+    "save_to_lbl": "Save to",
     "single_only": "Download single video only (ignore playlist)",
     "adv_title": "Complex & Advanced Conversion Options",
     "advanced_options": "Advanced download & conversion options",
@@ -122,14 +123,19 @@
     "log_filter_details": "Details",
     "log_filter_errors": "Errors",
     "cleaned_links_toast": "Cleaned links · removed {count} duplicate(s)",
-    "preset_lbl": "Preset:",
+    "preset_lbl": "Preset",
     "pause_btn": "Pause",
     "resume_btn": "Resume",
-    "pause_resume_tooltip": "Pause or resume active downloads without discarding partial files."
+    "pause_resume_tooltip": "Pause or resume active downloads without discarding partial files.",
+    "options_title": "Download & Output",
+    "url_subtitle": "One URL per line — videos, audio, or playlists",
+    "single_video_desc": "Ignore playlist parameters in pasted URLs",
+    "cancel_btn": "Cancel",
+    "open_folder_tooltip": "Open Save Folder"
   },
   "preview": {
-    "prev": "◄ Prev",
-    "next": "Next ►",
+    "prev": "Prev",
+    "next": "Next",
     "item_counter": "Item {current} / {total}",
     "download_thumb_btn": "Download thumbnail (HQ)",
     "no_preview": "No preview",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg not detected",
     "close_tooltip": "Close (Esc)",
     "start_time": "Start Time",
-    "end_time": "End Time"
+    "end_time": "End Time",
+    "force_reencode_title": "Force Re-Encode",
+    "force_reencode_desc": "Transcode media with the codec & bitrate rules below"
   },
   "queue": {
     "restore_banner_msg": "Found {n} unfinished download(s) from your previous session.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "Skipped (Already best quality)",
     "status_skipped": "Skipped",
     "status_paused": "Paused",
-    "after_queue_lbl": "After queue:",
+    "after_queue_lbl": "After queue",
     "after_queue_tooltip": "Action to run automatically after all queued downloads finish.",
     "after_none": "Do nothing",
     "after_open_folder": "Open folder",
@@ -460,8 +468,8 @@
     "deleted_toast": "Deleted custom preset: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ Instant Remux",
-    "pill_reencode": "⚙ Re-Encode",
+    "pill_instant_remux": "Instant Remux",
+    "pill_reencode": "Re-Encode",
     "pill_tooltip_hint": "Click to inspect Download Plan & yt-dlp CLI command",
     "dialog_title": "Download Plan & yt-dlp Command",
     "header_title": "Pre-Download Execution Plan",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "Command Palette",
     "search_placeholder": "Type a command, preset, or theme…",
-    "footer_hint": "↑/↓ navigate  •  Enter run  •  Esc close",
+    "footer_hint": "Up/Down navigate  |  Enter run  |  Esc close",
     "result_count": "{count} command(s)"
   },
   "power": {

@@ -50,6 +50,7 @@ class DownloadPreset:
     embed_thumbnail: bool = False
     embed_chapters: bool = True
     notes: str = ""
+    force_reencode: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dict representation of this preset."""
@@ -84,6 +85,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Highest available quality remuxed into universal MP4",
+        force_reencode=False,
     ),
     DownloadPreset(
         preset_id="smart_small",
@@ -99,6 +101,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Compact 720p H.264 MP4 tuned for fast sharing",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="smart_mp3",
@@ -113,6 +116,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=True,
         embed_chapters=True,
         notes="High-bitrate 320 kbps MP3 audio with cover art and tags",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="smart_archive",
@@ -127,6 +131,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=True,
         embed_chapters=True,
         notes="Best quality MKV container preserving source streams, thumbnail, and chapters",
+        force_reencode=False,
     ),
     DownloadPreset(
         preset_id="smart_mobile",
@@ -143,6 +148,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="1080p H.264 (yuv420p compatible) + Stereo 2.0 MP4 for mobile devices",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="smart_editing",
@@ -159,6 +165,7 @@ SMART_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Best quality H.264 MP4 with 48000 Hz Stereo audio for editing timelines",
+        force_reencode=True,
     ),
 )
 
@@ -182,6 +189,7 @@ CREATOR_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Universal H.264 + AAC 48kHz for Adobe Premiere Pro",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="creator_davinci",
@@ -198,6 +206,7 @@ CREATOR_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Avoids Resolve Free VP9/Opus import issues",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="creator_unreal",
@@ -214,6 +223,7 @@ CREATOR_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Clean H.264 stream for Unreal MediaPlayer",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="creator_blender",
@@ -230,6 +240,7 @@ CREATOR_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Smooth scrubbing in Blender Video Sequence Editor",
+        force_reencode=True,
     ),
     DownloadPreset(
         preset_id="creator_flstudio",
@@ -246,6 +257,7 @@ CREATOR_PRESETS: tuple[DownloadPreset, ...] = (
         embed_thumbnail=False,
         embed_chapters=True,
         notes="Uncompressed 48kHz WAV ready for FL Studio timeline",
+        force_reencode=True,
     ),
 )
 
@@ -310,6 +322,35 @@ def _normalize_quality(quality: Any, mode: PresetMode) -> str:
     if raw.casefold() in lookup:
         return lookup[raw.casefold()]
     return raw or VIDEO_QUALITIES[0]
+
+
+_AUDIO_TRANSCODE_CONTAINERS = frozenset({"MP3", "WAV", "FLAC", "WMA", "AIFF", "ALAC"})
+
+
+def _preset_requires_reencode(
+    *,
+    mode: PresetMode,
+    container: str,
+    video_codec: str,
+    video_bitrate: str,
+    resolution: str,
+    fps: str,
+    sample_rate: str,
+    channels: str,
+    compression: str,
+) -> bool:
+    """Return True when preset options require transcoding rather than passthrough remux."""
+    if mode == "audio":
+        if container.upper() in _AUDIO_TRANSCODE_CONTAINERS:
+            return True
+    else:
+        if video_codec != "Auto" or bool(str(video_bitrate or "").strip()):
+            return True
+        if resolution != "Source" or fps != "Source":
+            return True
+    if sample_rate != "Source" or channels != "Source" or compression != "Auto":
+        return True
+    return False
 
 
 def _normalize_choice(value: Any, choices: Iterable[str], default: str) -> str:
@@ -378,6 +419,22 @@ def preset_from_dict(
         else (raw_comp or "Auto")
     )
 
+    force_reencode = (
+        _coerce_bool(data.get("force_reencode"), False)
+        if "force_reencode" in data
+        else _preset_requires_reencode(
+            mode=mode,
+            container=container,
+            video_codec=video_codec,
+            video_bitrate=video_bitrate,
+            resolution=resolution,
+            fps=fps,
+            sample_rate=sample_rate,
+            channels=channels,
+            compression=compression,
+        )
+    )
+
     return DownloadPreset(
         preset_id=preset_id,
         name=name,
@@ -397,6 +454,7 @@ def preset_from_dict(
         embed_thumbnail=_coerce_bool(data.get("embed_thumbnail"), False),
         embed_chapters=_coerce_bool(data.get("embed_chapters"), True),
         notes=_clean_str(data.get("notes"), ""),
+        force_reencode=force_reencode,
     )
 
 
@@ -468,10 +526,25 @@ def apply_preset_to_settings(
     if not isinstance(preset, DownloadPreset):
         raise TypeError("preset must be a DownloadPreset instance.")
     updated = deepcopy(dict(settings_dict or {}))
+    effective_force_reencode = bool(
+        preset.force_reencode
+        or _preset_requires_reencode(
+            mode=preset.mode,
+            container=preset.container,
+            video_codec=preset.video_codec,
+            video_bitrate=preset.video_bitrate,
+            resolution=preset.resolution,
+            fps=preset.fps,
+            sample_rate=preset.sample_rate,
+            channels=preset.channels,
+            compression=preset.compression,
+        )
+    )
     updated.update({
         "format": preset.mode,
         "quality": preset.quality,
         "output_format": preset.container,
+        "force_reencode": effective_force_reencode,
         "video_codec": preset.video_codec,
         "video_bitrate": preset.video_bitrate,
         "conversion_resolution": preset.resolution,
@@ -506,25 +579,50 @@ def build_preset_from_settings(
         raise ValueError(f"Cannot reuse built-in preset id '{resolved_id}'.")
 
     mode: PresetMode = "audio" if _clean_str(cfg.get("format"), "video").lower() == "audio" else "video"
+    quality = _normalize_quality(cfg.get("quality"), mode)
+    container = _normalize_container(cfg.get("output_format"), mode)
+    video_codec = _normalize_choice(cfg.get("video_codec"), VIDEO_CODEC_OPTIONS, "Auto")
+    video_bitrate = _clean_str(cfg.get("video_bitrate"), "")
+    resolution = _normalize_choice(cfg.get("conversion_resolution"), VIDEO_RESOLUTION_OPTIONS, "Source")
+    fps = _normalize_choice(cfg.get("frame_rate"), FRAME_RATE_OPTIONS, "Source")
+    sample_rate = _normalize_choice(cfg.get("sample_rate"), SAMPLE_RATE_OPTIONS, "Source")
+    channels = _normalize_choice(cfg.get("channels"), CHANNEL_OPTIONS, "Source")
+    compression = _clean_str(cfg.get("compression_level"), "Auto")
+    force_reencode = (
+        _coerce_bool(cfg.get("force_reencode"), False)
+        if "force_reencode" in cfg
+        else _preset_requires_reencode(
+            mode=mode,
+            container=container,
+            video_codec=video_codec,
+            video_bitrate=video_bitrate,
+            resolution=resolution,
+            fps=fps,
+            sample_rate=sample_rate,
+            channels=channels,
+            compression=compression,
+        )
+    )
     return DownloadPreset(
         preset_id=resolved_id,
         name=clean_name,
         category="custom",
         mode=mode,
-        quality=_normalize_quality(cfg.get("quality"), mode),
-        container=_normalize_container(cfg.get("output_format"), mode),
-        video_codec=_normalize_choice(cfg.get("video_codec"), VIDEO_CODEC_OPTIONS, "Auto"),
+        quality=quality,
+        container=container,
+        video_codec=video_codec,
         audio_codec=_clean_str(audio_codec, "Auto"),
-        video_bitrate=_clean_str(cfg.get("video_bitrate"), ""),
-        resolution=_normalize_choice(cfg.get("conversion_resolution"), VIDEO_RESOLUTION_OPTIONS, "Source"),
-        fps=_normalize_choice(cfg.get("frame_rate"), FRAME_RATE_OPTIONS, "Source"),
-        sample_rate=_normalize_choice(cfg.get("sample_rate"), SAMPLE_RATE_OPTIONS, "Source"),
-        channels=_normalize_choice(cfg.get("channels"), CHANNEL_OPTIONS, "Source"),
-        compression=_clean_str(cfg.get("compression_level"), "Auto"),
+        video_bitrate=video_bitrate,
+        resolution=resolution,
+        fps=fps,
+        sample_rate=sample_rate,
+        channels=channels,
+        compression=compression,
         embed_metadata=_coerce_bool(cfg.get("embed_metadata"), True),
         embed_thumbnail=_coerce_bool(cfg.get("embed_thumbnail"), False),
         embed_chapters=_coerce_bool(cfg.get("embed_chapters"), True),
         notes=_clean_str(notes, ""),
+        force_reencode=force_reencode,
     )
 
 

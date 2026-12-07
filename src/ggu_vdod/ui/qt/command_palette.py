@@ -25,7 +25,13 @@ from PySide6.QtWidgets import (
 
 from ...core.command_search import CommandItem, search_commands
 from ...services.i18n import t
-from .theme import app_font_tokens, get_mono_font_family, normalize_theme, theme_palette_tokens
+from .theme import (
+    app_font_tokens,
+    get_mono_font_family,
+    normalize_theme,
+    sync_widget_tree_palettes,
+    theme_palette_tokens,
+)
 
 
 class _CommandRowDelegate(QStyledItemDelegate):
@@ -156,6 +162,7 @@ class CommandPalette(QDialog):
         self._commands: list[CommandItem] = list(commands or ())
         self._on_execute = on_execute
         self._selected_command: CommandItem | None = None
+        self._applying_theme = False
 
         self.setObjectName("CommandPalette")
         self.setProperty("ggu_compact_dialog", True)
@@ -212,7 +219,7 @@ class CommandPalette(QDialog):
         footer_row = QHBoxLayout()
         footer_row.setSpacing(10)
         self.footer_hint_lbl = QLabel(
-            t("palette.footer_hint", "↑/↓ navigate  •  Enter run  •  Esc close"),
+            t("palette.footer_hint", "Up/Down navigate  |  Enter run  |  Esc close"),
             self.frame,
         )
         self.footer_hint_lbl.setObjectName("muted")
@@ -354,36 +361,43 @@ class CommandPalette(QDialog):
         return theme_palette_tokens(normalize_theme(raw_theme))
 
     def _apply_theme_styles(self) -> None:
-        tokens = self._active_tokens()
-        font_tokens = app_font_tokens(QApplication.instance())
-        self.frame.setStyleSheet(
-            f"QFrame#CommandPaletteFrame {{"
-            f" background: {tokens['panel_bg']};"
-            f" border: 1px solid {tokens['border_strong']};"
-            f" border-radius: 12px;"
-            f"}}"
-        )
-        self.search_input.setStyleSheet(
-            f"QLineEdit#CommandPaletteSearch {{"
-            f" background: {tokens['surface_2']};"
-            f" color: {tokens['text']};"
-            f" border: 1px solid {tokens['border']};"
-            f" border-radius: 8px;"
-            f" padding: 8px 10px;"
-            f" font-size: {font_tokens['pt_md']}pt;"
-            f"}}"
-            f"QLineEdit#CommandPaletteSearch:focus {{"
-            f" border-color: {tokens['accent']};"
-            f"}}"
-        )
-        self.results_list.setStyleSheet(
-            f"QListWidget#CommandPaletteList {{"
-            f" background: {tokens['panel_bg']};"
-            f" color: {tokens['text']};"
-            f" border: none;"
-            f" outline: none;"
-            f"}}"
-        )
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            tokens = self._active_tokens()
+            font_tokens = app_font_tokens(QApplication.instance())
+            self.frame.setStyleSheet(
+                f"QFrame#CommandPaletteFrame {{"
+                f" background: {tokens['panel_bg']};"
+                f" border: 1px solid {tokens['border_strong']};"
+                f" border-radius: 12px;"
+                f"}}"
+            )
+            self.search_input.setStyleSheet(
+                f"QLineEdit#CommandPaletteSearch {{"
+                f" background: {tokens['surface_2']};"
+                f" color: {tokens['text']};"
+                f" border: 1px solid {tokens['border']};"
+                f" border-radius: 8px;"
+                f" padding: 8px 10px;"
+                f" font-size: {font_tokens['pt_md']}pt;"
+                f"}}"
+                f"QLineEdit#CommandPaletteSearch:focus {{"
+                f" border-color: {tokens['accent']};"
+                f"}}"
+            )
+            self.results_list.setStyleSheet(
+                f"QListWidget#CommandPaletteList {{"
+                f" background: {tokens['panel_bg']};"
+                f" color: {tokens['text']};"
+                f" border: none;"
+                f" outline: none;"
+                f"}}"
+            )
+            sync_widget_tree_palettes(self)
+        finally:
+            self._applying_theme = False
 
     def refresh_theme(self, theme=None) -> None:
         self._apply_theme_styles()

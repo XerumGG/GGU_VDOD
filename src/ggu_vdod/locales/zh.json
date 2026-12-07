@@ -63,7 +63,8 @@
     "developer_mode": "开发者模式",
     "import_bookmarks": "导入浏览器书签 (.html)...",
     "clipboard_watcher": "智能剪贴板监控",
-    "command_palette": "命令面板..."
+    "command_palette": "命令面板...",
+    "download_plan": "下载计划与原始 CLI..."
   },
   "home": {
     "url_label": "输入视频或播放列表链接（每行一个）：",
@@ -75,9 +76,9 @@
     "format_label": "格式与清晰度：",
     "video_radio": "视频",
     "audio_radio": "音频",
-    "quality_lbl": "清晰度：",
-    "save_as_lbl": "保存格式：",
-    "save_to_lbl": "保存位置：",
+    "quality_lbl": "清晰度",
+    "save_as_lbl": "保存格式",
+    "save_to_lbl": "保存位置",
     "single_only": "仅下载单个视频（忽略播放列表）",
     "adv_title": "复杂与高级转换选项",
     "advanced_options": "高级下载与转换选项",
@@ -122,14 +123,19 @@
     "log_filter_details": "详细",
     "log_filter_errors": "错误",
     "cleaned_links_toast": "已清理链接 · 移除了 {count} 个重复项",
-    "preset_lbl": "预设:",
+    "preset_lbl": "预设",
     "pause_btn": "暂停",
     "resume_btn": "继续",
-    "pause_resume_tooltip": "暂停或继续活动下载，保留已下载的部分文件。"
+    "pause_resume_tooltip": "暂停或继续活动下载，保留已下载的部分文件。",
+    "options_title": "下载与输出",
+    "url_subtitle": "每行一个链接 — 视频、音频或播放列表",
+    "single_video_desc": "忽略粘贴链接中的播放列表参数",
+    "cancel_btn": "取消",
+    "open_folder_tooltip": "打开保存文件夹"
   },
   "preview": {
-    "prev": "◄ 上一个",
-    "next": "下一个 ►",
+    "prev": "上一个",
+    "next": "下一个",
     "item_counter": "项目 {current} / {total}",
     "download_thumb_btn": "下载高清缩略图",
     "title_placeholder": "粘贴链接以预览视频",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "未检测到 FFmpeg",
     "close_tooltip": "关闭 (Esc)",
     "start_time": "开始时间",
-    "end_time": "结束时间"
+    "end_time": "结束时间",
+    "force_reencode_title": "强制重新编码",
+    "force_reencode_desc": "使用下方的编解码器与比特率规则进行媒体转码"
   },
   "queue": {
     "restore_banner_msg": "发现上一次会话中有 {n} 个未完成的下载。",
@@ -419,7 +427,7 @@
     "status_skipped_best": "已跳过 (已是最佳画质)",
     "status_skipped": "已跳过",
     "status_paused": "已暂停",
-    "after_queue_lbl": "队列完成后:",
+    "after_queue_lbl": "队列完成后",
     "after_queue_tooltip": "所有队列下载完成后自动执行的操作。",
     "after_none": "无操作",
     "after_open_folder": "打开文件夹",
@@ -460,8 +468,8 @@
     "deleted_toast": "已删除自定义预设：{name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ 即时封装",
-    "pill_reencode": "⚙ 重新编码",
+    "pill_instant_remux": "即时封装",
+    "pill_reencode": "重新编码",
     "pill_tooltip_hint": "点击查看下载计划和 yt-dlp 命令行",
     "dialog_title": "下载计划与 yt-dlp 命令",
     "header_title": "下载前执行计划",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "命令面板",
     "search_placeholder": "输入命令、预设或主题…",
-    "footer_hint": "↑/↓ 导航  •  Enter 执行  •  Esc 关闭",
+    "footer_hint": "上/下 导航  |  Enter 执行  |  Esc 关闭",
     "result_count": "{count} 条命令"
   },
   "power": {

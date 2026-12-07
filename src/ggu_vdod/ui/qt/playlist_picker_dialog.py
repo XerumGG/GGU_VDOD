@@ -36,7 +36,13 @@ from ...core.playlist_filter import (
 )
 from ...preview.metadata import format_duration
 from ...services.i18n import t
-from .theme import app_font_tokens, get_mono_font_family, normalize_theme, theme_palette_tokens
+from .theme import (
+    app_font_tokens,
+    get_mono_font_family,
+    normalize_theme,
+    sync_widget_tree_palettes,
+    theme_palette_tokens,
+)
 from .widgets import detach_running_worker
 
 
@@ -134,6 +140,7 @@ class PlaylistPickerDialog(QDialog):
         self._row_checkboxes: dict[int, QCheckBox] = {}
         self._worker: FlatPlaylistFetchWorker | None = None
         self._updating_checks = False
+        self._applying_theme = False
 
         self.setObjectName("PlaylistPickerDialog")
         self.setWindowTitle(t("picker.dialog_title", "Pick Playlist Items"))
@@ -559,19 +566,27 @@ class PlaylistPickerDialog(QDialog):
         return normalize_theme(raw_theme)
 
     def _apply_theme_styles(self) -> None:
-        tokens = theme_palette_tokens(self._active_theme())
-        self.table.setStyleSheet(
-            f"QTableWidget#PlaylistPickerTable {{"
-            f" background: {tokens['log_background']};"
-            f" color: {tokens['text']};"
-            f" border: 1px solid {tokens['border']};"
-            f" border-radius: 8px;"
-            f"}}"
-            f"QTableWidget#PlaylistPickerTable::item {{ padding: 4px 6px; }}"
-        )
-        # Re-render Short pill badges with updated theme tokens when entries are loaded
-        if self._visible_rows:
-            self._populate_table()
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = self._active_theme()
+            tokens = theme_palette_tokens(active_theme)
+            self.table.setStyleSheet(
+                f"QTableWidget#PlaylistPickerTable {{"
+                f" background: {tokens['log_background']};"
+                f" color: {tokens['text']};"
+                f" border: 1px solid {tokens['border']};"
+                f" border-radius: 8px;"
+                f"}}"
+                f"QTableWidget#PlaylistPickerTable::item {{ padding: 4px 6px; }}"
+            )
+            # Re-render Short pill badges with updated theme tokens when entries are loaded
+            if self._visible_rows:
+                self._populate_table()
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def refresh_theme(self, theme=None) -> None:
         self._apply_theme_styles()

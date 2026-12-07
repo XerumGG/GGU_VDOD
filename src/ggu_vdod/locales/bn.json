@@ -63,7 +63,8 @@
     "developer_mode": "ডেভেলপার মোড",
     "import_bookmarks": "ব্রাউজার বুকমার্ক ইমপোর্ট (.html)...",
     "clipboard_watcher": "স্মার্ট ক্লিপবোর্ড ওয়াচার",
-    "command_palette": "কমান্ড প্যালেট..."
+    "command_palette": "কমান্ড প্যালেট...",
+    "download_plan": "ডাউনলোড প্ল্যান ও Raw CLI..."
   },
   "home": {
     "url_label": "ভিডিও বা প্লেলিস্ট লিংক প্রবেশ করান (প্রতি লাইনে একটি):",
@@ -75,9 +76,9 @@
     "format_label": "ফরম্যাট ও কোয়ালিটি:",
     "video_radio": "ভিডিও",
     "audio_radio": "অডিও",
-    "quality_lbl": "কোয়ালিটি:",
-    "save_as_lbl": "সেভ ফরম্যাট:",
-    "save_to_lbl": "সেভ ফোল্ডার:",
+    "quality_lbl": "কোয়ালিটি",
+    "save_as_lbl": "সেভ ফরম্যাট",
+    "save_to_lbl": "সেভ ফোল্ডার",
     "single_only": "শুধুমাত্র একক ভিডিও ডাউনলোড করুন (প্লেলিস্ট এড়িয়ে যান)",
     "adv_title": "অ্যাডভান্সড কনভার্সন অপশনসমূহ",
     "advanced_options": "উন্নত ডাউনলোড ও কনভার্সন অপশন",
@@ -122,14 +123,19 @@
     "log_filter_details": "বিস্তারিত",
     "log_filter_errors": "ত্রুটি",
     "cleaned_links_toast": "লিঙ্ক পরিষ্কার হয়েছে · {count}টি ডুপ্লিকেট সরানো হয়েছে",
-    "preset_lbl": "প্রিসেট:",
+    "preset_lbl": "প্রিসেট",
     "pause_btn": "বিরতি",
     "resume_btn": "পুনরায় চালু",
-    "pause_resume_tooltip": "আংশিক ফাইল না হারিয়ে সক্রিয় ডাউনলোড বিরতি দিন বা পুনরায় চালু করুন।"
+    "pause_resume_tooltip": "আংশিক ফাইল না হারিয়ে সক্রিয় ডাউনলোড বিরতি দিন বা পুনরায় চালু করুন।",
+    "options_title": "ডাউনলোড ও আউটপুট",
+    "url_subtitle": "প্রতি লাইনে একটি URL — ভিডিও, অডিও বা প্লেলিস্ট",
+    "single_video_desc": "পেস্ট করা URL-এ প্লেলিস্ট প্যারামিটার উপেক্ষা করুন",
+    "cancel_btn": "বাতিল",
+    "open_folder_tooltip": "সেভ ফোল্ডার খুলুন"
   },
   "preview": {
-    "prev": "◄ পূর্ববর্তী",
-    "next": "পরবর্তী ►",
+    "prev": "পূর্ববর্তী",
+    "next": "পরবর্তী",
     "item_counter": "আইটেম {current} / {total}",
     "download_thumb_btn": "থাম্বনেইল ডাউনলোড করুন (HQ)",
     "title_placeholder": "প্রিভিউ দেখতে একটি লিংক পেস্ট করুন",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg পাওয়া যায়নি",
     "close_tooltip": "বন্ধ করুন (Esc)",
     "start_time": "শুরুর সময়",
-    "end_time": "শেষের সময়"
+    "end_time": "শেষের সময়",
+    "force_reencode_title": "জোরপূর্বক রি-এনকোড",
+    "force_reencode_desc": "নিচের কোডেক ও বিটরেট নিয়ম অনুযায়ী মিডিয়া ট্রান্সকোড করুন"
   },
   "queue": {
     "restore_banner_msg": "পূর্ববর্তী সেশন থেকে {n}টি অসমাপ্ত ডাউনলোড পাওয়া গেছে।",
@@ -419,7 +427,7 @@
     "status_skipped_best": "এড়িয়ে যাওয়া হয়েছে (ইতিমধ্যেই সেরা মান)",
     "status_skipped": "এড়িয়ে যাওয়া হয়েছে",
     "status_paused": "বিরতি",
-    "after_queue_lbl": "সারির পর:",
+    "after_queue_lbl": "সারির পর",
     "after_queue_tooltip": "সব সারিভুক্ত ডাউনলোড শেষ হলে স্বয়ংক্রিয়ভাবে চলবে এমন কাজ।",
     "after_none": "কিছুই নয়",
     "after_open_folder": "ফোল্ডার খুলুন",
@@ -460,8 +468,8 @@
     "deleted_toast": "কাস্টম প্রিসেট মুছে ফেলা হয়েছে: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ ইনস্ট্যান্ট রিমাক্স",
-    "pill_reencode": "⚙ রি-এনকোড",
+    "pill_instant_remux": "ইনস্ট্যান্ট রিমাক্স",
+    "pill_reencode": "রি-এনকোড",
     "pill_tooltip_hint": "ডাউনলোড প্ল্যান ও yt-dlp কমান্ড দেখতে ক্লিক করুন",
     "dialog_title": "ডাউনলোড প্ল্যান ও yt-dlp কমান্ড",
     "header_title": "প্রি-ডাউনলোড এক্সিকিউশন প্ল্যান",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "কমান্ড প্যালেট",
     "search_placeholder": "একটি কমান্ড, প্রিসেট বা থিম লিখুন…",
-    "footer_hint": "↑/↓ নেভিগেট  •  Enter চালান  •  Esc বন্ধ",
+    "footer_hint": "Up/Down নেভিগেট  |  Enter চালান  |  Esc বন্ধ",
     "result_count": "{count} টি কমান্ড"
   },
   "power": {

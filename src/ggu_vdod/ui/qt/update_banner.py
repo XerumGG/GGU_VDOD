@@ -1,3 +1,4 @@
+import re
 import time
 from PySide6.QtCore import QEvent, QSize, Qt, Signal, QUrl
 from PySide6.QtWidgets import (
@@ -9,6 +10,11 @@ from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from ...auth.sanitizer import sanitize_log_text
 from ...services.i18n import i18n, t
 from .icons import themed_icon
+
+
+def _escape_qt_amp(text: str) -> str:
+    """Escape literal ampersands as '&&' for Qt buttons so they never become mnemonics."""
+    return re.sub(r"&&|&", "&&", str(text or ""))
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -131,6 +137,8 @@ class UpdateBanner(QFrame):
             return
         self._applying_theme = True
         try:
+            from .theme import sync_widget_tree_palettes
+
             tokens = self._resolve_theme_tokens()
             self.setStyleSheet(f"""
                 QFrame#updateBanner {{
@@ -165,6 +173,7 @@ class UpdateBanner(QFrame):
                 }}
             """)
             self._update_state_icons(tokens)
+            sync_widget_tree_palettes(self, tokens.get("theme"))
         finally:
             self._applying_theme = False
 
@@ -353,10 +362,12 @@ class UpdateBanner(QFrame):
         btn_row.addWidget(copy_btn)
         btn_row.addStretch(1)
 
-        close_btn = QPushButton(t("dialogs.close", "Close"), dlg)
+        close_btn = QPushButton(_escape_qt_amp(t("dialogs.close", "Close")), dlg)
         close_btn.clicked.connect(dlg.accept)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
+        from .theme import sync_widget_tree_palettes
+        sync_widget_tree_palettes(dlg)
         dlg.exec()
 
     def show_available(self, release):
@@ -433,8 +444,8 @@ class UpdateBanner(QFrame):
         self.progress_bar.hide()
         self.details_btn.hide()
 
-        self.primary_btn.setText(t("updater.install_btn", "Install & Restart"))
-        self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
+        self.primary_btn.setText(_escape_qt_amp(t("updater.install_btn", "Install & Restart")))
+        self.secondary_btn.setText(_escape_qt_amp(t("updater.dismiss_btn", "Dismiss")))
         self.secondary_btn.show()
         self._apply_theme_styles()
         self.show()
@@ -476,8 +487,8 @@ class UpdateBanner(QFrame):
             self.status_label.setText(
                 t("updater.ready_msg", "Download complete. The app will close while the setup runs.")
             )
-            self.primary_btn.setText(t("updater.install_btn", "Install & Restart"))
-            self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))
+            self.primary_btn.setText(_escape_qt_amp(t("updater.install_btn", "Install & Restart")))
+            self.secondary_btn.setText(_escape_qt_amp(t("updater.dismiss_btn", "Dismiss")))
         elif self._current_state == "error":
             self.title_label.setText(t("updater.failed_title", "Update Failed"))
             self.status_label.setText(f"{t('updater.error_prefix', 'Error')}: {self._error_summary}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from unittest.mock import MagicMock, patch
@@ -173,8 +174,12 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert window.main_tab_widget.count() == 3
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
-            assert window.main_tab_widget.tabText(idx)
-            assert "&" not in window.main_tab_widget.tabText(idx)
+            tab_text = window.main_tab_widget.tabText(idx)
+            assert tab_text
+            assert re.search(r"(?<!&)&(?!&)", tab_text) is None
+            assert "  " not in tab_text
+        assert window.main_tab_widget.tabText(0) == "Downloader && Queue"
+        assert window.main_tab_widget.tabText(1) == "Account && Sessions"
 
         icon_actions = (
             window.new_list_act,

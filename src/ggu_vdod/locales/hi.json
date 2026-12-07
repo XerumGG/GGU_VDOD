@@ -63,7 +63,8 @@
     "developer_mode": "डेवलपर मोड",
     "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)...",
     "clipboard_watcher": "स्मार्ट क्लिपबोर्ड वॉचर",
-    "command_palette": "कमांड पैलेट..."
+    "command_palette": "कमांड पैलेट...",
+    "download_plan": "डाउनलोड योजना और रॉ CLI..."
   },
   "home": {
     "url_label": "वीडियो या प्लेलिस्ट के लिंक दर्ज करें (प्रति पंक्ति एक):",
@@ -75,9 +76,9 @@
     "format_label": "प्रारूप और गुणवत्ता:",
     "video_radio": "वीडियो",
     "audio_radio": "ऑडियो",
-    "quality_lbl": "गुणवत्ता:",
-    "save_as_lbl": "सहेजें प्रारूप:",
-    "save_to_lbl": "सहेजें स्थान:",
+    "quality_lbl": "गुणवत्ता",
+    "save_as_lbl": "सहेजें प्रारूप",
+    "save_to_lbl": "सहेजें स्थान",
     "single_only": "केवल एकल वीडियो डाउनलोड करें (प्लेलिस्ट अनदेखा करें)",
     "adv_title": "जटिल और उन्नत रूपांतरण विकल्प",
     "advanced_options": "उन्नत डाउनलोड और रूपांतरण विकल्प",
@@ -122,14 +123,19 @@
     "log_filter_details": "विवरण",
     "log_filter_errors": "त्रुटियाँ",
     "cleaned_links_toast": "लिंक साफ़ किए गए · {count} डुप्लिकेट हटाए गए",
-    "preset_lbl": "प्रीसेट:",
+    "preset_lbl": "प्रीसेट",
     "pause_btn": "रोकें",
     "resume_btn": "जारी रखें",
-    "pause_resume_tooltip": "आंशिक फ़ाइलों को हटाए बिना सक्रिय डाउनलोड रोकें या फिर से शुरू करें।"
+    "pause_resume_tooltip": "आंशिक फ़ाइलों को हटाए बिना सक्रिय डाउनलोड रोकें या फिर से शुरू करें।",
+    "options_title": "डाउनलोड और आउटपुट",
+    "url_subtitle": "प्रति पंक्ति एक URL — वीडियो, ऑडियो या प्लेलिस्ट",
+    "single_video_desc": "पेस्ट किए गए URL में प्लेलिस्ट पैरामीटर अनदेखा करें",
+    "cancel_btn": "रद्द करें",
+    "open_folder_tooltip": "सेव फ़ोल्डर खोलें"
   },
   "preview": {
-    "prev": "◄ पिछला",
-    "next": "अगला ►",
+    "prev": "पिछला",
+    "next": "अगला",
     "item_counter": "आइटम {current} / {total}",
     "download_thumb_btn": "थंबनेल डाउनलोड करें (HQ)",
     "no_preview": "कोई पूर्वावलोकन नहीं",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg नहीं मिला",
     "close_tooltip": "बंद करें (Esc)",
     "start_time": "प्रारंभ समय",
-    "end_time": "समाप्ति समय"
+    "end_time": "समाप्ति समय",
+    "force_reencode_title": "री-एनकोड बाध्य करें",
+    "force_reencode_desc": "नीचे दिए गए कोडेक और बिटरेट नियमों के साथ मीडिया ट्रांसकोड करें"
   },
   "queue": {
     "restore_banner_msg": "पिछले सत्र से {n} अधूरा/अधूरे डाउनलोड मिले।",
@@ -419,7 +427,7 @@
     "status_skipped_best": "छोड़ा गया (पहले से सर्वोत्तम गुणवत्ता)",
     "status_skipped": "छोड़ा गया",
     "status_paused": "रुका हुआ",
-    "after_queue_lbl": "कतार के बाद:",
+    "after_queue_lbl": "कतार के बाद",
     "after_queue_tooltip": "सभी कतारबद्ध डाउनलोड पूरे होने के बाद स्वचालित रूप से चलने वाली क्रिया।",
     "after_none": "कुछ नहीं",
     "after_open_folder": "फ़ोल्डर खोलें",
@@ -460,8 +468,8 @@
     "deleted_toast": "कस्टम प्रीसेट हटाया गया: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ त्वरित रीमक्स",
-    "pill_reencode": "⚙ री-एनकोड",
+    "pill_instant_remux": "त्वरित रीमक्स",
+    "pill_reencode": "री-एनकोड",
     "pill_tooltip_hint": "डाउनलोड योजना और yt-dlp कमांड देखने के लिए क्लिक करें",
     "dialog_title": "डाउनलोड योजना और yt-dlp कमांड",
     "header_title": "प्री-डाउनलोड निष्पादन योजना",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "कमांड पैलेट",
     "search_placeholder": "कमांड, प्रीसेट या थीम टाइप करें…",
-    "footer_hint": "↑/↓ नेविगेट  •  Enter चलाएँ  •  Esc बंद करें",
+    "footer_hint": "ऊपर/नीचे नेविगेट  |  Enter चलाएँ  |  Esc बंद करें",
     "result_count": "{count} कमांड"
   },
   "power": {

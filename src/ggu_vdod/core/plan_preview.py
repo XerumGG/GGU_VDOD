@@ -21,6 +21,7 @@ from ..conversion.options import (
     output_template,
     valid_bitrate,
     video_conversion_args,
+    video_fallback_args,
 )
 from .constants import (
     AUDIO_FORMAT_EXTENSIONS,
@@ -206,6 +207,7 @@ def build_download_plan(
     quality = str(cfg.get("quality") or default_quality).strip() or default_quality
 
     exact_format_id = str(cfg.get("exact_format_id") or "").strip()
+    force_reencode = _coerce_bool(cfg.get("force_reencode"), False)
     video_codec = str(cfg.get("video_codec") or "Auto").strip() or "Auto"
     resolution = str(cfg.get("conversion_resolution") or "Source").strip() or "Source"
     fps = str(cfg.get("frame_rate") or "Source").strip() or "Source"
@@ -251,8 +253,12 @@ def build_download_plan(
             msg = f"Timestamp trim: {start_time or '00:00'} -> {end_time or 'END'}"
             transcode_reasons.append(msg)
             active_overrides.append(msg)
+        if force_reencode:
+            msg = "Force Re-Encode enabled"
+            transcode_reasons.append(msg)
+            active_overrides.append(msg)
 
-        if source_ext:
+        if source_ext and not force_reencode:
             pp = FFmpegCustomAudioConvertPP(None, target_ext, audio_args, trim_args=trim_args)
             is_passthrough = pp._is_passthrough(source_ext, source_abr=source_abr)
         else:
@@ -309,6 +315,12 @@ def build_download_plan(
             msg = f"Timestamp trim: {start_time or '00:00'} -> {end_time or 'END'}"
             transcode_reasons.append(msg)
             active_overrides.append(msg)
+        if force_reencode:
+            msg = "Force Re-Encode enabled"
+            transcode_reasons.append(msg)
+            active_overrides.append(msg)
+            if not video_args:
+                video_args = list(video_fallback_args(target_ext))
 
         # Container-level or locked-stream codec incompatibility checks
         incompatible_container = supported_codecs is not None and len(supported_codecs) == 0
@@ -325,7 +337,7 @@ def build_download_plan(
                 f"Source stream codec {source_vcodec} incompatible with {container}"
             )
 
-        if video_args or trim_active or incompatible_container or incompatible_source_stream:
+        if force_reencode or video_args or trim_active or incompatible_container or incompatible_source_stream:
             execution_mode = "transcode"
             reason = "; ".join(transcode_reasons) if transcode_reasons else f"Transcode to {container}"
         else:

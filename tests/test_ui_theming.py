@@ -60,10 +60,16 @@ class MainWindowThemingTests(unittest.TestCase):
         return QtMainWindow(settings={"last_update_check": int(time.time())}, persist_settings=False)
 
     def test_tab_titles_have_no_mnemonic_markers(self):
+        import re
+
         window = self._make_window()
         try:
             for index in range(window.main_tab_widget.count()):
-                self.assertNotIn("&", window.main_tab_widget.tabText(index))
+                text = window.main_tab_widget.tabText(index)
+                self.assertIsNone(re.search(r"(?<!&)&(?!&)", text), text)
+                self.assertNotIn("  ", text)
+            self.assertEqual(window.main_tab_widget.tabText(0), "Downloader && Queue")
+            self.assertEqual(window.main_tab_widget.tabText(1), "Account && Sessions")
         finally:
             window.close()
 

@@ -63,7 +63,8 @@
     "developer_mode": "Режим разработчика",
     "import_bookmarks": "Импорт закладок браузера (.html)...",
     "clipboard_watcher": "Умный мониторинг буфера обмена",
-    "command_palette": "Палитра команд..."
+    "command_palette": "Палитра команд...",
+    "download_plan": "План загрузки и команда CLI..."
   },
   "home": {
     "url_label": "Введите ссылки на видео или плейлист (по одной на строку):",
@@ -75,9 +76,9 @@
     "format_label": "Формат и качество:",
     "video_radio": "Видео",
     "audio_radio": "Аудио",
-    "quality_lbl": "Качество:",
-    "save_as_lbl": "Сохранить как:",
-    "save_to_lbl": "Сохранить в:",
+    "quality_lbl": "Качество",
+    "save_as_lbl": "Сохранить как",
+    "save_to_lbl": "Сохранить в",
     "single_only": "Загрузить только одно видео (игнорировать плейлист)",
     "adv_title": "Расширенные параметры конвертации",
     "advanced_options": "Расширенные настройки загрузки и конвертации",
@@ -122,14 +123,19 @@
     "log_filter_details": "Подробно",
     "log_filter_errors": "Ошибки",
     "cleaned_links_toast": "Ссылки очищены · удалено дубликатов: {count}",
-    "preset_lbl": "Пресет:",
+    "preset_lbl": "Пресет",
     "pause_btn": "Пауза",
     "resume_btn": "Возобновить",
-    "pause_resume_tooltip": "Приостановить или возобновить активные загрузки без удаления частичных файлов."
+    "pause_resume_tooltip": "Приостановить или возобновить активные загрузки без удаления частичных файлов.",
+    "options_title": "Загрузка и вывод",
+    "url_subtitle": "По одной ссылке на строку — видео, аудио или плейлисты",
+    "single_video_desc": "Игнорировать параметры плейлиста во вставленных ссылках",
+    "cancel_btn": "Отмена",
+    "open_folder_tooltip": "Открыть папку сохранения"
   },
   "preview": {
-    "prev": "◄ Пред.",
-    "next": "След. ►",
+    "prev": "Пред.",
+    "next": "След.",
     "item_counter": "Элемент {current} / {total}",
     "download_thumb_btn": "Скачать обложку (HQ)",
     "title_placeholder": "Вставьте ссылку для предпросмотра",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg не обнаружен",
     "close_tooltip": "Закрыть (Esc)",
     "start_time": "Время начала",
-    "end_time": "Время окончания"
+    "end_time": "Время окончания",
+    "force_reencode_title": "Принудительное перекодирование",
+    "force_reencode_desc": "Перекодировать медиа по правилам кодека и битрейта ниже"
   },
   "queue": {
     "restore_banner_msg": "Найдено незавершённых загрузок с прошлой сессии: {n}.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "Пропущено (уже лучшее качество)",
     "status_skipped": "Пропущено",
     "status_paused": "Пауза",
-    "after_queue_lbl": "После очереди:",
+    "after_queue_lbl": "После очереди",
     "after_queue_tooltip": "Действие, выполняемое автоматически после завершения всех загрузок.",
     "after_none": "Ничего не делать",
     "after_open_folder": "Открыть папку",
@@ -460,8 +468,8 @@
     "deleted_toast": "Пресет удалён: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ Мгновенный ремукс",
-    "pill_reencode": "⚙ Перекодирование",
+    "pill_instant_remux": "Мгновенный ремукс",
+    "pill_reencode": "Перекодирование",
     "pill_tooltip_hint": "Нажмите, чтобы открыть план загрузки и команду yt-dlp",
     "dialog_title": "План загрузки и команда yt-dlp",
     "header_title": "План выполнения перед загрузкой",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "Палитра команд",
     "search_placeholder": "Введите команду, пресет или тему…",
-    "footer_hint": "↑/↓ выбор  •  Enter запуск  •  Esc закрыть",
+    "footer_hint": "Вверх/Вниз выбор  |  Enter запуск  |  Esc закрыть",
     "result_count": "{count} команд(ы)"
   },
   "power": {

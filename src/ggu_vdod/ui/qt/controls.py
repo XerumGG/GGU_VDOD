@@ -45,6 +45,7 @@ from .theme import (
     _contrast_ratio,
     app_font_tokens,
     normalize_theme,
+    sync_widget_tree_palettes,
     theme_palette_tokens,
 )
 
@@ -869,12 +870,13 @@ class AdvancedOptionsDrawer(QWidget):
         self.scroll_area = QScrollArea(self.panel)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self.stack = QStackedWidget()
         self.stack.setMinimumWidth(0)
-        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.MinimumExpanding)
         self.stack.setStyleSheet("QStackedWidget { background: transparent; }")
 
         self.page_auth = QWidget()
@@ -883,9 +885,10 @@ class AdvancedOptionsDrawer(QWidget):
         self._page_layouts: list[QVBoxLayout] = []
         for page in (self.page_auth, self.page_convert, self.page_ffmpeg):
             page.setMinimumWidth(0)
+            page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             page.setStyleSheet("background: transparent;")
             lay = QVBoxLayout(page)
-            lay.setContentsMargins(2, 4, 6, 4)
+            lay.setContentsMargins(6, 6, 10, 20)
             lay.setSpacing(12)
             self._page_layouts.append(lay)
             self.stack.addWidget(page)
@@ -935,13 +938,29 @@ class AdvancedOptionsDrawer(QWidget):
             self._clear_layout_widgets(lay)
             lay.addWidget(widget)
             lay.addStretch(1)
+        self._sync_stack_page_policies()
+        sync_widget_tree_palettes(self)
 
     set_tab_widgets = set_tab_contents
+
+    def _sync_stack_page_policies(self) -> None:
+        current = self.stack.currentIndex()
+        for i in range(self.stack.count()):
+            page = self.stack.widget(i)
+            if page is None:
+                continue
+            if i == current:
+                page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            else:
+                page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.stack.updateGeometry()
+        self.scroll_area.updateGeometry()
 
     def set_current_tab(self, index: int) -> None:
         idx = max(0, min(len(self._tab_buttons) - 1, int(index)))
         self._current_tab = idx
         self.stack.setCurrentIndex(idx)
+        self._sync_stack_page_policies()
         for i, btn in enumerate(self._tab_buttons):
             active = i == idx
             btn.setChecked(active)
@@ -1085,8 +1104,8 @@ class AdvancedOptionsDrawer(QWidget):
         self.drawer_tab_auth.setText(_escape_qt_amp(t("drawer.tab_auth", "Auth & Media")))
         self.drawer_tab_convert.setText(_escape_qt_amp(t("drawer.tab_convert", "Conversion & Trim")))
         self.drawer_tab_ffmpeg.setText(_escape_qt_amp(t("drawer.tab_ffmpeg", "FFmpeg & Libraries")))
-        self.reset_btn.setText(t("drawer.reset_btn", "Reset Defaults"))
-        self.done_btn.setText(t("drawer.done_btn", "Done"))
+        self.reset_btn.setText(_escape_qt_amp(t("drawer.reset_btn", "Reset Defaults")))
+        self.done_btn.setText(_escape_qt_amp(t("drawer.done_btn", "Done")))
 
     def refresh_theme(self, theme=None) -> None:
         if getattr(self, "_applying_theme", False) or not _is_qt_valid(self):
@@ -1121,6 +1140,7 @@ class AdvancedOptionsDrawer(QWidget):
                 themed_icon("check", theme=active_theme, color=done_icon_color, size=15)
             )
             self.done_btn.setIconSize(QSize(15, 15))
+            sync_widget_tree_palettes(self, active_theme)
         finally:
             self._applying_theme = False
 

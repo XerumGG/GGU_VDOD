@@ -63,7 +63,8 @@
     "developer_mode": "Entwicklermodus",
     "import_bookmarks": "Browser-Lesezeichen importieren (.html)...",
     "clipboard_watcher": "Smarte Zwischenablage-Überwachung",
-    "command_palette": "Befehlspalette..."
+    "command_palette": "Befehlspalette...",
+    "download_plan": "Download-Plan & Roh-CLI..."
   },
   "home": {
     "url_label": "Geben Sie Video- oder Playlist-Links ein (einer pro Zeile):",
@@ -75,9 +76,9 @@
     "format_label": "Format & Qualität:",
     "video_radio": "Video",
     "audio_radio": "Audio",
-    "quality_lbl": "Qualität:",
-    "save_as_lbl": "Speichern als:",
-    "save_to_lbl": "Speichern in:",
+    "quality_lbl": "Qualität",
+    "save_as_lbl": "Speichern als",
+    "save_to_lbl": "Speichern in",
     "single_only": "Nur einzelnes Video herunterladen (Playlist ignorieren)",
     "adv_title": "Komplexe & erweiterte Konvertierungsoptionen",
     "advanced_options": "Erweiterte Download- & Konvertierungsoptionen",
@@ -122,14 +123,19 @@
     "log_filter_details": "Details",
     "log_filter_errors": "Fehler",
     "cleaned_links_toast": "Links bereinigt · {count} Duplikat(e) entfernt",
-    "preset_lbl": "Vorlage:",
+    "preset_lbl": "Vorlage",
     "pause_btn": "Pause",
     "resume_btn": "Fortsetzen",
-    "pause_resume_tooltip": "Aktive Downloads pausieren oder fortsetzen, ohne Teildateien zu verwerfen."
+    "pause_resume_tooltip": "Aktive Downloads pausieren oder fortsetzen, ohne Teildateien zu verwerfen.",
+    "options_title": "Download & Ausgabe",
+    "url_subtitle": "Eine URL pro Zeile — Videos, Audio oder Playlists",
+    "single_video_desc": "Playlist-Parameter in eingefügten URLs ignorieren",
+    "cancel_btn": "Abbrechen",
+    "open_folder_tooltip": "Zielordner öffnen"
   },
   "preview": {
-    "prev": "◄ Zurück",
-    "next": "Weiter ►",
+    "prev": "Zurück",
+    "next": "Weiter",
     "item_counter": "Element {current} / {total}",
     "download_thumb_btn": "Thumbnail herunterladen (HQ)",
     "title_placeholder": "Link einfügen für Vorschau",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg nicht gefunden",
     "close_tooltip": "Schließen (Esc)",
     "start_time": "Startzeit",
-    "end_time": "Endzeit"
+    "end_time": "Endzeit",
+    "force_reencode_title": "Neu kodieren erzwingen",
+    "force_reencode_desc": "Medien mit den unten stehenden Codec- & Bitraten-Regeln neu kodieren"
   },
   "queue": {
     "restore_banner_msg": "{n} unvollständige(r) Download(s) aus der vorherigen Sitzung gefunden.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "Übersprungen (Bereits beste Qualität)",
     "status_skipped": "Übersprungen",
     "status_paused": "Pausiert",
-    "after_queue_lbl": "Nach Warteschlange:",
+    "after_queue_lbl": "Nach Warteschlange",
     "after_queue_tooltip": "Aktion, die nach Abschluss aller Downloads automatisch ausgeführt wird.",
     "after_none": "Nichts tun",
     "after_open_folder": "Ordner öffnen",
@@ -460,8 +468,8 @@
     "deleted_toast": "Eigene Vorlage gelöscht: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ Sofort-Remux",
-    "pill_reencode": "⚙ Neu kodieren",
+    "pill_instant_remux": "Sofort-Remux",
+    "pill_reencode": "Neu kodieren",
     "pill_tooltip_hint": "Klicken, um Download-Plan & yt-dlp-CLI-Befehl zu prüfen",
     "dialog_title": "Download-Plan & yt-dlp-Befehl",
     "header_title": "Ausführungsplan vor dem Download",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "Befehlspalette",
     "search_placeholder": "Befehl, Preset oder Design eingeben…",
-    "footer_hint": "↑/↓ navigieren  •  Enter ausführen  •  Esc schließen",
+    "footer_hint": "Hoch/Runter navigieren  |  Enter ausführen  |  Esc schließen",
     "result_count": "{count} Befehl(e)"
   },
   "power": {

@@ -63,7 +63,8 @@
     "developer_mode": "Mode développeur",
     "import_bookmarks": "Importer les favoris du navigateur (.html)...",
     "clipboard_watcher": "Surveillance intelligente du presse-papiers",
-    "command_palette": "Palette de commandes..."
+    "command_palette": "Palette de commandes...",
+    "download_plan": "Plan de téléchargement & CLI brute..."
   },
   "home": {
     "url_label": "Saisissez les liens vidéo ou de playlist (un par ligne) :",
@@ -75,9 +76,9 @@
     "format_label": "Format et Qualité :",
     "video_radio": "Vidéo",
     "audio_radio": "Audio",
-    "quality_lbl": "Qualité :",
-    "save_as_lbl": "Enregistrer sous :",
-    "save_to_lbl": "Enregistrer dans :",
+    "quality_lbl": "Qualité",
+    "save_as_lbl": "Enregistrer sous",
+    "save_to_lbl": "Enregistrer dans",
     "single_only": "Télécharger uniquement une seule vidéo (ignorer la playlist)",
     "adv_title": "Options complexes et avancées de conversion",
     "advanced_options": "Options avancées de téléchargement et conversion",
@@ -122,14 +123,19 @@
     "log_filter_details": "Détails",
     "log_filter_errors": "Erreurs",
     "cleaned_links_toast": "Liens nettoyés · {count} doublon(s) supprimé(s)",
-    "preset_lbl": "Préréglage :",
+    "preset_lbl": "Préréglage",
     "pause_btn": "Pause",
     "resume_btn": "Reprendre",
-    "pause_resume_tooltip": "Mettre en pause ou reprendre les téléchargements actifs sans supprimer les fichiers partiels."
+    "pause_resume_tooltip": "Mettre en pause ou reprendre les téléchargements actifs sans supprimer les fichiers partiels.",
+    "options_title": "Téléchargement & Sortie",
+    "url_subtitle": "Une URL par ligne — vidéos, audio ou playlists",
+    "single_video_desc": "Ignorer les paramètres de playlist dans les URL collées",
+    "cancel_btn": "Annuler",
+    "open_folder_tooltip": "Ouvrir le dossier d'enregistrement"
   },
   "preview": {
-    "prev": "◄ Précédent",
-    "next": "Suivant ►",
+    "prev": "Précédent",
+    "next": "Suivant",
     "item_counter": "Élément {current} / {total}",
     "download_thumb_btn": "Télécharger la miniature (HQ)",
     "title_placeholder": "Collez un lien pour voir l'aperçu",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg non détecté",
     "close_tooltip": "Fermer (Esc)",
     "start_time": "Heure de début",
-    "end_time": "Heure de fin"
+    "end_time": "Heure de fin",
+    "force_reencode_title": "Forcer le réencodage",
+    "force_reencode_desc": "Transcoder le média selon les règles de codec et débit ci-dessous"
   },
   "queue": {
     "restore_banner_msg": "{n} téléchargement(s) inachevé(s) trouvé(s) lors de la session précédente.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "Ignoré (Meilleure qualité déjà présente)",
     "status_skipped": "Ignoré",
     "status_paused": "En pause",
-    "after_queue_lbl": "Après la file :",
+    "after_queue_lbl": "Après la file",
     "after_queue_tooltip": "Action exécutée automatiquement lorsque toute la file est terminée.",
     "after_none": "Ne rien faire",
     "after_open_folder": "Ouvrir le dossier",
@@ -460,8 +468,8 @@
     "deleted_toast": "Préréglage personnalisé supprimé : {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ Remux instantané",
-    "pill_reencode": "⚙ Réencodage",
+    "pill_instant_remux": "Remux instantané",
+    "pill_reencode": "Réencodage",
     "pill_tooltip_hint": "Cliquer pour inspecter le plan de téléchargement et la commande yt-dlp",
     "dialog_title": "Plan de téléchargement et commande yt-dlp",
     "header_title": "Plan d'exécution avant téléchargement",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "Palette de commandes",
     "search_placeholder": "Tapez une commande, un préréglage ou un thème…",
-    "footer_hint": "↑/↓ naviguer  •  Entrée exécuter  •  Échap fermer",
+    "footer_hint": "Haut/Bas naviguer  |  Entrée exécuter  |  Échap fermer",
     "result_count": "{count} commande(s)"
   },
   "power": {

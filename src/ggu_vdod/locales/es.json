@@ -63,7 +63,8 @@
     "developer_mode": "Modo desarrollador",
     "import_bookmarks": "Importar marcadores del navegador (.html)...",
     "clipboard_watcher": "Monitor inteligente del portapapeles",
-    "command_palette": "Paleta de comandos..."
+    "command_palette": "Paleta de comandos...",
+    "download_plan": "Plan de descarga y CLI..."
   },
   "home": {
     "url_label": "Ingrese enlaces de video o lista de reproducción (uno por línea):",
@@ -75,9 +76,9 @@
     "format_label": "Formato y Calidad:",
     "video_radio": "Video",
     "audio_radio": "Audio",
-    "quality_lbl": "Calidad:",
-    "save_as_lbl": "Guardar como:",
-    "save_to_lbl": "Guardar en:",
+    "quality_lbl": "Calidad",
+    "save_as_lbl": "Guardar como",
+    "save_to_lbl": "Guardar en",
     "single_only": "Descargar solo un video (ignorar lista)",
     "adv_title": "Opciones complejas y avanzadas de conversión",
     "advanced_options": "Opciones avanzadas de descarga y conversión",
@@ -122,14 +123,19 @@
     "log_filter_details": "Detalles",
     "log_filter_errors": "Errores",
     "cleaned_links_toast": "Enlaces limpiados · {count} duplicado(s) eliminado(s)",
-    "preset_lbl": "Preajuste:",
+    "preset_lbl": "Preajuste",
     "pause_btn": "Pausar",
     "resume_btn": "Reanudar",
-    "pause_resume_tooltip": "Pausa o reanuda las descargas activas sin descartar archivos parciales."
+    "pause_resume_tooltip": "Pausa o reanuda las descargas activas sin descartar archivos parciales.",
+    "options_title": "Descarga y salida",
+    "url_subtitle": "Un enlace por línea: videos, audio o listas",
+    "single_video_desc": "Ignorar parámetros de lista en los enlaces pegados",
+    "cancel_btn": "Cancelar",
+    "open_folder_tooltip": "Abrir carpeta de guardado"
   },
   "preview": {
-    "prev": "◄ Anterior",
-    "next": "Siguiente ►",
+    "prev": "Anterior",
+    "next": "Siguiente",
     "item_counter": "Elemento {current} / {total}",
     "download_thumb_btn": "Descargar miniatura (HQ)",
     "no_preview": "Sin vista previa",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg no detectado",
     "close_tooltip": "Cerrar (Esc)",
     "start_time": "Hora de inicio",
-    "end_time": "Hora de fin"
+    "end_time": "Hora de fin",
+    "force_reencode_title": "Forzar recodificación",
+    "force_reencode_desc": "Transcodificar medios con las reglas de códec y tasa de bits siguientes"
   },
   "queue": {
     "restore_banner_msg": "Se encontraron {n} descarga(s) sin terminar de tu sesión anterior.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "Omitido (Ya tiene la mejor calidad)",
     "status_skipped": "Omitido",
     "status_paused": "Pausado",
-    "after_queue_lbl": "Al finalizar:",
+    "after_queue_lbl": "Al finalizar",
     "after_queue_tooltip": "Acción que se ejecutará automáticamente al terminar toda la cola.",
     "after_none": "No hacer nada",
     "after_open_folder": "Abrir carpeta",
@@ -460,8 +468,8 @@
     "deleted_toast": "Preajuste personalizado eliminado: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ Remux instantáneo",
-    "pill_reencode": "⚙ Recodificar",
+    "pill_instant_remux": "Remux instantáneo",
+    "pill_reencode": "Recodificar",
     "pill_tooltip_hint": "Haz clic para ver el plan de descarga y el comando yt-dlp",
     "dialog_title": "Plan de descarga y comando yt-dlp",
     "header_title": "Plan de ejecución previo a la descarga",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "Paleta de comandos",
     "search_placeholder": "Escribe un comando, preajuste o tema…",
-    "footer_hint": "↑/↓ navegar  •  Enter ejecutar  •  Esc cerrar",
+    "footer_hint": "Arriba/Abajo navegar  |  Enter ejecutar  |  Esc cerrar",
     "result_count": "{count} comando(s)"
   },
   "power": {

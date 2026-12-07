@@ -37,6 +37,7 @@ from ..config.paths import (
 from ..conversion.options import (
     FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, _extract_sidecar_stem,
     audio_conversion_args, clean_video_sidecars, output_template, video_conversion_args,
+    video_fallback_args,
 )
 from ..core.archive_db import (
     ArchiveDB,
@@ -2320,11 +2321,14 @@ class DownloadEngine:
 
         # Local output conversion. Audio uses the custom converter so every UI
         # target (including OGG, WMA, and AIFF) is handled consistently.
+        force_reencode = _coerce_bool(settings.get("force_reencode"), False)
         if is_audio:
             audio_args = audio_conversion_args(settings, target_ext)
             video_args = []
         else:
             video_args = video_conversion_args(settings, target_ext)
+            if force_reencode and not video_args:
+                video_args = list(video_fallback_args(target_ext))
             ydl_opts["merge_output_format"] = (
                 target_ext if target_ext in ("mp4", "mkv", "webm", "ogv", "flv", "avi", "mpeg", "mov", "m4v", "ts", "3gp") else "mkv"
             )
@@ -2332,7 +2336,7 @@ class DownloadEngine:
                 # No custom re-encode or PP-level trim requested: let yt-dlp remux/recode directly.
                 ydl_opts["recode_video"] = target_ext
 
-        disk_state["needs_conversion"] = bool(is_audio or video_args or trim_args)
+        disk_state["needs_conversion"] = bool(is_audio or force_reencode or video_args or trim_args)
         duplicate_policy = str(settings.get("duplicate_policy") or "skip").strip().lower()
         started_at = time.time()
         job_track_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -2343,7 +2347,10 @@ class DownloadEngine:
                     with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
                         if is_audio:
                             pp_kwargs = {"trim_args": trim_args} if trim_args else {}
-                            ydl.add_post_processor(FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs))
+                            audio_pp = FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs)
+                            if force_reencode:
+                                audio_pp._is_passthrough = lambda *_args, **_kwargs: False
+                            ydl.add_post_processor(audio_pp)
                         elif video_args or trim_args:
                             pp_kwargs = {"trim_args": trim_args} if trim_args else {}
                             ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))

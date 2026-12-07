@@ -157,7 +157,7 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
             # Startup even on "en" uses en.json strings via _retranslate_ui()
             self.assertEqual(window.windowTitle(), "GGU_VDOD")
             self.assertEqual(window.download_button.text(), "Start Download Queue")
-            self.assertEqual(window.cancel_button.text(), "Cancel Active Queue")
+            self.assertEqual(window.cancel_button.text(), "Cancel")
             self.assertEqual(window.preview_title_lbl.text(), "Video preview")
             self.assertIn(window.uninstall_act, window.help_menu.actions())
             self.assertEqual(window.uninstall_act.text(), "Uninstall GGU_VDOD...")

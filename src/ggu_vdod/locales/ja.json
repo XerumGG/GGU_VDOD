@@ -63,7 +63,8 @@
     "developer_mode": "開発者モード",
     "import_bookmarks": "ブラウザのブックマークをインポート (.html)...",
     "clipboard_watcher": "スマートクリップボード監視",
-    "command_palette": "コマンドパレット..."
+    "command_palette": "コマンドパレット...",
+    "download_plan": "ダウンロード計画と生CLI..."
   },
   "home": {
     "url_label": "動画または再生リストのURLを入力（1行に1つ）：",
@@ -75,9 +76,9 @@
     "format_label": "フォーマットと画質：",
     "video_radio": "動画",
     "audio_radio": "音声",
-    "quality_lbl": "画質：",
-    "save_as_lbl": "保存形式：",
-    "save_to_lbl": "保存先：",
+    "quality_lbl": "画質",
+    "save_as_lbl": "保存形式",
+    "save_to_lbl": "保存先",
     "single_only": "単一の動画のみダウンロード（再生リストを無視）",
     "adv_title": "高度な変換オプション",
     "advanced_options": "高度なダウンロード・変換設定",
@@ -122,14 +123,19 @@
     "log_filter_details": "詳細",
     "log_filter_errors": "エラー",
     "cleaned_links_toast": "リンクを整理しました · {count} 件の重複を削除",
-    "preset_lbl": "プリセット:",
+    "preset_lbl": "プリセット",
     "pause_btn": "一時停止",
     "resume_btn": "再開",
-    "pause_resume_tooltip": "部分ファイルを破棄せずにアクティブなダウンロードを一時停止または再開します。"
+    "pause_resume_tooltip": "部分ファイルを破棄せずにアクティブなダウンロードを一時停止または再開します。",
+    "options_title": "ダウンロードと出力",
+    "url_subtitle": "1行に1つのURL — 動画、音声、または再生リスト",
+    "single_video_desc": "貼り付けたURLの再生リストパラメータを無視",
+    "cancel_btn": "キャンセル",
+    "open_folder_tooltip": "保存先フォルダを開く"
   },
   "preview": {
-    "prev": "◄ 前へ",
-    "next": "次へ ►",
+    "prev": "前へ",
+    "next": "次へ",
     "item_counter": "アイテム {current} / {total}",
     "download_thumb_btn": "サムネイルをダウンロード (HQ)",
     "title_placeholder": "URLを貼り付けてプレビューを表示",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "FFmpeg が見つかりません",
     "close_tooltip": "閉じる (Esc)",
     "start_time": "開始時刻",
-    "end_time": "終了時刻"
+    "end_time": "終了時刻",
+    "force_reencode_title": "強制再エンコード",
+    "force_reencode_desc": "以下のコーデックとビットレート設定でメディアを再エンコードします"
   },
   "queue": {
     "restore_banner_msg": "前回のセッションから未完了のダウンロードが {n} 件見つかりました。",
@@ -419,7 +427,7 @@
     "status_skipped_best": "スキップ済み (既に最高品質)",
     "status_skipped": "スキップ済み",
     "status_paused": "一時停止",
-    "after_queue_lbl": "完了後の動作:",
+    "after_queue_lbl": "完了後の動作",
     "after_queue_tooltip": "すべてのキュー項目が完了した後に自動実行するアクション。",
     "after_none": "何もしない",
     "after_open_folder": "フォルダを開く",
@@ -460,8 +468,8 @@
     "deleted_toast": "カスタムプリセットを削除しました: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ 高速リマックス",
-    "pill_reencode": "⚙ 再エンコード",
+    "pill_instant_remux": "高速リマックス",
+    "pill_reencode": "再エンコード",
     "pill_tooltip_hint": "クリックしてダウンロードプランと yt-dlp CLI コマンドを確認",
     "dialog_title": "ダウンロードプラン & yt-dlp コマンド",
     "header_title": "ダウンロード前の実行プラン",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "コマンドパレット",
     "search_placeholder": "コマンド、プリセット、テーマを入力…",
-    "footer_hint": "↑/↓ 移動  •  Enter 実行  •  Esc 閉じる",
+    "footer_hint": "上下で移動  |  Enter 実行  |  Esc 閉じる",
     "result_count": "{count} 件のコマンド"
   },
   "power": {

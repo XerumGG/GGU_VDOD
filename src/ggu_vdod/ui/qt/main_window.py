@@ -100,7 +100,7 @@ from ...services.power import SleepInhibitor
 from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import (
     BASE_FONT_SIZE, THEME_PRESETS, apply_theme, normalize_theme,
-    theme_name, theme_palette_tokens,
+    sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
@@ -118,8 +118,15 @@ _SPONSORBLOCK_CATEGORY_SPECS = (
     ("filler", "advanced.sb_cat_filler", "Filler"),
 )
 
-COMPACT_PREVIEW_WIDTH = 208
-COMPACT_PREVIEW_HEIGHT = 117
+COMPACT_PREVIEW_WIDTH = 280
+COMPACT_PREVIEW_HEIGHT = 158
+LARGE_PREVIEW_WIDTH = 300
+LARGE_PREVIEW_HEIGHT = 169
+
+
+def _strip_trailing_colon(text: str) -> str:
+    """Strip trailing ASCII or fullwidth colon from compact Bento field labels."""
+    return str(text or "").strip().rstrip(":：").strip()
 
 
 class _PageStackTabAdapter(QObject):
@@ -160,7 +167,7 @@ class _PageStackTabAdapter(QObject):
         return self._titles.get(index, "")
 
     def setTabText(self, index: int, text: str) -> None:
-        self._titles[index] = str(text or "").replace("&", "")
+        self._titles[index] = _escape_qt_amp(text)
 
     def tabIcon(self, index: int) -> QIcon:
         return self._icons.get(index, QIcon())
@@ -674,6 +681,7 @@ class QtMainWindow(FramelessMainWindow):
         self._saved_quit_on_last_window_closed = None
         self._force_quit = False
         self._showing_preview_placeholder = True
+        self._current_preview_pixmap = None
 
         self._batch_urls = []
         self._batch_previews = {}
@@ -750,6 +758,7 @@ class QtMainWindow(FramelessMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._sync_preview_image_size()
         drawer = getattr(self, "advanced_drawer", None)
         if drawer is not None:
             drawer.sync_geometry()
@@ -852,7 +861,9 @@ class QtMainWindow(FramelessMainWindow):
         self.edit_menu.addAction(self.pref_theme_act)
 
         self.edit_menu.addSeparator()
-        self.audio_alerts_act = QAction(t("settings.audio_alerts", "Audio Error & Completion Alerts"), self)
+        self.audio_alerts_act = QAction(
+            _escape_qt_amp(t("settings.audio_alerts", "Audio Error & Completion Alerts")), self
+        )
         self.audio_alerts_act.setCheckable(True)
         self.audio_alerts_act.setChecked(bool(self._config.get("audio_alerts", True)))
         self.audio_alerts_act.setToolTip("Play audible error cues and completion notification chimes.")
@@ -902,6 +913,12 @@ class QtMainWindow(FramelessMainWindow):
         self.open_advanced_act = QAction(t("menu.open_advanced", "Advanced options..."), self)
         self.open_advanced_act.triggered.connect(lambda _checked=False: self._open_advanced_drawer())
         self.view_menu.addAction(self.open_advanced_act)
+
+        self.download_plan_act = QAction(
+            _escape_qt_amp(t("menu.download_plan", "Download Plan & Raw CLI...")), self
+        )
+        self.download_plan_act.triggered.connect(self._show_download_plan_dialog)
+        self.view_menu.addAction(self.download_plan_act)
 
         self.command_palette_act = QAction(t("menu.command_palette", "Command Palette..."), self)
         self.command_palette_act.setShortcut(QKeySequence("Ctrl+K"))
@@ -979,7 +996,9 @@ class QtMainWindow(FramelessMainWindow):
         self.platforms_act.triggered.connect(self._show_supported_platforms_dialog)
         self.help_menu.addAction(self.platforms_act)
 
-        self.updates_act = QAction(t("menu.updates", "Check for updates & dependencies..."), self)
+        self.updates_act = QAction(
+            _escape_qt_amp(t("menu.updates", "Check for updates & dependencies...")), self
+        )
         self.updates_act.triggered.connect(self._show_updates_dialog)
         self.help_menu.addAction(self.updates_act)
 
@@ -1029,27 +1048,29 @@ class QtMainWindow(FramelessMainWindow):
         scroll_content = QWidget()
         layout = QVBoxLayout(scroll_content)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
-
-        self._top_zone_layout = QVBoxLayout()
-        self._top_zone_layout.setContentsMargins(0, 0, 0, 0)
-        self._top_zone_layout.setSpacing(0)
+        layout.setSpacing(12)
 
         self.queue_restore_banner = QueueRestoreBanner(self)
         self.queue_restore_banner.restore_requested.connect(self._restore_unfinished_queue)
         self.queue_restore_banner.dismiss_requested.connect(self._dismiss_unfinished_queue)
-        self._top_zone_layout.addWidget(self.queue_restore_banner)
+        layout.addWidget(self.queue_restore_banner)
 
+        top_bento_row = QHBoxLayout()
+        top_bento_row.setContentsMargins(0, 0, 0, 0)
+        top_bento_row.setSpacing(12)
+
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(12)
         self.url_card = self._build_url_input_card()
-        self._top_zone_layout.addWidget(self.url_card)
-        layout.addLayout(self._top_zone_layout)
+        self.preview_card = self._build_preview_card()
+        left_col.addWidget(self.url_card, 0)
+        left_col.addWidget(self.preview_card, 1)
 
-        middle_row = QHBoxLayout()
-        middle_row.setContentsMargins(0, 0, 0, 0)
-        middle_row.setSpacing(14)
-        middle_row.addWidget(self._build_preview_card(), 11)
-        middle_row.addWidget(self._build_options_card(), 10)
-        layout.addLayout(middle_row)
+        self.options_card = self._build_options_card()
+        top_bento_row.addLayout(left_col, 56)
+        top_bento_row.addWidget(self.options_card, 44)
+        layout.addLayout(top_bento_row, 0)
 
         layout.addWidget(self._build_lower_dock(), 1)
         self.content_scroll.setWidget(scroll_content)
@@ -1087,6 +1108,7 @@ class QtMainWindow(FramelessMainWindow):
         auth_page, convert_page, ffmpeg_page = self._build_advanced_drawer_pages()
         self.advanced_drawer.set_tab_contents(auth_page, convert_page, ffmpeg_page)
         self.advanced_drawer.sync_geometry()
+        sync_widget_tree_palettes(self, self._config.get("theme_colors"))
 
     def _build_url_input_card(self) -> QFrame:
         card = QFrame()
@@ -1096,28 +1118,36 @@ class QtMainWindow(FramelessMainWindow):
         card.installEventFilter(self)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 16, 16, 16)
-        vbox.setSpacing(12)
+        vbox.setSpacing(10)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(10)
-        self.url_card_title_lbl = QLabel(t("home.url_card_title", "Add Media Links"))
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        self.url_card_title_lbl = QLabel(t("home.url_card_title", "Media URLs"))
         self.url_card_title_lbl.setObjectName("sectionTitle")
-        self.subtitle_lbl = QLabel(t("home.url_card_hint", "One URL per line — videos, audio, or playlists"))
+        self.subtitle_lbl = QLabel(t("home.url_subtitle", "One URL per line — videos, audio, or playlists"))
         self.subtitle_lbl.setObjectName("muted")
         self.subtitle_lbl.setWordWrap(True)
+        title_col.addWidget(self.url_card_title_lbl)
+        title_col.addWidget(self.subtitle_lbl)
 
         self.paste_urls_btn = QPushButton(t("home.paste_btn", "Paste"))
+        self.paste_urls_btn.setFixedHeight(32)
+        self.paste_urls_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 20px; padding: 5px 12px; }")
         self.paste_urls_btn.setToolTip("Paste media URLs from the clipboard.")
         self.paste_urls_btn.clicked.connect(self._paste_urls_from_clipboard)
 
         self.clear_urls_btn = QPushButton(t("home.clear_btn", "Clear"))
+        self.clear_urls_btn.setFixedHeight(32)
+        self.clear_urls_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 20px; padding: 5px 12px; }")
         self.clear_urls_btn.setToolTip("Clear all links from the input box.")
         self.clear_urls_btn.clicked.connect(self._new_link_list)
 
-        hdr.addWidget(self.url_card_title_lbl)
-        hdr.addWidget(self.subtitle_lbl, 1)
-        hdr.addWidget(self.paste_urls_btn)
-        hdr.addWidget(self.clear_urls_btn)
+        hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.paste_urls_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(self.clear_urls_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         vbox.addLayout(hdr)
 
         self.url_text = QPlainTextEdit()
@@ -1128,7 +1158,7 @@ class QtMainWindow(FramelessMainWindow):
             self.url_text.viewport().setAcceptDrops(True)
             self.url_text.viewport().installEventFilter(self)
         self.url_text.setPlaceholderText(t("home.url_placeholder", "https://www.youtube.com/watch?v=..."))
-        self.url_text.setFixedHeight(72)
+        self.url_text.setFixedHeight(66)
         self.url_text.setToolTip("Paste or drop video/audio URLs or bookmark/playlist files here.")
         vbox.addWidget(self.url_text)
         return card
@@ -1136,18 +1166,30 @@ class QtMainWindow(FramelessMainWindow):
     def _build_preview_card(self) -> QFrame:
         card = QFrame()
         card.setObjectName("PreviewCard")
-        card.setMinimumWidth(480)
-        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        card.setMinimumWidth(360)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 16, 16, 16)
         vbox.setSpacing(12)
 
         hdr = QHBoxLayout()
-        hdr.setSpacing(10)
+        hdr.setSpacing(8)
         self.preview_title_lbl = QLabel(t("home.preview_title", "Video preview"))
         self.preview_title_lbl.setObjectName("sectionTitle")
         hdr.addWidget(self.preview_title_lbl)
         hdr.addStretch(1)
+
+        self.pick_playlist_btn = QPushButton(t("preview.pick_items_btn", "Pick Items..."))
+        self.pick_playlist_btn.setObjectName("PickPlaylistBtn")
+        self.pick_playlist_btn.setFixedHeight(30)
+        self.pick_playlist_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 20px; padding: 4px 10px; }")
+        self.pick_playlist_btn.setVisible(False)
+        self.pick_playlist_btn.setEnabled(False)
+        self.pick_playlist_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.pick_playlist_btn.setToolTip(
+            t("preview.pick_items_tooltip", "Inspect playlist entries, filter Shorts, and pick specific items to queue.")
+        )
+        self.pick_playlist_btn.clicked.connect(lambda _checked=False: self._open_playlist_picker())
 
         self.prev_batch_btn = QPushButton("")
         self.prev_batch_btn.setFixedSize(30, 30)
@@ -1169,16 +1211,18 @@ class QtMainWindow(FramelessMainWindow):
         self.next_batch_btn.setToolTip(t("preview.next", "Show preview for next link in batch."))
         self.next_batch_btn.clicked.connect(self._nav_next_batch)
 
+        hdr.addWidget(self.pick_playlist_btn)
         hdr.addWidget(self.prev_batch_btn)
         hdr.addWidget(self.batch_counter_lbl)
         hdr.addWidget(self.next_batch_btn)
         vbox.addLayout(hdr)
 
         body = QHBoxLayout()
-        body.setSpacing(10)
+        body.setSpacing(12)
         self.preview_image = QLabel(t("preview.no_preview", "No preview"))
         self.preview_image.setObjectName("previewImage")
-        self.preview_image.setFixedSize(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT)
+        self.preview_image.setMinimumSize(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT)
+        self.preview_image.setFixedSize(self._target_preview_size())
         self.preview_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._show_preview_placeholder()
         body.addWidget(self.preview_image, 0, Qt.AlignmentFlag.AlignTop)
@@ -1196,9 +1240,18 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_source = QLabel(t("preview.source_waiting", "Source: waiting for a link"))
         self.preview_source.setObjectName("muted")
         self.preview_source.setWordWrap(True)
+
+        self._preview_chips_host = QWidget()
+        self._preview_chips_host.setStyleSheet("background: transparent;")
+        self._preview_chips_layout = QHBoxLayout(self._preview_chips_host)
+        self._preview_chips_layout.setContentsMargins(0, 2, 0, 0)
+        self._preview_chips_layout.setSpacing(6)
+        self._preview_chips_host.setVisible(False)
+
         text_col.addWidget(self.preview_title)
         text_col.addWidget(self.preview_details)
         text_col.addWidget(self.preview_source)
+        text_col.addWidget(self._preview_chips_host)
         text_col.addStretch(1)
         body.addLayout(text_col, 1)
         vbox.addLayout(body, 1)
@@ -1210,45 +1263,68 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_status.setWordWrap(True)
 
         self.download_thumbnail_btn = QPushButton(t("preview.download_thumb_btn", "Download thumbnail (HQ)"))
+        self.download_thumbnail_btn.setFixedHeight(32)
+        self.download_thumbnail_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 20px; padding: 5px 12px; }")
         self.download_thumbnail_btn.setEnabled(False)
         self.download_thumbnail_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.download_thumbnail_btn.setToolTip("Save high-resolution thumbnail image for the previewed video.")
         self.download_thumbnail_btn.clicked.connect(self._download_thumbnail_file)
 
-        self.pick_playlist_btn = QPushButton(t("preview.pick_items_btn", "Pick Items..."))
-        self.pick_playlist_btn.setObjectName("PickPlaylistBtn")
-        self.pick_playlist_btn.setVisible(False)
-        self.pick_playlist_btn.setEnabled(False)
-        self.pick_playlist_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-        self.pick_playlist_btn.setToolTip(
-            t("preview.pick_items_tooltip", "Inspect playlist entries, filter Shorts, and pick specific items to queue.")
-        )
-        self.pick_playlist_btn.clicked.connect(lambda _checked=False: self._open_playlist_picker())
-
         footer.addWidget(self.preview_status, 1)
-        footer.addWidget(self.pick_playlist_btn)
-        footer.addWidget(self.download_thumbnail_btn)
+        footer.addWidget(self.download_thumbnail_btn, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         vbox.addLayout(footer)
         return card
 
     def _build_options_card(self) -> QFrame:
         card = QFrame()
         card.setObjectName("OptionsCard")
-        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        card.setMinimumWidth(340)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 16, 16, 16)
-        vbox.setSpacing(4)
+        vbox.setSpacing(8)
 
-        # Row 0: Compact Preset selector
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(8)
-        self.preset_lbl_widget = QLabel(t("home.preset_lbl", "Preset:"))
+        # Header: Download & Output + muted active summary
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self.options_title_lbl = QLabel(t("home.options_title", "Download & Output"))
+        self.options_title_lbl.setObjectName("sectionTitle")
+        self.options_summary_lbl = QLabel("Best available · MP4")
+        self.options_summary_lbl.setObjectName("muted")
+        self.options_summary_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(self.options_title_lbl)
+        hdr.addStretch(1)
+        hdr.addWidget(self.options_summary_lbl)
+        vbox.addLayout(hdr)
+
+        def _field_block(label_widget: QLabel, control_or_layout) -> QVBoxLayout:
+            col = QVBoxLayout()
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(4)
+            col.addWidget(label_widget)
+            if isinstance(control_or_layout, QWidget):
+                col.addWidget(control_or_layout)
+            else:
+                col.addLayout(control_or_layout)
+            return col
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        # Row 0: Full-width Preset selector (36px)
+        self.preset_lbl_widget = QLabel(_strip_trailing_colon(t("home.preset_lbl", "Preset")))
         self.preset_lbl_widget.setObjectName("muted")
         self.preset_combo = QComboBox()
         self.preset_combo.setObjectName("PresetCombo")
-        self.preset_combo.setMinimumWidth(155)
-        self.preset_combo.setMaximumWidth(175)
-        self.preset_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.preset_combo.setMinimumWidth(0)
+        self.preset_combo.setFixedHeight(36)
+        self.preset_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.preset_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.preset_combo.setMaxVisibleItems(18)
         if self.preset_combo.view() is not None:
             self.preset_combo.view().setMinimumWidth(240)
@@ -1256,22 +1332,15 @@ class QtMainWindow(FramelessMainWindow):
             t("presets.combo_tooltip", "Apply a Smart or Creator preset, or manage custom profiles.")
         )
         self._rebuild_preset_combo()
-        preset_row.addWidget(self.preset_lbl_widget)
-        preset_row.addWidget(self.preset_combo)
-        preset_row.addStretch(1)
-        vbox.addLayout(preset_row)
+        grid.addLayout(_field_block(self.preset_lbl_widget, self.preset_combo), 0, 0, 1, 2)
 
-        # Row 1: 3 columns — Mode segmented pill | Quality | Save as
-        row1 = QHBoxLayout()
-        row1.setSpacing(12)
-
-        mode_col = QVBoxLayout()
-        mode_col.setSpacing(4)
-        self.mode_lbl_widget = QLabel(t("home.mode_label", "Mode"))
+        # Row 1: Full-width 50/50 Mode segmented toggle (36px)
+        self.mode_lbl_widget = QLabel(_strip_trailing_colon(t("home.mode_label", "Mode")))
         self.mode_lbl_widget.setObjectName("muted")
         self._mode_switch_frame = QFrame()
         self._mode_switch_frame.setObjectName("ModeSwitchFrame")
-        self._mode_switch_frame.setFixedWidth(168)
+        self._mode_switch_frame.setFixedHeight(36)
+        self._mode_switch_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         seg_row = QHBoxLayout(self._mode_switch_frame)
         seg_row.setContentsMargins(3, 3, 3, 3)
         seg_row.setSpacing(3)
@@ -1280,12 +1349,14 @@ class QtMainWindow(FramelessMainWindow):
         self.video_radio.setObjectName("pillTab")
         self.video_radio.setCheckable(True)
         self.video_radio.setChecked(True)
+        self.video_radio.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.video_radio.setCursor(Qt.CursorShape.PointingHandCursor)
         self.video_radio.setToolTip("Download video streams with selectable resolution.")
 
         self.audio_radio = QPushButton(t("home.audio_radio", "Audio"))
         self.audio_radio.setObjectName("pillTab")
         self.audio_radio.setCheckable(True)
+        self.audio_radio.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.audio_radio.setCursor(Qt.CursorShape.PointingHandCursor)
         self.audio_radio.setToolTip("Extract audio tracks and convert to MP3, M4A, WAV, FLAC, OPUS, etc.")
 
@@ -1293,102 +1364,128 @@ class QtMainWindow(FramelessMainWindow):
         self.format_group.setExclusive(True)
         self.format_group.addButton(self.video_radio)
         self.format_group.addButton(self.audio_radio)
-        seg_row.addWidget(self.video_radio)
-        seg_row.addWidget(self.audio_radio)
-        mode_col.addWidget(self.mode_lbl_widget)
-        mode_col.addWidget(self._mode_switch_frame)
+        seg_row.addWidget(self.video_radio, 1)
+        seg_row.addWidget(self.audio_radio, 1)
+        grid.addLayout(_field_block(self.mode_lbl_widget, self._mode_switch_frame), 1, 0, 1, 2)
 
-        quality_col = QVBoxLayout()
-        quality_col.setSpacing(4)
-        self.quality_lbl_widget = QLabel(t("home.quality_lbl", "Quality:"))
+        # Row 2: Equal 50/50 Quality & Save as split (36px)
+        self.quality_lbl_widget = QLabel(_strip_trailing_colon(t("home.quality_lbl", "Quality")))
         self.quality_lbl_widget.setObjectName("muted")
         self.quality_combo = QComboBox()
         self.quality_combo.addItems(VIDEO_QUALITIES)
-        self.quality_combo.setMinimumWidth(145)
-        self.quality_combo.setMaximumWidth(185)
-        self.quality_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.quality_combo.setMinimumWidth(0)
+        self.quality_combo.setFixedHeight(36)
+        self.quality_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.quality_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.quality_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.quality_combo.setToolTip("Select desired video resolution (e.g. 2160p 4K, 1080p, 720p, 480p) or audio bitrate.")
-        quality_col.addWidget(self.quality_lbl_widget)
-        quality_col.addWidget(self.quality_combo)
+        grid.addLayout(_field_block(self.quality_lbl_widget, self.quality_combo), 2, 0)
 
-        fmt_col = QVBoxLayout()
-        fmt_col.setSpacing(4)
-        self.save_as_lbl_widget = QLabel(t("home.save_as_lbl", "Save as:"))
+        self.save_as_lbl_widget = QLabel(_strip_trailing_colon(t("home.save_as_lbl", "Save as")))
         self.save_as_lbl_widget.setObjectName("muted")
         self.output_format_combo = QComboBox()
         self.output_format_combo.addItems(VIDEO_OUTPUT_FORMATS)
-        self.output_format_combo.setMinimumWidth(100)
-        self.output_format_combo.setMaximumWidth(130)
-        self.output_format_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.output_format_combo.setMinimumWidth(0)
+        self.output_format_combo.setFixedHeight(36)
+        self.output_format_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.output_format_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.output_format_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.output_format_combo.setToolTip("Select output container format (MP4, MKV, MP3, WAV, etc.).")
-        fmt_col.addWidget(self.save_as_lbl_widget)
-        fmt_col.addWidget(self.output_format_combo)
+        grid.addLayout(_field_block(self.save_as_lbl_widget, self.output_format_combo), 2, 1)
 
-        row1.addLayout(mode_col, 0)
-        row1.addLayout(quality_col, 0)
-        row1.addLayout(fmt_col, 0)
-        row1.addStretch(1)
-        vbox.addLayout(row1)
-
-        # Row 2: Save folder + Browse + Single-video animated toggle
-        row2 = QHBoxLayout()
-        row2.setSpacing(10)
-        self.save_to_lbl_widget = QLabel(t("home.save_to_lbl", "Save to:"))
+        # Row 3: Save to + Browse + 36x36 Open Folder icon button (36px)
+        self.save_to_lbl_widget = QLabel(_strip_trailing_colon(t("home.save_to_lbl", "Save to")))
         self.save_to_lbl_widget.setObjectName("muted")
+        save_row = QHBoxLayout()
+        save_row.setContentsMargins(0, 0, 0, 0)
+        save_row.setSpacing(8)
         self.output_path = QLineEdit()
+        self.output_path.setFixedHeight(36)
         self.output_path.setPlaceholderText("Save folder")
         self.output_path.setToolTip("Destination folder where downloaded media files will be saved.")
         self.browse_button = QPushButton(t("settings.browse", "Browse…"))
+        self.browse_button.setFixedHeight(36)
+        self.browse_button.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
         self.browse_button.setToolTip("Browse and select a destination folder on your computer.")
-        self.single_only_check = AnimatedToggleSwitch(t("home.single_video_short", "Single video only"), self)
+        self.open_folder_button = QPushButton("")
+        self.open_folder_button.setFixedSize(36, 36)
+        self.open_folder_button.setIconSize(QSize(18, 18))
+        self.open_folder_button.setStyleSheet(
+            "QPushButton { padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px; }"
+        )
+        self.open_folder_button.setToolTip(t("home.open_folder_tooltip", "Open Save Folder"))
+        self.open_folder_button.setAccessibleName(t("home.open_folder_tooltip", "Open Save Folder"))
+        save_row.addWidget(self.output_path, 1)
+        save_row.addWidget(self.browse_button, 0)
+        save_row.addWidget(self.open_folder_button, 0)
+        grid.addLayout(_field_block(self.save_to_lbl_widget, save_row), 3, 0, 1, 2)
+
+        # Row 4: Dedicated Single video only row
+        single_row = QHBoxLayout()
+        single_row.setContentsMargins(0, 2, 0, 0)
+        single_row.setSpacing(10)
+        single_text_col = QVBoxLayout()
+        single_text_col.setContentsMargins(0, 0, 0, 0)
+        single_text_col.setSpacing(1)
+        self.single_only_title_lbl = QLabel(t("home.single_video_short", "Single video only"))
+        self.single_only_desc_lbl = QLabel(
+            t("home.single_video_desc", "Ignore playlist parameters in pasted URLs")
+        )
+        self.single_only_desc_lbl.setObjectName("muted")
+        self.single_only_desc_lbl.setWordWrap(True)
+        single_text_col.addWidget(self.single_only_title_lbl)
+        single_text_col.addWidget(self.single_only_desc_lbl)
+
+        self.single_only_check = AnimatedToggleSwitch("", self)
         self.single_only_check.setChecked(True)
+        self.single_only_check.setAccessibleName(t("home.single_video_short", "Single video only"))
         self.single_only_check.setToolTip("Ignore playlist context and download only the specific video link.")
+        single_row.addLayout(single_text_col, 1)
+        single_row.addWidget(self.single_only_check, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        grid.addLayout(single_row, 4, 0, 1, 2)
 
-        row2.addWidget(self.save_to_lbl_widget)
-        row2.addWidget(self.output_path, 1)
-        row2.addWidget(self.browse_button)
-        row2.addWidget(self.single_only_check)
-        vbox.addLayout(row2)
+        vbox.addLayout(grid)
+        vbox.addStretch(1)
 
-        # Row 3: Primary download actions
-        row3 = QHBoxLayout()
-        row3.setSpacing(8)
+        # Bottom Action Footer
+        footer_vbox = QVBoxLayout()
+        footer_vbox.setContentsMargins(0, 2, 0, 0)
+        footer_vbox.setSpacing(8)
+
         self.download_button = QPushButton(t("home.download_btn", "Start Download Queue"))
         self.download_button.setObjectName("primary")
+        self.download_button.setFixedHeight(36)
+        self.download_button.setStyleSheet("QPushButton#primary { min-height: 22px; max-height: 22px; padding: 6px 14px; }")
+        self.download_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.download_button.setToolTip("Start downloading all links currently in the queue.")
+        footer_vbox.addWidget(self.download_button)
+
+        sec_row = QHBoxLayout()
+        sec_row.setContentsMargins(0, 0, 0, 0)
+        sec_row.setSpacing(8)
 
         self.pause_resume_button = QPushButton(t("home.pause_btn", "Pause"))
         self.pause_resume_button.setObjectName("PauseResumeBtn")
+        self.pause_resume_button.setFixedHeight(36)
+        self.pause_resume_button.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
+        self.pause_resume_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.pause_resume_button.setEnabled(False)
         self.pause_resume_button.setToolTip(
             t("home.pause_resume_tooltip", "Pause or resume active downloads without discarding partial files.")
         )
 
-        self.cancel_button = QPushButton(t("home.stop_btn", "Cancel Active Queue"))
+        self.cancel_button = QPushButton(t("home.cancel_btn", "Cancel"))
+        self.cancel_button.setFixedHeight(36)
+        self.cancel_button.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
+        self.cancel_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cancel_button.setEnabled(False)
         self.cancel_button.setToolTip("Cancel ongoing download operations.")
 
-        row3.addWidget(self.download_button)
-        row3.addWidget(self.pause_resume_button)
-        row3.addWidget(self.cancel_button)
-        row3.addStretch(1)
-        vbox.addLayout(row3)
-
-        # Row 4: Folder shortcut + right-aligned Plan pill & Advanced drawer toggle
-        row4 = QHBoxLayout()
-        row4.setSpacing(8)
-        self.open_folder_button = QPushButton(t("home.open_folder_short", "Open Folder"))
-        self.open_folder_button.setToolTip("Open the save directory in Windows File Explorer.")
-
-        self.plan_pill_btn = QPushButton(t("plan.pill_instant_remux", "⚡ Instant Remux"), self)
-        self.plan_pill_btn.setObjectName("DownloadPlanPill")
-        self.plan_pill_btn.setProperty("planMode", "instant_remux")
-        self.plan_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.plan_pill_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.plan_pill_btn.clicked.connect(self._show_download_plan_dialog)
-
         self.advanced_toggle = QToolButton(self)
         self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setFixedHeight(36)
+        self.advanced_toggle.setStyleSheet("QToolButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
+        self.advanced_toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setIconSize(QSize(15, 15))
         self.advanced_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1396,20 +1493,20 @@ class QtMainWindow(FramelessMainWindow):
         self.advanced_toggle.setToolTip(t("home.advanced_options", "Advanced download & conversion options"))
         self.advanced_toggle.toggled.connect(self._on_advanced_toggle_changed)
 
-        row4.addWidget(self.open_folder_button)
-        row4.addStretch(1)
-        row4.addWidget(self.plan_pill_btn)
-        row4.addWidget(self.advanced_toggle)
-        vbox.addLayout(row4)
+        sec_row.addWidget(self.pause_resume_button, 1)
+        sec_row.addWidget(self.cancel_button, 1)
+        sec_row.addWidget(self.advanced_toggle, 1)
+        footer_vbox.addLayout(sec_row)
+        vbox.addLayout(footer_vbox)
         return card
 
     def _build_lower_dock(self) -> QFrame:
         dock = QFrame()
         dock.setObjectName("LowerDock")
-        dock.setMinimumHeight(140)
+        dock.setMinimumHeight(112)
         vbox = QVBoxLayout(dock)
-        vbox.setContentsMargins(16, 16, 16, 16)
-        vbox.setSpacing(12)
+        vbox.setContentsMargins(16, 12, 16, 12)
+        vbox.setSpacing(8)
 
         # Header with pill tabs & contextual right actions
         hdr = QHBoxLayout()
@@ -1417,6 +1514,7 @@ class QtMainWindow(FramelessMainWindow):
 
         self._dock_tab_bar = QFrame()
         self._dock_tab_bar.setObjectName("DockTabBar")
+        self._dock_tab_bar.setFixedHeight(34)
         tab_row = QHBoxLayout(self._dock_tab_bar)
         tab_row.setContentsMargins(3, 3, 3, 3)
         tab_row.setSpacing(3)
@@ -1424,12 +1522,14 @@ class QtMainWindow(FramelessMainWindow):
         self.dock_tab_queue = QPushButton(f"{t('home.queue_title', 'Download Queue')} (0)")
         self.dock_tab_queue.setObjectName("pillTab")
         self.dock_tab_queue.setCheckable(True)
+        self.dock_tab_queue.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
         self.dock_tab_queue.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dock_tab_queue.clicked.connect(lambda: self._set_dock_tab(0))
 
         self.dock_tab_logs = QPushButton(f"{t('home.log_title', 'Log Stream')} (0)")
         self.dock_tab_logs.setObjectName("pillTab")
         self.dock_tab_logs.setCheckable(True)
+        self.dock_tab_logs.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
         self.dock_tab_logs.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dock_tab_logs.clicked.connect(lambda: self._set_dock_tab(1))
 
@@ -1440,18 +1540,20 @@ class QtMainWindow(FramelessMainWindow):
 
         # Contextual right action bars
         self.dock_actions_stack = QStackedWidget()
+        self.dock_actions_stack.setFixedHeight(34)
         self.dock_actions_stack.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
         self.dock_actions_queue = QWidget()
         q_act_row = QHBoxLayout(self.dock_actions_queue)
         q_act_row.setContentsMargins(0, 0, 0, 0)
         q_act_row.setSpacing(8)
-        self.post_queue_lbl = QLabel(t("queue.after_queue_lbl", "After queue:"))
+        self.post_queue_lbl = QLabel(_strip_trailing_colon(t("queue.after_queue_lbl", "After queue")))
         self.post_queue_lbl.setObjectName("muted")
         self.post_queue_action_combo = QComboBox()
         self.post_queue_action_combo.setObjectName("AfterQueueCombo")
         self.post_queue_action_combo.setMinimumWidth(115)
-        self.post_queue_action_combo.setMaximumWidth(145)
+        self.post_queue_action_combo.setMaximumWidth(155)
+        self.post_queue_action_combo.setFixedHeight(34)
         self.post_queue_action_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.post_queue_action_combo.addItem(t("queue.after_none", "Do nothing"), "none")
         self.post_queue_action_combo.addItem(t("queue.after_open_folder", "Open folder"), "open_folder")
@@ -1462,15 +1564,22 @@ class QtMainWindow(FramelessMainWindow):
             t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
         )
         self.queue_recovery_btn = QPushButton(t("home.queue_recovery_btn", "Recovery Report"))
+        self.queue_recovery_btn.setFixedHeight(34)
+        self.queue_recovery_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
         self.queue_recovery_btn.setEnabled(False)
         self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
         self.queue_recovery_btn.clicked.connect(self._show_batch_recovery_dialog)
         self.queue_retry_btn = QPushButton(t("home.queue_retry_btn", "Retry Failed"))
-        self.queue_retry_btn.setObjectName("primary")
+        self.queue_retry_btn.setObjectName("QueueRetryBtn")
+        self.queue_retry_btn.setProperty("hasFailed", "false")
+        self.queue_retry_btn.setFixedHeight(34)
+        self.queue_retry_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
         self.queue_retry_btn.setEnabled(False)
         self.queue_retry_btn.setToolTip("Re-queue every failed item from the last run.")
         self.queue_retry_btn.clicked.connect(self._retry_failed_from_queue)
         self.queue_clear_btn = QPushButton(t("home.queue_clear_btn", "Clear Queue"))
+        self.queue_clear_btn.setFixedHeight(34)
+        self.queue_clear_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
         self.queue_clear_btn.setEnabled(False)
         self.queue_clear_btn.clicked.connect(self._clear_queue_view)
         q_act_row.addWidget(self.post_queue_lbl)
@@ -1488,6 +1597,7 @@ class QtMainWindow(FramelessMainWindow):
         self.log_buffer = LogBuffer(maxlen=2000)
         self._log_filter_frame = QFrame()
         self._log_filter_frame.setObjectName("DockTabBar")
+        self._log_filter_frame.setFixedHeight(34)
         lf_row = QHBoxLayout(self._log_filter_frame)
         lf_row.setContentsMargins(2, 2, 2, 2)
         lf_row.setSpacing(2)
@@ -1506,6 +1616,7 @@ class QtMainWindow(FramelessMainWindow):
         for mode_key, btn in self._log_filter_buttons:
             btn.setObjectName("pillTab")
             btn.setCheckable(True)
+            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, m=mode_key: self._set_log_filter(m))
             self._log_filter_group.addButton(btn)
@@ -1516,9 +1627,13 @@ class QtMainWindow(FramelessMainWindow):
         l_act_row.addSpacing(4)
 
         self.copy_log_btn = QPushButton(t("home.copy_log", "Copy Log"))
+        self.copy_log_btn.setFixedHeight(34)
+        self.copy_log_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
         self.copy_log_btn.setToolTip("Copy all log lines to the clipboard.")
         self.copy_log_btn.clicked.connect(self._copy_log_text)
         self.clear_log_btn = QPushButton(t("home.clear_log", "Clear Log"))
+        self.clear_log_btn.setFixedHeight(34)
+        self.clear_log_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
         self.clear_log_btn.clicked.connect(lambda: self.log_box.clear())
         l_act_row.addWidget(self.copy_log_btn)
         l_act_row.addWidget(self.clear_log_btn)
@@ -1564,7 +1679,11 @@ class QtMainWindow(FramelessMainWindow):
         class _CompactQueueTable(QTableWidget):
             def sizeHint(self) -> QSize:
                 hint = super().sizeHint()
-                return QSize(hint.width(), 72)
+                return QSize(hint.width(), 44)
+
+            def minimumSizeHint(self) -> QSize:
+                hint = super().minimumSizeHint()
+                return QSize(hint.width(), 40)
 
         self.queue_table = _CompactQueueTable()
         self.queue_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1605,7 +1724,7 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.queue_empty_overlay.setStyleSheet("background: transparent;")
         empty_vbox = QVBoxLayout(self.queue_empty_overlay)
-        empty_vbox.setContentsMargins(16, 24, 16, 16)
+        empty_vbox.setContentsMargins(16, 8, 16, 8)
         empty_vbox.setSpacing(4)
         empty_vbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.queue_empty_title_lbl = QLabel(t("home.queue_empty_title", "Queue is empty"))
@@ -1626,7 +1745,11 @@ class QtMainWindow(FramelessMainWindow):
         class _CompactLogBox(QPlainTextEdit):
             def sizeHint(self) -> QSize:
                 hint = super().sizeHint()
-                return QSize(hint.width(), 120)
+                return QSize(hint.width(), 56)
+
+            def minimumSizeHint(self) -> QSize:
+                hint = super().minimumSizeHint()
+                return QSize(hint.width(), 40)
 
             def appendPlainText(self, text: str) -> None:  # noqa: N802
                 window_ref._append_buffered_log(text)
@@ -1815,15 +1938,18 @@ class QtMainWindow(FramelessMainWindow):
         fmt_id_row.setSpacing(10)
         self.exact_format_lbl = QLabel(t("advanced.custom_format", "Exact format ID(s) (optional):"))
         self.format_id_input = QLineEdit()
+        self.format_id_input.setFixedHeight(36)
         self.format_id_input.setToolTip("Specify custom yt-dlp format codes (e.g. 137+140).")
         _configure_drawer_input(self.format_id_input)
         self.list_formats_btn = QPushButton(t("advanced.list_formats", "List formats"))
+        self.list_formats_btn.setFixedHeight(36)
+        self.list_formats_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
         self.list_formats_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.list_formats_btn.setToolTip("Fetch and display all available format IDs for the entered video URL.")
         self.list_formats_btn.clicked.connect(self._list_formats)
-        fmt_id_row.addWidget(self.exact_format_lbl)
-        fmt_id_row.addWidget(self.format_id_input, 1)
-        fmt_id_row.addWidget(self.list_formats_btn)
+        fmt_id_row.addWidget(self.exact_format_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        fmt_id_row.addWidget(self.format_id_input, 1, Qt.AlignmentFlag.AlignVCenter)
+        fmt_id_row.addWidget(self.list_formats_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         meta_vbox.addLayout(fmt_id_row)
 
         dup_row = QHBoxLayout()
@@ -1907,8 +2033,38 @@ class QtMainWindow(FramelessMainWindow):
         convert_vbox.setSpacing(14)
 
         self.conv_box = QGroupBox(_escape_qt_amp(t("advanced.conversion_group", "Local conversion settings")))
-        conv_grid = QGridLayout(self.conv_box)
-        conv_grid.setContentsMargins(16, 18, 16, 16)
+        conv_outer = QVBoxLayout(self.conv_box)
+        conv_outer.setContentsMargins(16, 18, 16, 16)
+        conv_outer.setSpacing(12)
+
+        reencode_row = QHBoxLayout()
+        reencode_row.setContentsMargins(0, 0, 0, 0)
+        reencode_row.setSpacing(12)
+        reencode_text_col = QVBoxLayout()
+        reencode_text_col.setContentsMargins(0, 0, 0, 0)
+        reencode_text_col.setSpacing(2)
+        self.force_reencode_title_lbl = QLabel(t("drawer.force_reencode_title", "Force Re-Encode"))
+        self.force_reencode_title_lbl.setStyleSheet("font-weight: 600;")
+        self.force_reencode_desc_lbl = QLabel(
+            t("drawer.force_reencode_desc", "Transcode media with the codec & bitrate rules below")
+        )
+        self.force_reencode_desc_lbl.setObjectName("muted")
+        self.force_reencode_desc_lbl.setWordWrap(True)
+        reencode_text_col.addWidget(self.force_reencode_title_lbl)
+        reencode_text_col.addWidget(self.force_reencode_desc_lbl)
+
+        self.force_reencode_check = AnimatedToggleSwitch("", self)
+        self.force_reencode_check.setChecked(False)
+        self.force_reencode_check.setAccessibleName(t("drawer.force_reencode_title", "Force Re-Encode"))
+        self.force_reencode_check.setToolTip(
+            t("drawer.force_reencode_desc", "Transcode media with the codec & bitrate rules below")
+        )
+        reencode_row.addLayout(reencode_text_col, 1)
+        reencode_row.addWidget(self.force_reencode_check, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        conv_outer.addLayout(reencode_row)
+
+        conv_grid = QGridLayout()
+        conv_grid.setContentsMargins(0, 0, 0, 0)
         conv_grid.setHorizontalSpacing(10)
         conv_grid.setVerticalSpacing(12)
 
@@ -1973,6 +2129,23 @@ class QtMainWindow(FramelessMainWindow):
         conv_grid.addWidget(self.compression_combo, 3, 1)
         conv_grid.setColumnStretch(1, 1)
         conv_grid.setColumnStretch(3, 1)
+        conv_outer.addLayout(conv_grid)
+
+        plan_row = QHBoxLayout()
+        plan_row.setContentsMargins(0, 2, 0, 0)
+        plan_row.setSpacing(8)
+        plan_row.addStretch(1)
+        self.open_plan_cli_btn = QPushButton(
+            _escape_qt_amp(t("menu.download_plan", "Download Plan & Raw CLI..."))
+        )
+        self.open_plan_cli_btn.setFixedHeight(34)
+        self.open_plan_cli_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.open_plan_cli_btn.setToolTip(
+            t("plan.pill_tooltip_hint", "Click to inspect Download Plan & yt-dlp CLI command")
+        )
+        self.open_plan_cli_btn.clicked.connect(self._show_download_plan_dialog)
+        plan_row.addWidget(self.open_plan_cli_btn)
+        conv_outer.addLayout(plan_row)
         convert_vbox.addWidget(self.conv_box)
 
         self.trim_box = QGroupBox(_escape_qt_amp(t("drawer.trim_naming_section", "Trim & File Naming")))
@@ -2069,10 +2242,17 @@ class QtMainWindow(FramelessMainWindow):
         ffmpeg_row.addWidget(self.ffmpeg_browse_btn)
         ffmpeg_layout.addLayout(ffmpeg_row)
 
+        ffmpeg_status_row = QHBoxLayout()
+        ffmpeg_status_row.setContentsMargins(0, 0, 0, 0)
+        ffmpeg_status_row.setSpacing(8)
+        self._ffmpeg_status_dot = QLabel()
+        self._ffmpeg_status_dot.setFixedSize(8, 8)
         self.ffmpeg_status_label = QLabel()
         self.ffmpeg_status_label.setWordWrap(True)
+        ffmpeg_status_row.addWidget(self._ffmpeg_status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        ffmpeg_status_row.addWidget(self.ffmpeg_status_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self._update_ffmpeg_status_label()
-        ffmpeg_layout.addWidget(self.ffmpeg_status_label)
+        ffmpeg_layout.addLayout(ffmpeg_status_row)
         ffmpeg_vbox.addWidget(self.ffmpeg_box)
 
         self.lib_box = QGroupBox(_escape_qt_amp(t("drawer.lib_card_title", "yt-dlp & Core Libraries")))
@@ -2166,6 +2346,7 @@ class QtMainWindow(FramelessMainWindow):
             self.live_start_check,
             self.embed_chapters_check,
             self.split_chapters_check,
+            self.force_reencode_check,
             self.clean_sidecars_check,
         ):
             check.toggled.connect(self._update_advanced_override_indicators)
@@ -2173,6 +2354,7 @@ class QtMainWindow(FramelessMainWindow):
             self.embed_metadata_check,
             self.embed_thumb_check,
             self.embed_chapters_check,
+            self.force_reencode_check,
         ):
             check.toggled.connect(self._on_manual_option_changed)
 
@@ -2259,6 +2441,7 @@ class QtMainWindow(FramelessMainWindow):
             self.pattern_input.setText(self._config.get("filename_pattern", ""))
             self.embed_chapters_check.setChecked(bool(self._config.get("embed_chapters", True)))
             self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
+            self.force_reencode_check.setChecked(bool(self._config.get("force_reencode", False)))
             self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
         finally:
             self._restoring_settings = False
@@ -2296,6 +2479,7 @@ class QtMainWindow(FramelessMainWindow):
 
         if hasattr(i18n, "apply_layout_direction"):
             i18n.apply_layout_direction()
+        self._update_options_summary()
         self._update_advanced_override_indicators()
         self._update_dock_counts()
         self._retranslate_ui()
@@ -2385,14 +2569,19 @@ class QtMainWindow(FramelessMainWindow):
         tokens = theme_palette_tokens(self._config.get("theme_colors"))
         path = self.ffmpeg_path_input.text().strip()
         ready = bool(path and os.path.exists(path))
+        dot = getattr(self, "_ffmpeg_status_dot", None)
         if ready:
-            self.ffmpeg_status_label.setText(f"✔ {t('drawer.ffmpeg_using', 'Using FFmpeg')}: {path}")
+            self.ffmpeg_status_label.setText(f"{t('drawer.ffmpeg_using', 'Using FFmpeg')}: {path}")
             self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['success']}; font-weight: 500;")
+            if dot is not None:
+                dot.setStyleSheet(f"background: {tokens['success']}; border-radius: 4px; border: none;")
         else:
             self.ffmpeg_status_label.setText(
-                f"⚠ {t('drawer.ffmpeg_missing', 'FFmpeg not detected')} — system PATH will be used."
+                f"{t('drawer.ffmpeg_missing', 'FFmpeg not detected')} — system PATH will be used."
             )
             self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['warning']}; font-weight: 500;")
+            if dot is not None:
+                dot.setStyleSheet(f"background: {tokens['warning']}; border-radius: 4px; border: none;")
         if hasattr(self, "nav_rail"):
             self.nav_rail.set_ffmpeg_ready(ready)
 
@@ -2466,6 +2655,7 @@ class QtMainWindow(FramelessMainWindow):
             btn.setProperty("active", "true" if is_active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._update_options_summary()
         if not getattr(self, "_applying_preset", False) and not getattr(self, "_restoring_settings", False):
             self._on_manual_option_changed()
 
@@ -2525,6 +2715,7 @@ class QtMainWindow(FramelessMainWindow):
             "sponsorblock_categories": self._selected_sponsorblock_categories(),
             "embed_chapters": self.embed_chapters_check.isChecked(),
             "split_chapters": self.split_chapters_check.isChecked(),
+            "force_reencode": self.force_reencode_check.isChecked(),
             "video_codec": self.video_codec_combo.currentText(),
             "video_bitrate": self.video_bitrate_input.text().strip(),
             "conversion_resolution": self.resolution_combo.currentText(),
@@ -2973,6 +3164,8 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if hasattr(self, "split_chapters_check") and self.split_chapters_check.isChecked():
             count += 1
+        if hasattr(self, "force_reencode_check") and self.force_reencode_check.isChecked():
+            count += 1
         if self.video_codec_combo.currentText() != "Auto":
             count += 1
         if self.video_bitrate_input.text().strip():
@@ -3055,6 +3248,8 @@ class QtMainWindow(FramelessMainWindow):
                 self.embed_chapters_check.setChecked(True)
             if hasattr(self, "split_chapters_check"):
                 self.split_chapters_check.setChecked(False)
+            if hasattr(self, "force_reencode_check"):
+                self.force_reencode_check.setChecked(False)
             self.clean_sidecars_check.setChecked(True)
         finally:
             self._restoring_settings = False
@@ -3249,6 +3444,7 @@ class QtMainWindow(FramelessMainWindow):
                 self._sync_preset_combo_selection()
                 if self._persist_settings:
                     self._save_settings()
+        self._update_options_summary()
         self._refresh_download_plan_pill()
 
     def _on_preset_combo_changed(self, index: int) -> None:
@@ -3309,6 +3505,8 @@ class QtMainWindow(FramelessMainWindow):
             self.embed_metadata_check.setChecked(bool(updated.get("embed_metadata", True)))
             self.embed_thumb_check.setChecked(bool(updated.get("embed_thumbnail", False)))
             self.embed_chapters_check.setChecked(bool(updated.get("embed_chapters", True)))
+            if hasattr(self, "force_reencode_check"):
+                self.force_reencode_check.setChecked(bool(updated.get("force_reencode", False)))
             self.format_id_input.setText("")
 
             self._active_preset_id = preset.preset_id
@@ -3388,7 +3586,17 @@ class QtMainWindow(FramelessMainWindow):
             meta["webpage_url"] = first_url
         return meta or None
 
+    def _update_options_summary(self) -> None:
+        lbl = getattr(self, "options_summary_lbl", None)
+        if lbl is None:
+            return
+        quality = self.quality_combo.currentText().strip() if hasattr(self, "quality_combo") else ""
+        fmt = self.output_format_combo.currentText().strip() if hasattr(self, "output_format_combo") else ""
+        summary = " · ".join(part for part in (quality, fmt) if part)
+        lbl.setText(summary)
+
     def _refresh_download_plan_pill(self, *_args) -> None:
+        self._update_options_summary()
         pill = getattr(self, "plan_pill_btn", None)
         if pill is None:
             return
@@ -3398,9 +3606,9 @@ class QtMainWindow(FramelessMainWindow):
         )
         is_remux = plan.execution_mode == "instant_remux"
         pill.setText(
-            t("plan.pill_instant_remux", "⚡ Instant Remux")
+            t("plan.pill_instant_remux", "Instant Remux")
             if is_remux
-            else t("plan.pill_reencode", "⚙ Re-Encode")
+            else t("plan.pill_reencode", "Re-Encode")
         )
         if pill.property("planMode") != plan.execution_mode:
             pill.setProperty("planMode", plan.execution_mode)
@@ -3677,13 +3885,105 @@ class QtMainWindow(FramelessMainWindow):
         elif name == "Custom":
             self._show_theme_dialog()
 
+    def _target_preview_size(self) -> QSize:
+        if self.width() >= 1600:
+            return QSize(LARGE_PREVIEW_WIDTH, LARGE_PREVIEW_HEIGHT)
+        return QSize(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT)
+
+    def _sync_preview_image_size(self) -> None:
+        lbl = getattr(self, "preview_image", None)
+        if lbl is None:
+            return
+        target = self._target_preview_size()
+        if lbl.size() == target:
+            return
+        lbl.setFixedSize(target)
+        if getattr(self, "_showing_preview_placeholder", False):
+            self._show_preview_placeholder()
+        else:
+            cached_pm = getattr(self, "_current_preview_pixmap", None)
+            if cached_pm is not None and not cached_pm.isNull():
+                lbl.setPixmap(
+                    cached_pm.scaled(
+                        target,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+
+    def _update_preview_spec_chips(self, preview: dict | None) -> None:
+        host = getattr(self, "_preview_chips_host", None)
+        layout = getattr(self, "_preview_chips_layout", None)
+        if host is None or layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        if not isinstance(preview, dict) or not preview:
+            host.setVisible(False)
+            return
+
+        chips: list[str] = []
+        raw_specs = preview.get("specs")
+        if isinstance(raw_specs, (list, tuple)):
+            for spec in raw_specs:
+                text = str(spec or "").strip()
+                if text and text not in chips:
+                    chips.append(text)
+        if preview.get("is_playlist") or preview.get("_type") == "playlist":
+            p_count = int(preview.get("playlist_count") or 0)
+            chips.append(f"Playlist ({p_count})" if p_count > 0 else "Playlist")
+        res = str(preview.get("resolution") or "").strip()
+        if not res and preview.get("height"):
+            try:
+                h = int(preview["height"])
+                if h > 0:
+                    res = f"{h}p"
+            except (TypeError, ValueError):
+                pass
+        if res and res not in chips:
+            chips.append(res)
+        abr = preview.get("abr") or preview.get("source_abr")
+        if abr:
+            try:
+                abr_val = int(round(float(abr)))
+                if abr_val > 0:
+                    abr_chip = f"{abr_val} kbps"
+                    if abr_chip not in chips:
+                        chips.append(abr_chip)
+            except (TypeError, ValueError):
+                pass
+        ext = str(preview.get("ext") or preview.get("source_ext") or "").strip().upper().lstrip(".")
+        if ext and ext not in chips:
+            chips.append(ext)
+        vcodec = str(preview.get("vcodec") or "").strip()
+        if vcodec and vcodec.lower() != "none":
+            short_vc = vcodec.split(".", 1)[0].upper()
+            if short_vc not in chips:
+                chips.append(short_vc)
+
+        if not chips:
+            host.setVisible(False)
+            return
+        for text in chips[:4]:
+            chip = QLabel(text)
+            chip.setObjectName("PreviewSpecChip")
+            chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            layout.addWidget(chip)
+        layout.addStretch(1)
+        host.setVisible(True)
+
     def _show_preview_placeholder(self, theme=None):
         self._showing_preview_placeholder = True
+        self._current_preview_pixmap = None
         if not hasattr(self, "preview_image"):
             return
         resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        target = self._target_preview_size()
         self.preview_image.setPixmap(
-            media_placeholder_pixmap(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT, theme=resolved_theme)
+            media_placeholder_pixmap(target.width(), target.height(), theme=resolved_theme)
         )
         self.preview_image.setText("")
 
@@ -3709,12 +4009,18 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_restore_banner.refresh_theme(resolved_theme)
 
         seg_qss = (
-            f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 9px;"
+            f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
         )
         for frame_name in ("_mode_switch_frame", "_dock_tab_bar"):
             frame = getattr(self, frame_name, None)
             if frame is not None:
                 frame.setStyleSheet(f"QFrame#{frame.objectName()} {{ {seg_qss} }}")
+
+        retry_has_failed = (
+            hasattr(self, "queue_retry_btn")
+            and self.queue_retry_btn.property("hasFailed") == "true"
+        )
+        retry_icon_color = tokens["warn_fg"] if retry_has_failed else tokens["text"]
 
         button_specs = (
             ("download_button", "download", tokens["accent_text"]),
@@ -3729,11 +4035,12 @@ class QtMainWindow(FramelessMainWindow):
             ("pick_playlist_btn", "library", tokens["text"]),
             ("download_thumbnail_btn", "image", tokens["text"]),
             ("advanced_toggle", "settings", tokens["text"]),
+            ("open_plan_cli_btn", "preview", tokens["text"]),
             ("copy_log_btn", "copy", tokens["text"]),
             ("clear_log_btn", "trash", tokens["text"]),
             ("queue_clear_btn", "trash", tokens["text"]),
             ("queue_recovery_btn", "alert", tokens["text"]),
-            ("queue_retry_btn", "history", tokens["accent_text"]),
+            ("queue_retry_btn", "history", retry_icon_color),
             ("check_library_btn", "update", tokens["text"]),
             ("list_formats_btn", "video", tokens["text"]),
         )
@@ -3778,6 +4085,7 @@ class QtMainWindow(FramelessMainWindow):
             ("pref_theme_act", "theme", tokens["text"]),
             ("restart_act", "restart", tokens["warning"]),
             ("open_advanced_act", "settings", tokens["text"]),
+            ("download_plan_act", "preview", tokens["text"]),
             ("command_palette_act", "preview", tokens["text"]),
             ("library_act", "library", tokens["text"]),
             ("inspect_act", "preview", tokens["text"]),
@@ -3818,8 +4126,10 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "title_bar"):
             self.title_bar.set_current_theme_name(theme_name(theme))
         if getattr(self, "_showing_preview_placeholder", False) and hasattr(self, "preview_image"):
+            target = self._target_preview_size()
+            self.preview_image.setFixedSize(target)
             self.preview_image.setPixmap(
-                media_placeholder_pixmap(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT, theme=theme)
+                media_placeholder_pixmap(target.width(), target.height(), theme=theme)
             )
             self.preview_image.setText("")
         self._refresh_tray_appearance(theme)
@@ -3828,6 +4138,7 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "ffmpeg_status_label"):
             self._update_ffmpeg_status_label()
         self._refresh_queue_status_colors()
+        sync_widget_tree_palettes(self, theme)
 
     def _apply_key_bindings(self, bindings):
         sequence_map = {
@@ -4204,11 +4515,15 @@ class QtMainWindow(FramelessMainWindow):
         self._pending_preview_url = ""
         self._ghost_timer.stop()
         self._current_preview_data = None
-        self.preview_title.setText("Paste a link to preview it")
-        self.preview_source.setText("Source: waiting for a link")
-        self.preview_details.setText("Title, duration, uploader, and platform will appear here.")
-        self.preview_status.setText("Waiting for a link")
+        self._current_preview_pixmap = None
+        self.preview_title.setText(t("preview.title_placeholder", "Paste a link to preview it"))
+        self.preview_source.setText(t("preview.source_waiting", "Source: waiting for a link"))
+        self.preview_details.setText(
+            t("preview.details_placeholder", "Title, duration, uploader, and platform will appear here.")
+        )
+        self.preview_status.setText(t("preview.waiting_status", "Waiting for a link"))
         self.download_thumbnail_btn.setEnabled(False)
+        self._update_preview_spec_chips(None)
         self._sync_pick_playlist_button(None)
         self._show_preview_placeholder()
         self._refresh_download_plan_pill()
@@ -4217,11 +4532,13 @@ class QtMainWindow(FramelessMainWindow):
         self._showing_preview_placeholder = False
         self._ghost_step = 0
         self._ghost_timer.start()
+        self._current_preview_pixmap = None
         self.preview_title.setText("Loading preview…")
         self.preview_source.setText("Source: loading preview…")
         self.preview_details.setText("Fetching public title, source, and thumbnail…")
         self.preview_status.setText("Waiting for typing to finish…")
         self.download_thumbnail_btn.setEnabled(False)
+        self._update_preview_spec_chips(None)
         self._sync_pick_playlist_button(None)
         if hasattr(self, "preview_image"):
             self.preview_image.setPixmap(QPixmap())
@@ -4235,6 +4552,7 @@ class QtMainWindow(FramelessMainWindow):
         self._showing_preview_placeholder = False
         self._ghost_timer.stop()
         self._current_preview_data = None
+        self._current_preview_pixmap = None
         url = self._current_preview_url()
         details = classify_error(error, context=url)
         self.preview_title.setText("Preview unavailable")
@@ -4246,6 +4564,7 @@ class QtMainWindow(FramelessMainWindow):
             f"[WARNING] Preview unavailable [{details.code}] {details.title}: {details.simple_message}"
         )
         self.download_thumbnail_btn.setEnabled(False)
+        self._update_preview_spec_chips(None)
         self._sync_pick_playlist_button(None)
         if hasattr(self, "preview_image"):
             self.preview_image.setPixmap(QPixmap())
@@ -4264,15 +4583,19 @@ class QtMainWindow(FramelessMainWindow):
         self.preview_details.setText(preview["details"])
         self.preview_status.setText(preview.get("status", "Preview ready"))
         self.download_thumbnail_btn.setEnabled(bool(preview.get("thumbnail_url")))
+        self._update_preview_spec_chips(preview)
         self._sync_pick_playlist_button(preview)
 
         thumbnail_data = preview.get("thumbnail_data")
         pixmap = QPixmap()
         if thumbnail_data and pixmap.loadFromData(thumbnail_data):
             self._showing_preview_placeholder = False
+            self._current_preview_pixmap = QPixmap(pixmap)
             if hasattr(self, "preview_image"):
+                target = self._target_preview_size()
+                self.preview_image.setFixedSize(target)
                 self.preview_image.setPixmap(pixmap.scaled(
-                    QSize(COMPACT_PREVIEW_WIDTH, COMPACT_PREVIEW_HEIGHT),
+                    target,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 ))
@@ -4649,8 +4972,24 @@ class QtMainWindow(FramelessMainWindow):
 
     @staticmethod
     def _tab_label(text):
-        """Tab titles never use mnemonics: drop & so no stray underline renders."""
-        return str(text or "").replace("&", "")
+        """Escape literal '&' as '&&' so Qt renders ampersands instead of mnemonics."""
+        return _escape_qt_amp(text)
+
+    def _sync_queue_retry_state(self, failed_count: int = 0) -> None:
+        btn = getattr(self, "queue_retry_btn", None)
+        if btn is None:
+            return
+        has_failed = bool(failed_count > 0)
+        btn.setEnabled(has_failed)
+        prop_val = "true" if has_failed else "false"
+        if btn.property("hasFailed") != prop_val:
+            btn.setProperty("hasFailed", prop_val)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        resolved_theme = normalize_theme(self._config.get("theme_colors"))
+        tokens = theme_palette_tokens(resolved_theme)
+        icon_color = tokens["warn_fg"] if has_failed else tokens["text"]
+        btn.setIcon(themed_icon("history", theme=resolved_theme, color=icon_color, size=18))
 
     # ---- Download queue panel -------------------------------------------------
 
@@ -4678,7 +5017,7 @@ class QtMainWindow(FramelessMainWindow):
         self._active_queue_url = ""
         self._queue_paused = False
         self.queue_table.setRowCount(0)
-        self.queue_retry_btn.setEnabled(False)
+        self._sync_queue_retry_state(0)
         # Keep Clear Queue disabled while downloads are in progress to prevent
         # table corruption; it is re-enabled in _on_queue_completed.
         self.queue_clear_btn.setEnabled(False)
@@ -5039,11 +5378,13 @@ class QtMainWindow(FramelessMainWindow):
             item = self.queue_table.item(row, 2)
             if item and item.text() == "Queued":
                 item.setText(t("queue.status_skipped", "Skipped"))
-        has_failures = any(
-            (self.queue_table.item(r, 2) or QTableWidgetItem("")).text().startswith("Failed")
+        failed_rows = sum(
+            1
             for r in range(self.queue_table.rowCount())
-        ) or bool(self._failed_this_run)
-        self.queue_retry_btn.setEnabled(has_failures)
+            if (self.queue_table.item(r, 2) or QTableWidgetItem("")).text().startswith("Failed")
+        )
+        failed_count = max(failed_rows, len(self._failed_this_run))
+        self._sync_queue_retry_state(failed_count)
         self.queue_recovery_btn.setEnabled(bool(self._failed_this_run))
         unfinished_jobs = [j for j in self._collect_queue_jobs_from_table() if not j.is_terminal]
         if not unfinished_jobs:
@@ -5082,7 +5423,7 @@ class QtMainWindow(FramelessMainWindow):
         self._queue_paused = False
         self.queue_table.setRowCount(0)
         self.queue_clear_btn.setEnabled(False)
-        self.queue_retry_btn.setEnabled(False)
+        self._sync_queue_retry_state(0)
         self._sync_pause_resume_button()
         self._update_dock_counts()
         snap_timer = getattr(self, "_queue_snapshot_timer", None)
@@ -5462,6 +5803,7 @@ class QtMainWindow(FramelessMainWindow):
             "remove": act_remove,
             "open_folder": act_open_folder,
         }
+        sync_widget_tree_palettes(menu, self._config.get("theme_colors"))
         return menu
 
     def _show_queue_context_menu(self, pos) -> None:
@@ -5675,6 +6017,8 @@ class QtMainWindow(FramelessMainWindow):
         icon = tray_status_icon(self._tray_state, theme=resolved_theme)
         if hasattr(self, "minimize_to_tray_menu_act") and not icon.isNull():
             self.minimize_to_tray_menu_act.setIcon(icon)
+        if getattr(self, "_tray_menu", None) is not None:
+            sync_widget_tree_palettes(self._tray_menu, resolved_theme)
         tray_icon = getattr(self, "_tray_icon", None)
         if tray_icon is None:
             return
@@ -5981,6 +6325,7 @@ class QtMainWindow(FramelessMainWindow):
         self.queue_recovery_btn.setEnabled(bool(self._failed_this_run) or failure_count > 0)
         self.log_box.appendPlainText(f"\n[FINISHED] Queue finished: {success_count} succeeded, {failure_count} failed.")
         total_failed = max(int(failure_count or 0), len(self._failed_this_run))
+        self._sync_queue_retry_state(total_failed)
         if failure_count > 0 or self._failed_this_run:
             self.transfer_status.set_transfer_state(
                 status=f"Status: Downloaded {success_count}; failed {total_failed}.",
@@ -6805,7 +7150,9 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "pref_theme_act"):
             self.pref_theme_act.setText(t("menu.pref_theme", "Preferences - Themes and colors..."))
         if hasattr(self, "audio_alerts_act"):
-            self.audio_alerts_act.setText(t("settings.audio_alerts", "Audio Error & Completion Alerts"))
+            self.audio_alerts_act.setText(
+                _escape_qt_amp(t("settings.audio_alerts", "Audio Error & Completion Alerts"))
+            )
         if hasattr(self, "minimize_to_tray_act"):
             self.minimize_to_tray_act.setText(t("menu.tray_mode_toggle", "Minimize to Tray on Close"))
         if hasattr(self, "tray_notifications_act"):
@@ -6823,6 +7170,10 @@ class QtMainWindow(FramelessMainWindow):
             self.toggle_sidebar_act.setText(t("menu.toggle_sidebar", "Toggle sidebar"))
         if hasattr(self, "open_advanced_act"):
             self.open_advanced_act.setText(t("menu.open_advanced", "Advanced options..."))
+        if hasattr(self, "download_plan_act"):
+            self.download_plan_act.setText(
+                _escape_qt_amp(t("menu.download_plan", "Download Plan & Raw CLI..."))
+            )
         if hasattr(self, "command_palette_act"):
             self.command_palette_act.setText(t("menu.command_palette", "Command Palette..."))
         if hasattr(self, "focus_logs_act"):
@@ -6846,7 +7197,9 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "platforms_act"):
             self.platforms_act.setText(t("menu.platforms", "Supported platforms and extractors..."))
         if hasattr(self, "updates_act"):
-            self.updates_act.setText(t("menu.updates", "Check for updates & dependencies..."))
+            self.updates_act.setText(
+                _escape_qt_amp(t("menu.updates", "Check for updates & dependencies..."))
+            )
         if hasattr(self, "about_act"):
             self.about_act.setText(t("menu.about_app", "About GGU_VDOD"))
         if hasattr(self, "uninstall_act"):
@@ -6863,9 +7216,11 @@ class QtMainWindow(FramelessMainWindow):
 
         # Main Page Labels & Headers
         if hasattr(self, "url_card_title_lbl"):
-            self.url_card_title_lbl.setText(t("home.url_card_title", "Add Media Links"))
+            self.url_card_title_lbl.setText(t("home.url_card_title", "Media URLs"))
         if hasattr(self, "subtitle_lbl"):
-            self.subtitle_lbl.setText(t("home.url_card_hint", "One URL per line — videos, audio, or playlists"))
+            self.subtitle_lbl.setText(
+                t("home.url_subtitle", "One URL per line — videos, audio, or playlists")
+            )
         if hasattr(self, "paste_urls_btn"):
             self.paste_urls_btn.setText(t("home.paste_btn", "Paste"))
         if hasattr(self, "clear_urls_btn"):
@@ -6903,10 +7258,12 @@ class QtMainWindow(FramelessMainWindow):
             self.preview_details.setText(t("preview.details_placeholder", "Title, duration, uploader, and platform will appear here."))
         if hasattr(self, "preview_status") and not preview_active:
             self.preview_status.setText(t("preview.waiting_status", "Waiting for a link"))
+        if hasattr(self, "options_title_lbl"):
+            self.options_title_lbl.setText(t("home.options_title", "Download & Output"))
         if hasattr(self, "mode_lbl_widget"):
-            self.mode_lbl_widget.setText(t("home.mode_label", "Mode"))
+            self.mode_lbl_widget.setText(_strip_trailing_colon(t("home.mode_label", "Mode")))
         if hasattr(self, "preset_lbl_widget"):
-            self.preset_lbl_widget.setText(t("home.preset_lbl", "Preset:"))
+            self.preset_lbl_widget.setText(_strip_trailing_colon(t("home.preset_lbl", "Preset")))
         if hasattr(self, "preset_combo"):
             self.preset_combo.setToolTip(
                 t("presets.combo_tooltip", "Apply a Smart or Creator preset, or manage custom profiles.")
@@ -6917,15 +7274,22 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "audio_radio"):
             self.audio_radio.setText(t("home.audio_radio", "Audio"))
         if hasattr(self, "quality_lbl_widget"):
-            self.quality_lbl_widget.setText(t("home.quality_lbl", "Quality:"))
+            self.quality_lbl_widget.setText(_strip_trailing_colon(t("home.quality_lbl", "Quality")))
         if hasattr(self, "save_as_lbl_widget"):
-            self.save_as_lbl_widget.setText(t("home.save_as_lbl", "Save as:"))
+            self.save_as_lbl_widget.setText(_strip_trailing_colon(t("home.save_as_lbl", "Save as")))
+        if hasattr(self, "single_only_title_lbl"):
+            self.single_only_title_lbl.setText(t("home.single_video_short", "Single video only"))
+        if hasattr(self, "single_only_desc_lbl"):
+            self.single_only_desc_lbl.setText(
+                t("home.single_video_desc", "Ignore playlist parameters in pasted URLs")
+            )
         if hasattr(self, "single_only_check"):
-            self.single_only_check.setText(t("home.single_video_short", "Single video only"))
+            self.single_only_check.setAccessibleName(t("home.single_video_short", "Single video only"))
         if hasattr(self, "save_to_lbl_widget"):
-            self.save_to_lbl_widget.setText(t("home.save_to_lbl", "Save to:"))
+            self.save_to_lbl_widget.setText(_strip_trailing_colon(t("home.save_to_lbl", "Save to")))
         if hasattr(self, "browse_button"):
             self.browse_button.setText(t("settings.browse", "Browse…"))
+        self._update_options_summary()
 
         # Advanced Drawer & Cards
         if hasattr(self, "advanced_drawer") and hasattr(self.advanced_drawer, "retranslate_ui"):
@@ -7034,6 +7398,24 @@ class QtMainWindow(FramelessMainWindow):
                 cb.setText(t(i18n_key, default_lbl))
         if hasattr(self, "conv_box"):
             self.conv_box.setTitle(_escape_qt_amp(t("advanced.conversion_group", "Local conversion settings")))
+        if hasattr(self, "force_reencode_title_lbl"):
+            self.force_reencode_title_lbl.setText(t("drawer.force_reencode_title", "Force Re-Encode"))
+        if hasattr(self, "force_reencode_desc_lbl"):
+            self.force_reencode_desc_lbl.setText(
+                t("drawer.force_reencode_desc", "Transcode media with the codec & bitrate rules below")
+            )
+        if hasattr(self, "force_reencode_check"):
+            self.force_reencode_check.setAccessibleName(t("drawer.force_reencode_title", "Force Re-Encode"))
+            self.force_reencode_check.setToolTip(
+                t("drawer.force_reencode_desc", "Transcode media with the codec & bitrate rules below")
+            )
+        if hasattr(self, "open_plan_cli_btn"):
+            self.open_plan_cli_btn.setText(
+                _escape_qt_amp(t("menu.download_plan", "Download Plan & Raw CLI..."))
+            )
+            self.open_plan_cli_btn.setToolTip(
+                t("plan.pill_tooltip_hint", "Click to inspect Download Plan & yt-dlp CLI command")
+            )
         if hasattr(self, "trim_box"):
             self.trim_box.setTitle(_escape_qt_amp(t("drawer.trim_naming_section", "Trim & File Naming")))
         if hasattr(self, "video_codec_lbl"):
@@ -7084,9 +7466,9 @@ class QtMainWindow(FramelessMainWindow):
                 t("home.pause_resume_tooltip", "Pause or resume active downloads without discarding partial files.")
             )
         if hasattr(self, "cancel_button"):
-            self.cancel_button.setText(t("home.stop_btn", "Cancel Active Queue"))
+            self.cancel_button.setText(t("home.cancel_btn", "Cancel"))
         if hasattr(self, "post_queue_lbl"):
-            self.post_queue_lbl.setText(t("queue.after_queue_lbl", "After queue:"))
+            self.post_queue_lbl.setText(_strip_trailing_colon(t("queue.after_queue_lbl", "After queue")))
         if hasattr(self, "post_queue_action_combo") and self.post_queue_action_combo.count() >= 5:
             self.post_queue_action_combo.setItemText(0, t("queue.after_none", "Do nothing"))
             self.post_queue_action_combo.setItemText(1, t("queue.after_open_folder", "Open folder"))
@@ -7097,7 +7479,9 @@ class QtMainWindow(FramelessMainWindow):
                 t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
             )
         if hasattr(self, "open_folder_button"):
-            self.open_folder_button.setText(t("home.open_folder_short", "Open Folder"))
+            self.open_folder_button.setText("")
+            self.open_folder_button.setToolTip(t("home.open_folder_tooltip", "Open Save Folder"))
+            self.open_folder_button.setAccessibleName(t("home.open_folder_tooltip", "Open Save Folder"))
         if hasattr(self, "copy_log_btn"):
             self.copy_log_btn.setText(t("home.copy_log", "Copy Log"))
         if hasattr(self, "clear_log_btn"):

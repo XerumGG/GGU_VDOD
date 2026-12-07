@@ -21,7 +21,13 @@ from shiboken6 import isValid as _is_qt_valid
 
 from ...core.url_utils import MAX_MEDIA_URL_LENGTH, clean_url, detect_platform_label, is_supported_media_url
 from ...services.i18n import i18n, t
-from .theme import MIN_FONT_SIZE, app_font_tokens, normalize_theme, theme_palette_tokens
+from .theme import (
+    MIN_FONT_SIZE,
+    app_font_tokens,
+    normalize_theme,
+    sync_widget_tree_palettes,
+    theme_palette_tokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +360,7 @@ class ClipboardQuickQueueToast(QFrame):
                 """
             )
             self._update_elided_url()
+            sync_widget_tree_palettes(self, resolved)
         finally:
             self._applying_theme = False
 

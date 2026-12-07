@@ -63,7 +63,8 @@
     "developer_mode": "وضع المطور",
     "import_bookmarks": "استيراد إشارات المتصفح (.html)...",
     "clipboard_watcher": "مراقب الحافظة الذكي",
-    "command_palette": "لوحة الأوامر..."
+    "command_palette": "لوحة الأوامر...",
+    "download_plan": "خطة التنزيل وأمر CLI الخام..."
   },
   "home": {
     "url_label": "أدخل روابط الفيديو أو قائمة التشغيل (رابط في كل سطر):",
@@ -75,9 +76,9 @@
     "format_label": "التنسيق والجودة:",
     "video_radio": "فيديو",
     "audio_radio": "صوت",
-    "quality_lbl": "الجودة:",
-    "save_as_lbl": "حفظ كـ:",
-    "save_to_lbl": "حفظ في:",
+    "quality_lbl": "الجودة",
+    "save_as_lbl": "حفظ كـ",
+    "save_to_lbl": "حفظ في",
     "single_only": "تنزيل فيديو واحد فقط (تجاهل قائمة التشغيل)",
     "adv_title": "خيارات التحويل المعقدة والمتقدمة",
     "advanced_options": "خيارات التنزيل والتحويل المتقدمة",
@@ -122,14 +123,19 @@
     "log_filter_details": "التفاصيل",
     "log_filter_errors": "الأخطاء",
     "cleaned_links_toast": "تم تنظيف الروابط · إزالة {count} رابط مكرر",
-    "preset_lbl": "الإعداد المسبق:",
+    "preset_lbl": "الإعداد المسبق",
     "pause_btn": "إيقاف مؤقت",
     "resume_btn": "استئناف",
-    "pause_resume_tooltip": "إيقاف التنزيلات النشطة مؤقتاً أو استئنافها دون حذف الملفات الجزئية."
+    "pause_resume_tooltip": "إيقاف التنزيلات النشطة مؤقتاً أو استئنافها دون حذف الملفات الجزئية.",
+    "options_title": "التنزيل والإخراج",
+    "url_subtitle": "رابط واحد في كل سطر — فيديو أو صوت أو قوائم تشغيل",
+    "single_video_desc": "تجاهل معاملات قائمة التشغيل في الروابط الملصقة",
+    "cancel_btn": "إلغاء",
+    "open_folder_tooltip": "فتح مجلد الحفظ"
   },
   "preview": {
-    "prev": "◄ السابق",
-    "next": "التالي ►",
+    "prev": "السابق",
+    "next": "التالي",
     "item_counter": "العنصر {current} / {total}",
     "download_thumb_btn": "تنزيل الغلاف (HQ)",
     "title_placeholder": "الصق رابطًا للمعاينة",
@@ -409,7 +415,9 @@
     "ffmpeg_missing": "لم يتم العثور على FFmpeg",
     "close_tooltip": "إغلاق (Esc)",
     "start_time": "وقت البدء",
-    "end_time": "وقت الانتهاء"
+    "end_time": "وقت الانتهاء",
+    "force_reencode_title": "فرض إعادة الترميز",
+    "force_reencode_desc": "إعادة ترميز الوسائط وفق قواعد الترميز ومعدل البت أدناه"
   },
   "queue": {
     "restore_banner_msg": "تم العثور على {n} تنزيل(ات) غير مكتملة من جلستك السابقة.",
@@ -419,7 +427,7 @@
     "status_skipped_best": "تم التخطي (أعلى جودة متوفرة بالفعل)",
     "status_skipped": "تم التخطي",
     "status_paused": "متوقف مؤقتاً",
-    "after_queue_lbl": "بعد الانتهاء:",
+    "after_queue_lbl": "بعد الانتهاء",
     "after_queue_tooltip": "إجراء يتم تنفيذه تلقائياً بعد اكتمال جميع التنزيلات.",
     "after_none": "لا شيء",
     "after_open_folder": "فتح المجلد",
@@ -460,8 +468,8 @@
     "deleted_toast": "تم حذف الإعداد المخصص: {name}"
   },
   "plan": {
-    "pill_instant_remux": "⚡ دمج فوري",
-    "pill_reencode": "⚙ إعادة ترميز",
+    "pill_instant_remux": "دمج فوري",
+    "pill_reencode": "إعادة ترميز",
     "pill_tooltip_hint": "انقر لفحص خطة التنزيل وأمر yt-dlp",
     "dialog_title": "خطة التنزيل وأمر yt-dlp",
     "header_title": "خطة التنفيذ قبل التنزيل",
@@ -506,7 +514,7 @@
   "palette": {
     "dialog_title": "لوحة الأوامر",
     "search_placeholder": "اكتب أمراً أو إعداداً مسبقاً أو سمة…",
-    "footer_hint": "↑/↓ تنقل  •  Enter تشغيل  •  Esc إغلاق",
+    "footer_hint": "أعلى/أسفل للتنقل  |  Enter للتشغيل  |  Esc للإغلاق",
     "result_count": "{count} أمر"
   },
   "power": {

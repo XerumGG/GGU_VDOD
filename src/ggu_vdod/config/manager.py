@@ -42,6 +42,7 @@ _BOOL_KEYS = frozenset({
     "live_start_from_beginning",
     "clipboard_watcher_enabled",
     "clipboard_auto_start",
+    "force_reencode",
     "audio_alerts",
     "minimize_to_tray",
     "tray_notifications",
@@ -262,6 +263,7 @@ def default_settings() -> dict:
         "clipboard_watcher_enabled": False,
         "clipboard_auto_start": False,
         # Local conversion
+        "force_reencode": False,
         "video_codec": "Auto",
         "video_bitrate": "",
         "conversion_resolution": "Source",

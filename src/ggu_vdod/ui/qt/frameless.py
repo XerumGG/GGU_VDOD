@@ -25,7 +25,7 @@ from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
 from .icons import app_logo_pixmap, themed_icon
-from .theme import THEME_PRESETS, normalize_theme, theme_palette_tokens
+from .theme import THEME_PRESETS, normalize_theme, sync_widget_tree_palettes, theme_palette_tokens
 
 if sys.platform == "win32":
     from ctypes.wintypes import MSG
@@ -123,7 +123,6 @@ class CustomTitleBar(TitleBarBase):
         self.theme_combo.setMinimumWidth(116)
         self.theme_combo.setFixedHeight(26)
         self.theme_combo.setToolTip("Switch UI theme preset")
-        self.theme_combo.setStyleSheet("QComboBox { padding: 2px 8px; border-radius: 6px; }")
         self.theme_combo.activated.connect(self._on_theme_combo_activated)
         layout.addWidget(self.theme_combo, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -251,6 +250,8 @@ class CustomTitleBar(TitleBarBase):
             self.closeBtn.setNormalBackgroundColor(QColor(0, 0, 0, 0))
             self.closeBtn.setHoverBackgroundColor(QColor("#e81123"))
             self.closeBtn.setPressedBackgroundColor(QColor("#c50f1f"))
+
+            sync_widget_tree_palettes(self, active_theme)
         finally:
             self._applying_theme = False
 

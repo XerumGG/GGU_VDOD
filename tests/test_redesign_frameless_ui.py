@@ -49,6 +49,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "duplicate_policy",
     "sponsorblock_mode",
     "sponsorblock_categories",
+    "force_reencode",
     "video_codec",
     "video_bitrate",
     "conversion_resolution",
@@ -323,24 +324,82 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
 
     win = _make_window(qt_app)
     try:
-        win.resize(1280, 760)
+        win.resize(1280, 720)
         win.show()
         qt_app.processEvents()
 
-        # Single-viewport guarantee at 1280x760 when drawer is collapsed
+        # Single-viewport guarantee at 1280x720 and 1280x760 when drawer is collapsed
         assert win.content_scroll.verticalScrollBar().maximum() == 0
         assert win.content_scroll.horizontalScrollBar().maximum() == 0
 
-        # 11:10 split between PreviewCard and OptionsCard with symmetrical heights & 208x117 preview
-        preview_card = win.preview_title_lbl.parentWidget()
-        options_card = win.download_button.parentWidget()
+        # Top 2-column Bento layout: UrlInputCard above PreviewCard in left column,
+        # OptionsCard in right column with flush bottom edges & 16:9 preview
+        url_card = win.url_card
+        preview_card = win.preview_card
+        options_card = win.options_card
+        assert url_card.objectName() == "UrlInputCard"
         assert preview_card.objectName() == "PreviewCard"
         assert options_card.objectName() == "OptionsCard"
-        assert preview_card.y() == options_card.y()
-        assert preview_card.minimumWidth() >= 480
+        assert url_card.x() == preview_card.x()
+        assert preview_card.y() > url_card.geometry().bottom()
+        assert url_card.y() == options_card.y()
+        assert preview_card.minimumWidth() >= 360
         assert preview_card.width() > options_card.width()
-        assert preview_card.height() == options_card.height()
-        assert win.preview_image.size() == QSize(208, 117)
+        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
+        assert win.preview_image.width() >= 280
+        assert win.preview_image.height() >= 158
+        assert win.preview_image.size() == QSize(280, 158)
+        assert abs((win.preview_image.width() / win.preview_image.height()) - (16 / 9)) < 0.02
+
+        # Uniform 36px form controls & dedicated Single video only row; no Re-Encode pill on OptionsCard
+        for ctrl in (
+            win.preset_combo,
+            win._mode_switch_frame,
+            win.quality_combo,
+            win.output_format_combo,
+            win.output_path,
+            win.browse_button,
+            win.open_folder_button,
+            win.download_button,
+            win.pause_resume_button,
+            win.cancel_button,
+            win.advanced_toggle,
+        ):
+            assert ctrl.height() == 36
+
+        from PySide6.QtWidgets import QAbstractButton
+        assert not hasattr(win, "plan_pill_btn")
+        for btn in options_card.findChildren(QAbstractButton):
+            assert "re-encode" not in btn.text().lower()
+            assert "instant remux" not in btn.text().lower()
+
+        single_top = win.single_only_check.mapTo(options_card, QPoint(0, 0)).y()
+        save_as_bottom = (
+            win.output_format_combo.mapTo(options_card, QPoint(0, 0)).y()
+            + win.output_format_combo.height()
+        )
+        output_path_bottom = (
+            win.output_path.mapTo(options_card, QPoint(0, 0)).y() + win.output_path.height()
+        )
+        download_top = win.download_button.mapTo(options_card, QPoint(0, 0)).y()
+        assert single_top > save_as_bottom
+        assert single_top > output_path_bottom
+        assert single_top + win.single_only_check.height() < download_top
+
+        # Resizing up to 1920x1080 enlarges 16:9 preview to >=300x169 while preserving flush edges
+        win.resize(1920, 1080)
+        qt_app.processEvents()
+        assert win.preview_image.width() >= 300
+        assert win.preview_image.height() >= 169
+        assert win.preview_image.size() == QSize(300, 169)
+        assert abs((win.preview_image.width() / win.preview_image.height()) - (16 / 9)) < 0.02
+        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
+
+        win.resize(1280, 760)
+        qt_app.processEvents()
+        assert win.content_scroll.verticalScrollBar().maximum() == 0
+        assert win.content_scroll.horizontalScrollBar().maximum() == 0
+        assert win.preview_image.size() == QSize(280, 158)
 
         # Segmented Video | Audio mode toggle & dynamic format/quality combo switching
         assert win.video_radio.isChecked() is True
@@ -385,6 +444,10 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         assert win.dock_stack.currentIndex() == 0
         assert win.dock_actions_stack.currentWidget() is win.dock_actions_queue
 
+        assert win.queue_retry_btn.objectName() == "QueueRetryBtn"
+        assert win.queue_retry_btn.property("hasFailed") == "false"
+        assert win.queue_retry_btn.isEnabled() is False
+
         # QueueItemDelegate rendering across all columns
         win._queue_reset([("Sample Video Title", "https://example.com/watch?v=delegate123")])
         win._on_queue_item_started("https://example.com/watch?v=delegate123", 1, 1)
@@ -414,6 +477,18 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
                 x += w
         finally:
             painter.end()
+
+        # QueueRetryBtn turns warning (hasFailed="true") when >0 failures, returns to secondary on clear
+        win._on_queue_item_finished("https://example.com/watch?v=delegate123", False, "video")
+        win._on_queue_completed(0, 1)
+        qt_app.processEvents()
+        assert win.queue_retry_btn.property("hasFailed") == "true"
+        assert win.queue_retry_btn.isEnabled() is True
+
+        win._clear_queue_view()
+        qt_app.processEvents()
+        assert win.queue_retry_btn.property("hasFailed") == "false"
+        assert win.queue_retry_btn.isEnabled() is False
     finally:
         _cleanup_window(win, qt_app)
 
@@ -429,9 +504,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 55 _settings_from_ui() keys
+        # Preserve all 56 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 55
+        assert len(snapshot) == 56
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync
@@ -769,18 +844,26 @@ def test_polish_options_widths_batch_nav_and_drawer_icons(qt_app, isolated_env):
         win.show()
         qt_app.processEvents()
 
-        # Section 3: OptionsCard compact widths
-        assert win._mode_switch_frame.width() == 168
-        assert win._mode_switch_frame.minimumWidth() == 168
-        assert win._mode_switch_frame.maximumWidth() == 168
+        # Section 3: Bento OptionsCard full-width rows, 50/50 splits, and uniform 36px heights
+        assert win.preset_combo.height() == 36
+        assert win._mode_switch_frame.height() == 36
+        assert win._mode_switch_frame.width() == win.preset_combo.width()
+        assert abs(win.video_radio.width() - win.audio_radio.width()) <= 2
 
-        assert win.quality_combo.minimumWidth() == 145
-        assert win.quality_combo.maximumWidth() == 185
-        assert 145 <= win.quality_combo.width() <= 185
+        assert win.quality_combo.height() == 36
+        assert win.output_format_combo.height() == 36
+        assert abs(win.quality_combo.width() - win.output_format_combo.width()) <= 2
+        assert win.preset_combo.width() >= win.quality_combo.width() + win.output_format_combo.width()
 
-        assert win.output_format_combo.minimumWidth() == 100
-        assert win.output_format_combo.maximumWidth() == 130
-        assert 100 <= win.output_format_combo.width() <= 130
+        assert win.output_path.height() == 36
+        assert win.browse_button.height() == 36
+        assert win.open_folder_button.size() == QSize(36, 36)
+        assert win.download_button.height() == 36
+        assert win.pause_resume_button.height() == 36
+        assert win.cancel_button.height() == 36
+        assert win.advanced_toggle.height() == 36
+        assert abs(win.pause_resume_button.width() - win.cancel_button.width()) <= 2
+        assert abs(win.cancel_button.width() - win.advanced_toggle.width()) <= 2
 
         # Section 4: Restored batch navigation & drawer close icons across Dark & White themes
         for theme_name in ("Dark", "White"):
@@ -891,22 +974,26 @@ def test_polish_preview_dimensions_card_symmetry_and_uniform_spacing(qt_app, iso
         win.show()
         qt_app.processEvents()
 
-        url_card = win.url_text.parentWidget()
-        preview_card = win.preview_title_lbl.parentWidget()
-        options_card = win.download_button.parentWidget()
+        url_card = win.url_card
+        preview_card = win.preview_card
+        options_card = win.options_card
 
-        assert win.preview_image.size() == QSize(208, 117)
-        assert preview_card.minimumWidth() >= 480
-        assert preview_card.height() == options_card.height()
+        assert win.preview_image.size() == QSize(280, 158)
+        assert preview_card.minimumWidth() >= 360
+        assert url_card.y() == options_card.y()
+        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
 
         scroll_layout = win.content_scroll.widget().layout()
         sm = scroll_layout.contentsMargins()
         assert (sm.left(), sm.top(), sm.right(), sm.bottom()) == (16, 16, 16, 16)
-        assert scroll_layout.spacing() == 14
+        assert scroll_layout.spacing() == 12
 
-        middle_item = scroll_layout.itemAt(1)
-        assert middle_item is not None and middle_item.layout() is not None
-        assert middle_item.layout().spacing() == 14
+        top_bento_item = scroll_layout.itemAt(1)
+        assert top_bento_item is not None and top_bento_item.layout() is not None
+        assert top_bento_item.layout().spacing() == 12
+        left_col_item = top_bento_item.layout().itemAt(0)
+        assert left_col_item is not None and left_col_item.layout() is not None
+        assert left_col_item.layout().spacing() == 12
 
         for card in (url_card, preview_card, options_card):
             m = card.layout().contentsMargins()
@@ -1205,6 +1292,7 @@ def test_smart_clipboard_watcher_menu_toggle_statusbar_and_self_copy(qt_app, iso
 
 def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_env):
     from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from ggu_vdod.core.plan_preview import build_download_plan
     from ggu_vdod.services.i18n import i18n
     from ggu_vdod.ui.qt.theme import THEME_PRESETS
 
@@ -1215,10 +1303,10 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         win.show()
         qt_app.processEvents()
 
-        # Compact Preset QComboBox width (155px-175px) & centered chevron QSS
-        assert win.preset_combo.minimumWidth() == 155
-        assert win.preset_combo.maximumWidth() == 175
-        assert 155 <= win.preset_combo.width() <= 175
+        # Full-width Preset QComboBox in Bento OptionsCard, and plan_pill_btn removed from Main UI
+        assert win.preset_combo.height() == 36
+        assert win.preset_combo.width() >= 300
+        assert not hasattr(win, "plan_pill_btn")
 
         # Group headers exist and are non-selectable
         combo = win.preset_combo
@@ -1232,11 +1320,13 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         for header_item in headers.values():
             assert header_item.flags() == Qt.ItemFlag.NoItemFlags
 
-        # Default Video MP4 -> Instant Remux pill
-        assert win.plan_pill_btn.property("planMode") == "instant_remux"
-        assert "Instant Remux" in win.plan_pill_btn.text()
+        # Default Video MP4 -> Instant Remux plan, force_reencode=False, live options summary
+        assert win.force_reencode_check.isChecked() is False
+        assert win._settings_from_ui()["force_reencode"] is False
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "instant_remux"
+        assert win.options_summary_lbl.text() == "Best available · MP4"
 
-        # Selecting creator_premiere updates Mode/Quality/Save As/Drawer + persists + Re-Encode pill + toast
+        # Selecting creator_premiere updates Mode/Quality/Save As/Drawer + force_reencode + persists + toast
         premiere_idx = combo.findData("preset:creator_premiere")
         assert premiere_idx >= 0
         combo.setCurrentIndex(premiere_idx)
@@ -1248,15 +1338,16 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         assert win.video_codec_combo.currentText() == "H.264"
         assert win.sample_rate_combo.currentText() == "48000"
         assert win.channel_combo.currentText() == "Stereo"
+        assert win.force_reencode_check.isChecked() is True
+        assert win._settings_from_ui()["force_reencode"] is True
         assert win._settings_from_ui()["active_preset_id"] == "creator_premiere"
         assert isolated_env["manager"].get("active_preset_id") == "creator_premiere"
-        assert win.plan_pill_btn.property("planMode") == "transcode"
-        assert "Re-Encode" in win.plan_pill_btn.text()
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "transcode"
         assert win._inline_toast is not None
         assert win._inline_toast.isVisible() is True
         assert "Premiere Pro" in win._inline_toast.text()
 
-        # Selecting smart_mp3 switches to Audio MP3 320 kbps + thumbnail embed
+        # Selecting smart_mp3 switches to Audio MP3 320 kbps + thumbnail embed + force_reencode
         mp3_idx = combo.findData("preset:smart_mp3")
         assert mp3_idx >= 0
         combo.setCurrentIndex(mp3_idx)
@@ -1265,9 +1356,11 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         assert win.audio_radio.isChecked() is True
         assert win.quality_combo.currentText() == "320 kbps (Best)"
         assert win.output_format_combo.currentText() == "MP3"
+        assert win.options_summary_lbl.text() == "320 kbps (Best) · MP3"
         assert win.embed_thumb_check.isChecked() is True
+        assert win.force_reencode_check.isChecked() is True
         assert win._settings_from_ui()["active_preset_id"] == "smart_mp3"
-        assert win.plan_pill_btn.property("planMode") == "transcode"
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "transcode"
 
         # Save Current as Preset... -> creates custom preset, persists, and enables Delete
         save_idx = combo.findData("action:save_custom")
@@ -1280,18 +1373,20 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         assert len(custom_list) == 1
         saved_id = custom_list[0]["preset_id"]
         assert custom_list[0]["name"] == "Studio MP3 320"
+        assert custom_list[0]["force_reencode"] is True
         assert win._settings_from_ui()["active_preset_id"] == saved_id
         assert combo.findData(f"preset:{saved_id}") >= 0
         del_idx = combo.findData("action:delete_custom")
         assert del_idx >= 0
         assert model.item(del_idx).isEnabled() is True
 
-        # Reload into fresh window verifies custom preset + active_preset_id restore
+        # Reload into fresh window verifies custom preset + active_preset_id + force_reencode restore
         reloaded = _make_window(qt_app, persist_settings=False)
         reloaded._config = isolated_env["manager"].snapshot()
         reloaded._restore_settings()
         assert reloaded._settings_from_ui()["active_preset_id"] == saved_id
         assert reloaded.preset_combo.currentData() == f"preset:{saved_id}"
+        assert reloaded.force_reencode_check.isChecked() is True
 
         # Delete Active Custom Preset... removes custom profile and resets active_preset_id
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
@@ -1304,23 +1399,29 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
         del_idx_after = combo.findData("action:delete_custom")
         assert model.item(del_idx_after).isEnabled() is False
 
-        # Live pill update: Video MP4 Auto -> Instant Remux; changing video_codec -> Re-Encode; M4A passthrough -> Instant Remux
+        # Live plan transitions: Video MP4 Auto -> instant_remux; resolution/force_reencode -> transcode; M4A passthrough -> instant_remux
         win.video_radio.click()
         qt_app.processEvents()
+        win.force_reencode_check.setChecked(False)
         win._set_combo_value(win.output_format_combo, "MP4")
         win._set_combo_value(win.video_codec_combo, "Auto")
         win._set_combo_value(win.sample_rate_combo, "Source")
         win._set_combo_value(win.channel_combo, "Source")
         qt_app.processEvents()
-        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "instant_remux"
 
         win._set_combo_value(win.resolution_combo, "1280x720")
         qt_app.processEvents()
-        assert win.plan_pill_btn.property("planMode") == "transcode"
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "transcode"
 
         win._set_combo_value(win.resolution_combo, "Source")
         qt_app.processEvents()
-        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "instant_remux"
+
+        win.force_reencode_check.setChecked(True)
+        qt_app.processEvents()
+        assert build_download_plan(win._settings_from_ui()).execution_mode == "transcode"
+        win.force_reencode_check.setChecked(False)
 
         # Preview metadata passthrough check for M4A audio
         win.audio_radio.click()
@@ -1337,19 +1438,24 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
             },
         )
         qt_app.processEvents()
-        assert win.plan_pill_btn.property("planMode") == "instant_remux"
+        assert build_download_plan(
+            win._settings_from_ui(),
+            preview_meta=win._current_preview_meta(),
+        ).execution_mode == "instant_remux"
 
-        # Theme & Arabic RTL retranslation
+        # Theme & Arabic RTL retranslation (colon-free home labels & clean drawer plan CTA)
         win._config["theme_name"] = "White"
         win._config["theme_colors"] = THEME_PRESETS["White"]
         win._apply_ui_theme()
         i18n.set_language("ar", save_pref=False)
         qt_app.processEvents()
-        assert win.preset_lbl_widget.text() != "Preset:"
-        assert win.plan_pill_btn.text() != "⚡ Instant Remux"
+        assert win.preset_lbl_widget.text() != "Preset"
+        assert not win.preset_lbl_widget.text().endswith((":", "："))
+        assert win.open_plan_cli_btn.text() != "Download Plan && Raw CLI..."
         assert qt_app.layoutDirection() == Qt.LayoutDirection.RightToLeft
         i18n.set_language("en", save_pref=False)
         qt_app.processEvents()
+        assert win.preset_lbl_widget.text() == "Preset"
         assert qt_app.layoutDirection() == Qt.LayoutDirection.LeftToRight
     finally:
         if reloaded is not None:
@@ -1358,10 +1464,12 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
 
 
 def test_v044_download_plan_dialog_secrets_copy_theme_and_zero_hscroll(qt_app, isolated_env, tmp_path):
-    from PySide6.QtWidgets import QApplication
+    import re
+    from PySide6.QtWidgets import QApplication, QLabel
     from ggu_vdod.ui.qt.dialogs import DownloadPlanDialog
     from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
 
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF]")
     cookies_file = tmp_path / "secret_cookies.txt"
     cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
 
@@ -1378,22 +1486,35 @@ def test_v044_download_plan_dialog_secrets_copy_theme_and_zero_hscroll(qt_app, i
         win.download_subs_check.setChecked(True)
         qt_app.processEvents()
 
-        # Verify clicking plan_pill_btn launches DownloadPlanDialog
+        # Verify View menu action, Advanced Drawer button, and Command Palette all launch DownloadPlanDialog
         launched = []
+        plan_cmd = next(
+            c for c in win._build_command_palette_items() if c.command_id == "action:open_download_plan"
+        )
         with patch.object(
             DownloadPlanDialog,
             "exec",
             new=lambda dlg_self: (launched.append(dlg_self), 0)[1],
         ):
-            win.plan_pill_btn.click()
+            win.download_plan_act.trigger()
+            win.open_plan_cli_btn.click()
+            win._execute_command_palette_item(plan_cmd)
             qt_app.processEvents()
 
-        assert len(launched) == 1
+        assert len(launched) == 3
+        for extra_dlg in launched[1:]:
+            extra_dlg.close()
+            extra_dlg.deleteLater()
         dlg = launched[0]
         assert isinstance(dlg, DownloadPlanDialog)
         dlg.resize(680, 540)
         dlg.show()
         qt_app.processEvents()
+
+        # Zero emojis anywhere inside DownloadPlanDialog
+        for lbl in dlg.findChildren(QLabel):
+            assert emoji_re.search(lbl.text()) is None, f"Emoji in label: {lbl.text()}"
+        assert dlg.mode_badge_lbl.text() == "Re-Encode"
 
         # Zero horizontal scrollbars & redacted by default
         assert dlg.overrides_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff

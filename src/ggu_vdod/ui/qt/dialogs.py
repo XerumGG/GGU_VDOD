@@ -30,9 +30,14 @@ from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
 from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
     THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, get_mono_font_family, is_valid_theme_color,
-    normalize_theme, theme_name, theme_palette_tokens,
+    normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import detach_running_worker
+
+
+def _escape_qt_amp(text: str) -> str:
+    """Escape literal ampersands as '&&' for Qt widgets that interpret '&' as mnemonics."""
+    return re.sub(r"&&|&", "&&", str(text or ""))
 
 
 def _active_qt_theme():
@@ -159,7 +164,7 @@ class KeyBindingsDialog(QDialog):
             for act in parent.findChildren(QAction):
                 if id(act) in zoom_action_ids:
                     continue
-                label = act.text().replace("&", "").strip() or "Menu action"
+                label = act.text().replace("&&", "\x00").replace("&", "").replace("\x00", "&").strip() or "Menu action"
                 seqs = list(act.shortcuts())
                 if not seqs and not act.shortcut().isEmpty():
                     seqs = [act.shortcut()]
@@ -255,13 +260,20 @@ class KeyBindingsDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        self.setWindowIcon(themed_icon("keyboard", theme=active_theme, color=tokens["info"], size=20))
-        _set_label_themed_icon(self.header_icon_lbl, "keyboard", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            self.setWindowIcon(themed_icon("keyboard", theme=active_theme, color=tokens["info"], size=20))
+            _set_label_themed_icon(self.header_icon_lbl, "keyboard", theme=active_theme, color=tokens["info"], size=20)
+            _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -399,17 +411,24 @@ class SupportedPlatformsDialog(QDialog):
         self.count_label.setObjectName("muted")
         btn_row.addWidget(self.count_label)
         btn_row.addStretch(1)
-        self.close_btn = QPushButton(t("dialogs.close", "Close"))
+        self.close_btn = QPushButton(_escape_qt_amp(t("dialogs.close", "Close")))
         self.close_btn.clicked.connect(self.close)
         btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "globe", theme=active_theme, color=tokens["info"], size=18)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.header_icon_lbl, "globe", theme=active_theme, color=tokens["info"], size=18)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -708,12 +727,19 @@ class UpdateCheckDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "update", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.update_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.header_icon_lbl, "update", theme=active_theme, color=tokens["info"], size=20)
+            _apply_button_icon(self.update_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1085,24 +1111,31 @@ class DeepMediaInspectorDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        ft = app_font_tokens()
-        self.hdr_frame.setStyleSheet(
-            f"QFrame#panel {{ background: {tokens['panel_background']};"
-            f" border: 1px solid {tokens['border']}; border-radius: 8px; }}"
-        )
-        self.title_lbl.setStyleSheet(
-            f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']}; background: transparent;"
-        )
-        _set_label_themed_icon(self.header_icon_lbl, "video", theme=active_theme, color=tokens["info"], size=22)
-        self.tabs.setTabIcon(0, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
-        self.tabs.setTabIcon(1, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
-        self.tabs.setTabIcon(2, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
-        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.copy_json_btn, "copy", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            ft = app_font_tokens()
+            self.hdr_frame.setStyleSheet(
+                f"QFrame#panel {{ background: {tokens['panel_background']};"
+                f" border: 1px solid {tokens['border']}; border-radius: 8px; }}"
+            )
+            self.title_lbl.setStyleSheet(
+                f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']}; background: transparent;"
+            )
+            _set_label_themed_icon(self.header_icon_lbl, "video", theme=active_theme, color=tokens["info"], size=22)
+            self.tabs.setTabIcon(0, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
+            self.tabs.setTabIcon(1, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
+            self.tabs.setTabIcon(2, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
+            _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.copy_json_btn, "copy", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1429,6 +1462,7 @@ class AboutDialog(QDialog):
             )
             self.text_edit.setHtml(self._build_about_html(tokens, ft))
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -1515,20 +1549,32 @@ class HelpCenterDialog(QDialog):
         """)
 
         # Tab 1: Account Sessions & Local Test Inbox (Extreme Top / First Tab!)
-        self.tabs.addTab(self._build_account_mailpit_tab(), t("help.tab_account", "Account Sessions and Local Inbox").replace("&", ""))
+        self.tabs.addTab(
+            self._build_account_mailpit_tab(),
+            _escape_qt_amp(t("help.tab_account", "Account Sessions & Local Inbox")),
+        )
         # Tab 2: How to Download Media
-        self.tabs.addTab(self._build_download_tab(), t("help.tab_download", "Downloading Media"))
+        self.tabs.addTab(
+            self._build_download_tab(),
+            _escape_qt_amp(t("help.tab_download", "Downloading Media")),
+        )
         # Tab 3: Complex Conversion Options
-        self.tabs.addTab(self._build_complex_tab(), t("help.tab_complex", "Complex Options Guide"))
+        self.tabs.addTab(
+            self._build_complex_tab(),
+            _escape_qt_amp(t("help.tab_complex", "Complex Options Guide")),
+        )
         # Tab 4: Shortcuts
-        self.tabs.addTab(self._build_shortcuts_tab(), t("help.tab_shortcuts", "Keyboard Shortcuts"))
+        self.tabs.addTab(
+            self._build_shortcuts_tab(),
+            _escape_qt_amp(t("help.tab_shortcuts", "Keyboard Shortcuts")),
+        )
 
         layout.addWidget(self.tabs, 1)
 
         # Action bar
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        self.close_btn = QPushButton(t("dialogs.close", "Close Help"), self)
+        self.close_btn = QPushButton(_escape_qt_amp(t("dialogs.close", "Close Help")), self)
         self.close_btn.setMinimumWidth(110)
         self.close_btn.setMinimumHeight(34)
         self.close_btn.clicked.connect(self.close)
@@ -1537,11 +1583,18 @@ class HelpCenterDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        self.setWindowIcon(app_window_icon(active_theme))
-        _set_label_themed_icon(self.header_icon_lbl, "help", theme=active_theme, color=tokens["info"], size=22)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            self.setWindowIcon(app_window_icon(active_theme))
+            _set_label_themed_icon(self.header_icon_lbl, "help", theme=active_theme, color=tokens["info"], size=22)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1779,17 +1832,24 @@ class LinkHistoryDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "history", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.clear_btn, "trash", theme=active_theme, tokens=tokens, color=tokens["warning"])
-        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.open_file_btn, "preview", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.open_folder_btn, "folder", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.retry_sel_btn, "download", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.retry_failed_btn, "download", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.retry_cancelled_btn, "history", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.header_icon_lbl, "history", theme=active_theme, color=tokens["info"], size=20)
+            _apply_button_icon(self.clear_btn, "trash", theme=active_theme, tokens=tokens, color=tokens["warning"])
+            _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.open_file_btn, "preview", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.open_folder_btn, "folder", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.retry_sel_btn, "download", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.retry_failed_btn, "download", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.retry_cancelled_btn, "history", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2055,17 +2115,24 @@ class LibraryDialog(QDialog):
         self._scan_files()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "library", theme=active_theme, color=tokens["info"], size=20)
-        self.tabs.setTabIcon(0, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
-        self.tabs.setTabIcon(1, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
-        self.tabs.setTabIcon(2, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
-        _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.play_btn, "video", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.folder_btn, "folder", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.probe_btn, "preview", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.header_icon_lbl, "library", theme=active_theme, color=tokens["info"], size=20)
+            self.tabs.setTabIcon(0, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
+            self.tabs.setTabIcon(1, themed_icon("audio", theme=active_theme, color=tokens["text"], size=16))
+            self.tabs.setTabIcon(2, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
+            _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.play_btn, "video", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.folder_btn, "folder", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.probe_btn, "preview", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2460,14 +2527,21 @@ class ErrorAlertDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
-        _apply_button_icon(self.details_toggle_btn, "preview", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
-        if self.action_btn is not None:
-            _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
+            _apply_button_icon(self.details_toggle_btn, "preview", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
+            if self.action_btn is not None:
+                _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2606,13 +2680,20 @@ class BatchRecoveryDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
-        _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.export_btn, "folder", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.retry_btn, "history", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "cancel", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
+            _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.export_btn, "folder", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.retry_btn, "history", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "cancel", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2743,6 +2824,21 @@ class SubtitleLanguagesDialog(QDialog):
         layout.addLayout(btn_row)
 
         self._populate_table(COMMON_SUBTITLE_LANGUAGES)
+        self._apply_theme_styles()
+
+    def _apply_theme_styles(self):
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            sync_widget_tree_palettes(self, _active_qt_theme())
+        finally:
+            self._applying_theme = False
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self._apply_theme_styles()
 
     def _populate_table(self, languages):
         self.table.setRowCount(len(languages))
@@ -2852,12 +2948,19 @@ class FontPreferencesDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        self.setWindowIcon(themed_icon("font", theme=active_theme, color=tokens["info"], size=20))
-        _set_label_themed_icon(self.header_icon_lbl, "font", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            self.setWindowIcon(themed_icon("font", theme=active_theme, color=tokens["info"], size=20))
+            _set_label_themed_icon(self.header_icon_lbl, "font", theme=active_theme, color=tokens["info"], size=20)
+            _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2973,12 +3076,19 @@ class ThemePreferencesDialog(QDialog):
         self._apply_theme_styles()
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        _set_label_themed_icon(self.header_icon_lbl, "theme", theme=active_theme, color=tokens["info"], size=20)
-        _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.apply_btn, "check", theme=active_theme, tokens=tokens)
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            _set_label_themed_icon(self.header_icon_lbl, "theme", theme=active_theme, color=tokens["info"], size=20)
+            _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.apply_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -3165,14 +3275,14 @@ class DownloadPlanDialog(QDialog):
         # Footer buttons
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
-        self.copy_cmd_btn = QPushButton(t("plan.copy_command", "Copy Command"), self)
+        self.copy_cmd_btn = QPushButton(_escape_qt_amp(t("plan.copy_command", "Copy Command")), self)
         self.copy_cmd_btn.setObjectName("primary")
         self.copy_cmd_btn.clicked.connect(self._copy_command)
         btn_row.addWidget(self.copy_cmd_btn)
 
         btn_row.addStretch(1)
 
-        self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
+        self.close_btn = QPushButton(_escape_qt_amp(t("dialogs.close", "Close")), self)
         self.close_btn.clicked.connect(self.accept)
         btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
@@ -3185,9 +3295,9 @@ class DownloadPlanDialog(QDialog):
 
         is_remux = self._plan.execution_mode == "instant_remux"
         badge_text = (
-            t("plan.pill_instant_remux", "⚡ Instant Remux")
+            t("plan.pill_instant_remux", "Instant Remux")
             if is_remux
-            else t("plan.pill_reencode", "⚙ Re-Encode")
+            else t("plan.pill_reencode", "Re-Encode")
         )
         self.mode_badge_lbl.setText(badge_text)
         self.format_summary_val.setText(self._plan.format_summary)
@@ -3216,27 +3326,34 @@ class DownloadPlanDialog(QDialog):
             ):
                 parent_win.clipboard_watcher.suppress_next_change()
             clipboard.setText(self.cli_box.toPlainText())
-        self.copy_cmd_btn.setText(t("dialogs.copied", "Copied!"))
+        self.copy_cmd_btn.setText(_escape_qt_amp(t("dialogs.copied", "Copied!")))
 
     def _apply_theme_styles(self):
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        font_tokens = app_font_tokens()
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            font_tokens = app_font_tokens()
 
-        is_remux = self._plan.execution_mode == "instant_remux"
-        bg = tokens["remux_bg"] if is_remux else tokens["transcode_bg"]
-        fg = tokens["remux_fg"] if is_remux else tokens["transcode_fg"]
-        border = tokens["remux_border"] if is_remux else tokens["transcode_border"]
-        self.mode_badge_lbl.setStyleSheet(
-            f"QLabel#DownloadPlanModeBadge {{ background: {bg}; color: {fg}; "
-            f"border: 1px solid {border}; border-radius: 12px; "
-            f"padding: 4px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
-        )
+            is_remux = self._plan.execution_mode == "instant_remux"
+            bg = tokens["remux_bg"] if is_remux else tokens["transcode_bg"]
+            fg = tokens["remux_fg"] if is_remux else tokens["transcode_fg"]
+            border = tokens["remux_border"] if is_remux else tokens["transcode_border"]
+            self.mode_badge_lbl.setStyleSheet(
+                f"QLabel#DownloadPlanModeBadge {{ background: {bg}; color: {fg}; "
+                f"border: 1px solid {border}; border-radius: 12px; "
+                f"padding: 4px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
+            )
 
-        mono = QFont(get_mono_font_family(), font_tokens["pt_sm"])
-        self.cli_box.setFont(mono)
-        _apply_button_icon(self.copy_cmd_btn, "copy", theme=active_theme, tokens=tokens)
-        _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            mono = QFont(get_mono_font_family(), font_tokens["pt_sm"])
+            self.cli_box.setFont(mono)
+            _apply_button_icon(self.copy_cmd_btn, "copy", theme=active_theme, tokens=tokens)
+            _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -3396,31 +3513,38 @@ class PowerCountdownDialog(QDialog):
         super().closeEvent(event)
 
     def _apply_theme_styles(self) -> None:
-        active_theme = _active_qt_theme()
-        tokens = theme_palette_tokens(active_theme)
-        font_tokens = app_font_tokens()
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            active_theme = _active_qt_theme()
+            tokens = theme_palette_tokens(active_theme)
+            font_tokens = app_font_tokens()
 
-        is_shutdown = self.action == "shutdown"
-        badge_bg = tokens["danger_bg"] if is_shutdown else tokens["surface_2"]
-        badge_fg = tokens["danger"] if is_shutdown else tokens["warning"]
-        badge_border = tokens["danger_border"] if is_shutdown else tokens["border_strong"]
-        icon_color = tokens["danger"] if is_shutdown else tokens["warning"]
+            is_shutdown = self.action == "shutdown"
+            badge_bg = tokens["danger_bg"] if is_shutdown else tokens["surface_2"]
+            badge_fg = tokens["danger"] if is_shutdown else tokens["warning"]
+            badge_border = tokens["danger_border"] if is_shutdown else tokens["border_strong"]
+            icon_color = tokens["danger"] if is_shutdown else tokens["warning"]
 
-        _set_label_themed_icon(self.icon_label, "alert", theme=active_theme, color=icon_color, size=24)
-        self.action_badge_lbl.setStyleSheet(
-            f"QLabel#PowerActionBadge {{ background: {badge_bg}; color: {badge_fg}; "
-            f"border: 1px solid {badge_border}; border-radius: 10px; "
-            f"padding: 3px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
-        )
-        _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
-        exec_color = tokens["danger"] if is_shutdown else tokens["accent_text"]
-        _apply_button_icon(
-            self.execute_now_btn,
-            "exit" if is_shutdown else "restart",
-            theme=active_theme,
-            tokens=tokens,
-            color=exec_color,
-        )
+            _set_label_themed_icon(self.icon_label, "alert", theme=active_theme, color=icon_color, size=24)
+            self.action_badge_lbl.setStyleSheet(
+                f"QLabel#PowerActionBadge {{ background: {badge_bg}; color: {badge_fg}; "
+                f"border: 1px solid {badge_border}; border-radius: 10px; "
+                f"padding: 3px 10px; font-size: {font_tokens['pt_sm']}pt; font-weight: 600; }}"
+            )
+            _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
+            exec_color = tokens["danger"] if is_shutdown else tokens["accent_text"]
+            _apply_button_icon(
+                self.execute_now_btn,
+                "exit" if is_shutdown else "restart",
+                theme=active_theme,
+                tokens=tokens,
+                color=exec_color,
+            )
+            sync_widget_tree_palettes(self, active_theme)
+        finally:
+            self._applying_theme = False
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
