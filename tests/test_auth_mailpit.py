@@ -224,7 +224,7 @@ class MailpitIntegrationTests(unittest.TestCase):
         finally:
             _close_qt_widget(widget)
 
-    def test_main_window_has_three_tabs(self):
+    def test_main_window_has_four_tabs(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir, \
                 mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp_dir}):
             window = QtMainWindow(
@@ -233,7 +233,8 @@ class MailpitIntegrationTests(unittest.TestCase):
             )
             try:
                 self.assertTrue(hasattr(window, "test_inbox_widget"))
-                self.assertEqual(window.main_tab_widget.count(), 3)
+                self.assertTrue(hasattr(window, "converter_widget"))
+                self.assertEqual(window.main_tab_widget.count(), 4)
             finally:
                 _close_qt_widget(window)
 

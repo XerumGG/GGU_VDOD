@@ -77,6 +77,7 @@ from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
 from .clipboard_watcher import SmartClipboardWatcher
 from .command_palette import CommandPalette
+from .converter_widget import ConverterWorkspaceWidget
 from .controls import (
     AdvancedOptionsDrawer,
     AnimatedToggleSwitch,
@@ -1078,17 +1079,21 @@ class QtMainWindow(FramelessMainWindow):
         # Stacked pages + compatibility tab adapter
         self.account_widget = AccountSessionWidget(self)
         self.test_inbox_widget = MailpitTestInboxWidget(self)
+        self.converter_widget = ConverterWorkspaceWidget(self)
         self.page_stack.addWidget(self.content_scroll)
         self.page_stack.addWidget(self.account_widget)
         self.page_stack.addWidget(self.test_inbox_widget)
+        self.page_stack.addWidget(self.converter_widget)
 
         self.main_tab_widget = _PageStackTabAdapter(self, self.page_stack, self.nav_rail)
         self.main_tab_widget.setTabText(0, t("nav.home", "Downloader Queue"))
         self.main_tab_widget.setTabText(1, t("nav.auth", "Account Sessions"))
         self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
+        self.main_tab_widget.setTabText(3, t("nav.converter", "Converter"))
 
         self.account_widget.session_count_changed.connect(self.nav_rail.set_session_count)
         self.test_inbox_widget.server_status_changed.connect(self.nav_rail.set_mailpit_online)
+        self.converter_widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
         if hasattr(self.account_widget, "table"):
             self.nav_rail.set_session_count(self.account_widget.table.rowCount())
 
@@ -3745,6 +3750,12 @@ class QtMainWindow(FramelessMainWindow):
                 keywords=("clipboard", "download", "start", "queue", "paste"),
             ),
             CommandItem(
+                command_id="action:open_converter",
+                title="Open Universal Converter",
+                category="Action",
+                keywords=("converter", "convert", "ffmpeg", "pillow", "format", "transcode"),
+            ),
+            CommandItem(
                 command_id="action:open_download_plan",
                 title="Open Download Plan / CLI",
                 category="Action",
@@ -3839,6 +3850,7 @@ class QtMainWindow(FramelessMainWindow):
 
         dispatch = {
             "action:paste_and_start": self._paste_and_start_queue,
+            "action:open_converter": lambda: self.set_active_page(3),
             "action:open_download_plan": self._show_download_plan_dialog,
             "action:open_advanced": lambda: self._open_advanced_drawer(),
             "action:pick_playlist": lambda: self._open_playlist_picker(),
@@ -4007,6 +4019,8 @@ class QtMainWindow(FramelessMainWindow):
             self.advanced_drawer.refresh_theme(resolved_theme)
         if hasattr(self, "queue_restore_banner"):
             self.queue_restore_banner.refresh_theme(resolved_theme)
+        if hasattr(self, "converter_widget"):
+            self.converter_widget.refresh_theme(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
@@ -4053,7 +4067,7 @@ class QtMainWindow(FramelessMainWindow):
         self._update_batch_nav_icons(resolved_theme)
 
         if hasattr(self, "main_tab_widget"):
-            tab_icons = ("download", "account", "mail")
+            tab_icons = ("download", "account", "mail", "convert")
             for idx, icon_name in enumerate(tab_icons):
                 if idx < self.main_tab_widget.count():
                     self.main_tab_widget.setTabIcon(
@@ -6598,7 +6612,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("account_widget", "test_inbox_widget", "transfer_status"):
+        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
@@ -7521,6 +7535,9 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "queue_restore_banner") and hasattr(self.queue_restore_banner, "retranslate_ui"):
             self.queue_restore_banner.retranslate_ui()
 
+        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "retranslate_ui"):
+            self.converter_widget.retranslate_ui()
+
         # Navigation Rail & Adapter Tabs
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):
             self.nav_rail.retranslate_ui()
@@ -7529,6 +7546,8 @@ class QtMainWindow(FramelessMainWindow):
             self.main_tab_widget.setTabText(1, self._tab_label(t("nav.auth", "Account Sessions")))
             if self.main_tab_widget.count() > 2:
                 self.main_tab_widget.setTabText(2, self._tab_label(t("nav.mailpit", "Local Test Inbox (Mailpit)")))
+            if self.main_tab_widget.count() > 3:
+                self.main_tab_widget.setTabText(3, self._tab_label(t("nav.converter", "Converter")))
 
         # System Tray Menu & Tooltip
         if hasattr(self, "_tray_cancel_act"):

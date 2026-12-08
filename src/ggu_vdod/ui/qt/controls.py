@@ -240,6 +240,7 @@ class NavigationRail(QFrame):
         self._active_index = 0
         self._queue_count = 0
         self._session_count = 0
+        self._converter_count = 0
         self._mailpit_online = False
         self._advanced_override_count = 0
         self._ffmpeg_ready = False
@@ -342,6 +343,11 @@ class NavigationRail(QFrame):
         sess_inner.addWidget(self.session_badge)
         root.addWidget(self.sessions_btn)
 
+        self.converter_btn, conv_inner = self._make_nav_button(3)
+        self.converter_badge = self._make_badge_pill()
+        conv_inner.addWidget(self.converter_badge)
+        root.addWidget(self.converter_btn)
+
         root.addSpacing(8)
 
         # Developer section
@@ -386,7 +392,18 @@ class NavigationRail(QFrame):
         ff_row.addWidget(self.ffmpeg_label, 1, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(self.ffmpeg_row_widget)
 
-        self._nav_buttons = (self.downloader_btn, self.sessions_btn, self.inbox_btn)
+        self._nav_buttons = (
+            self.downloader_btn,
+            self.sessions_btn,
+            self.inbox_btn,
+            self.converter_btn,
+        )
+        self._nav_button_map = {
+            0: self.downloader_btn,
+            1: self.sessions_btn,
+            2: self.inbox_btn,
+            3: self.converter_btn,
+        }
         self.set_active_index(0)
         self._sync_developer_visibility()
 
@@ -395,10 +412,15 @@ class NavigationRail(QFrame):
         self.page_selected.emit(idx)
 
     def set_active_index(self, idx: int) -> None:
-        clamped = max(0, min(len(self._nav_buttons) - 1, int(idx)))
-        self._active_index = clamped
-        for i, btn in enumerate(self._nav_buttons):
-            active = i == clamped
+        try:
+            target_idx = int(idx)
+        except (TypeError, ValueError):
+            target_idx = 0
+        if target_idx not in self._nav_button_map:
+            target_idx = 0
+        self._active_index = target_idx
+        for page_idx, btn in self._nav_button_map.items():
+            active = page_idx == target_idx
             btn.setChecked(active)
             btn.setProperty("active", "true" if active else "false")
             btn.style().unpolish(btn)
@@ -457,6 +479,10 @@ class NavigationRail(QFrame):
         self._session_count = max(0, int(count))
         self._update_badges()
 
+    def set_converter_count(self, count: int) -> None:
+        self._converter_count = max(0, int(count))
+        self._update_badges()
+
     def set_mailpit_online(self, online: bool) -> None:
         self._mailpit_online = bool(online)
         self.refresh_theme()
@@ -478,6 +504,9 @@ class NavigationRail(QFrame):
         self.session_badge.setText(str(self._session_count))
         self.session_badge.setVisible(not compact and self._session_count > 0)
 
+        self.converter_badge.setText(str(self._converter_count))
+        self.converter_badge.setVisible(not compact and self._converter_count > 0)
+
         self.advanced_badge.setText(str(self._advanced_override_count))
         self.advanced_badge.setVisible(not compact and self._advanced_override_count > 0)
 
@@ -486,12 +515,14 @@ class NavigationRail(QFrame):
     def _apply_button_labels(self) -> None:
         dl_text = t("nav.downloader", "Downloader")
         sess_text = t("nav.sessions", "Sessions")
+        conv_text = t("nav.converter", "Converter")
         inbox_text = t("nav.test_inbox", "Test Inbox")
         adv_text = t("nav.advanced_options", "Advanced")
 
         pairs = (
             (self.downloader_btn, dl_text),
             (self.sessions_btn, sess_text),
+            (self.converter_btn, conv_text),
             (self.inbox_btn, inbox_text),
             (self.advanced_btn, adv_text),
         )
@@ -552,7 +583,7 @@ class NavigationRail(QFrame):
                 f"background: {tokens['accent']}; color: {tokens['accent_fg']}; "
                 f"border: none; border-radius: 8px; padding: 0 5px;"
             )
-            for badge in (self.queue_badge, self.session_badge):
+            for badge in (self.queue_badge, self.session_badge, self.converter_badge):
                 badge.setFont(badge_font)
                 badge.setStyleSheet(neutral_badge_qss)
             self.advanced_badge.setFont(badge_font)
@@ -570,6 +601,7 @@ class NavigationRail(QFrame):
             for btn, icon_name in (
                 (self.downloader_btn, "download"),
                 (self.sessions_btn, "account"),
+                (self.converter_btn, "convert"),
                 (self.inbox_btn, "mail"),
                 (self.advanced_btn, "settings"),
             ):

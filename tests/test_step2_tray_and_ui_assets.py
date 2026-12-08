@@ -159,6 +159,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             window.audio_radio,
             window.nav_rail.downloader_btn,
             window.nav_rail.sessions_btn,
+            window.nav_rail.converter_btn,
             window.nav_rail.inbox_btn,
             window.nav_rail.advanced_btn,
         )
@@ -171,7 +172,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert "[?]" not in window.complex_help_btn.text()
         assert window.complex_help_btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
 
-        assert window.main_tab_widget.count() == 3
+        assert window.main_tab_widget.count() == 4
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
             tab_text = window.main_tab_widget.tabText(idx)
@@ -180,6 +181,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
             assert "  " not in tab_text
         assert window.main_tab_widget.tabText(0) == "Downloader && Queue"
         assert window.main_tab_widget.tabText(1) == "Account && Sessions"
+        assert window.main_tab_widget.tabText(3) == "Converter"
 
         icon_actions = (
             window.new_list_act,

@@ -36,6 +36,7 @@ EXPECTED_ICON_NAMES = (
     "chevron_left",
     "chevron_right",
     "close",
+    "convert",
     "copy",
     "cut",
     "download",
@@ -101,10 +102,10 @@ def qt_app():
     return app
 
 
-def test_all_57_branding_assets_present_and_pack_removed():
+def test_all_58_branding_assets_present_and_pack_removed():
     assert not (PROJECT_ROOT / "GGU_VDOD_visual_asset_pack").exists()
     assert (BRANDING_DIR / "README.md").is_file()
-    assert len(EXPECTED_ICON_NAMES) == 38
+    assert len(EXPECTED_ICON_NAMES) == 39
 
     for name in EXPECTED_ROOT_ASSETS:
         assert (BRANDING_DIR / name).is_file(), f"Missing root branding asset: {name}"
@@ -116,7 +117,7 @@ def test_all_57_branding_assets_present_and_pack_removed():
         assert (BRANDING_DIR / "web" / name).is_file(), f"Missing web asset: {name}"
 
     non_readme = [p for p in BRANDING_DIR.rglob("*") if p.is_file() and p.name != "README.md"]
-    assert len(non_readme) == 57
+    assert len(non_readme) == 58
 
 
 def test_branding_dir_resolution_source_and_frozen(tmp_path):

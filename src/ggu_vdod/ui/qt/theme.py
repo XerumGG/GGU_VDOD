@@ -437,6 +437,10 @@ def theme_palette_tokens(theme=None):
     transcode_border = "rgba(245, 158, 11, 0.45)"
     transcode_fg = "#92400e" if is_light else "#fbbf24"
 
+    route_fill = _blend_hex(panel_bg, accent, 0.22 if is_light else 0.24)
+    route_stripe = _blend_hex(panel_bg, accent, 0.32 if is_light else 0.36)
+    route_glow = _blend_hex(accent, "#000000" if is_light else "#ffffff", 0.18)
+
     if _contrast_ratio(panel_qcolor, accent_qcolor) >= 4.5:
         info = accent
     else:
@@ -476,6 +480,9 @@ def theme_palette_tokens(theme=None):
         "transcode_hover": transcode_hover,
         "transcode_border": transcode_border,
         "transcode_fg": transcode_fg,
+        "route_fill": route_fill,
+        "route_stripe": route_stripe,
+        "route_glow": route_glow,
     }
     tokens.update(
         {
@@ -501,6 +508,9 @@ def theme_palette_tokens(theme=None):
             "WARN_FG": warn_fg,
             "WARN_HOVER": warn_hover,
             "WARN_SOFT": warn_soft,
+            "ROUTE_FILL": route_fill,
+            "ROUTE_STRIPE": route_stripe,
+            "ROUTE_GLOW": route_glow,
         }
     )
     return tokens
@@ -705,6 +715,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     sidebar_bg = tokens["sidebar_bg"]
     panel_bg = tokens["panel_bg"]
     surface_2 = tokens["surface_2"]
+    input_bg = tokens["input_background"]
     surface_hover = tokens["surface_hover"]
     log_bg = tokens["log_background"]
     text = tokens["text"]
@@ -734,6 +745,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     transcode_hover = tokens["transcode_hover"]
     transcode_border = tokens["transcode_border"]
     transcode_fg = tokens["transcode_fg"]
+    route_fill = tokens["route_fill"]
 
     palette = _build_theme_palette(tokens)
     application.setPalette(palette)
@@ -1554,6 +1566,268 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QComboBox QListView::item:disabled {{
             color: {muted};
             background: transparent;
+        }}
+
+        QFrame#ConverterInputCard,
+        QFrame#ConverterTargetCard,
+        QFrame#ConverterBottomCard {{
+            background: {panel_bg};
+            border: 1px solid {border};
+            border-radius: 12px;
+        }}
+
+        QFrame#ConverterDropZone {{
+            background: {input_bg};
+            border: 1.5px dashed {border_strong};
+            border-radius: 10px;
+        }}
+
+        QFrame#ConverterDropZone:hover {{
+            border-color: {accent};
+            background-color: {surface_hover};
+        }}
+
+        QFrame#ConverterDropZone[dragActive="true"] {{
+            border: 1.5px dashed {accent};
+            background-color: {accent_soft};
+        }}
+
+        QFrame#ConverterFileRow {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 9px;
+        }}
+
+        QFrame#ConverterFileRow:hover {{
+            background: {surface_hover};
+            border-color: {border_strong};
+        }}
+
+        QFrame#ConverterFileRow[selected="true"] {{
+            border: 1px solid {accent};
+            background-color: {accent_soft};
+        }}
+
+        QLabel#ConverterExtPill {{
+            background-color: {accent_soft};
+            color: {text};
+            border: 1px solid {border_strong};
+            border-radius: 6px;
+            padding: 2px 7px;
+            font-size: {fz_sm}pt;
+            font-weight: 700;
+        }}
+
+        QFrame#QuickPreviewBox {{
+            background: {input_bg};
+            border: 1px solid {border};
+            border-radius: 10px;
+        }}
+
+        QFrame#QuickPreviewVisual {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 8px;
+        }}
+
+        QLabel#ConverterPreviewChip {{
+            background-color: {panel_bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+        }}
+
+        QLabel#QuickPreviewLatencyBadge {{
+            background-color: {remux_bg};
+            color: {remux_fg};
+            border: 1px solid {remux_border};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+        }}
+
+        QLabel#QuickPreviewLatencyBadge[state="idle"] {{
+            background-color: {panel_bg};
+            color: {muted};
+            border: 1px solid {border};
+        }}
+
+        QFrame#ConverterRouteBanner {{
+            background: {route_fill};
+            border: 1px solid {border_strong};
+            border-radius: 10px;
+        }}
+
+        QPushButton#ConverterCatPill {{
+            background: {surface_2};
+            color: {muted};
+            border: 1px solid {border};
+            border-radius: 13px;
+            padding: 3px 10px;
+            font-size: {fz_sm}pt;
+            font-weight: 500;
+            min-height: 18px;
+        }}
+
+        QPushButton#ConverterCatPill:hover {{
+            background: {surface_hover};
+            color: {text};
+            border-color: {border_strong};
+        }}
+
+        QPushButton#ConverterCatPill[active="true"],
+        QPushButton#ConverterCatPill:checked {{
+            background: {accent};
+            color: {accent_fg};
+            border: 1px solid {accent};
+            font-weight: 600;
+        }}
+
+        QPushButton#ConverterCatPill[active="true"]:hover,
+        QPushButton#ConverterCatPill:checked:hover {{
+            background: {accent_hover};
+            color: {accent_fg};
+            border-color: {accent_hover};
+        }}
+
+        QToolButton#ConverterFormatTile,
+        QPushButton#ConverterFormatTile {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 6px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+            min-height: 22px;
+        }}
+
+        QToolButton#ConverterFormatTile:hover,
+        QPushButton#ConverterFormatTile:hover {{
+            background: {surface_hover};
+            border-color: {border_strong};
+            color: {text};
+        }}
+
+        QToolButton#ConverterFormatTile[selected="true"],
+        QPushButton#ConverterFormatTile[selected="true"],
+        QToolButton#ConverterFormatTile:checked,
+        QPushButton#ConverterFormatTile:checked {{
+            background-color: {accent_soft};
+            color: {text};
+            border: 1px solid {accent};
+            font-weight: 700;
+        }}
+
+        QToolButton#ConverterFormatTile:disabled,
+        QPushButton#ConverterFormatTile:disabled {{
+            background: {bg};
+            color: {subtle};
+            border-color: {border};
+        }}
+
+        QLineEdit#ConverterFormatSearch {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: {fz}pt;
+        }}
+
+        QLineEdit#ConverterFormatSearch:hover {{
+            border-color: {border_strong};
+        }}
+
+        QLineEdit#ConverterFormatSearch:focus {{
+            border-color: {accent};
+        }}
+
+        QFrame#ConverterInputCard QListView,
+        QFrame#ConverterInputCard QListWidget,
+        QFrame#ConverterBottomCard QListView,
+        QFrame#ConverterBottomCard QListWidget {{
+            background: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 4px;
+            outline: none;
+        }}
+
+        QFrame#ConverterInputCard QListView::item,
+        QFrame#ConverterInputCard QListWidget::item,
+        QFrame#ConverterBottomCard QListView::item,
+        QFrame#ConverterBottomCard QListWidget::item {{
+            border-radius: 6px;
+            padding: 4px 8px;
+            color: {text};
+            background: transparent;
+        }}
+
+        QFrame#ConverterInputCard QListView::item:hover,
+        QFrame#ConverterInputCard QListWidget::item:hover,
+        QFrame#ConverterBottomCard QListView::item:hover,
+        QFrame#ConverterBottomCard QListWidget::item:hover {{
+            background: {surface_hover};
+            color: {text};
+        }}
+
+        QFrame#ConverterInputCard QListView::item:selected,
+        QFrame#ConverterInputCard QListWidget::item:selected,
+        QFrame#ConverterBottomCard QListView::item:selected,
+        QFrame#ConverterBottomCard QListWidget::item:selected {{
+            background-color: {accent_soft};
+            color: {text};
+        }}
+
+        QFrame#ConverterTargetCard QComboBox,
+        QFrame#ConverterBottomCard QComboBox {{
+            background-color: {surface_2};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            min-height: 18px;
+            padding: 4px 28px 4px 10px;
+        }}
+
+        QFrame#ConverterTargetCard QComboBox::drop-down,
+        QFrame#ConverterBottomCard QComboBox::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            width: 26px;
+            border: none;
+            background: transparent;
+            margin: 0px;
+        }}
+
+        QFrame#ConverterTargetCard QComboBox::down-arrow,
+        QFrame#ConverterBottomCard QComboBox::down-arrow {{
+            {down_arrow_image_rule}
+            width: 12px;
+            height: 12px;
+            margin: 0px;
+        }}
+
+        QFrame#ConverterBottomCard QTableWidget#ConverterQueueTable {{
+            background: {log_bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            gridline-color: {border};
+        }}
+
+        QFrame#ConverterBottomCard QPlainTextEdit#ConverterLogBox {{
+            background: {log_bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-size: {fz_sm}pt;
         }}
         """
     )
