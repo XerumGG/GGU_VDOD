@@ -51,6 +51,23 @@ def normalize_ext(ext: str | None) -> str:
     return _EXT_ALIASES.get(cleaned, cleaned)
 
 
+def shorten_middle(text: str, max_len: int = 28) -> str:
+    """Shorten text in the middle using an ellipsis when longer than max_len."""
+    raw = str(text or "")
+    if max_len <= 0:
+        return ""
+    if len(raw) <= max_len:
+        return raw
+    if max_len == 1:
+        return "…"
+    if max_len == 2:
+        return raw[0] + "…"
+    keep = max_len - 1
+    head = (keep + 1) // 2
+    tail = keep // 2
+    return f"{raw[:head]}…{raw[-tail:]}" if tail > 0 else f"{raw[:head]}…"
+
+
 @dataclass(frozen=True)
 class FormatSpec:
     """Target format metadata for the Universal Converter catalog."""
@@ -485,4 +502,5 @@ __all__ = [
     "FormatSpec",
     "TARGET_CATALOG",
     "normalize_ext",
+    "shorten_middle",
 ]

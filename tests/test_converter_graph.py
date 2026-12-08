@@ -34,6 +34,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 from ggu_vdod.config.paths import get_default_ffmpeg_path, get_default_ffprobe_path
 from ggu_vdod.converter import (
     TARGET_CATALOG,
+    ComputeDevice,
     ConversionCancelledError,
     ConversionEdge,
     ConversionError,
@@ -476,6 +477,17 @@ def test_resolve_output_path_avoids_overwrite(tmp_path):
     assert next_out.name == "photo (converted 2).png"
 
 
+def _wait_reveal_settled(cw, qt_app, *, revealed: bool, timeout: float = 2.0) -> None:
+    target = 1.0 if revealed else 0.0
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qt_app.processEvents()
+        if cw._reveal_anim.state() == cw._reveal_anim.State.Stopped and abs(cw.reveal_progress() - target) < 1e-3:
+            return
+        time.sleep(0.015)
+    qt_app.processEvents()
+
+
 def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolated_env, tmp_path):
     from ggu_vdod.ui.qt.theme import THEME_PRESETS, _contrast_ratio, theme_palette_tokens
 
@@ -504,34 +516,72 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
 
         cw = win.converter_widget
 
-        # 2. BubbleProgressBanner idle == False (0% idle timer CPU)
+        # 2. BubbleProgressBanner idle == False (0% idle timer CPU) across all non-running states
         assert cw.route_banner.is_animating() is False
         cw.route_banner.set_running(True)
         assert cw.route_banner.is_animating() is True
-        cw.route_banner.set_state("completed")
-        assert cw.route_banner.is_animating() is False
-        cw.route_banner.set_state("idle")
-        assert cw.route_banner.is_animating() is False
+        for stop_state in ("completed", "paused", "cancelled", "failed", "unreachable", "idle"):
+            cw.route_banner.set_state(stop_state)
+            assert cw.route_banner.is_animating() is False
 
-        # 3. Responsive Bento card alignment across 1280x720..1920x1080
+        # 3. Responsive 2x2 equal 50/50 row heights & 44/56 column widths across 1280x720..1920x1080
+        sample_png = _make_sample_png(tmp_path / "preview.png")
+        sample_json = tmp_path / "data.json"
+        sample_json.write_text('[{"id": 1, "name": "Test"}]', encoding="utf-8")
+
+        # Initially collapsed at 0 files: Input Files spans 100% of top row, Convert To is width 0
+        assert cw.is_convert_panel_revealed() is False
+        assert cw.reveal_animation_duration_ms() == 300
+        assert cw.target_card.width() == 0
+        assert cw.target_card.isVisible() is False
+        assert cw.input_card.width() == cw._top_row_host.width()
+
+        # Stage files -> slide-reveal 0 -> 56% Convert To / 100% -> 44% Input Files
+        cw.stage_files([sample_png, sample_json])
+        _wait_reveal_settled(cw, qt_app, revealed=True)
+        assert cw.is_convert_panel_revealed() is True
+        assert cw.reveal_progress() == pytest.approx(1.0)
+
         for w, h in ((1280, 720), (1440, 900), (1920, 1080)):
             win.resize(w, h)
             qt_app.processEvents()
-            in_geo = cw.input_card.geometry()
-            tgt_geo = cw.target_card.geometry()
+            top_h = cw._top_row_host.height()
+            qp_geo = cw.quick_preview_card.geometry()
             bot_geo = cw.bottom_card.geometry()
-            assert in_geo.y() == tgt_geo.y()
-            assert abs(in_geo.bottom() - tgt_geo.bottom()) <= 1
-            assert bot_geo.y() > in_geo.bottom()
+            in_geo = cw.input_card.geometry()
+            clip_geo = cw._target_clip.geometry()
+            tgt_geo = cw.target_card.geometry()
+
+            assert abs(top_h - qp_geo.height()) <= 3, f"{w}x{h} rows not 50/50 ({top_h} vs {qp_geo.height()})"
+            assert abs(qp_geo.height() - bot_geo.height()) <= 1
+            assert abs(in_geo.height() - top_h) <= 1
+            assert abs(tgt_geo.height() - top_h) <= 1
+
+            gap = max(0, cw._main_grid.horizontalSpacing())
+            avail = cw._top_row_host.width() - gap
+            assert abs((in_geo.width() / avail) - 0.44) <= 0.02
+            assert abs((clip_geo.width() / avail) - 0.56) <= 0.02
+            assert abs(in_geo.width() - qp_geo.width()) <= 2
+            assert abs(clip_geo.width() - bot_geo.width()) <= 2
+            assert bot_geo.y() > cw._top_row_host.geometry().bottom()
             assert cw.convert_btn.height() >= 24 and cw.convert_btn.width() >= 100
+
+            # 3-combo strip shares one row without clipping
+            assert abs(cw.engine_combo.y() - cw.dest_combo.y()) <= 2
+            assert abs(cw.engine_combo.y() - cw.device_combo.y()) <= 2
+            assert cw.device_combo.geometry().right() <= cw.target_card.width()
 
         # 4. All 5 required themes: popup palettes never black-on-black, contrast >= 4.5
         for theme_name in REQUIRED_THEMES:
             win._on_title_theme_selected(theme_name)
             qt_app.processEvents()
             tokens = theme_palette_tokens(THEME_PRESETS[theme_name])
+            assert _contrast_ratio(QColor(tokens["text"]), QColor(tokens["panel_bg"])) >= 4.5, (
+                f"{theme_name} card text contrast too low"
+            )
+            assert _contrast_ratio(QColor(tokens["accent_fg"]), QColor(tokens["accent"])) >= 3.0
 
-            for combo in (cw.engine_combo, cw.dest_combo):
+            for combo in (cw.engine_combo, cw.dest_combo, cw.device_combo):
                 view_pal = combo.view().palette()
                 base_col = view_pal.color(QPalette.ColorRole.Base)
                 text_col = view_pal.color(QPalette.ColorRole.Text)
@@ -539,16 +589,9 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
                     assert base_col.name().lower() != "#000000", f"{theme_name} combo popup leaked #000000"
                 assert _contrast_ratio(text_col, base_col) >= 4.5, f"{theme_name} combo popup low contrast"
 
-        # 5. Stage files -> NavigationRail badge count + QuickPreviewCache hit on repeat selection
-        sample_png = _make_sample_png(tmp_path / "preview.png")
-        sample_json = tmp_path / "data.json"
-        sample_json.write_text('[{"id": 1, "name": "Test"}]', encoding="utf-8")
-
-        cw.stage_files([sample_png, sample_json])
-        qt_app.processEvents()
+        # 5. NavigationRail badge count + QuickPreviewCache hit on repeat selection
         assert rail.converter_badge.text() == "2"
 
-        # Wait for initial quick preview runnable to populate QuickPreviewCache
         deadline = time.monotonic() + 5.0
         png_key = QuickPreviewCache.make_key(sample_png)
         cw.select_staged_file(os.path.normcase(os.path.abspath(str(sample_png))))
@@ -557,7 +600,6 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
             time.sleep(0.02)
         assert cw._preview_cache.get(png_key) is not None
 
-        # Switch away and back -> instant cache hit
         cw.select_staged_file(os.path.normcase(os.path.abspath(str(sample_json))))
         qt_app.processEvents()
         cw.select_staged_file(os.path.normcase(os.path.abspath(str(sample_png))))
@@ -580,5 +622,153 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
         assert cw.queue_table.rowCount() == 1
         reveal_btn = cw.queue_table.cellWidget(0, 5)
         assert reveal_btn is not None and reveal_btn.isEnabled() is True
+
+        # 7. Clear staged files smoothly collapses Convert To back to width 0 / Input Files 100%
+        cw.clear_staged_files()
+        _wait_reveal_settled(cw, qt_app, revealed=False)
+        assert cw.is_convert_panel_revealed() is False
+        assert cw.reveal_progress() == pytest.approx(0.0)
+        assert cw.target_card.width() == 0
+        assert cw.target_card.isVisible() is False
+        assert cw.input_card.width() == cw._top_row_host.width()
     finally:
         _cleanup_window(win, qt_app)
+
+
+def test_converter_device_persistence_elision_and_banner_hw_summary(qt_app, isolated_env, tmp_path):
+    mock_gpu = ComputeDevice(
+        device_id="nvenc:0",
+        gpu_index=0,
+        name="NVIDIA GeForce RTX 4070",
+        vendor="nvidia",
+        backend="nvenc",
+        encoders={"h264": "h264_nvenc", "hevc": "hevc_nvenc"},
+        hwaccel_args=("-hwaccel", "cuda"),
+        display_label="GPU 0 · NVENC (RTX 4070)",
+        short_tag="NVENC",
+    )
+    mock_cpu = ComputeDevice(
+        device_id="cpu",
+        gpu_index=None,
+        name="CPU",
+        vendor="cpu",
+        backend="cpu",
+        encoders={"h264": "libx264"},
+        hwaccel_args=(),
+        display_label="CPU · Software",
+        short_tag="CPU",
+    )
+
+    win = _make_window(qt_app, persist_settings=True)
+    try:
+        win.resize(1440, 900)
+        win.show()
+        qt_app.processEvents()
+
+        cw = win.converter_widget
+        cw._on_devices_detected((mock_gpu, mock_cpu))
+        qt_app.processEvents()
+
+        # Device combo exposes Auto (resolved to GPU 0 · NVENC), explicit GPU, and CPU · Software
+        assert cw.device_combo.findData("auto") == 0
+        assert "GPU 0 · NVENC" in cw.device_combo.itemText(0)
+        assert cw.device_combo.findData("nvenc:0") >= 0
+        assert cw.device_combo.findData("cpu") >= 0
+
+        # BubbleProgressBanner hardware summary on FFmpeg vs non-FFmpeg routes
+        ffmpeg_route = ConversionEdge("MP4", "MP3", 1.0, "FFmpeg", lambda s, d: d)
+        ffmpeg_graph = ConversionGraph(catalog=())
+        ffmpeg_graph.add_edge(ffmpeg_route)
+        resolved_ffmpeg = ffmpeg_graph.find_route("MP4", "MP3")
+        assert resolved_ffmpeg is not None
+
+        cw.set_selected_device_id("nvenc:0")
+        cw.route_banner.set_route(
+            resolved_ffmpeg,
+            src_ext="MP4",
+            dst_ext="MP3",
+            device_tag=cw._active_device_banner_tag(),
+        )
+        assert "FFmpeg" in cw.route_banner.summary_label.text()
+        assert "GPU 0 · NVENC" in cw.route_banner.summary_label.text()
+
+        cw.set_selected_device_id("cpu")
+        cw.route_banner.set_route(
+            resolved_ffmpeg,
+            src_ext="MP4",
+            dst_ext="MP3",
+            device_tag=cw._active_device_banner_tag(),
+        )
+        assert "CPU · Software" in cw.route_banner.summary_label.text()
+
+        pillow_graph = ConversionGraph(catalog=())
+        pillow_graph.add_edge(ConversionEdge("PNG", "WEBP", 1.0, "Pillow", lambda s, d: d))
+        resolved_pillow = pillow_graph.find_route("PNG", "WEBP")
+        assert resolved_pillow is not None
+        cw.set_selected_device_id("nvenc:0")
+        cw.route_banner.set_route(
+            resolved_pillow,
+            src_ext="PNG",
+            dst_ext="WEBP",
+            device_tag=cw._active_device_banner_tag(),
+        )
+        assert "Pillow" in cw.route_banner.summary_label.text()
+        assert "NVENC" not in cw.route_banner.summary_label.text()
+
+        # Selecting CPU in device_combo persists converter_device to isolated config.json
+        cpu_idx = cw.device_combo.findData("cpu")
+        cw.device_combo.setCurrentIndex(cpu_idx)
+        qt_app.processEvents()
+        assert win._config["converter_device"] == "cpu"
+        assert win._settings_from_ui()["converter_device"] == "cpu"
+        isolated_env["manager"].reload()
+        assert isolated_env["manager"].get("converter_device") == "cpu"
+        cfg_json = json.loads((isolated_env["cfg_dir"] / "config.json").read_text(encoding="utf-8"))
+        assert cfg_json["converter_device"] == "cpu"
+
+        # Middle-elided filenames with full tooltip in staged row, quick preview, and queue table
+        long_name = "ultra_long_converter_media_sample_filename_for_middle_elision_check_2026.png"
+        long_png = _make_sample_png(tmp_path / long_name)
+        cw.stage_files([long_png])
+        _wait_reveal_settled(cw, qt_app, revealed=True)
+
+        key = os.path.normcase(os.path.abspath(str(long_png)))
+        row = cw._staged_rows[key]
+        assert row.name_label.toolTip() == long_name
+        assert row.name_label.text() != long_name
+        assert ("\u2026" in row.name_label.text()) or ("..." in row.name_label.text())
+
+        deadline = time.monotonic() + 5.0
+        while cw.qp_filename_lbl.toolTip() != long_name and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.02)
+        assert cw.qp_filename_lbl.toolTip() == long_name
+        assert cw.qp_filename_lbl.text() != long_name
+
+        cw._on_format_selected("WEBP")
+        qt_app.processEvents()
+        jobs = cw.start_conversion()
+        assert len(jobs) == 1
+        assert jobs[0].device_id == "cpu"
+        file_item = cw.queue_table.item(0, 1)
+        assert file_item is not None
+        assert file_item.toolTip() == long_name
+        assert len(file_item.text()) < len(long_name)
+        assert cw._queue_manager.wait_for_done(10_000) is True
+        qt_app.processEvents()
+    finally:
+        _cleanup_window(win, qt_app)
+
+    # New window restores persisted converter_device from isolated config
+    isolated_env["manager"].reload()
+    win2 = _make_window(
+        qt_app,
+        extra_settings={"converter_device": isolated_env["manager"].get("converter_device")},
+        persist_settings=False,
+    )
+    try:
+        win2.show()
+        qt_app.processEvents()
+        assert win2.converter_widget.selected_device_id() == "cpu"
+    finally:
+        _cleanup_window(win2, qt_app)

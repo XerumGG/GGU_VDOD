@@ -11,7 +11,7 @@ import zipfile
 
 from ..core.formatting import format_bytes
 from ..services.probe import format_duration_seconds, get_ffprobe_binary_path
-from .graph import TARGET_CATALOG, normalize_ext
+from .graph import TARGET_CATALOG, normalize_ext, shorten_middle
 
 _EXTRA_CATEGORIES: dict[str, str] = {
     "AVI": "Video",
@@ -441,4 +441,5 @@ __all__ = [
     "detect_format_by_magic",
     "get_format_category",
     "probe_file",
+    "shorten_middle",
 ]

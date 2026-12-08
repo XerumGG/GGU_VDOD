@@ -10,11 +10,17 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Sequence
 
 from ...config.paths import get_default_ffmpeg_path
 from ...services.probe import get_ffprobe_binary_path
 from ..graph import ConversionCancelledError, ConversionEdge, ConversionError, ConversionGraph, normalize_ext
+from ..hardware import (
+    ComputeDevice,
+    detect_compute_devices,
+    get_cached_compute_devices,
+    resolve_compute_device,
+)
 from ..probe import probe_file
 
 _VIDEO_TARGETS = ("MP4", "MKV", "WEBM", "MOV")
@@ -313,6 +319,115 @@ def _video_encode_args(dst_ext: str) -> list[str]:
     return ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-c:a", "aac", "-b:a", "192k"]
 
 
+def _resolve_codec_family(dst_ext: str, video_codec: str = "") -> str:
+    vc = (video_codec or "").strip().lower()
+    if dst_ext == "WEBM":
+        if "av1" in vc:
+            return "av1"
+        return "vp9"
+    if "hevc" in vc or "h265" in vc or "h.265" in vc or "265" in vc:
+        return "hevc"
+    if "av1" in vc:
+        return "av1"
+    return "h264"
+
+
+def build_video_encode_args(
+    dst_ext: str,
+    *,
+    device: ComputeDevice | None = None,
+    video_codec: str = "",
+) -> tuple[list[str], list[str], bool]:
+    """Return (input_hwaccel_args, output_encode_args, uses_hardware) for dst_ext."""
+    if device is None or device.backend in {"cpu", "auto"}:
+        return [], _video_encode_args(dst_ext), False
+
+    if dst_ext == "WEBM":
+        preferred = _resolve_codec_family(dst_ext, video_codec)
+        hw_enc = device.encoders.get(preferred) or device.encoders.get("vp9") or device.encoders.get("av1")
+        if not hw_enc:
+            return [], _video_encode_args(dst_ext), False
+    else:
+        family = _resolve_codec_family(dst_ext, video_codec)
+        hw_enc = device.encoders.get(family)
+        if not hw_enc and family != "h264" and (not video_codec or video_codec.strip().lower() == "auto"):
+            hw_enc = device.encoders.get("h264")
+        if not hw_enc:
+            return [], _video_encode_args(dst_ext), False
+
+    out_args: list[str] = ["-c:v", hw_enc, *device.encoder_args]
+    if device.backend == "nvenc":
+        out_args += ["-preset", "p4", "-cq", "23", "-pix_fmt", "yuv420p"]
+    elif device.backend == "qsv":
+        out_args += ["-preset", "medium", "-global_quality", "23"]
+    elif device.backend == "amf":
+        out_args += ["-quality", "balanced", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22"]
+    elif device.backend == "vaapi":
+        out_args += ["-vf", "format=nv12,hwupload", "-qp", "23"]
+    elif device.backend == "videotoolbox":
+        out_args += ["-b:v", "5M", "-pix_fmt", "yuv420p"]
+
+    if dst_ext == "WEBM":
+        out_args += ["-c:a", "libopus", "-b:a", "128k"]
+    elif dst_ext in {"MP4", "MOV"}:
+        out_args += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    else:
+        out_args += ["-c:a", "aac", "-b:a", "192k"]
+
+    return list(device.hwaccel_args), out_args, True
+
+
+def _resolve_device_for_options(options: dict[str, Any], custom_ffmpeg: str) -> ComputeDevice:
+    explicit = options.get("device")
+    if isinstance(explicit, ComputeDevice):
+        return explicit
+    device_id = str(options.get("device_id") or "auto").strip() or "auto"
+    if device_id.lower() in {"cpu", "software"}:
+        return resolve_compute_device("cpu", ())
+    devices = get_cached_compute_devices()
+    if not devices:
+        devices = detect_compute_devices(ffmpeg_path=custom_ffmpeg)
+    return resolve_compute_device(device_id, devices)
+
+
+def _build_ffmpeg_base_cmd(
+    ffmpeg_exe: str,
+    src_path: Path,
+    *,
+    hwaccel_args: Sequence[str] = (),
+) -> list[str]:
+    return [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-y",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        *hwaccel_args,
+        "-i",
+        str(src_path),
+    ]
+
+
+def _merge_video_filter(output_args: list[str], extra_vf: str) -> list[str]:
+    if not extra_vf:
+        return list(output_args)
+    merged: list[str] = []
+    idx = 0
+    vf_merged = False
+    while idx < len(output_args):
+        if output_args[idx] == "-vf" and idx + 1 < len(output_args):
+            merged.extend(["-vf", f"{extra_vf},{output_args[idx + 1]}"])
+            vf_merged = True
+            idx += 2
+        else:
+            merged.append(output_args[idx])
+            idx += 1
+    if not vf_merged:
+        merged = ["-vf", extra_vf] + merged
+    return merged
+
+
 def _audio_encode_args(dst_ext: str) -> list[str]:
     if dst_ext == "MP3":
         return ["-vn", "-c:a", "libmp3lame", "-b:a", "320k"]
@@ -404,16 +519,7 @@ def _ffmpeg_convert_handler(src_path: Path, dst_path: Path, options: dict[str, A
         info = probe_file(src_path, run_ffprobe=False)
         duration_sec = info.duration_sec
 
-    base_prefix = [
-        ffmpeg_exe,
-        "-hide_banner",
-        "-y",
-        "-progress",
-        "pipe:1",
-        "-nostats",
-        "-i",
-        str(src_path),
-    ]
+    base_prefix = _build_ffmpeg_base_cmd(ffmpeg_exe, src_path)
 
     if dst_ext == "GIF":
         # Palette-free crisp Lanczos GIF encoding in single command via split/palettegen.
@@ -432,11 +538,39 @@ def _ffmpeg_convert_handler(src_path: Path, dst_path: Path, options: dict[str, A
         return dst_path
 
     if src_ext == "GIF" and dst_ext in _VIDEO_TARGETS:
-        args = _video_encode_args(dst_ext)
+        device = _resolve_device_for_options(options, custom_ffmpeg)
+        video_codec = str(options.get("video_codec") or "")
+        hw_in_args, out_args, uses_hw = build_video_encode_args(
+            dst_ext,
+            device=device,
+            video_codec=video_codec,
+        )
         vf = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
-        cmd = base_prefix + ["-vf", vf] + args + [str(dst_path)]
+        if uses_hw:
+            hw_cmd = _build_ffmpeg_base_cmd(ffmpeg_exe, src_path, hwaccel_args=hw_in_args) + _merge_video_filter(
+                out_args, vf
+            ) + [str(dst_path)]
+            try:
+                if log_cb is not None:
+                    log_cb(f"[HW] Using {device.display_label}")
+                _run_ffmpeg_command(
+                    hw_cmd,
+                    duration_sec=duration_sec,
+                    cancel_event=cancel_event,
+                    progress_cb=progress_cb,
+                    log_cb=log_cb,
+                )
+                return dst_path
+            except ConversionCancelledError:
+                raise
+            except ConversionError as exc:
+                if dst_path.exists():
+                    dst_path.unlink(missing_ok=True)
+                if log_cb is not None:
+                    log_cb(f"[HW] Fallback to CPU ({exc})")
+        cpu_cmd = base_prefix + ["-vf", vf] + _video_encode_args(dst_ext) + [str(dst_path)]
         _run_ffmpeg_command(
-            cmd,
+            cpu_cmd,
             duration_sec=duration_sec,
             cancel_event=cancel_event,
             progress_cb=progress_cb,
@@ -489,10 +623,49 @@ def _ffmpeg_convert_handler(src_path: Path, dst_path: Path, options: dict[str, A
             if log_cb is not None:
                 log_cb(f"[FFmpeg] Stream copy incompatible; falling back to transcode {src_ext} -> {dst_ext}")
 
-    encode_args = _audio_encode_args(dst_ext) if is_audio_target else _video_encode_args(dst_ext)
-    cmd = base_prefix + encode_args + [str(dst_path)]
+    if is_audio_target:
+        encode_args = _audio_encode_args(dst_ext)
+        cmd = base_prefix + encode_args + [str(dst_path)]
+        _run_ffmpeg_command(
+            cmd,
+            duration_sec=duration_sec,
+            cancel_event=cancel_event,
+            progress_cb=progress_cb,
+            log_cb=log_cb,
+        )
+        return dst_path
+
+    device = _resolve_device_for_options(options, custom_ffmpeg)
+    video_codec = str(options.get("video_codec") or "")
+    hw_in_args, out_args, uses_hw = build_video_encode_args(
+        dst_ext,
+        device=device,
+        video_codec=video_codec,
+    )
+    if uses_hw:
+        hw_cmd = _build_ffmpeg_base_cmd(ffmpeg_exe, src_path, hwaccel_args=hw_in_args) + out_args + [str(dst_path)]
+        try:
+            if log_cb is not None:
+                log_cb(f"[HW] Using {device.display_label}")
+            _run_ffmpeg_command(
+                hw_cmd,
+                duration_sec=duration_sec,
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+                log_cb=log_cb,
+            )
+            return dst_path
+        except ConversionCancelledError:
+            raise
+        except ConversionError as exc:
+            if dst_path.exists():
+                dst_path.unlink(missing_ok=True)
+            if log_cb is not None:
+                log_cb(f"[HW] Fallback to CPU ({exc})")
+
+    cpu_cmd = base_prefix + _video_encode_args(dst_ext) + [str(dst_path)]
     _run_ffmpeg_command(
-        cmd,
+        cpu_cmd,
         duration_sec=duration_sec,
         cancel_event=cancel_event,
         progress_cb=progress_cb,
@@ -595,6 +768,7 @@ def register_ffmpeg_edges(graph: ConversionGraph, *, ffmpeg_path: str = "") -> N
 
 
 __all__ = [
+    "build_video_encode_args",
     "extract_video_keyframe_bytes",
     "get_active_ffmpeg_pids",
     "parse_ffmpeg_progress_line",

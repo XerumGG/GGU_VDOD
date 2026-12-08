@@ -61,6 +61,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "end_time",
     "filename_pattern",
     "clean_sidecars",
+    "converter_device",
     "key_bindings",
     "scroll_speed",
     "zoom_percent",
@@ -504,9 +505,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 56 _settings_from_ui() keys
+        # Preserve all 57 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 56
+        assert len(snapshot) == 57
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync

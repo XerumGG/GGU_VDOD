@@ -1094,6 +1094,7 @@ class QtMainWindow(FramelessMainWindow):
         self.account_widget.session_count_changed.connect(self.nav_rail.set_session_count)
         self.test_inbox_widget.server_status_changed.connect(self.nav_rail.set_mailpit_online)
         self.converter_widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
+        self.converter_widget.device_changed.connect(self._on_converter_device_changed)
         if hasattr(self.account_widget, "table"):
             self.nav_rail.set_session_count(self.account_widget.table.rowCount())
 
@@ -2448,6 +2449,10 @@ class QtMainWindow(FramelessMainWindow):
             self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
             self.force_reencode_check.setChecked(bool(self._config.get("force_reencode", False)))
             self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
+            if hasattr(self, "converter_widget"):
+                self.converter_widget.set_selected_device_id(
+                    self._config.get("converter_device", "auto")
+                )
         finally:
             self._restoring_settings = False
         self._rebuild_preset_combo()
@@ -2732,6 +2737,11 @@ class QtMainWindow(FramelessMainWindow):
             "end_time": self.end_time_input.text().strip(),
             "filename_pattern": self.pattern_input.text().strip(),
             "clean_sidecars": self.clean_sidecars_check.isChecked(),
+            "converter_device": (
+                self.converter_widget.selected_device_id()
+                if hasattr(self, "converter_widget")
+                else str(self._config.get("converter_device", "auto") or "auto")
+            ),
             "key_bindings": dict(self._config.get("key_bindings", DEFAULT_KEY_BINDINGS)),
             "scroll_speed": clamp_scroll_speed(self._config.get("scroll_speed", SCROLL_SPEED_DEFAULT)),
             "zoom_percent": self.zoom_percent,
@@ -2751,6 +2761,13 @@ class QtMainWindow(FramelessMainWindow):
             "custom_presets": sanitize_custom_presets(self._config.get("custom_presets", [])),
             "active_preset_id": str(getattr(self, "_active_preset_id", "") or "").strip(),
         }
+
+    def _on_converter_device_changed(self, device_id: str) -> None:
+        if getattr(self, "_restoring_settings", False):
+            return
+        self._config["converter_device"] = str(device_id or "auto").strip() or "auto"
+        if self._persist_settings:
+            self._save_settings()
 
     def _is_audio_alerts_enabled(self) -> bool:
         if hasattr(self, "audio_alerts_act"):
@@ -4151,6 +4168,8 @@ class QtMainWindow(FramelessMainWindow):
             self.clipboard_watcher.refresh_theme(theme)
         if hasattr(self, "ffmpeg_status_label"):
             self._update_ffmpeg_status_label()
+        if hasattr(self, "converter_widget"):
+            self.converter_widget.refresh_theme(theme)
         self._refresh_queue_status_colors()
         sync_widget_tree_palettes(self, theme)
 

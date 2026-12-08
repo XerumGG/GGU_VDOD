@@ -22,6 +22,7 @@ from PySide6.QtGui import QImage, QImageReader
 from ..config.paths import get_default_ffmpeg_path, get_default_output_dir
 from .adapters import build_default_conversion_graph, extract_video_keyframe_bytes
 from .graph import ConversionCancelledError, ConversionGraph, ConversionRoute, normalize_ext
+from .hardware import detect_compute_devices
 from .probe import FileProbeInfo, probe_file
 
 
@@ -374,6 +375,51 @@ class QuickPreviewRunnable(QRunnable):
             pass
 
 
+class DeviceDetectSignals(QObject):
+    """Qt signals emitted by DeviceDetectRunnable."""
+
+    ready = Signal(object)
+    failed = Signal(str)
+
+
+class DeviceDetectRunnable(QRunnable):
+    """Background runnable probing available GPU/CPU compute devices off the UI thread."""
+
+    def __init__(
+        self,
+        *,
+        ffmpeg_path: str = "",
+        force_refresh: bool = False,
+        cancel_event: threading.Event | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__()
+        self.ffmpeg_path = ffmpeg_path
+        self.force_refresh = force_refresh
+        self.cancel_event = cancel_event
+        self.signals = DeviceDetectSignals(parent)
+
+    def run(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return
+        try:
+            devices = detect_compute_devices(
+                ffmpeg_path=self.ffmpeg_path,
+                force_refresh=self.force_refresh,
+            )
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                return
+            try:
+                self.signals.ready.emit(devices)
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.signals.failed.emit(str(exc))
+            except RuntimeError:
+                pass
+
+
 @dataclass
 class ConversionJob:
     """Mutable job descriptor tracked by ConversionQueueManager."""
@@ -385,6 +431,7 @@ class ConversionJob:
     job_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
     route: ConversionRoute | None = None
     prefer_engine: str = "auto"
+    device_id: str = "auto"
     options: dict[str, Any] = field(default_factory=dict)
     status: str = "queued"
     progress: float = 0.0
@@ -431,6 +478,7 @@ class _ConversionWorkerRunnable(QRunnable):
         opts = dict(job.options)
         opts.setdefault("src_ext", job.src_ext)
         opts.setdefault("dst_ext", job.dst_ext)
+        opts.setdefault("device_id", job.device_id or "auto")
 
         try:
             out_path = self._graph.execute_route(
@@ -509,6 +557,7 @@ class ConversionQueueManager(QObject):
         *,
         graph: ConversionGraph | None = None,
         prefer_engine: str | None = None,
+        device_id: str | None = None,
         options: dict[str, Any] | None = None,
     ) -> list[ConversionJob]:
         if graph is not None:
@@ -525,10 +574,16 @@ class ConversionQueueManager(QObject):
             for job in jobs:
                 if prefer_engine is not None:
                     job.prefer_engine = prefer_engine
+                if device_id is not None:
+                    job.device_id = str(device_id).strip() or "auto"
                 if options:
                     merged = dict(options)
                     merged.update(job.options)
                     job.options = merged
+                if job.device_id and "device_id" not in job.options:
+                    job.options["device_id"] = job.device_id
+                elif "device_id" in job.options and job.device_id == "auto":
+                    job.device_id = str(job.options["device_id"] or "auto").strip() or "auto"
                 if job.route is None:
                     job.route = active_graph.find_route(
                         job.src_ext,
@@ -617,6 +672,8 @@ class ConversionQueueManager(QObject):
 __all__ = [
     "ConversionJob",
     "ConversionQueueManager",
+    "DeviceDetectRunnable",
+    "DeviceDetectSignals",
     "QuickPreviewCache",
     "QuickPreviewResult",
     "QuickPreviewRunnable",

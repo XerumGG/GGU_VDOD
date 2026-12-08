@@ -79,6 +79,7 @@ _OPTIONAL_STR_KEYS = frozenset({
     "end_time",
     "filename_pattern",
     "active_preset_id",
+    "converter_device",
 })
 
 
@@ -212,6 +213,11 @@ def _normalize_settings(data) -> dict:
             merged["theme_colors"] = _coerce_theme_colors(value)
         elif key == "custom_presets":
             merged["custom_presets"] = sanitize_custom_presets(value)
+        elif key == "converter_device":
+            if isinstance(value, str) and value.strip():
+                merged["converter_device"] = value.strip()
+            else:
+                merged["converter_device"] = "auto"
         elif key in _BOOL_KEYS:
             merged[key] = _coerce_bool(value, merged[key])
         elif key in _NON_EMPTY_STR_KEYS:
@@ -263,6 +269,7 @@ def default_settings() -> dict:
         "clipboard_watcher_enabled": False,
         "clipboard_auto_start": False,
         # Local conversion
+        "converter_device": "auto",
         "force_reencode": False,
         "video_codec": "Auto",
         "video_bitrate": "",

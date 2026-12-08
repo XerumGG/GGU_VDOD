@@ -1,27 +1,49 @@
-"""Bento Universal File Converter workspace widget for GGU_VDOD."""
+"""Bento Universal File Converter 2x2 workspace widget with progressive slide-reveal."""
 
 from __future__ import annotations
 
 import logging
+import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import tempfile
 import threading
+import wave
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QRectF,
+    QSize,
+    Qt,
+    QThreadPool,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLayout,
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
@@ -40,18 +62,22 @@ from shiboken6 import isValid as _is_qt_valid
 from ...config.paths import get_default_ffmpeg_path, get_default_output_dir
 from ...converter import (
     TARGET_CATALOG,
+    ComputeDevice,
     ConversionGraph,
     ConversionRoute,
     FileProbeInfo,
     FormatSpec,
     build_default_conversion_graph,
-    get_format_category,
+    get_cached_compute_devices,
     normalize_ext,
     probe_file,
+    resolve_compute_device,
+    shorten_middle,
 )
 from ...converter.worker import (
     ConversionJob,
     ConversionQueueManager,
+    DeviceDetectRunnable,
     QuickPreviewCache,
     QuickPreviewResult,
     QuickPreviewRunnable,
@@ -59,9 +85,8 @@ from ...converter.worker import (
 )
 from ...services.i18n import t
 from .bubble_progress_banner import BubbleProgressBanner
-from .icons import media_placeholder_pixmap, themed_icon
+from .icons import themed_icon
 from .theme import (
-    MIN_FONT_SIZE,
     app_font_tokens,
     get_mono_font_family,
     normalize_theme,
@@ -71,15 +96,14 @@ from .theme import (
 
 logger = logging.getLogger(__name__)
 
-_CATEGORIES: tuple[tuple[str, str, str], ...] = (
-    ("All", "converter.cat_all", "All"),
-    ("Video", "converter.cat_video", "Video"),
-    ("Audio", "converter.cat_audio", "Audio"),
-    ("Image", "converter.cat_image", "Image"),
-    ("Vector", "converter.cat_vector", "Vector"),
-    ("Document", "converter.cat_document", "Document"),
-    ("Data", "converter.cat_data", "Data"),
-    ("Archive", "converter.cat_archive", "Archive"),
+# Single-row category strip: Vector maps into Image, Data maps into Doc so all 23 formats stay reachable.
+_CATEGORY_TABS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("All", "converter.cat_all", "All", ("All",)),
+    ("Video", "converter.cat_video", "Video", ("Video",)),
+    ("Audio", "converter.cat_audio", "Audio", ("Audio",)),
+    ("Image", "converter.cat_image", "Image", ("Image", "Vector")),
+    ("Document", "converter.cat_document", "Doc", ("Document", "Data")),
+    ("Archive", "converter.cat_archive", "Archive", ("Archive",)),
 )
 
 _ENGINE_MODES: tuple[tuple[str, str, str], ...] = (
@@ -90,85 +114,10 @@ _ENGINE_MODES: tuple[tuple[str, str, str], ...] = (
 )
 
 _DEST_MODES: tuple[tuple[str, str, str], ...] = (
-    ("source", "converter.dest_source", "Same folder as source"),
+    ("source", "converter.dest_same_short", "Same folder"),
     ("downloads", "converter.dest_downloads", "Downloads\\GGU_VDOD\\Converted"),
     ("custom", "converter.dest_custom", "Choose custom folder..."),
 )
-
-
-class _FlowLayout(QLayout):
-    """Lightweight wrapping flow layout for category pills."""
-
-    def __init__(self, parent: QWidget | None = None, margin: int = 0, spacing: int = 6) -> None:
-        super().__init__(parent)
-        self._items = []
-        self._spacing = spacing
-        self.setContentsMargins(margin, margin, margin, margin)
-
-    def addItem(self, item) -> None:
-        self._items.append(item)
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index: int):
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return None
-
-    def takeAt(self, index: int):
-        if 0 <= index < len(self._items):
-            return self._items.pop(index)
-        return None
-
-    def expandingDirections(self):
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, width: int) -> int:
-        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
-
-    def setGeometry(self, rect: QRect) -> None:
-        super().setGeometry(rect)
-        self._do_layout(rect, test_only=False)
-
-    def sizeHint(self) -> QSize:
-        return self.minimumSize()
-
-    def minimumSize(self) -> QSize:
-        size = QSize()
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        margins = self.contentsMargins()
-        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
-        return size
-
-    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
-        margins = self.contentsMargins()
-        effective = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
-        x = effective.x()
-        y = effective.y()
-        line_height = 0
-
-        for item in self._items:
-            widget = item.widget()
-            if widget is not None and not widget.isVisibleTo(self.parentWidget()):
-                continue
-            hint = item.sizeHint()
-            next_x = x + hint.width() + self._spacing
-            if next_x - self._spacing > effective.right() + 1 and line_height > 0:
-                x = effective.x()
-                y += line_height + self._spacing
-                next_x = x + hint.width() + self._spacing
-                line_height = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x = next_x
-            line_height = max(line_height, hint.height())
-
-        return y + line_height - rect.y() + margins.bottom()
 
 
 class _ConverterDropZone(QFrame):
@@ -182,37 +131,40 @@ class _ConverterDropZone(QFrame):
         self.setObjectName("ConverterDropZone")
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(68)
-        self.setMaximumHeight(82)
+        self.setMinimumHeight(64)
 
-        row = QHBoxLayout(self)
-        row.setContentsMargins(12, 8, 12, 8)
-        row.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(4)
+        outer.addStretch(1)
+
+        center_col = QVBoxLayout()
+        center_col.setContentsMargins(0, 0, 0, 0)
+        center_col.setSpacing(3)
+        center_col.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.icon_label = QLabel(self)
-        self.icon_label.setFixedSize(26, 26)
+        self.icon_label.setFixedSize(24, 24)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.icon_label.setStyleSheet("background: transparent;")
 
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
-
         self.title_label = QLabel(self)
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.title_label.setStyleSheet("background: transparent; font-weight: 600;")
 
         self.sub_label = QLabel(self)
         self.sub_label.setObjectName("muted")
-        self.sub_label.setWordWrap(True)
+        self.sub_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.sub_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
-        text_col.addWidget(self.title_label)
-        text_col.addWidget(self.sub_label)
+        center_col.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignCenter)
+        center_col.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignCenter)
+        center_col.addWidget(self.sub_label, 0, Qt.AlignmentFlag.AlignCenter)
 
-        row.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addLayout(text_col, 1)
+        outer.addLayout(center_col)
+        outer.addStretch(1)
 
     def _set_drag_active(self, active: bool) -> None:
         val = "true" if active else "false"
@@ -268,7 +220,7 @@ class _ConverterDropZone(QFrame):
 
 
 class _StagedFileRow(QFrame):
-    """Single compact staged file row with .EXT pill, probe details, and remove SVG button."""
+    """Compact staged file row with .EXT pill, middle-elided filename, metadata, and remove SVG button."""
 
     selected_requested = Signal(str)
     remove_requested = Signal(str)
@@ -277,13 +229,14 @@ class _StagedFileRow(QFrame):
         super().__init__(parent)
         self.setObjectName("ConverterFileRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(44)
+        self.setFixedHeight(40)
         self.path_key = os.path.normcase(os.path.abspath(str(path)))
         self.file_path = path
         self.probe = probe
+        self._full_name = probe.filename or path.name
 
         row = QHBoxLayout(self)
-        row.setContentsMargins(8, 4, 6, 4)
+        row.setContentsMargins(8, 3, 6, 3)
         row.setSpacing(8)
 
         self.ext_pill = QLabel(f".{probe.ext or 'FILE'}", self)
@@ -293,45 +246,63 @@ class _StagedFileRow(QFrame):
 
         info_col = QVBoxLayout()
         info_col.setContentsMargins(0, 0, 0, 0)
-        info_col.setSpacing(1)
+        info_col.setSpacing(0)
 
         self.name_label = QLabel(self)
         self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.name_label.setStyleSheet("background: transparent; font-weight: 600;")
-        self.name_label.setToolTip(str(path))
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name_label.setToolTip(self._full_name)
 
         self.meta_label = QLabel(self)
         self.meta_label.setObjectName("muted")
         self.meta_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         info_col.addWidget(self.name_label)
         info_col.addWidget(self.meta_label)
 
         self.remove_btn = QToolButton(self)
-        self.remove_btn.setFixedSize(24, 24)
-        self.remove_btn.setIconSize(QSize(13, 13))
+        self.remove_btn.setFixedSize(22, 22)
+        self.remove_btn.setIconSize(QSize(12, 12))
         self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.remove_btn.setStyleSheet("QToolButton { padding: 2px; border: none; background: transparent; border-radius: 6px; }")
+        self.remove_btn.setStyleSheet(
+            "QToolButton { padding: 2px; border: none; background: transparent; border-radius: 6px; }"
+        )
         self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self.path_key))
 
         row.addWidget(self.ext_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addLayout(info_col, 1)
         row.addWidget(self.remove_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        self.setToolTip(str(path))
         self.update_probe(probe)
 
     def update_probe(self, probe: FileProbeInfo) -> None:
         self.probe = probe
+        self._full_name = probe.filename or self.file_path.name
         self.ext_pill.setText(f".{probe.ext or 'FILE'}")
+        self.name_label.setToolTip(self._full_name)
+        self._refresh_elided_texts()
+
+    def _refresh_elided_texts(self) -> None:
+        avail_w = max(140, self.name_label.width() or (self.width() - 108))
         fm = QFontMetrics(self.name_label.font())
-        elided_name = fm.elidedText(probe.filename, Qt.TextElideMode.ElideMiddle, 230)
-        self.name_label.setText(elided_name)
-        meta_parts = [probe.size_text]
-        if probe.summary:
-            meta_parts.append(probe.summary)
+        self.name_label.setText(
+            fm.elidedText(self._full_name, Qt.TextElideMode.ElideMiddle, avail_w)
+        )
+        meta_parts = [self.probe.size_text]
+        if self.probe.summary:
+            meta_parts.append(self.probe.summary)
         meta_text = " · ".join(p for p in meta_parts if p)
         mfm = QFontMetrics(self.meta_label.font())
-        self.meta_label.setText(mfm.elidedText(meta_text, Qt.TextElideMode.ElideRight, 240))
+        self.meta_label.setText(
+            mfm.elidedText(meta_text, Qt.TextElideMode.ElideRight, avail_w)
+        )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._refresh_elided_texts()
 
     def set_selected(self, selected: bool) -> None:
         val = "true" if selected else "false"
@@ -348,12 +319,13 @@ class _StagedFileRow(QFrame):
 
 
 class _QuickPreviewVisual(QFrame):
-    """156x88px 16:9 visual canvas rendering image, audio waveform, or 4-line text snippet."""
+    """Edge-to-edge 16:9 visual canvas rendering image, keyframe, waveform, snippet, or idle icon."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("QuickPreviewVisual")
-        self.setFixedSize(156, 88)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(200, 112)
         self._kind = "idle"
         self._image: QImage | None = None
         self._bars: list[float] = []
@@ -385,7 +357,11 @@ class _QuickPreviewVisual(QFrame):
 
     def _active_tokens(self):
         app = QApplication.instance()
-        raw = self._theme if isinstance(self._theme, dict) else (app.property("ggu_theme") if app is not None else None)
+        raw = (
+            self._theme
+            if isinstance(self._theme, dict)
+            else (app.property("ggu_theme") if app is not None else None)
+        )
         resolved = normalize_theme(raw) if isinstance(raw, dict) else None
         return resolved, theme_palette_tokens(resolved)
 
@@ -404,8 +380,8 @@ class _QuickPreviewVisual(QFrame):
         if self._image is not None and not self._image.isNull():
             pm = QPixmap.fromImage(self._image)
             scaled = pm.scaled(
-                max(1, w - 6),
-                max(1, h - 6),
+                max(1, w - 12),
+                max(1, h - 12),
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
@@ -417,50 +393,51 @@ class _QuickPreviewVisual(QFrame):
 
         if self._kind == "audio" and self._bars:
             bars = self._bars[:36]
-            pad_x = 10.0
-            pad_y = 12.0
-            avail_w = max(10.0, w - pad_x * 2)
-            avail_h = max(12.0, h - pad_y * 2)
+            pad_x = max(18.0, w * 0.08)
+            pad_y = max(18.0, h * 0.16)
+            avail_w = max(16.0, w - pad_x * 2)
+            avail_h = max(16.0, h - pad_y * 2)
             step = avail_w / max(1, len(bars))
-            bar_w = max(1.8, step * 0.58)
+            bar_w = max(2.2, step * 0.56)
             bar_color = QColor(tokens["accent"])
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(bar_color)
             mid_y = h / 2.0
             for idx, amp in enumerate(bars):
-                bar_h = max(4.0, min(avail_h, amp * avail_h))
+                bar_h = max(5.0, min(avail_h, amp * avail_h))
                 bx = pad_x + idx * step + (step - bar_w) / 2.0
                 by = mid_y - bar_h / 2.0
-                painter.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), 1.2, 1.2)
+                painter.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), 1.5, 1.5)
             painter.end()
             return
 
         if self._snippet:
-            lines = [ln.rstrip() for ln in self._snippet.splitlines() if ln.strip()][:4]
+            lines = [ln.rstrip() for ln in self._snippet.splitlines() if ln.strip()][:8]
             if lines:
                 font = QFont(get_mono_font_family())
-                font.setPointSize(max(7, app_font_tokens()["pt_sm"] - 1))
+                font.setPointSize(max(8, app_font_tokens()["pt_sm"]))
                 painter.setFont(font)
                 painter.setPen(QColor(tokens["text"]))
                 fm = painter.fontMetrics()
-                line_h = max(12, fm.height() + 1)
-                y = 10
-                max_w = max(20, w - 16)
+                line_h = max(14, fm.height() + 3)
+                y = 14
+                max_w = max(40, w - 24)
                 for ln in lines:
                     elided = fm.elidedText(ln, Qt.TextElideMode.ElideRight, max_w)
-                    painter.drawText(8, y + fm.ascent(), elided)
+                    painter.drawText(12, y + fm.ascent(), elided)
                     y += line_h
-                    if y > h - 6:
+                    if y > h - 10:
                         break
                 painter.end()
                 return
 
         if self._kind == "idle":
-            placeholder = media_placeholder_pixmap(w - 8, h - 8, theme=resolved)
-            if not placeholder.isNull():
-                painter.drawPixmap(4, 4, placeholder)
-                painter.end()
-                return
+            pm = themed_icon("preview", theme=resolved, color=tokens["muted"], size=36).pixmap(
+                QSize(36, 36)
+            )
+            painter.drawPixmap((w - pm.width()) // 2, (h - pm.height()) // 2, pm)
+            painter.end()
+            return
 
         icon_name = {
             "Video": "video",
@@ -471,9 +448,33 @@ class _QuickPreviewVisual(QFrame):
             "Data": "preview",
             "Archive": "folder",
         }.get(self._category, "preview")
-        pm = themed_icon(icon_name, theme=resolved, color=tokens["muted"], size=28).pixmap(QSize(28, 28))
+        pm = themed_icon(icon_name, theme=resolved, color=tokens["muted"], size=34).pixmap(
+            QSize(34, 34)
+        )
         painter.drawPixmap((w - pm.width()) // 2, (h - pm.height()) // 2, pm)
         painter.end()
+
+
+class _TopRowHost(QWidget):
+    """Transparent top-row host that positions Input Files and Convert To during slide-reveal."""
+
+    def __init__(self, on_resize, size_provider, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ConverterTopRowHost")
+        self.setStyleSheet("QWidget#ConverterTopRowHost { background: transparent; }")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._on_resize = on_resize
+        self._size_provider = size_provider
+
+    def sizeHint(self) -> QSize:
+        return self._size_provider(minimum=False)
+
+    def minimumSizeHint(self) -> QSize:
+        return self._size_provider(minimum=True)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._on_resize()
 
 
 def _reveal_path_in_explorer(path: Path) -> None:
@@ -495,9 +496,10 @@ def _reveal_path_in_explorer(path: Path) -> None:
 
 
 class ConverterWorkspaceWidget(QWidget):
-    """Universal File Converter Bento workspace with instant quick preview and queue."""
+    """Minimal 2x2 Universal File Converter workspace with progressive slide-reveal and GPU selection."""
 
     staged_count_changed = Signal(int)
+    device_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -510,6 +512,13 @@ class ConverterWorkspaceWidget(QWidget):
         self._preview_cancel_event = threading.Event()
         self._preview_seq = 0
 
+        self._device_pool = QThreadPool(self)
+        self._device_pool.setMaxThreadCount(1)
+        self._device_cancel_event = threading.Event()
+        self._detected_devices: tuple[ComputeDevice, ...] = get_cached_compute_devices()
+        self._devices_probed: bool = bool(self._detected_devices)
+        self._selected_device_id: str = "auto"
+
         self._queue_manager = ConversionQueueManager(self, max_workers=2, graph=self._graph)
         self._queue_manager.job_started.connect(self._on_job_started)
         self._queue_manager.job_progress.connect(self._on_job_progress)
@@ -520,6 +529,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._staged_paths: list[Path] = []
         self._staged_probes: dict[str, FileProbeInfo] = {}
         self._staged_rows: dict[str, _StagedFileRow] = {}
+        self._temp_sample_files: list[Path] = []
         self._selected_path_key: str = ""
         self._active_category: str = "All"
         self._selected_target_ext: str = "MP4"
@@ -532,14 +542,28 @@ class ConverterWorkspaceWidget(QWidget):
         self._jobs_by_id: dict[str, ConversionJob] = {}
         self._cat_buttons: dict[str, QPushButton] = {}
         self._format_tiles: dict[str, tuple[FormatSpec, QToolButton]] = {}
-        self._tile_columns = 6
+        self._tile_columns = 8
         self._log_count = 0
+        self._qp_full_name = ""
+
+        self._reveal_progress = 0.0
+        self._target_revealed = False
+        self._reveal_anim = QVariantAnimation(self)
+        self._reveal_anim.setDuration(300)
+        self._reveal_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._reveal_anim.valueChanged.connect(self._on_reveal_anim_value)
+        self._reveal_anim.finished.connect(self._on_reveal_anim_finished)
+        self._target_opacity_effect: QGraphicsOpacityEffect | None = None
 
         self._init_ui()
+        self._populate_device_combo()
         self.refresh_theme()
         self.retranslate_ui()
         self._refresh_target_grid()
         self._update_route_and_actions()
+        self._sync_staged_empty_state()
+        self._apply_top_row_geometry()
+        self._start_device_probe()
 
     def _build_graph(self) -> ConversionGraph:
         ffmpeg_exe = get_default_ffmpeg_path()
@@ -547,214 +571,165 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _active_theme_and_tokens(self, theme=None):
         app = QApplication.instance()
-        raw = theme if isinstance(theme, dict) else (app.property("ggu_theme") if app is not None else None)
+        raw = (
+            theme
+            if isinstance(theme, dict)
+            else (app.property("ggu_theme") if app is not None else None)
+        )
         resolved = normalize_theme(raw) if isinstance(raw, dict) else None
         return resolved, theme_palette_tokens(resolved)
 
+    def _top_row_size_hint(self, *, minimum: bool) -> QSize:
+        if minimum:
+            in_h = self.input_card.minimumSizeHint().height() if hasattr(self, "input_card") else 220
+            return QSize(420, max(210, min(275, in_h)))
+        return QSize(960, 290)
+
     def _init_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 12)
-        outer.setSpacing(12)
+        self._main_grid = QGridLayout(self)
+        self._main_grid.setContentsMargins(16, 12, 16, 12)
+        self._main_grid.setHorizontalSpacing(12)
+        self._main_grid.setVerticalSpacing(12)
+        self._main_grid.setRowStretch(0, 1)
+        self._main_grid.setRowStretch(1, 1)
+        self._main_grid.setColumnStretch(0, 44)
+        self._main_grid.setColumnStretch(1, 56)
 
-        top_bento = QHBoxLayout()
-        top_bento.setContentsMargins(0, 0, 0, 0)
-        top_bento.setSpacing(12)
+        self._top_row_host = _TopRowHost(
+            self._apply_top_row_geometry,
+            self._top_row_size_hint,
+            self,
+        )
+        self.input_card = self._build_input_card(self._top_row_host)
 
-        self.input_card = self._build_input_card()
-        self.target_card = self._build_target_card()
-        top_bento.addWidget(self.input_card, 46)
-        top_bento.addWidget(self.target_card, 54)
-        outer.addLayout(top_bento, 0)
+        self._target_clip = QWidget(self._top_row_host)
+        self._target_clip.setObjectName("ConverterTargetClip")
+        self._target_clip.setStyleSheet("QWidget#ConverterTargetClip { background: transparent; }")
+        self._target_clip.setMinimumSize(0, 0)
+        self.target_card = self._build_target_card(self._target_clip)
 
+        self._main_grid.addWidget(self._top_row_host, 0, 0, 1, 2)
+
+        self.quick_preview_card = self._build_quick_preview_card()
         self.bottom_card = self._build_bottom_card()
-        outer.addWidget(self.bottom_card, 1)
+        self._main_grid.addWidget(self.quick_preview_card, 1, 0)
+        self._main_grid.addWidget(self.bottom_card, 1, 1)
 
-    def _build_input_card(self) -> QFrame:
-        card = QFrame(self)
+    def _build_input_card(self, parent: QWidget) -> QFrame:
+        card = QFrame(parent)
         card.setObjectName("ConverterInputCard")
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
 
-        # Header
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
-        hdr.setSpacing(8)
-        hdr_text = QVBoxLayout()
-        hdr_text.setContentsMargins(0, 0, 0, 0)
-        hdr_text.setSpacing(1)
+        hdr.setSpacing(6)
         self.input_title_lbl = QLabel(card)
         self.input_title_lbl.setObjectName("sectionTitle")
-        self.input_sub_lbl = QLabel(card)
-        self.input_sub_lbl.setObjectName("muted")
-        hdr_text.addWidget(self.input_title_lbl)
-        hdr_text.addWidget(self.input_sub_lbl)
+
+        self.add_sample_btn = QPushButton(card)
+        self.add_sample_btn.setObjectName("ConverterCompactBtn")
+        self.add_sample_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_sample_btn.clicked.connect(self.stage_sample_file)
 
         self.add_files_btn = QPushButton(card)
+        self.add_files_btn.setObjectName("ConverterCompactBtn")
         self.add_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_files_btn.clicked.connect(self._browse_files)
 
         self.clear_files_btn = QPushButton(card)
+        self.clear_files_btn.setObjectName("ConverterCompactBtn")
         self.clear_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_files_btn.clicked.connect(self.clear_staged_files)
 
-        hdr.addLayout(hdr_text, 1)
+        hdr.addWidget(self.input_title_lbl, 1)
+        hdr.addWidget(self.add_sample_btn, 0)
         hdr.addWidget(self.add_files_btn, 0)
         hdr.addWidget(self.clear_files_btn, 0)
         layout.addLayout(hdr)
 
-        # Drop Zone
         self.drop_zone = _ConverterDropZone(card)
         self.drop_zone.files_dropped.connect(self.stage_files)
         self.drop_zone.clicked.connect(self._browse_files)
-        layout.addWidget(self.drop_zone)
+        layout.addWidget(self.drop_zone, 1)
 
-        # Staged Files Scroll Area
         self.staged_scroll = QScrollArea(card)
         self.staged_scroll.setWidgetResizable(True)
         self.staged_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.staged_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.staged_scroll.setMinimumHeight(86)
-        self.staged_scroll.setMaximumHeight(145)
+        self.staged_scroll.setMinimumHeight(72)
         self.staged_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self._staged_container = QWidget()
         self._staged_container.setObjectName("ConverterStagedContainer")
-        self._staged_container.setStyleSheet("QWidget#ConverterStagedContainer { background: transparent; }")
+        self._staged_container.setStyleSheet(
+            "QWidget#ConverterStagedContainer { background: transparent; }"
+        )
         self._staged_layout = QVBoxLayout(self._staged_container)
         self._staged_layout.setContentsMargins(0, 0, 2, 0)
         self._staged_layout.setSpacing(5)
-
-        self.empty_staged_lbl = QLabel(self._staged_container)
-        self.empty_staged_lbl.setObjectName("muted")
-        self.empty_staged_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_staged_lbl.setWordWrap(True)
-        self._staged_layout.addWidget(self.empty_staged_lbl)
         self._staged_layout.addStretch(1)
 
         self.staged_scroll.setWidget(self._staged_container)
+        self.staged_scroll.hide()
         layout.addWidget(self.staged_scroll, 1)
-
-        # Quick Preview pinned at bottom
-        self.quick_preview_box = QFrame(card)
-        self.quick_preview_box.setObjectName("QuickPreviewBox")
-        qp_root = QVBoxLayout(self.quick_preview_box)
-        qp_root.setContentsMargins(10, 8, 10, 8)
-        qp_root.setSpacing(6)
-
-        qp_hdr = QHBoxLayout()
-        qp_hdr.setContentsMargins(0, 0, 0, 0)
-        qp_hdr.setSpacing(6)
-        self.qp_title_lbl = QLabel(self.quick_preview_box)
-        self.qp_title_lbl.setObjectName("muted")
-        self.qp_latency_badge = QLabel(self.quick_preview_box)
-        self.qp_latency_badge.setObjectName("QuickPreviewLatencyBadge")
-        self.qp_latency_badge.setProperty("state", "idle")
-        qp_hdr.addWidget(self.qp_title_lbl)
-        qp_hdr.addStretch(1)
-        qp_hdr.addWidget(self.qp_latency_badge)
-        qp_root.addLayout(qp_hdr)
-
-        qp_body = QHBoxLayout()
-        qp_body.setContentsMargins(0, 0, 0, 0)
-        qp_body.setSpacing(10)
-
-        self.qp_visual = _QuickPreviewVisual(self.quick_preview_box)
-        qp_body.addWidget(self.qp_visual, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        qp_info = QVBoxLayout()
-        qp_info.setContentsMargins(0, 0, 0, 0)
-        qp_info.setSpacing(4)
-        self.qp_filename_lbl = QLabel(self.quick_preview_box)
-        self.qp_filename_lbl.setWordWrap(True)
-        self.qp_filename_lbl.setStyleSheet("background: transparent; font-weight: 600;")
-
-        self.qp_details_lbl = QLabel(self.quick_preview_box)
-        self.qp_details_lbl.setObjectName("muted")
-        self.qp_details_lbl.setWordWrap(True)
-
-        self._qp_chips_row = QHBoxLayout()
-        self._qp_chips_row.setContentsMargins(0, 0, 0, 0)
-        self._qp_chips_row.setSpacing(5)
-        self._qp_chips: list[QLabel] = []
-        for _ in range(3):
-            chip = QLabel(self.quick_preview_box)
-            chip.setObjectName("ConverterPreviewChip")
-            chip.hide()
-            self._qp_chips.append(chip)
-            self._qp_chips_row.addWidget(chip)
-        self._qp_chips_row.addStretch(1)
-
-        qp_info.addWidget(self.qp_filename_lbl)
-        qp_info.addWidget(self.qp_details_lbl)
-        qp_info.addLayout(self._qp_chips_row)
-        qp_info.addStretch(1)
-
-        qp_body.addLayout(qp_info, 1)
-        qp_root.addLayout(qp_body)
-        layout.addWidget(self.quick_preview_box, 0)
 
         return card
 
-    def _build_target_card(self) -> QFrame:
-        card = QFrame(self)
+    def _build_target_card(self, parent: QWidget) -> QFrame:
+        card = QFrame(parent)
         card.setObjectName("ConverterTargetCard")
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
 
-        # Header
+        # Header: Convert To + inline ConverterFormatSearch
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(8)
-        hdr_text = QVBoxLayout()
-        hdr_text.setContentsMargins(0, 0, 0, 0)
-        hdr_text.setSpacing(1)
         self.target_title_lbl = QLabel(card)
         self.target_title_lbl.setObjectName("sectionTitle")
-        self.target_sub_lbl = QLabel(card)
-        self.target_sub_lbl.setObjectName("muted")
-        hdr_text.addWidget(self.target_title_lbl)
-        hdr_text.addWidget(self.target_sub_lbl)
 
-        self.formats_count_lbl = QLabel(card)
-        self.formats_count_lbl.setObjectName("ConverterPreviewChip")
-
-        hdr.addLayout(hdr_text, 1)
-        hdr.addWidget(self.formats_count_lbl, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(hdr)
-
-        # Search
         self.format_search = QLineEdit(card)
         self.format_search.setObjectName("ConverterFormatSearch")
         self.format_search.setClearButtonEnabled(True)
+        self.format_search.setMinimumWidth(140)
+        self.format_search.setMaximumWidth(230)
         self.format_search.textChanged.connect(lambda _txt: self._refresh_target_grid())
-        layout.addWidget(self.format_search)
 
-        # Category pills (wrapping flow layout so zero clipping at 1280px)
-        cat_host = QWidget(card)
-        cat_host.setObjectName("ConverterCatHost")
-        cat_host.setStyleSheet("QWidget#ConverterCatHost { background: transparent; }")
-        self._cat_flow = _FlowLayout(cat_host, margin=0, spacing=5)
-        for cat_key, _loc_key, fallback in _CATEGORIES:
-            btn = QPushButton(fallback, cat_host)
+        hdr.addWidget(self.target_title_lbl, 1)
+        hdr.addWidget(self.format_search, 0)
+        layout.addLayout(hdr)
+
+        # Clean single-row category tab bar
+        self.cat_tab_bar = QFrame(card)
+        self.cat_tab_bar.setObjectName("ConverterCatTabBar")
+        cat_row = QHBoxLayout(self.cat_tab_bar)
+        cat_row.setContentsMargins(2, 2, 2, 2)
+        cat_row.setSpacing(3)
+        for cat_key, _loc_key, fallback, _mapped in _CATEGORY_TABS:
+            btn = QPushButton(fallback, self.cat_tab_bar)
             btn.setObjectName("ConverterCatPill")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(lambda _checked=False, ck=cat_key: self._on_category_clicked(ck))
             self._cat_buttons[cat_key] = btn
-            self._cat_flow.addWidget(btn)
-        layout.addWidget(cat_host)
+            cat_row.addWidget(btn)
+        layout.addWidget(self.cat_tab_bar, 0)
 
         # Deduplicated Format Grid (each TARGET_CATALOG entry created ONCE)
         self.format_grid_host = QWidget(card)
         self.format_grid_host.setObjectName("ConverterFormatGridHost")
-        self.format_grid_host.setStyleSheet("QWidget#ConverterFormatGridHost { background: transparent; }")
+        self.format_grid_host.setStyleSheet(
+            "QWidget#ConverterFormatGridHost { background: transparent; }"
+        )
         self.format_grid_layout = QGridLayout(self.format_grid_host)
         self.format_grid_layout.setContentsMargins(0, 0, 0, 0)
-        self.format_grid_layout.setSpacing(6)
+        self.format_grid_layout.setSpacing(4)
 
         for spec in TARGET_CATALOG:
             tile = QToolButton(self.format_grid_host)
@@ -764,48 +739,54 @@ class ConverterWorkspaceWidget(QWidget):
             tile.setCursor(Qt.CursorShape.PointingHandCursor)
             tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             tile.setToolTip(f"{spec.ext} ({spec.category} - {spec.engine})\n{spec.description}")
-            tile.clicked.connect(lambda _checked=False, ext=spec.ext: self._on_format_selected(ext))
+            tile.clicked.connect(
+                lambda _checked=False, ext=spec.ext: self._on_format_selected(ext)
+            )
             self._format_tiles[spec.ext] = (spec, tile)
 
         layout.addWidget(self.format_grid_host, 0)
 
         # Route Banner
         self.route_banner = BubbleProgressBanner(card)
+        self.route_banner.setMinimumHeight(38)
         layout.addWidget(self.route_banner, 0)
 
-        # 2-Column Options Row
+        # 3-Column Inline Options Strip (Engine | Save | Device)
         opts_row = QHBoxLayout()
         opts_row.setContentsMargins(0, 0, 0, 0)
-        opts_row.setSpacing(10)
+        opts_row.setSpacing(8)
 
-        eng_col = QVBoxLayout()
-        eng_col.setContentsMargins(0, 0, 0, 0)
-        eng_col.setSpacing(3)
-        self.engine_route_lbl = QLabel(card)
-        self.engine_route_lbl.setObjectName("muted")
         self.engine_combo = QComboBox(card)
         self.engine_combo.setObjectName("ConverterEngineCombo")
+        self.engine_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.engine_combo.setMinimumContentsLength(8)
         for key, _loc_key, fallback in _ENGINE_MODES:
             self.engine_combo.addItem(fallback, key)
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
-        eng_col.addWidget(self.engine_route_lbl)
-        eng_col.addWidget(self.engine_combo)
 
-        dest_col = QVBoxLayout()
-        dest_col.setContentsMargins(0, 0, 0, 0)
-        dest_col.setSpacing(3)
-        self.save_dest_lbl = QLabel(card)
-        self.save_dest_lbl.setObjectName("muted")
         self.dest_combo = QComboBox(card)
         self.dest_combo.setObjectName("ConverterDestCombo")
+        self.dest_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.dest_combo.setMinimumContentsLength(8)
         for key, _loc_key, fallback in _DEST_MODES:
             self.dest_combo.addItem(fallback, key)
         self.dest_combo.currentIndexChanged.connect(self._on_dest_changed)
-        dest_col.addWidget(self.save_dest_lbl)
-        dest_col.addWidget(self.dest_combo)
 
-        opts_row.addLayout(eng_col, 1)
-        opts_row.addLayout(dest_col, 1)
+        self.device_combo = QComboBox(card)
+        self.device_combo.setObjectName("ConverterDeviceCombo")
+        self.device_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.device_combo.setMinimumContentsLength(10)
+        self.device_combo.currentIndexChanged.connect(self._on_device_combo_changed)
+
+        opts_row.addWidget(self.engine_combo, 10)
+        opts_row.addWidget(self.dest_combo, 11)
+        opts_row.addWidget(self.device_combo, 13)
         layout.addLayout(opts_row)
 
         layout.addStretch(1)
@@ -839,12 +820,56 @@ class ConverterWorkspaceWidget(QWidget):
         self._sync_format_tile_selection()
         return card
 
+    def _build_quick_preview_card(self) -> QFrame:
+        card = QFrame(self)
+        card.setObjectName("QuickPreviewCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        self.qp_header = QFrame(card)
+        self.qp_header.setObjectName("QuickPreviewHeader")
+        hdr = QHBoxLayout(self.qp_header)
+        hdr.setContentsMargins(0, 0, 0, 6)
+        hdr.setSpacing(8)
+
+        self.qp_title_lbl = QLabel(self.qp_header)
+        self.qp_title_lbl.setObjectName("sectionTitle")
+
+        self.qp_filename_lbl = QLabel(self.qp_header)
+        self.qp_filename_lbl.setStyleSheet("background: transparent; font-weight: 600;")
+        self.qp_filename_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+
+        self.qp_latency_badge = QLabel(self.qp_header)
+        self.qp_latency_badge.setObjectName("QuickPreviewLatencyBadge")
+        self.qp_latency_badge.setProperty("state", "idle")
+        self.qp_latency_badge.hide()
+
+        self.qp_details_lbl = QLabel(self.qp_header)
+        self.qp_details_lbl.setObjectName("muted")
+        self.qp_details_lbl.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        hdr.addWidget(self.qp_title_lbl, 0)
+        hdr.addWidget(self.qp_filename_lbl, 1)
+        hdr.addWidget(self.qp_latency_badge, 0)
+        hdr.addWidget(self.qp_details_lbl, 0)
+        layout.addWidget(self.qp_header, 0)
+
+        self.qp_visual = _QuickPreviewVisual(card)
+        layout.addWidget(self.qp_visual, 1)
+        return card
+
     def _build_bottom_card(self) -> QFrame:
         card = QFrame(self)
         card.setObjectName("ConverterBottomCard")
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
 
         bar = QHBoxLayout()
@@ -873,10 +898,12 @@ class ConverterWorkspaceWidget(QWidget):
         tab_row.addWidget(self.log_tab_btn)
 
         self.open_output_btn = QPushButton(card)
+        self.open_output_btn.setObjectName("ConverterCompactBtn")
         self.open_output_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_output_btn.clicked.connect(self._open_output_folder)
 
         self.clear_queue_btn = QPushButton(card)
+        self.clear_queue_btn.setObjectName("ConverterCompactBtn")
         self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
 
@@ -888,11 +915,10 @@ class ConverterWorkspaceWidget(QWidget):
 
         self.bottom_stack = QStackedWidget(card)
 
-        # Page 0: Conversion Queue Table + Empty hint
         queue_page = QWidget(self.bottom_stack)
         qp_layout = QVBoxLayout(queue_page)
         qp_layout.setContentsMargins(0, 0, 0, 0)
-        qp_layout.setSpacing(4)
+        qp_layout.setSpacing(0)
 
         self.queue_table = QTableWidget(0, 6, queue_page)
         self.queue_table.setObjectName("ConverterQueueTable")
@@ -914,14 +940,8 @@ class ConverterWorkspaceWidget(QWidget):
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(5, 96)
 
-        self.queue_empty_lbl = QLabel(queue_page)
-        self.queue_empty_lbl.setObjectName("muted")
-        self.queue_empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
         qp_layout.addWidget(self.queue_table, 1)
-        qp_layout.addWidget(self.queue_empty_lbl, 0)
 
-        # Page 1: Engine Log Box
         self.log_box = QPlainTextEdit(self.bottom_stack)
         self.log_box.setObjectName("ConverterLogBox")
         self.log_box.setReadOnly(True)
@@ -932,6 +952,263 @@ class ConverterWorkspaceWidget(QWidget):
 
         self._switch_bottom_tab(0)
         return card
+
+    # --- Progressive Slide-Reveal Geometry & Animation ---
+
+    def is_convert_panel_revealed(self) -> bool:
+        """Return True when staged files exist and Convert To panel is revealed."""
+        return bool(self._target_revealed)
+
+    def reveal_progress(self) -> float:
+        """Return current slide-reveal progress in [0.0, 1.0]."""
+        return float(self._reveal_progress)
+
+    def reveal_animation_duration_ms(self) -> int:
+        """Return slide-reveal QVariantAnimation duration in milliseconds."""
+        return int(self._reveal_anim.duration())
+
+    def _set_convert_panel_revealed(self, revealed: bool, *, animate: bool = True) -> None:
+        want = bool(revealed)
+        if want == self._target_revealed and (
+            (want and abs(self._reveal_progress - 1.0) < 1e-3)
+            or (not want and abs(self._reveal_progress) < 1e-3)
+        ):
+            return
+        self._target_revealed = want
+        target_val = 1.0 if want else 0.0
+        if not animate:
+            self._reveal_anim.stop()
+            self._reveal_progress = target_val
+            self._clear_target_opacity_effect()
+            self._apply_top_row_geometry()
+            return
+
+        self._reveal_anim.stop()
+        self._reveal_anim.setStartValue(float(self._reveal_progress))
+        self._reveal_anim.setEndValue(target_val)
+        self._ensure_target_opacity_effect()
+        self._reveal_anim.start()
+
+    def _ensure_target_opacity_effect(self) -> None:
+        if not _is_qt_valid(self.target_card):
+            return
+        if self._target_opacity_effect is None or not _is_qt_valid(self._target_opacity_effect):
+            self._target_opacity_effect = QGraphicsOpacityEffect(self.target_card)
+            self.target_card.setGraphicsEffect(self._target_opacity_effect)
+        self._target_opacity_effect.setOpacity(max(0.0, min(1.0, self._reveal_progress)))
+
+    def _clear_target_opacity_effect(self) -> None:
+        if _is_qt_valid(self.target_card) and self.target_card.graphicsEffect() is not None:
+            self.target_card.setGraphicsEffect(None)
+        self._target_opacity_effect = None
+
+    def _on_reveal_anim_value(self, value) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        self._reveal_progress = max(0.0, min(1.0, float(value)))
+        if self._target_opacity_effect is not None and _is_qt_valid(self._target_opacity_effect):
+            self._target_opacity_effect.setOpacity(self._reveal_progress)
+        self._apply_top_row_geometry()
+
+    def _on_reveal_anim_finished(self) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        self._reveal_progress = 1.0 if self._target_revealed else 0.0
+        self._clear_target_opacity_effect()
+        self._apply_top_row_geometry()
+
+    def _compute_revealed_column_widths(self, host_w: int, gap: int) -> tuple[int, int]:
+        cell_left = self._main_grid.cellRect(1, 0).width() if hasattr(self, "_main_grid") else 0
+        cell_right = self._main_grid.cellRect(1, 1).width() if hasattr(self, "_main_grid") else 0
+        if cell_left > 0 and cell_right > 0 and (cell_left + cell_right + gap) <= host_w + 2:
+            return cell_left, host_w - gap - cell_left
+        avail = max(0, host_w - gap)
+        left_w = round(avail * 0.44)
+        return left_w, max(0, avail - left_w)
+
+    def _apply_top_row_geometry(self) -> None:
+        if not hasattr(self, "_top_row_host") or not _is_qt_valid(self._top_row_host):
+            return
+        host_w = max(0, self._top_row_host.width())
+        host_h = max(0, self._top_row_host.height())
+        if host_w <= 0 or host_h <= 0:
+            if self._reveal_progress <= 0.001:
+                self.target_card.setMaximumWidth(0)
+                self.target_card.hide()
+                self._target_clip.hide()
+            return
+
+        gap = self._main_grid.horizontalSpacing()
+        if gap < 0:
+            gap = 12
+
+        p = max(0.0, min(1.0, self._reveal_progress))
+        revealed_left_w, revealed_target_w = self._compute_revealed_column_widths(host_w, gap)
+        if p <= 0.001:
+            self.input_card.setGeometry(0, 0, host_w, host_h)
+            self._target_clip.setGeometry(host_w, 0, 0, host_h)
+            self._target_clip.hide()
+            self.target_card.setMaximumWidth(0)
+            self.target_card.setGeometry(0, 0, 0, host_h)
+            self.target_card.hide()
+            return
+
+        self.target_card.setMaximumWidth(16777215)
+        if not self._target_clip.isVisible():
+            self._target_clip.show()
+        if not self.target_card.isVisible():
+            self.target_card.show()
+
+        gap_eff = round(gap * min(1.0, p * 2.0)) if p < 0.999 else gap
+        if p >= 0.999:
+            input_w = revealed_left_w
+            target_w = revealed_target_w
+        else:
+            target_w = max(1, round(revealed_target_w * p))
+            input_w = max(0, host_w - gap_eff - target_w)
+
+        self.input_card.setGeometry(0, 0, input_w, host_h)
+        self._target_clip.setGeometry(input_w + gap_eff, 0, target_w, host_h)
+        full_w = max(target_w, revealed_target_w)
+        self.target_card.setGeometry(0, 0, full_w, host_h)
+        self._update_tile_columns_for_width(full_w)
+
+    def _update_tile_columns_for_width(self, card_w: int) -> None:
+        inner_w = max(240, card_w - 24)
+        max_tile_w = 56
+        for _spec, tile in self._format_tiles.values():
+            max_tile_w = max(max_tile_w, tile.minimumSizeHint().width())
+        spacing = self.format_grid_layout.horizontalSpacing()
+        if spacing < 0:
+            spacing = 4
+        new_cols = max(5, min(12, (inner_w + spacing) // max(54, max_tile_w + spacing)))
+        if new_cols != self._tile_columns:
+            self._tile_columns = new_cols
+            self._refresh_target_grid()
+
+    # --- Async GPU/CPU Device Detection & Combo Wiring ---
+
+    def _start_device_probe(self) -> None:
+        runnable = DeviceDetectRunnable(
+            ffmpeg_path=get_default_ffmpeg_path() or "",
+            force_refresh=False,
+            cancel_event=self._device_cancel_event,
+            parent=self,
+        )
+        runnable.signals.ready.connect(self._on_devices_detected)
+        runnable.signals.failed.connect(self._on_device_detect_failed)
+        self._device_pool.start(runnable)
+
+    def _on_devices_detected(self, devices: object) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        self._detected_devices = tuple(devices) if isinstance(devices, (list, tuple)) else ()
+        self._devices_probed = True
+        self._populate_device_combo()
+        self._update_route_and_actions()
+
+    def _on_device_detect_failed(self, err: str) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        logger.debug("Async compute device probe failed: %s", err)
+        self._devices_probed = True
+        self._populate_device_combo()
+        self._update_route_and_actions()
+
+    def _format_auto_device_label(self) -> str:
+        cpu_label = t("converter.device_cpu", "CPU · Software")
+        if self._detected_devices:
+            resolved = resolve_compute_device("auto", self._detected_devices)
+            if resolved.backend != "cpu":
+                tag = (
+                    f"GPU {resolved.gpu_index} · {resolved.short_tag}"
+                    if resolved.gpu_index is not None
+                    else resolved.short_tag
+                )
+            else:
+                tag = cpu_label
+        else:
+            tag = cpu_label
+        return t("converter.device_auto_fmt", "{short_tag} (Auto)", short_tag=tag)
+
+    def _populate_device_combo(self) -> None:
+        if not hasattr(self, "device_combo") or not _is_qt_valid(self.device_combo):
+            return
+        target_id = self._selected_device_id or "auto"
+        cpu_label = t("converter.device_cpu", "CPU · Software")
+        with self._block_signals(self.device_combo):
+            self.device_combo.clear()
+            self.device_combo.addItem(self._format_auto_device_label(), "auto")
+            seen_ids = {"auto"}
+            for dev in self._detected_devices:
+                if not dev.device_id or dev.device_id in seen_ids:
+                    continue
+                seen_ids.add(dev.device_id)
+                label = cpu_label if dev.backend == "cpu" else dev.display_label
+                self.device_combo.addItem(label, dev.device_id)
+            if "cpu" not in seen_ids:
+                self.device_combo.addItem(cpu_label, "cpu")
+
+            idx = self.device_combo.findData(target_id)
+            if idx >= 0:
+                self.device_combo.setCurrentIndex(idx)
+            elif self._devices_probed:
+                self._selected_device_id = "auto"
+                self.device_combo.setCurrentIndex(0)
+            else:
+                self.device_combo.setCurrentIndex(0)
+            self.device_combo.setToolTip(self.device_combo.currentText())
+
+    @staticmethod
+    def _block_signals(widget):
+        class _Guard:
+            def __enter__(self_g):
+                self_g._prev = widget.blockSignals(True)
+
+            def __exit__(self_g, *_exc):
+                widget.blockSignals(self_g._prev)
+
+        return _Guard()
+
+    def selected_device_id(self) -> str:
+        """Return the currently selected compute device ID ('auto', 'cpu', 'nvenc:0', etc.)."""
+        return str(self._selected_device_id or "auto").strip() or "auto"
+
+    def set_selected_device_id(self, device_id: str | None) -> None:
+        """Set active compute device ID without emitting device_changed."""
+        norm = str(device_id or "auto").strip() or "auto"
+        self._selected_device_id = norm
+        if hasattr(self, "device_combo") and _is_qt_valid(self.device_combo):
+            idx = self.device_combo.findData(norm)
+            with self._block_signals(self.device_combo):
+                if idx >= 0:
+                    self.device_combo.setCurrentIndex(idx)
+                elif self._devices_probed:
+                    self._selected_device_id = "auto"
+                    self.device_combo.setCurrentIndex(0)
+            self.device_combo.setToolTip(self.device_combo.currentText())
+        self._update_route_and_actions()
+
+    def _on_device_combo_changed(self, _index: int) -> None:
+        data = str(self.device_combo.currentData() or "auto").strip() or "auto"
+        self._selected_device_id = data
+        self.device_combo.setToolTip(self.device_combo.currentText())
+        self._update_route_and_actions()
+        self.device_changed.emit(data)
+
+    def _active_device_banner_tag(self) -> str:
+        cpu_label = t("converter.device_cpu", "CPU · Software")
+        dev_id = self.selected_device_id()
+        if not self._detected_devices:
+            return cpu_label if dev_id.lower() == "cpu" else ""
+        resolved = resolve_compute_device(dev_id, self._detected_devices)
+        if resolved.backend == "cpu":
+            return cpu_label
+        if resolved.gpu_index is not None:
+            return f"GPU {resolved.gpu_index} · {resolved.short_tag}"
+        return resolved.short_tag
+
+    # --- Bottom Tabs, Categories, Format Grid ---
 
     def _switch_bottom_tab(self, index: int) -> None:
         idx = 1 if int(index) == 1 else 0
@@ -969,9 +1246,15 @@ class ConverterWorkspaceWidget(QWidget):
             tile.style().unpolish(tile)
             tile.style().polish(tile)
 
+    def _allowed_categories_for_active_tab(self) -> tuple[str, ...]:
+        for cat_key, _loc_key, _fallback, mapped in _CATEGORY_TABS:
+            if cat_key == self._active_category:
+                return mapped
+        return ("All",)
+
     def _refresh_target_grid(self) -> None:
         query = self.format_search.text().strip().lower()
-        active_cat = self._active_category
+        allowed_cats = self._allowed_categories_for_active_tab()
         prefer_engine = self._current_prefer_engine()
 
         active_src_ext = ""
@@ -988,9 +1271,9 @@ class ConverterWorkspaceWidget(QWidget):
             self.format_grid_layout.takeAt(0)
 
         visible_count = 0
-        cols = max(4, min(8, self._tile_columns))
+        cols = max(5, min(12, self._tile_columns))
         for spec, tile in self._format_tiles.values():
-            cat_match = active_cat == "All" or spec.category == active_cat
+            cat_match = "All" in allowed_cats or spec.category in allowed_cats
             text_match = (
                 not query
                 or query in spec.ext.lower()
@@ -1011,18 +1294,16 @@ class ConverterWorkspaceWidget(QWidget):
                 self.format_grid_layout.addWidget(tile, row, col)
                 visible_count += 1
 
-        self.formats_count_lbl.setText(
-            t("converter.formats_count", "{count} formats", count=visible_count)
-        )
-
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        grid_w = self.format_grid_host.width() if hasattr(self, "format_grid_host") else 0
-        if grid_w > 0:
-            new_cols = max(4, min(8, grid_w // 80))
-            if new_cols != self._tile_columns:
-                self._tile_columns = new_cols
-                self._refresh_target_grid()
+        self._apply_top_row_geometry()
+        self._refresh_qp_filename_elide()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_top_row_geometry()
+
+    # --- File Staging, Sample Generation & Quick Preview ---
 
     def _browse_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -1034,11 +1315,62 @@ class ConverterWorkspaceWidget(QWidget):
         if files:
             self.stage_files([Path(f) for f in files])
 
-    def stage_files(self, paths: list[Path | str]) -> None:
-        """Stage one or more local files, probe metadata, and preview the latest selection."""
-        existing = {
+    def stage_sample_file(self) -> Path | None:
+        """Generate and stage a tiny temporary sample file inside $TEMP (never repo or %LOCALAPPDATA%)."""
+        sample_dir = Path(tempfile.gettempdir()) / "ggu_vdod_samples"
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        existing_keys = {
             os.path.normcase(os.path.abspath(str(p))) for p in self._staged_paths
         }
+
+        png_path = sample_dir / "sample_image.png"
+        wav_path = sample_dir / "sample_audio.wav"
+        json_path = sample_dir / "sample_data.json"
+
+        chosen: Path | None = None
+        if os.path.normcase(os.path.abspath(str(png_path))) not in existing_keys:
+            img = QImage(160, 90, QImage.Format.Format_ARGB32)
+            img.fill(QColor("#1e293b"))
+            painter = QPainter(img)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#38bdf8"))
+            painter.drawRoundedRect(24, 18, 112, 54, 10, 10)
+            painter.setBrush(QColor("#0f172a"))
+            painter.drawEllipse(64, 29, 32, 32)
+            painter.end()
+            if img.save(str(png_path), "PNG"):
+                chosen = png_path
+        elif os.path.normcase(os.path.abspath(str(wav_path))) not in existing_keys:
+            sample_rate = 8000
+            n_frames = int(sample_rate * 0.25)
+            frames = b"".join(
+                struct.pack("<h", int(12000 * math.sin(2.0 * math.pi * 440.0 * i / sample_rate)))
+                for i in range(n_frames)
+            )
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(frames)
+            chosen = wav_path
+        else:
+            json_path.write_text(
+                '[\n  {"id": 1, "name": "Sample", "status": "ready"}\n]\n',
+                encoding="utf-8",
+            )
+            chosen = json_path
+
+        if chosen is not None and chosen.is_file():
+            if chosen not in self._temp_sample_files:
+                self._temp_sample_files.append(chosen)
+            self.stage_files([chosen])
+            return chosen
+        return None
+
+    def stage_files(self, paths: list[Path | str]) -> None:
+        """Stage one or more local files, probe metadata, reveal Convert To, and preview latest."""
+        existing = {os.path.normcase(os.path.abspath(str(p))) for p in self._staged_paths}
         added_keys: list[str] = []
         for raw in paths:
             p = Path(raw)
@@ -1060,6 +1392,7 @@ class ConverterWorkspaceWidget(QWidget):
 
         if added_keys:
             self._sync_staged_empty_state()
+            self._set_convert_panel_revealed(True, animate=True)
             self.staged_count_changed.emit(len(self._staged_paths))
             target_key = added_keys[0] if not self._selected_path_key else added_keys[-1]
             self.select_staged_file(target_key)
@@ -1068,9 +1401,10 @@ class ConverterWorkspaceWidget(QWidget):
         row = _StagedFileRow(path, probe, self._staged_container)
         row.selected_requested.connect(self.select_staged_file)
         row.remove_requested.connect(self.remove_staged_file)
-        _, tokens = self._active_theme_and_tokens()
-        resolved, _ = self._active_theme_and_tokens()
-        row.remove_btn.setIcon(themed_icon("close", theme=resolved, color=tokens["muted"], size=13))
+        resolved, tokens = self._active_theme_and_tokens()
+        row.remove_btn.setIcon(
+            themed_icon("close", theme=resolved, color=tokens["muted"], size=12)
+        )
         insert_idx = max(0, self._staged_layout.count() - 1)
         self._staged_layout.insertWidget(insert_idx, row)
         self._staged_rows[row.path_key] = row
@@ -1078,7 +1412,8 @@ class ConverterWorkspaceWidget(QWidget):
     def remove_staged_file(self, path_key: str) -> None:
         """Remove a single staged file by normalized key."""
         self._staged_paths = [
-            p for p in self._staged_paths
+            p
+            for p in self._staged_paths
             if os.path.normcase(os.path.abspath(str(p))) != path_key
         ]
         self._staged_probes.pop(path_key, None)
@@ -1095,12 +1430,14 @@ class ConverterWorkspaceWidget(QWidget):
             else:
                 self._reset_quick_preview()
         self._sync_staged_empty_state()
+        if not self._staged_paths:
+            self._set_convert_panel_revealed(False, animate=True)
         self._refresh_target_grid()
         self._update_route_and_actions()
         self.staged_count_changed.emit(len(self._staged_paths))
 
     def clear_staged_files(self) -> None:
-        """Remove all staged input files and reset quick preview."""
+        """Remove all staged input files, reset quick preview, and collapse Convert To panel."""
         for row in list(self._staged_rows.values()):
             self._staged_layout.removeWidget(row)
             row.deleteLater()
@@ -1109,6 +1446,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._staged_probes.clear()
         self._selected_path_key = ""
         self._sync_staged_empty_state()
+        self._set_convert_panel_revealed(False, animate=True)
         self._reset_quick_preview()
         self._refresh_target_grid()
         self._update_route_and_actions()
@@ -1116,8 +1454,18 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _sync_staged_empty_state(self) -> None:
         has_files = bool(self._staged_paths)
-        self.empty_staged_lbl.setVisible(not has_files)
+        self.staged_scroll.setVisible(has_files)
         self.clear_files_btn.setEnabled(has_files)
+        input_layout = self.input_card.layout()
+        if input_layout is not None:
+            input_layout.setStretchFactor(self.drop_zone, 0 if has_files else 1)
+            input_layout.setStretchFactor(self.staged_scroll, 1 if has_files else 0)
+        if has_files:
+            self.drop_zone.setMinimumHeight(60)
+            self.drop_zone.setMaximumHeight(74)
+        else:
+            self.drop_zone.setMinimumHeight(100)
+            self.drop_zone.setMaximumHeight(16777215)
 
     def select_staged_file(self, path_key: str) -> None:
         """Select a staged file, trigger instant QuickPreviewCache/runnable, and update route."""
@@ -1135,18 +1483,24 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _reset_quick_preview(self) -> None:
         self._preview_seq += 1
+        self._qp_full_name = ""
         resolved, _ = self._active_theme_and_tokens()
         self.qp_visual.set_idle(theme=resolved)
-        self.qp_latency_badge.setText(t("converter.qp_idle", "Idle"))
+        self.qp_latency_badge.setText("")
         self.qp_latency_badge.setProperty("state", "idle")
-        self.qp_latency_badge.style().unpolish(self.qp_latency_badge)
-        self.qp_latency_badge.style().polish(self.qp_latency_badge)
-        self.qp_filename_lbl.setText(
-            t("converter.qp_placeholder", "Select or drop any file to inspect an instant preview.")
-        )
+        self.qp_latency_badge.hide()
+        self.qp_filename_lbl.setText("")
+        self.qp_filename_lbl.setToolTip("")
         self.qp_details_lbl.setText("")
-        for chip in self._qp_chips:
-            chip.hide()
+
+    def _refresh_qp_filename_elide(self) -> None:
+        if not self._qp_full_name:
+            return
+        avail = max(120, self.qp_filename_lbl.width() or 220)
+        fm = QFontMetrics(self.qp_filename_lbl.font())
+        self.qp_filename_lbl.setText(
+            fm.elidedText(self._qp_full_name, Qt.TextElideMode.ElideMiddle, avail)
+        )
 
     def _trigger_quick_preview(self, path: Path) -> None:
         self._preview_seq += 1
@@ -1172,7 +1526,7 @@ class ConverterWorkspaceWidget(QWidget):
         runnable = QuickPreviewRunnable(
             path,
             cache=self._preview_cache,
-            max_size=(312, 176),
+            max_size=(640, 360),
             custom_ffmpeg_path=get_default_ffmpeg_path() or "",
             cancel_event=self._preview_cancel_event,
             parent=self,
@@ -1212,33 +1566,23 @@ class ConverterWorkspaceWidget(QWidget):
         self.qp_latency_badge.setProperty("state", "ready")
         self.qp_latency_badge.style().unpolish(self.qp_latency_badge)
         self.qp_latency_badge.style().polish(self.qp_latency_badge)
+        self.qp_latency_badge.show()
 
         if probe is not None:
-            fm = QFontMetrics(self.qp_filename_lbl.font())
-            self.qp_filename_lbl.setText(
-                fm.elidedText(probe.filename, Qt.TextElideMode.ElideMiddle, 220)
-            )
+            self._qp_full_name = probe.filename or result.path.name
+            self.qp_filename_lbl.setToolTip(self._qp_full_name)
+            self._refresh_qp_filename_elide()
             detail_parts = [probe.size_text]
             if probe.summary:
                 detail_parts.append(probe.summary)
             self.qp_details_lbl.setText(" · ".join(p for p in detail_parts if p))
 
-            chip_values = [probe.ext, probe.category]
-            if probe.codec:
-                chip_values.append(probe.codec.upper())
-            elif probe.width and probe.height:
-                chip_values.append(f"{probe.width}x{probe.height}")
-            for idx, chip in enumerate(self._qp_chips):
-                if idx < len(chip_values) and chip_values[idx]:
-                    chip.setText(chip_values[idx])
-                    chip.show()
-                else:
-                    chip.hide()
-
     def _on_preview_failed(self, seq: int, path_str: str, err: str) -> None:
         if self._shutting_down or seq != self._preview_seq or not _is_qt_valid(self):
             return
         self.qp_details_lbl.setText(err)
+
+    # --- Engine, Destination, Route Banner & Conversion Queue ---
 
     def _current_prefer_engine(self) -> str:
         return str(self.engine_combo.currentData() or "auto")
@@ -1262,13 +1606,13 @@ class ConverterWorkspaceWidget(QWidget):
             if chosen:
                 self._custom_output_dir = Path(chosen)
                 self._last_dest_mode = "custom"
+                self._retranslate_dest_combo()
                 self.dest_combo.setToolTip(str(self._custom_output_dir))
             else:
                 idx = self.dest_combo.findData(self._last_dest_mode)
                 if idx >= 0:
-                    self.dest_combo.blockSignals(True)
-                    self.dest_combo.setCurrentIndex(idx)
-                    self.dest_combo.blockSignals(False)
+                    with self._block_signals(self.dest_combo):
+                        self.dest_combo.setCurrentIndex(idx)
         else:
             self._last_dest_mode = mode
             self.dest_combo.setToolTip("")
@@ -1292,12 +1636,14 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _update_route_and_actions(self) -> None:
         route, src_ext, unreachable = self._active_route()
+        device_tag = self._active_device_banner_tag()
         if not self._queue_manager.is_running():
             self.route_banner.set_route(
                 route,
                 src_ext=src_ext,
                 dst_ext=self._selected_target_ext,
                 unreachable=unreachable,
+                device_tag=device_tag,
             )
             if unreachable:
                 self.route_banner.set_state("unreachable")
@@ -1345,6 +1691,8 @@ class ConverterWorkspaceWidget(QWidget):
         prefer_engine = self._current_prefer_engine()
         dest_mode = self._current_dest_mode()
         dst_ext = self._selected_target_ext
+        device_id = self.selected_device_id()
+        device_tag = self._active_device_banner_tag()
         jobs: list[ConversionJob] = []
 
         for src_path in self._staged_paths:
@@ -1370,6 +1718,7 @@ class ConverterWorkspaceWidget(QWidget):
                 dst_ext=dst_ext,
                 route=route,
                 prefer_engine=prefer_engine,
+                device_id=device_id,
             )
             jobs.append(job)
 
@@ -1385,6 +1734,7 @@ class ConverterWorkspaceWidget(QWidget):
             jobs[0].route,
             src_ext=jobs[0].src_ext,
             dst_ext=jobs[0].dst_ext,
+            device_tag=device_tag,
         )
         self.route_banner.set_progress(0.0)
         self.route_banner.set_state("running")
@@ -1395,7 +1745,12 @@ class ConverterWorkspaceWidget(QWidget):
         self.cancel_btn.setEnabled(True)
         self.convert_btn.setEnabled(False)
 
-        self._queue_manager.start_jobs(jobs, graph=self._graph, prefer_engine=prefer_engine)
+        self._queue_manager.start_jobs(
+            jobs,
+            graph=self._graph,
+            prefer_engine=prefer_engine,
+            device_id=device_id,
+        )
         self._update_bottom_tab_counts()
         return jobs
 
@@ -1410,8 +1765,9 @@ class ConverterWorkspaceWidget(QWidget):
         idx_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.queue_table.setItem(row_idx, 0, idx_item)
 
-        file_item = QTableWidgetItem(job.src_path.name)
-        file_item.setToolTip(str(job.src_path))
+        full_name = job.src_path.name
+        file_item = QTableWidgetItem(shorten_middle(full_name, 30))
+        file_item.setToolTip(full_name)
         self.queue_table.setItem(row_idx, 1, file_item)
 
         route_text = (
@@ -1440,9 +1796,10 @@ class ConverterWorkspaceWidget(QWidget):
             themed_icon("external_link", theme=resolved, color=tokens["text"], size=13)
         )
         reveal_btn.setStyleSheet("QPushButton { padding: 2px 8px; min-height: 20px; }")
-        reveal_btn.clicked.connect(lambda _c=False, jid=job.job_id: self._reveal_job_output(jid))
+        reveal_btn.clicked.connect(
+            lambda _c=False, jid=job.job_id: self._reveal_job_output(jid)
+        )
         self.queue_table.setCellWidget(row_idx, 5, reveal_btn)
-        self.queue_empty_lbl.hide()
 
     def _reveal_job_output(self, job_id: str) -> None:
         job = self._jobs_by_id.get(job_id)
@@ -1471,6 +1828,7 @@ class ConverterWorkspaceWidget(QWidget):
                 job.route,
                 src_ext=job.src_ext,
                 dst_ext=job.dst_ext,
+                device_tag=self._active_device_banner_tag(),
             )
         row_idx = self._job_rows.get(job_id)
         if row_idx is not None and row_idx < self.queue_table.rowCount():
@@ -1516,16 +1874,17 @@ class ConverterWorkspaceWidget(QWidget):
                     status_item.setForeground(QColor(tokens["warn"]))
 
             pbar = self._job_progress_bars.get(job_id)
-            if pbar is not None and _is_qt_valid(pbar):
-                if success:
-                    pbar.setValue(100)
+            if pbar is not None and _is_qt_valid(pbar) and success:
+                pbar.setValue(100)
 
             reveal_btn = self.queue_table.cellWidget(row_idx, 5)
             if isinstance(reveal_btn, QPushButton):
                 reveal_btn.setEnabled(bool(success and job is not None and job.dst_path.exists()))
 
         if success and job is not None:
-            self._append_log(f"[Done] {job.src_path.name} -> {job.dst_path.name} ({job.elapsed_sec:.2f}s)")
+            self._append_log(
+                f"[Done] {job.src_path.name} -> {job.dst_path.name} ({job.elapsed_sec:.2f}s)"
+            )
 
     def _on_queue_finished(self) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -1536,7 +1895,9 @@ class ConverterWorkspaceWidget(QWidget):
         self.cancel_btn.setEnabled(False)
 
         jobs = list(self._jobs_by_id.values())
-        if any(j.status == "completed" for j in jobs) and not any(j.status == "failed" for j in jobs):
+        if any(j.status == "completed" for j in jobs) and not any(
+            j.status == "failed" for j in jobs
+        ):
             self.route_banner.set_state("completed")
         elif any(j.status == "failed" for j in jobs):
             self.route_banner.set_state("failed")
@@ -1572,7 +1933,6 @@ class ConverterWorkspaceWidget(QWidget):
         self._queue_manager.clear()
         active_ids = {j.job_id for j in self._queue_manager.jobs()}
         for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
-            # Keep active rows only
             keep = False
             for jid, r_idx in self._job_rows.items():
                 if r_idx == row_idx and jid in active_ids:
@@ -1581,7 +1941,6 @@ class ConverterWorkspaceWidget(QWidget):
             if not keep:
                 self.queue_table.removeRow(row_idx)
 
-        # Rebuild index maps cleanly
         new_rows: dict[str, int] = {}
         new_bars: dict[str, QProgressBar] = {}
         new_jobs: dict[str, ConversionJob] = {}
@@ -1589,7 +1948,6 @@ class ConverterWorkspaceWidget(QWidget):
             self._job_rows.clear()
             self._job_progress_bars.clear()
             self._jobs_by_id.clear()
-            self.queue_empty_lbl.show()
         else:
             for idx, job in enumerate(self._queue_manager.jobs()):
                 new_rows[job.job_id] = idx
@@ -1632,6 +1990,8 @@ class ConverterWorkspaceWidget(QWidget):
             t("converter.tab_log", "Engine Log ({count})", count=self._log_count)
         )
 
+    # --- Theme & Localization ---
+
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event is not None and event.type() in (
@@ -1648,27 +2008,37 @@ class ConverterWorkspaceWidget(QWidget):
         try:
             resolved, tokens = self._active_theme_and_tokens(theme)
 
-            self.add_files_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=16))
-            self.clear_files_btn.setIcon(themed_icon("trash", theme=resolved, color=tokens["text"], size=16))
+            self.add_files_btn.setIcon(
+                themed_icon("folder", theme=resolved, color=tokens["text"], size=14)
+            )
+            self.clear_files_btn.setIcon(
+                themed_icon("trash", theme=resolved, color=tokens["text"], size=14)
+            )
             self.drop_zone.icon_label.setPixmap(
-                themed_icon("convert", theme=resolved, color=tokens["accent"], size=22).pixmap(QSize(22, 22))
+                themed_icon("convert", theme=resolved, color=tokens["accent"], size=22).pixmap(
+                    QSize(22, 22)
+                )
             )
             self.convert_btn.setIcon(
                 themed_icon("convert", theme=resolved, color=tokens["accent_fg"], size=16)
             )
-            self.pause_btn.setIcon(themed_icon("pause", theme=resolved, color=tokens["text"], size=15))
-            self.cancel_btn.setIcon(themed_icon("cancel", theme=resolved, color=tokens["text"], size=15))
+            self.pause_btn.setIcon(
+                themed_icon("pause", theme=resolved, color=tokens["text"], size=15)
+            )
+            self.cancel_btn.setIcon(
+                themed_icon("cancel", theme=resolved, color=tokens["text"], size=15)
+            )
             self.open_output_btn.setIcon(
-                themed_icon("folder", theme=resolved, color=tokens["text"], size=15)
+                themed_icon("folder", theme=resolved, color=tokens["text"], size=14)
             )
             self.clear_queue_btn.setIcon(
-                themed_icon("trash", theme=resolved, color=tokens["text"], size=15)
+                themed_icon("trash", theme=resolved, color=tokens["text"], size=14)
             )
 
             for row in self._staged_rows.values():
                 if _is_qt_valid(row):
                     row.remove_btn.setIcon(
-                        themed_icon("close", theme=resolved, color=tokens["muted"], size=13)
+                        themed_icon("close", theme=resolved, color=tokens["muted"], size=12)
                     )
 
             for row_idx in range(self.queue_table.rowCount()):
@@ -1684,80 +2054,68 @@ class ConverterWorkspaceWidget(QWidget):
         finally:
             self._applying_theme = False
 
+    def _retranslate_engine_combo(self) -> None:
+        auto_short = t("converter.engine_auto", "Auto (Fastest Native)").split("(")[0].strip()
+        labels = (
+            t("converter.engine_prefix", "Engine: {value}", value=auto_short),
+            t("converter.engine_prefix", "Engine: {value}", value="FFmpeg"),
+            t("converter.engine_prefix", "Engine: {value}", value="Pillow"),
+            t("converter.engine_prefix", "Engine: {value}", value="Pandoc"),
+        )
+        for idx, text in enumerate(labels):
+            if idx < self.engine_combo.count():
+                self.engine_combo.setItemText(idx, text)
+
+    def _retranslate_dest_combo(self) -> None:
+        same_short = t("converter.dest_same_short", "Same folder")
+        downloads_short = t("converter.dest_downloads", "Downloads\\GGU_VDOD\\Converted")
+        custom_val = (
+            self._custom_output_dir.name or str(self._custom_output_dir)
+            if self._custom_output_dir is not None
+            else t("converter.dest_custom", "Choose custom folder...")
+        )
+        labels = (
+            t("converter.save_prefix", "Save: {value}", value=same_short),
+            t("converter.save_prefix", "Save: {value}", value=downloads_short),
+            t("converter.save_prefix", "Save: {value}", value=custom_val),
+        )
+        for idx, text in enumerate(labels):
+            if idx < self.dest_combo.count():
+                self.dest_combo.setItemText(idx, text)
+
     def retranslate_ui(self) -> None:
         """Retranslate all Converter workspace strings using active locale."""
         if not _is_qt_valid(self):
             return
         self.input_title_lbl.setText(t("converter.input_title", "Input Files"))
-        self.input_sub_lbl.setText(
-            t("converter.input_sub", "Auto-detected via FFprobe & magic bytes")
-        )
+        self.add_sample_btn.setText(t("converter.add_sample", "+ Sample"))
         self.add_files_btn.setText(t("converter.add_files", "+ Add"))
-        self.clear_files_btn.setText(t("converter.clear", "Clear"))
+        self.clear_files_btn.setText(t("converter.clear_short", "Clear"))
         self.drop_zone.title_label.setText(
-            t("converter.drop_title", "Drop files here or click to browse")
+            t("converter.drop_title", "Click to select a file")
         )
         self.drop_zone.sub_label.setText(
-            t(
-                "converter.drop_sub",
-                "Video, audio, images, documents, data & archives — batch supported",
-            )
-        )
-        self.empty_staged_lbl.setText(
-            t("converter.empty_staged", "No files staged. Drop files above or click + Add.")
+            t("converter.drop_sub", "or drag and drop")
         )
         self.qp_title_lbl.setText(t("converter.quick_preview", "Quick Preview"))
-        if not self._selected_path_key:
-            self.qp_latency_badge.setText(t("converter.qp_idle", "Idle"))
-            self.qp_filename_lbl.setText(
-                t(
-                    "converter.qp_placeholder",
-                    "Select or drop any file to inspect an instant preview.",
-                )
-            )
 
         self.target_title_lbl.setText(t("converter.convert_to", "Convert To"))
-        self.target_sub_lbl.setText(
-            t(
-                "converter.convert_sub",
-                "Deduplicated formats · optimal multi-hop engine auto-selected",
-            )
-        )
-        self.format_search.setPlaceholderText(
-            t(
-                "converter.search_placeholder",
-                "Search target format (e.g. gif, mp4, webp, flac, pdf, svg)...",
-            )
-        )
-        for cat_key, loc_key, fallback in _CATEGORIES:
+        self.format_search.setPlaceholderText(t("converter.search_placeholder", "Search"))
+        for cat_key, loc_key, fallback, _mapped in _CATEGORY_TABS:
             btn = self._cat_buttons.get(cat_key)
             if btn is not None:
                 btn.setText(t(loc_key, fallback))
 
-        self.engine_route_lbl.setText(t("converter.engine_route", "Engine route"))
-        for idx, (_key, loc_key, fallback) in enumerate(_ENGINE_MODES):
-            if idx < self.engine_combo.count():
-                self.engine_combo.setItemText(idx, t(loc_key, fallback))
-
-        self.save_dest_lbl.setText(t("converter.save_dest", "Save destination"))
-        for idx, (_key, loc_key, fallback) in enumerate(_DEST_MODES):
-            if idx < self.dest_combo.count():
-                self.dest_combo.setItemText(idx, t(loc_key, fallback))
+        self._retranslate_engine_combo()
+        self._retranslate_dest_combo()
+        self._populate_device_combo()
 
         self.pause_btn.setText(
             t("converter.resume", "Resume") if self._paused else t("converter.pause", "Pause")
         )
         self.cancel_btn.setText(t("converter.cancel", "Cancel"))
-        self.open_output_btn.setText(
-            t("converter.open_output_folder", "Open Output Folder")
-        )
-        self.clear_queue_btn.setText(t("converter.clear_queue", "Clear Queue"))
-        self.queue_empty_lbl.setText(
-            t(
-                "converter.queue_empty",
-                "Select a target format above and click Convert to run the multi-hop pipeline.",
-            )
-        )
+        self.open_output_btn.setText(t("converter.open_folder", "Open Folder"))
+        self.clear_queue_btn.setText(t("converter.clear_short", "Clear"))
         self.queue_table.setHorizontalHeaderLabels([
             t("converter.col_idx", "#"),
             t("converter.col_file", "File"),
@@ -1777,15 +2135,25 @@ class ConverterWorkspaceWidget(QWidget):
         self._update_route_and_actions()
 
     def shutdown(self) -> None:
-        """Stop preview/conversion pools and banner timer cleanly on app close."""
+        """Stop preview/device/conversion pools and banner/reveal animations cleanly on close."""
         self._shutting_down = True
         self._preview_cancel_event.set()
+        self._device_cancel_event.set()
+        self._reveal_anim.stop()
         self.route_banner.shutdown()
         self._preview_pool.waitForDone(1500)
+        self._device_pool.waitForDone(1500)
         if self._queue_manager.is_running():
             self._queue_manager.cancel_all()
             self._queue_manager.wait_for_done(2500)
         self._preview_cache.clear()
+        for sample_path in self._temp_sample_files:
+            try:
+                if sample_path.is_file():
+                    sample_path.unlink()
+            except OSError:
+                pass
+        self._temp_sample_files.clear()
 
 
 __all__ = ["ConverterWorkspaceWidget"]

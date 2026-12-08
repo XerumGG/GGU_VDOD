@@ -38,6 +38,7 @@ hiddenimports = [
     'ggu_vdod.conversion.options',
     'ggu_vdod.converter',
     'ggu_vdod.converter.graph',
+    'ggu_vdod.converter.hardware',
     'ggu_vdod.converter.probe',
     'ggu_vdod.converter.worker',
     'ggu_vdod.converter.adapters',

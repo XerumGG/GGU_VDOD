@@ -88,6 +88,7 @@ class BubbleProgressBanner(QFrame):
         self._src_ext = ""
         self._dst_ext = ""
         self._unreachable = False
+        self._device_tag = ""
         self._bubbles = _create_bubbles()
         self._last_tick = time.perf_counter()
         self._elapsed_anim = 0.0
@@ -177,12 +178,14 @@ class BubbleProgressBanner(QFrame):
         src_ext: str = "",
         dst_ext: str = "",
         unreachable: bool = False,
+        device_tag: str = "",
     ) -> None:
-        """Update displayed route node chain and step/engine summary."""
+        """Update displayed route node chain, step/engine summary, and optional HW device tag."""
         self._route = route
         self._src_ext = str(src_ext or "").strip().upper()
         self._dst_ext = str(dst_ext or "").strip().upper()
         self._unreachable = bool(unreachable)
+        self._device_tag = str(device_tag or "").strip()
         self._rebuild_chain()
 
     def _clear_chain(self) -> None:
@@ -221,7 +224,25 @@ class BubbleProgressBanner(QFrame):
             engines_list = list(self._route.engines) if self._route.engines else ["Native"]
             engines_text = " + ".join(engines_list)
             steps = max(1, int(self._route.steps))
-            if steps == 1:
+            uses_ffmpeg = any(str(eng).strip().lower() == "ffmpeg" for eng in engines_list)
+            if uses_ffmpeg and self._device_tag:
+                if steps == 1:
+                    summary = t(
+                        "converter.route_step_single_hw",
+                        "{steps} step · {engines} ({device})",
+                        steps=steps,
+                        engines=engines_text,
+                        device=self._device_tag,
+                    )
+                else:
+                    summary = t(
+                        "converter.route_step_plural_hw",
+                        "{steps} steps · {engines} ({device})",
+                        steps=steps,
+                        engines=engines_text,
+                        device=self._device_tag,
+                    )
+            elif steps == 1:
                 summary = t(
                     "converter.route_step_single",
                     "{steps} step · {engines}",
