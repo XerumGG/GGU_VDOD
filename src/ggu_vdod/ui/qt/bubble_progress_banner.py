@@ -26,7 +26,13 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _is_qt_valid
 
-from ...converter.graph import ConversionRoute
+try:
+    from ...converter.models import ConversionRoute
+except ImportError:
+    try:
+        from ...converter.graph import ConversionRoute
+    except ImportError:
+        ConversionRoute = object  # type: ignore
 from ...services.i18n import t
 from .icons import themed_icon
 from .theme import (
@@ -202,8 +208,31 @@ class BubbleProgressBanner(QFrame):
     def _rebuild_chain(self) -> None:
         self._clear_chain()
 
-        if self._route is not None and self._route.hops:
-            hops = self._route.hops
+        if self._route is not None:
+            hops_attr = getattr(self._route, "hops", None)
+            engines_attr = getattr(self._route, "engines", None)
+            steps_attr = getattr(self._route, "steps", None)
+            edges_attr = getattr(self._route, "edges", None)
+
+            if hops_attr:
+                hops = list(hops_attr)
+                engines_list = list(engines_attr) if engines_attr else ["Native"]
+                steps = max(1, int(steps_attr or len(hops) - 1 or 1))
+            elif edges_attr:
+                edges_list = list(edges_attr)
+                hops = [str(edges_list[0].src).upper()] + [str(e.dst).upper() for e in edges_list]
+                engines_list = [str(getattr(e, "handler_id", "Native")) for e in edges_list]
+                steps = max(1, len(edges_list))
+            else:
+                hops = []
+                engines_list = []
+                steps = 0
+        else:
+            hops = []
+            engines_list = []
+            steps = 0
+
+        if hops:
             last_idx = len(hops) - 1
             for idx, hop in enumerate(hops):
                 chip = QLabel(hop, self._chain_widget)
@@ -221,10 +250,8 @@ class BubbleProgressBanner(QFrame):
                     self._chain_layout.addWidget(chev)
                     self._chevrons.append(chev)
 
-            engines_list = list(self._route.engines) if self._route.engines else ["Native"]
-            engines_text = " + ".join(engines_list)
-            steps = max(1, int(self._route.steps))
-            uses_ffmpeg = any(str(eng).strip().lower() == "ffmpeg" for eng in engines_list)
+            engines_text = " + ".join(engines_list) if engines_list else "Native"
+            uses_ffmpeg = any("ffmpeg" in str(eng).strip().lower() for eng in engines_list)
             if uses_ffmpeg and self._device_tag:
                 if steps == 1:
                     summary = t(

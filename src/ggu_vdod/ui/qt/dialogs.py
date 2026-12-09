@@ -6,16 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QKeySequence, QTextOption
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, Signal, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QKeySequence, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -3550,6 +3551,217 @@ class PowerCountdownDialog(QDialog):
         super().changeEvent(event)
         if _is_theme_change_event(event):
             self._apply_theme_styles()
+
+
+_OPTIONAL_TOOLCHAINS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("ffmpeg", "FFmpeg", ("ffmpeg",), "-version"),
+    ("imagemagick", "ImageMagick", ("magick", "convert"), "-version"),
+    ("pandoc", "Pandoc", ("pandoc",), "--version"),
+    ("7zip", "7-Zip", ("7z", "7zz", "7za"), "i"),
+    ("typst", "Typst", ("typst",), "--version"),
+    ("libreoffice", "LibreOffice", ("soffice", "libreoffice"), "--version"),
+)
+
+
+def _probe_single_toolchain(
+    key: str,
+    display_name: str,
+    candidates: tuple[str, ...],
+    ver_flag: str,
+    custom_path: str = "",
+) -> tuple[str, bool, str, str]:
+    """Probe a single optional toolchain binary and return (key, available, version_text, resolved_path)."""
+    exe_path = ""
+    custom = str(custom_path or "").strip()
+    if custom and os.path.isfile(custom):
+        exe_path = custom
+    elif key == "ffmpeg":
+        try:
+            from ...config.paths import get_default_ffmpeg_path
+
+            detected = get_default_ffmpeg_path()
+            if detected and os.path.isfile(detected):
+                exe_path = detected
+        except Exception:
+            pass
+
+    if not exe_path:
+        for cand in candidates:
+            found = shutil.which(cand)
+            if found:
+                exe_path = found
+                break
+
+    if not exe_path:
+        return key, False, "Not detected", ""
+
+    version_text = "Ready"
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            [exe_path, ver_flag],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=creationflags,
+        )
+        out = (res.stdout or "") + "\n" + (res.stderr or "")
+        first_line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+        m = re.search(r"(\d+\.\d+(?:\.\d+)*)", first_line)
+        if m:
+            version_text = f"Ready ({m.group(1)})"
+    except Exception:
+        version_text = "Ready"
+
+    return key, True, version_text, exe_path
+
+
+class _ToolchainProbeSignals(QObject):
+    ready = Signal(list)
+
+
+class _ToolchainProbeRunnable(QRunnable):
+    def __init__(self, overrides: dict[str, str], parent: QObject | None = None) -> None:
+        super().__init__()
+        self._overrides = dict(overrides)
+        self.signals = _ToolchainProbeSignals(parent)
+
+    def run(self) -> None:
+        results = [
+            _probe_single_toolchain(key, name, cands, flag, self._overrides.get(key, ""))
+            for key, name, cands, flag in _OPTIONAL_TOOLCHAINS
+        ]
+        try:
+            self.signals.ready.emit(results)
+        except RuntimeError:
+            pass
+
+
+class OptionalToolchainsWidget(QWidget):
+    """Compact read-only Optional Toolchains status table with custom binary path overrides."""
+
+    toolchain_path_changed = Signal(str, str)
+
+    def __init__(self, overrides: dict[str, str] | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("OptionalToolchainsWidget")
+        self._overrides: dict[str, str] = {
+            str(k): str(v) for k, v in (overrides or {}).items() if v
+        }
+        self._resolved_paths: dict[str, str] = {}
+        self._row_by_key: dict[str, int] = {}
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+
+        self.table = QTableWidget(len(_OPTIONAL_TOOLCHAINS), 4, self)
+        self.table.setObjectName("OptionalToolchainsTable")
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setHorizontalHeaderLabels(["Toolchain", "Status / Version", "Binary Path", ""])
+        self.table.setFixedHeight(196)
+
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(3, 74)
+        hdr.sectionResized.connect(self._on_section_resized)
+
+        for row_idx, (key, display_name, _cands, _flag) in enumerate(_OPTIONAL_TOOLCHAINS):
+            self._row_by_key[key] = row_idx
+            self.table.setRowHeight(row_idx, 28)
+
+            name_item = QTableWidgetItem(display_name)
+            status_item = QTableWidgetItem("Checking...")
+            path_item = QTableWidgetItem(self._overrides.get(key, "") or "Auto-detect")
+            path_item.setData(Qt.ItemDataRole.ToolTipRole, self._overrides.get(key, "") or "Auto-detect")
+            path_item.setData(Qt.ItemDataRole.UserRole, self._overrides.get(key, ""))
+
+            self.table.setItem(row_idx, 0, name_item)
+            self.table.setItem(row_idx, 1, status_item)
+            self.table.setItem(row_idx, 2, path_item)
+
+            browse_btn = QPushButton("Browse", self.table)
+            browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            browse_btn.setStyleSheet("QPushButton { padding: 2px 8px; min-height: 20px; }")
+            browse_btn.clicked.connect(lambda _c=False, k=key, dn=display_name: self._browse_toolchain(k, dn))
+            self.table.setCellWidget(row_idx, 3, browse_btn)
+
+        root.addWidget(self.table)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(8)
+        self.refresh_btn = QPushButton("Refresh Toolchains", self)
+        self.refresh_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.clicked.connect(self.refresh_probe)
+        footer.addWidget(self.refresh_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        footer.addStretch(1)
+        root.addLayout(footer)
+
+        self.refresh_probe()
+
+    def set_overrides(self, overrides: dict[str, str]) -> None:
+        self._overrides = {str(k): str(v) for k, v in (overrides or {}).items() if v}
+        self.refresh_probe()
+
+    def overrides(self) -> dict[str, str]:
+        return dict(self._overrides)
+
+    def refresh_probe(self) -> None:
+        runnable = _ToolchainProbeRunnable(self._overrides, parent=self)
+        runnable.signals.ready.connect(self._on_probe_ready)
+        self._pool.start(runnable)
+
+    def _on_probe_ready(self, results: list) -> None:
+        tokens = theme_palette_tokens(_active_qt_theme())
+        fm = QFontMetrics(self.table.font())
+        col_w = max(80, self.table.columnWidth(2) - 10)
+        for key, available, version_text, resolved_path in results:
+            row_idx = self._row_by_key.get(key)
+            if row_idx is None:
+                continue
+            self._resolved_paths[key] = resolved_path
+            status_item = self.table.item(row_idx, 1)
+            if status_item is not None:
+                status_item.setText(version_text)
+                status_item.setForeground(QColor(tokens["success"] if available else tokens["muted"]))
+
+            raw_path = self._overrides.get(key, "") or resolved_path or "Auto-detect"
+            path_item = self.table.item(row_idx, 2)
+            if path_item is not None:
+                path_item.setData(Qt.ItemDataRole.UserRole, raw_path)
+                path_item.setData(Qt.ItemDataRole.ToolTipRole, raw_path)
+                path_item.setText(fm.elidedText(raw_path, Qt.TextElideMode.ElideMiddle, col_w))
+
+    def _on_section_resized(self, logical_index: int, _old: int, _new: int) -> None:
+        if logical_index != 2:
+            return
+        fm = QFontMetrics(self.table.font())
+        col_w = max(80, self.table.columnWidth(2) - 10)
+        for row_idx in range(self.table.rowCount()):
+            item = self.table.item(row_idx, 2)
+            if item is None:
+                continue
+            raw_path = str(item.data(Qt.ItemDataRole.UserRole) or item.text())
+            item.setText(fm.elidedText(raw_path, Qt.TextElideMode.ElideMiddle, col_w))
+
+    def _browse_toolchain(self, key: str, display_name: str) -> None:
+        start_dir = self._overrides.get(key) or self._resolved_paths.get(key) or ""
+        filt = "Executables (*.exe);;All Files (*.*)" if sys.platform == "win32" else "All Files (*)"
+        chosen, _ = QFileDialog.getOpenFileName(self, f"Select {display_name} Binary", start_dir, filt)
+        if chosen:
+            self._overrides[key] = chosen
+            self.toolchain_path_changed.emit(key, chosen)
+            self.refresh_probe()
+
 
 
 

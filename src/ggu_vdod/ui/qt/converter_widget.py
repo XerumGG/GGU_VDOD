@@ -14,20 +14,25 @@ import threading
 import wave
 
 from PySide6.QtCore import (
+    Property,
     QEasingCurve,
     QEvent,
+    QObject,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
     QRectF,
+    QRunnable,
     QSize,
     Qt,
     QThreadPool,
     QUrl,
-    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QFontDatabase,
     QFontMetrics,
     QImage,
     QPainter,
@@ -96,15 +101,38 @@ from .theme import (
 
 logger = logging.getLogger(__name__)
 
-# Single-row category strip: Vector maps into Image, Data maps into Doc so all 23 formats stay reachable.
+# Single-row scrollable 14-category pill strip (All + all 14 FormatCategory values).
 _CATEGORY_TABS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("All", "converter.cat_all", "All", ("All",)),
+    ("Image", "converter.cat_image", "Image", ("Image",)),
+    ("Vector", "converter.cat_vector", "Vector", ("Vector",)),
     ("Video", "converter.cat_video", "Video", ("Video",)),
     ("Audio", "converter.cat_audio", "Audio", ("Audio",)),
-    ("Image", "converter.cat_image", "Image", ("Image", "Vector")),
-    ("Document", "converter.cat_document", "Doc", ("Document", "Data")),
+    ("Document", "converter.cat_document", "Document", ("Document",)),
+    ("Spreadsheet", "converter.cat_spreadsheet", "Spreadsheet", ("Spreadsheet",)),
+    ("Presentation", "converter.cat_presentation", "Presentation", ("Presentation",)),
     ("Archive", "converter.cat_archive", "Archive", ("Archive",)),
+    ("Data", "converter.cat_data", "Data", ("Data",)),
+    ("Font", "converter.cat_font", "Font", ("Font",)),
+    ("3D", "converter.cat_3d", "3D", ("3D", "MODEL_3D", "3D Model")),
+    ("Database", "converter.cat_database", "Database", ("Database",)),
+    ("Text", "converter.cat_text", "Text", ("Text",)),
+    ("Code", "converter.cat_code", "Code", ("Code",)),
 )
+
+_POPULAR_DEFAULT_EXTS: frozenset[str] = frozenset({
+    "MP4", "MKV", "WEBM", "MOV", "AVI", "GIF",
+    "MP3", "WAV", "FLAC", "AAC", "OGG", "OPUS", "M4A",
+    "PNG", "JPG", "WEBP", "AVIF", "BMP", "TIFF", "ICO", "SVG",
+    "PDF", "DOCX", "MD", "HTML", "TXT", "RTF",
+    "XLSX", "CSV", "TSV", "ODS",
+    "PPTX", "ODP",
+    "ZIP", "TAR", "7Z", "CBZ",
+    "JSON", "YAML", "TOML", "XML",
+    "TTF", "OTF", "WOFF2",
+    "OBJ", "STL", "GLB", "PLY",
+    "SQLITE", "SQL",
+})
 
 _ENGINE_MODES: tuple[tuple[str, str, str], ...] = (
     ("auto", "converter.engine_auto", "Auto (Fastest Native)"),
@@ -412,7 +440,7 @@ class _QuickPreviewVisual(QFrame):
             return
 
         if self._snippet:
-            lines = [ln.rstrip() for ln in self._snippet.splitlines() if ln.strip()][:8]
+            lines = [ln.rstrip() for ln in self._snippet.splitlines() if ln.strip()][:18]
             if lines:
                 font = QFont(get_mono_font_family())
                 font.setPointSize(max(8, app_font_tokens()["pt_sm"]))
@@ -495,6 +523,387 @@ def _reveal_path_in_explorer(path: Path) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+def _normalize_category_name(raw_cat: object) -> str:
+    """Normalize FormatCategory enum or string to canonical UI category label."""
+    val = getattr(raw_cat, "value", raw_cat)
+    text = str(val or "").strip()
+    upper = text.upper()
+    mapping = {
+        "MODEL_3D": "3D",
+        "3D": "3D",
+        "3D MODEL": "3D",
+        "IMAGE": "Image",
+        "VECTOR": "Vector",
+        "VIDEO": "Video",
+        "AUDIO": "Audio",
+        "DOCUMENT": "Document",
+        "SPREADSHEET": "Spreadsheet",
+        "PRESENTATION": "Presentation",
+        "ARCHIVE": "Archive",
+        "DATA": "Data",
+        "FONT": "Font",
+        "DATABASE": "Database",
+        "TEXT": "Text",
+        "CODE": "Code",
+    }
+    return mapping.get(upper, text.title() if text else "Data")
+
+
+def _load_canonical_formats() -> list[tuple[str, str, str, str, bool, tuple[str, ...]]]:
+    """Return deduplicated format entries: (ext_upper, category, name, engine, is_popular, aliases_lower)."""
+    seen: set[str] = set()
+    entries: list[tuple[str, str, str, str, bool, tuple[str, ...]]] = []
+
+    # Prefer new FormatRegistry when available
+    try:
+        from ...converter import registry as _reg_mod  # type: ignore
+
+        reg_cls = getattr(_reg_mod, "FormatRegistry", None)
+        get_reg = getattr(_reg_mod, "get_default_registry", None)
+        reg = get_reg() if callable(get_reg) else (reg_cls() if reg_cls is not None else None)
+        if reg is not None and hasattr(reg, "all_formats"):
+            for fmt in reg.all_formats():
+                ext = normalize_ext(getattr(fmt, "ext", ""))
+                if not ext or ext in seen:
+                    continue
+                seen.add(ext)
+                cat = _normalize_category_name(getattr(fmt, "category", ""))
+                name = str(getattr(fmt, "name", "") or ext)
+                aliases = tuple(str(a).lower() for a in (getattr(fmt, "aliases", ()) or ()) if a)
+                is_pop = bool(getattr(fmt, "is_popular", False)) or (ext in _POPULAR_DEFAULT_EXTS)
+                entries.append((ext, cat, name, "Auto", is_pop, aliases))
+            if entries:
+                return entries
+    except Exception:
+        pass
+
+    for spec in TARGET_CATALOG:
+        ext = normalize_ext(spec.ext)
+        if not ext or ext in seen:
+            continue
+        seen.add(ext)
+        cat = _normalize_category_name(spec.category)
+        is_pop = ext in _POPULAR_DEFAULT_EXTS
+        entries.append((ext, cat, spec.description or ext, spec.engine or "Auto", is_pop, ()))
+    return entries
+
+
+def _route_hops_and_engines(route: object) -> tuple[list[str], list[str]]:
+    """Extract (hops, engines) from either legacy or new ConversionRoute."""
+    if route is None:
+        return [], []
+    hops_attr = getattr(route, "hops", None)
+    engines_attr = getattr(route, "engines", None)
+    if hops_attr:
+        return list(hops_attr), list(engines_attr or [])
+    edges_attr = getattr(route, "edges", None)
+    if edges_attr:
+        edges_list = list(edges_attr)
+        hops = [str(edges_list[0].src).upper()] + [str(e.dst).upper() for e in edges_list]
+        engines = [str(getattr(e, "handler_id", "Native")) for e in edges_list]
+        return hops, engines
+    return [], []
+
+
+class _EnhancedPreviewSignals(QObject):
+    ready = Signal(object)
+    failed = Signal(str, str)
+
+
+class _EnhancedPreviewRunnable(QRunnable):
+    """Non-blocking Quick Preview runnable covering Video, Image/Vector, Document, Audio, Text/Data/Code/DB, Archive, Font, 3D."""
+
+    def __init__(
+        self,
+        path: Path | str,
+        *,
+        cache: QuickPreviewCache | None = None,
+        max_size: tuple[int, int] = (640, 360),
+        custom_ffmpeg_path: str = "",
+        cancel_event: threading.Event | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__()
+        self.path = Path(path)
+        self.cache = cache
+        self.max_size = max_size
+        self.custom_ffmpeg_path = custom_ffmpeg_path
+        self.cancel_event = cancel_event
+        self.signals = _EnhancedPreviewSignals(parent)
+
+    def run(self) -> None:
+        import time as _time
+
+        started = _time.perf_counter()
+        key = QuickPreviewCache.make_key(self.path)
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return
+        if self.cache is not None:
+            cached = self.cache.get(key)
+            if cached is not None:
+                hit = QuickPreviewResult(
+                    path=cached.path,
+                    cache_key=cached.cache_key,
+                    probe=cached.probe,
+                    image=cached.image,
+                    waveform_bars=list(cached.waveform_bars),
+                    text_snippet=cached.text_snippet,
+                    preview_kind=cached.preview_kind,
+                    elapsed_ms=round((_time.perf_counter() - started) * 1000.0, 2),
+                    from_cache=True,
+                    error=cached.error,
+                )
+                self._emit_ready(hit)
+                return
+
+        try:
+            probe = probe_file(
+                self.path,
+                run_ffprobe=True,
+                custom_ffmpeg_path=self.custom_ffmpeg_path,
+                timeout=6,
+            )
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                return
+
+            ext = (probe.ext or self.path.suffix.lstrip(".")).upper()
+            cat = _normalize_category_name(probe.category)
+            image: QImage | None = None
+            bars: list[float] = []
+            snippet = ""
+            kind = "generic"
+
+            if ext in ("SVG", "SVGZ"):
+                kind, image, snippet = self._preview_vector(ext)
+            elif cat == "Document" or ext in ("PDF", "XPS", "EPUB", "MOBI", "FB2", "CBZ"):
+                kind, image, snippet = self._preview_document(ext, probe)
+            elif cat == "Archive" or ext in ("ZIP", "TAR", "GZ", "TGZ", "BZ2", "XZ", "7Z"):
+                kind, snippet = self._preview_archive(ext)
+            elif cat == "Font" or ext in ("TTF", "OTF", "WOFF", "WOFF2", "TTC"):
+                kind, image, snippet = self._preview_font()
+            elif cat == "3D" or ext in ("OBJ", "STL", "PLY", "GLB", "GLTF", "3MF", "DAE", "BBMODEL"):
+                kind, snippet = self._preview_3d(ext)
+            elif cat == "Database" or ext in ("DB", "SQLITE", "SQLITE3", "ITDB"):
+                kind, snippet = self._preview_database()
+            elif cat in ("Text", "Data", "Code", "Spreadsheet", "Presentation") or ext in (
+                "TXT", "MD", "JSON", "YAML", "YML", "TOML", "XML", "CSV", "TSV", "INI", "LOG", "PY", "JS", "HTML", "CSS", "SQL"
+            ):
+                kind, snippet = self._preview_text_capped()
+
+            if kind == "generic":
+                # Delegate Video, Image, Audio, and fallback to QuickPreviewRunnable logic
+                delegate = QuickPreviewRunnable(
+                    self.path,
+                    cache=None,
+                    max_size=self.max_size,
+                    custom_ffmpeg_path=self.custom_ffmpeg_path,
+                    cancel_event=self.cancel_event,
+                )
+                holder: list[QuickPreviewResult] = []
+                delegate.signals.ready.connect(holder.append)
+                delegate.run()
+                if holder:
+                    res = holder[0]
+                    image = res.image
+                    bars = list(res.waveform_bars)
+                    snippet = res.text_snippet
+                    kind = res.preview_kind
+
+            result = QuickPreviewResult(
+                path=self.path,
+                cache_key=key,
+                probe=probe,
+                image=image,
+                waveform_bars=bars,
+                text_snippet=snippet,
+                preview_kind=kind,
+                elapsed_ms=round((_time.perf_counter() - started) * 1000.0, 2),
+                from_cache=False,
+            )
+            if self.cache is not None:
+                self.cache.put(key, result)
+            self._emit_ready(result)
+        except Exception as exc:
+            self._emit_failed(str(exc))
+
+    def _preview_vector(self, ext: str) -> tuple[str, QImage | None, str]:
+        try:
+            from PySide6.QtSvg import QSvgRenderer
+            import gzip
+
+            raw = self.path.read_bytes()
+            if ext == "SVGZ":
+                raw = gzip.decompress(raw)
+            renderer = QSvgRenderer(raw)
+            if renderer.isValid():
+                img = QImage(self.max_size[0], self.max_size[1], QImage.Format.Format_ARGB32)
+                img.fill(Qt.GlobalColor.transparent)
+                p = QPainter(img)
+                renderer.render(p, QRectF(0, 0, self.max_size[0], self.max_size[1]))
+                p.end()
+                return "image", img, ""
+        except Exception:
+            pass
+        return self._preview_text_capped()
+
+    def _preview_document(self, ext: str, probe: FileProbeInfo) -> tuple[str, QImage | None, str]:
+        try:
+            import fitz  # PyMuPDF
+
+            with fitz.open(str(self.path)) as doc:
+                if doc.page_count > 0:
+                    page = doc.load_page(0)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(1.25, 1.25), alpha=False)
+                    fmt = QImage.Format.Format_RGB888 if pix.n == 3 else QImage.Format.Format_RGBA8888
+                    img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+                    return "image", img, ""
+        except Exception:
+            pass
+        if probe.text_snippet:
+            return "text", None, "\n".join(probe.text_snippet.splitlines()[:30])
+        return "generic", None, ""
+
+    def _preview_archive(self, ext: str) -> tuple[str, str]:
+        import tarfile
+        import zipfile
+
+        names: list[str] = []
+        total = 0
+        try:
+            if zipfile.is_zipfile(self.path):
+                with zipfile.ZipFile(self.path, "r") as zf:
+                    infos = zf.infolist()
+                    total = len(infos)
+                    names = [info.filename for info in infos[:15]]
+            elif tarfile.is_tarfile(self.path):
+                with tarfile.open(self.path, "r:*") as tf:
+                    members = tf.getmembers()
+                    total = len(members)
+                    names = [m.name for m in members[:15]]
+        except Exception:
+            pass
+        if total > 0 or names:
+            header = f"Archive entries: {total}"
+            if total > 15:
+                header += " (showing first 15)"
+            return "archive", "\n".join([header, *names])
+        return "generic", ""
+
+    def _preview_font(self) -> tuple[str, QImage | None, str]:
+        try:
+            font_id = QFontDatabase.addApplicationFont(str(self.path))
+            if font_id >= 0:
+                families = QFontDatabase.applicationFontFamilies(font_id)
+                family = families[0] if families else ""
+                if family:
+                    img = QImage(self.max_size[0], self.max_size[1], QImage.Format.Format_ARGB32)
+                    img.fill(Qt.GlobalColor.transparent)
+                    p = QPainter(img)
+                    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                    p.setPen(QColor("#e2e8f0"))
+                    f_lg = QFont(family, 22)
+                    p.setFont(f_lg)
+                    p.drawText(QRectF(18, 24, self.max_size[0] - 36, 52), Qt.AlignmentFlag.AlignLeft, "Aa Bb Cc 0123456789")
+                    f_md = QFont(family, 13)
+                    p.setFont(f_md)
+                    p.drawText(QRectF(18, 86, self.max_size[0] - 36, 90), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, "The quick brown fox jumps over the lazy dog.")
+                    p.end()
+                    QFontDatabase.removeApplicationFont(font_id)
+                    return "image", img, f"Font family: {family}"
+        except Exception:
+            pass
+        return "generic", None, ""
+
+    def _preview_3d(self, ext: str) -> tuple[str, str]:
+        if ext == "OBJ":
+            verts = 0
+            faces = 0
+            min_xyz = [float("inf")] * 3
+            max_xyz = [float("-inf")] * 3
+            try:
+                with self.path.open("r", encoding="utf-8", errors="ignore") as fh:
+                    for i, line in enumerate(fh):
+                        if i > 50_000:
+                            break
+                        if line.startswith("v "):
+                            verts += 1
+                            parts = line.split()
+                            if len(parts) >= 4:
+                                for idx in range(3):
+                                    val = float(parts[idx + 1])
+                                    min_xyz[idx] = min(min_xyz[idx], val)
+                                    max_xyz[idx] = max(max_xyz[idx], val)
+                        elif line.startswith("f "):
+                            faces += 1
+                lines = [f"3D Mesh (.OBJ)", f"Vertices: {verts:,}", f"Faces: {faces:,}"]
+                if verts > 0 and min_xyz[0] != float("inf"):
+                    dims = [max_xyz[i] - min_xyz[i] for i in range(3)]
+                    lines.append(f"Bounds: {dims[0]:.2f} x {dims[1]:.2f} x {dims[2]:.2f}")
+                return "text", "\n".join(lines)
+            except Exception:
+                pass
+        try:
+            import trimesh
+
+            mesh = trimesh.load(str(self.path), force="mesh")
+            v_cnt = len(getattr(mesh, "vertices", ()))
+            f_cnt = len(getattr(mesh, "faces", ()))
+            bounds = getattr(mesh, "extents", None)
+            lines = [f"3D Model (.{ext})", f"Vertices: {v_cnt:,}", f"Faces: {f_cnt:,}"]
+            if bounds is not None and len(bounds) >= 3:
+                lines.append(f"Bounds: {bounds[0]:.2f} x {bounds[1]:.2f} x {bounds[2]:.2f}")
+            return "text", "\n".join(lines)
+        except Exception:
+            return "text", f"3D Model (.{ext})\nSize: {self.path.stat().st_size:,} bytes"
+
+    def _preview_database(self) -> tuple[str, str]:
+        import sqlite3
+
+        try:
+            conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name LIMIT 25")
+                tables = [r[0] for r in cur.fetchall()]
+                lines = [f"SQLite Database ({len(tables)} tables)"]
+                for tbl in tables[:15]:
+                    safe_tbl = tbl.replace('"', '""')
+                    try:
+                        cnt = cur.execute(f'SELECT COUNT(*) FROM "{safe_tbl}"').fetchone()[0]
+                        lines.append(f"{tbl}: {cnt:,} rows")
+                    except Exception:
+                        lines.append(tbl)
+                return "text", "\n".join(lines)
+            finally:
+                conn.close()
+        except Exception:
+            return self._preview_text_capped()
+
+    def _preview_text_capped(self) -> tuple[str, str]:
+        try:
+            with self.path.open("rb") as fh:
+                raw = fh.read(16_384)
+            text = raw.decode("utf-8", errors="replace")
+            lines = text.splitlines()[:30]
+            if lines:
+                return "text", "\n".join(lines)
+        except Exception:
+            pass
+        return "generic", ""
+
+    def _emit_ready(self, result: QuickPreviewResult) -> None:
+        try:
+            self.signals.ready.emit(result)
+        except RuntimeError:
+            pass
+
+    def _emit_failed(self, err: str) -> None:
+        try:
+            self.signals.failed.emit(str(self.path), err)
+        except RuntimeError:
+            pass
+
+
 class ConverterWorkspaceWidget(QWidget):
     """Minimal 2x2 Universal File Converter workspace with progressive slide-reveal and GPU selection."""
 
@@ -541,18 +950,31 @@ class ConverterWorkspaceWidget(QWidget):
         self._job_progress_bars: dict[str, QProgressBar] = {}
         self._jobs_by_id: dict[str, ConversionJob] = {}
         self._cat_buttons: dict[str, QPushButton] = {}
-        self._format_tiles: dict[str, tuple[FormatSpec, QToolButton]] = {}
+        self._canonical_formats = _load_canonical_formats()
+        self._search_index: list[tuple[str, str, str, str, bool, str]] = [
+            (
+                ext,
+                cat,
+                name,
+                engine,
+                is_pop,
+                f"{ext.lower()} {cat.lower()} {name.lower()} {engine.lower()} {' '.join(aliases)}",
+            )
+            for ext, cat, name, engine, is_pop, aliases in self._canonical_formats
+        ]
+        self._format_tiles: dict[str, tuple[str, str, str, str, QToolButton]] = {}
         self._tile_columns = 8
         self._log_count = 0
         self._qp_full_name = ""
 
         self._reveal_progress = 0.0
         self._target_revealed = False
-        self._reveal_anim = QVariantAnimation(self)
-        self._reveal_anim.setDuration(300)
+        self._reveal_group = QParallelAnimationGroup(self)
+        self._reveal_anim = QPropertyAnimation(self, b"revealProgress", self)
+        self._reveal_anim.setDuration(240)
         self._reveal_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reveal_anim.valueChanged.connect(self._on_reveal_anim_value)
-        self._reveal_anim.finished.connect(self._on_reveal_anim_finished)
+        self._reveal_group.addAnimation(self._reveal_anim)
+        self._reveal_group.finished.connect(self._on_reveal_anim_finished)
         self._target_opacity_effect: QGraphicsOpacityEffect | None = None
 
         self._init_ui()
@@ -592,8 +1014,8 @@ class ConverterWorkspaceWidget(QWidget):
         self._main_grid.setVerticalSpacing(12)
         self._main_grid.setRowStretch(0, 1)
         self._main_grid.setRowStretch(1, 1)
-        self._main_grid.setColumnStretch(0, 44)
-        self._main_grid.setColumnStretch(1, 56)
+        self._main_grid.setColumnStretch(0, 1)
+        self._main_grid.setColumnStretch(1, 1)
 
         self._top_row_host = _TopRowHost(
             self._apply_top_row_geometry,
@@ -704,24 +1126,35 @@ class ConverterWorkspaceWidget(QWidget):
         hdr.addWidget(self.format_search, 0)
         layout.addLayout(hdr)
 
-        # Clean single-row category tab bar
-        self.cat_tab_bar = QFrame(card)
+        # Single-row horizontally scrollable 14-category pill strip
+        self.cat_scroll = QScrollArea(card)
+        self.cat_scroll.setObjectName("ConverterCatScroll")
+        self.cat_scroll.setWidgetResizable(True)
+        self.cat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cat_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cat_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.cat_scroll.setFixedHeight(32)
+        self.cat_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        self.cat_tab_bar = QFrame(self.cat_scroll)
         self.cat_tab_bar.setObjectName("ConverterCatTabBar")
         cat_row = QHBoxLayout(self.cat_tab_bar)
         cat_row.setContentsMargins(2, 2, 2, 2)
-        cat_row.setSpacing(3)
+        cat_row.setSpacing(4)
         for cat_key, _loc_key, fallback, _mapped in _CATEGORY_TABS:
             btn = QPushButton(fallback, self.cat_tab_bar)
             btn.setObjectName("ConverterCatPill")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(lambda _checked=False, ck=cat_key: self._on_category_clicked(ck))
             self._cat_buttons[cat_key] = btn
             cat_row.addWidget(btn)
-        layout.addWidget(self.cat_tab_bar, 0)
+        cat_row.addStretch(1)
+        self.cat_scroll.setWidget(self.cat_tab_bar)
+        layout.addWidget(self.cat_scroll, 0)
 
-        # Deduplicated Format Grid (each TARGET_CATALOG entry created ONCE)
+        # Deduplicated Format Grid (1 tile per ext, lazy-created on demand for <10ms filter)
         self.format_grid_host = QWidget(card)
         self.format_grid_host.setObjectName("ConverterFormatGridHost")
         self.format_grid_host.setStyleSheet(
@@ -730,19 +1163,6 @@ class ConverterWorkspaceWidget(QWidget):
         self.format_grid_layout = QGridLayout(self.format_grid_host)
         self.format_grid_layout.setContentsMargins(0, 0, 0, 0)
         self.format_grid_layout.setSpacing(4)
-
-        for spec in TARGET_CATALOG:
-            tile = QToolButton(self.format_grid_host)
-            tile.setObjectName("ConverterFormatTile")
-            tile.setText(f".{spec.ext}")
-            tile.setCheckable(True)
-            tile.setCursor(Qt.CursorShape.PointingHandCursor)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            tile.setToolTip(f"{spec.ext} ({spec.category} - {spec.engine})\n{spec.description}")
-            tile.clicked.connect(
-                lambda _checked=False, ext=spec.ext: self._on_format_selected(ext)
-            )
-            self._format_tiles[spec.ext] = (spec, tile)
 
         layout.addWidget(self.format_grid_host, 0)
 
@@ -939,6 +1359,7 @@ class ConverterWorkspaceWidget(QWidget):
         self.queue_table.setColumnWidth(4, 110)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(5, 96)
+        header.sectionResized.connect(self._on_queue_section_resized)
 
         qp_layout.addWidget(self.queue_table, 1)
 
@@ -955,6 +1376,19 @@ class ConverterWorkspaceWidget(QWidget):
 
     # --- Progressive Slide-Reveal Geometry & Animation ---
 
+    def _get_reveal_progress(self) -> float:
+        return float(self._reveal_progress)
+
+    def _set_reveal_progress(self, value: float) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        self._reveal_progress = max(0.0, min(1.0, float(value)))
+        if self._target_opacity_effect is not None and _is_qt_valid(self._target_opacity_effect):
+            self._target_opacity_effect.setOpacity(self._reveal_progress)
+        self._apply_top_row_geometry()
+
+    revealProgress = Property(float, _get_reveal_progress, _set_reveal_progress)
+
     def is_convert_panel_revealed(self) -> bool:
         """Return True when staged files exist and Convert To panel is revealed."""
         return bool(self._target_revealed)
@@ -964,7 +1398,7 @@ class ConverterWorkspaceWidget(QWidget):
         return float(self._reveal_progress)
 
     def reveal_animation_duration_ms(self) -> int:
-        """Return slide-reveal QVariantAnimation duration in milliseconds."""
+        """Return slide-reveal QPropertyAnimation duration in milliseconds."""
         return int(self._reveal_anim.duration())
 
     def _set_convert_panel_revealed(self, revealed: bool, *, animate: bool = True) -> None:
@@ -977,17 +1411,17 @@ class ConverterWorkspaceWidget(QWidget):
         self._target_revealed = want
         target_val = 1.0 if want else 0.0
         if not animate:
-            self._reveal_anim.stop()
+            self._reveal_group.stop()
             self._reveal_progress = target_val
             self._clear_target_opacity_effect()
             self._apply_top_row_geometry()
             return
 
-        self._reveal_anim.stop()
+        self._reveal_group.stop()
         self._reveal_anim.setStartValue(float(self._reveal_progress))
         self._reveal_anim.setEndValue(target_val)
         self._ensure_target_opacity_effect()
-        self._reveal_anim.start()
+        self._reveal_group.start()
 
     def _ensure_target_opacity_effect(self) -> None:
         if not _is_qt_valid(self.target_card):
@@ -1023,7 +1457,7 @@ class ConverterWorkspaceWidget(QWidget):
         if cell_left > 0 and cell_right > 0 and (cell_left + cell_right + gap) <= host_w + 2:
             return cell_left, host_w - gap - cell_left
         avail = max(0, host_w - gap)
-        left_w = round(avail * 0.44)
+        left_w = avail // 2
         return left_w, max(0, avail - left_w)
 
     def _apply_top_row_geometry(self) -> None:
@@ -1076,7 +1510,7 @@ class ConverterWorkspaceWidget(QWidget):
     def _update_tile_columns_for_width(self, card_w: int) -> None:
         inner_w = max(240, card_w - 24)
         max_tile_w = 56
-        for _spec, tile in self._format_tiles.values():
+        for _ext, _cat, _name, _eng, tile in self._format_tiles.values():
             max_tile_w = max(max_tile_w, tile.minimumSizeHint().width())
         spacing = self.format_grid_layout.horizontalSpacing()
         if spacing < 0:
@@ -1239,12 +1673,30 @@ class ConverterWorkspaceWidget(QWidget):
         self._update_route_and_actions()
 
     def _sync_format_tile_selection(self) -> None:
-        for ext, (_spec, tile) in self._format_tiles.items():
+        for ext, (_e, _c, _n, _eng, tile) in self._format_tiles.items():
             selected = ext == self._selected_target_ext
             tile.setChecked(selected)
             tile.setProperty("selected", "true" if selected else "false")
             tile.style().unpolish(tile)
             tile.style().polish(tile)
+
+    def _get_or_create_format_tile(self, ext: str, cat: str, name: str, engine: str) -> QToolButton:
+        existing = self._format_tiles.get(ext)
+        if existing is not None:
+            return existing[4]
+        tile = QToolButton(self.format_grid_host)
+        tile.setObjectName("ConverterFormatTile")
+        tile.setText(f".{ext}")
+        tile.setCheckable(True)
+        tile.setCursor(Qt.CursorShape.PointingHandCursor)
+        tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tile.setToolTip(f"{ext} ({cat} - {engine})\n{name}")
+        tile.clicked.connect(lambda _checked=False, target_ext=ext: self._on_format_selected(target_ext))
+        selected = ext == self._selected_target_ext
+        tile.setChecked(selected)
+        tile.setProperty("selected", "true" if selected else "false")
+        self._format_tiles[ext] = (ext, cat, name, engine, tile)
+        return tile
 
     def _allowed_categories_for_active_tab(self) -> tuple[str, ...]:
         for cat_key, _loc_key, _fallback, mapped in _CATEGORY_TABS:
@@ -1260,44 +1712,63 @@ class ConverterWorkspaceWidget(QWidget):
         active_src_ext = ""
         if self._selected_path_key and self._selected_path_key in self._staged_probes:
             active_src_ext = self._staged_probes[self._selected_path_key].ext
-        reachable_for_active: set[str] | None = None
+        reachable_for_active: set[str] | frozenset[str] | None = None
         if active_src_ext:
-            reachable_for_active = self._graph.reachable_targets(
-                active_src_ext,
-                prefer_engine=prefer_engine,
-            )
+            try:
+                reachable_for_active = self._graph.reachable_targets(
+                    active_src_ext,
+                    prefer_engine=prefer_engine,
+                )
+            except TypeError:
+                reachable_for_active = self._graph.reachable_targets(active_src_ext)
+            if reachable_for_active is not None:
+                reachable_for_active = {normalize_ext(r) for r in reachable_for_active}
 
         while self.format_grid_layout.count():
-            self.format_grid_layout.takeAt(0)
+            item = self.format_grid_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setVisible(False)
 
-        visible_count = 0
         cols = max(5, min(12, self._tile_columns))
-        for spec, tile in self._format_tiles.values():
-            cat_match = "All" in allowed_cats or spec.category in allowed_cats
-            text_match = (
-                not query
-                or query in spec.ext.lower()
-                or query in spec.category.lower()
-                or query in spec.engine.lower()
-                or query in spec.description.lower()
-            )
-            matches = cat_match and text_match
-            tile.setVisible(matches)
-            if reachable_for_active is not None:
-                tile.setEnabled(spec.ext in reachable_for_active)
-            else:
-                tile.setEnabled(True)
+        max_tiles = 48 if query else 32
+        matched_entries: list[tuple[str, str, str, str]] = []
+        tokens = query.split() if query else []
 
-            if matches:
-                row = visible_count // cols
-                col = visible_count % cols
-                self.format_grid_layout.addWidget(tile, row, col)
-                visible_count += 1
+        for ext, cat, name, engine, is_pop, haystack in self._search_index:
+            if "All" not in allowed_cats and cat not in allowed_cats:
+                continue
+            if not query and not is_pop and "All" in allowed_cats:
+                continue
+            if tokens and not all(tok in haystack for tok in tokens):
+                continue
+            if query and reachable_for_active is not None and ext not in reachable_for_active:
+                continue
+            matched_entries.append((ext, cat, name, engine))
+            if len(matched_entries) >= max_tiles:
+                break
+
+        # If category filter has no popular items (e.g. a niche category), show all items in that category
+        if not matched_entries and not query and "All" not in allowed_cats:
+            for ext, cat, name, engine, _is_pop, _haystack in self._search_index:
+                if cat in allowed_cats:
+                    matched_entries.append((ext, cat, name, engine))
+                    if len(matched_entries) >= max_tiles:
+                        break
+
+        for idx, (ext, cat, name, engine) in enumerate(matched_entries):
+            tile = self._get_or_create_format_tile(ext, cat, name, engine)
+            tile.setVisible(True)
+            tile.setEnabled(True if reachable_for_active is None else (ext in reachable_for_active))
+            row = idx // cols
+            col = idx % cols
+            self.format_grid_layout.addWidget(tile, row, col)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._apply_top_row_geometry()
         self._refresh_qp_filename_elide()
+        self._re_elide_queue_filenames()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1523,7 +1994,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._apply_preview_result(seq, hit)
             return
 
-        runnable = QuickPreviewRunnable(
+        runnable = _EnhancedPreviewRunnable(
             path,
             cache=self._preview_cache,
             max_size=(640, 360),
@@ -1766,15 +2237,16 @@ class ConverterWorkspaceWidget(QWidget):
         self.queue_table.setItem(row_idx, 0, idx_item)
 
         full_name = job.src_path.name
-        file_item = QTableWidgetItem(shorten_middle(full_name, 30))
-        file_item.setToolTip(full_name)
+        col_w = max(80, self.queue_table.columnWidth(1) - 12)
+        fm = QFontMetrics(self.queue_table.font())
+        elided_name = fm.elidedText(full_name, Qt.TextElideMode.ElideMiddle, col_w)
+        file_item = QTableWidgetItem(elided_name)
+        file_item.setData(Qt.ItemDataRole.ToolTipRole, full_name)
+        file_item.setData(Qt.ItemDataRole.UserRole, full_name)
         self.queue_table.setItem(row_idx, 1, file_item)
 
-        route_text = (
-            " / ".join(job.route.hops)
-            if job.route and job.route.hops
-            else f"{job.src_ext} / {job.dst_ext}"
-        )
+        hops, _engines = _route_hops_and_engines(job.route)
+        route_text = " / ".join(hops) if hops else f"{job.src_ext} / {job.dst_ext}"
         route_item = QTableWidgetItem(route_text)
         self.queue_table.setItem(row_idx, 2, route_item)
 
@@ -1800,6 +2272,23 @@ class ConverterWorkspaceWidget(QWidget):
             lambda _c=False, jid=job.job_id: self._reveal_job_output(jid)
         )
         self.queue_table.setCellWidget(row_idx, 5, reveal_btn)
+
+    def _on_queue_section_resized(self, logical_index: int, _old: int, _new: int) -> None:
+        if logical_index == 1:
+            self._re_elide_queue_filenames()
+
+    def _re_elide_queue_filenames(self) -> None:
+        if not hasattr(self, "queue_table") or not _is_qt_valid(self.queue_table):
+            return
+        col_w = max(80, self.queue_table.columnWidth(1) - 12)
+        fm = QFontMetrics(self.queue_table.font())
+        for row_idx in range(self.queue_table.rowCount()):
+            item = self.queue_table.item(row_idx, 1)
+            if item is None:
+                continue
+            full_name = str(item.data(Qt.ItemDataRole.UserRole) or item.data(Qt.ItemDataRole.ToolTipRole) or item.text())
+            if full_name:
+                item.setText(fm.elidedText(full_name, Qt.TextElideMode.ElideMiddle, col_w))
 
     def _reveal_job_output(self, job_id: str) -> None:
         job = self._jobs_by_id.get(job_id)
@@ -2015,7 +2504,7 @@ class ConverterWorkspaceWidget(QWidget):
                 themed_icon("trash", theme=resolved, color=tokens["text"], size=14)
             )
             self.drop_zone.icon_label.setPixmap(
-                themed_icon("convert", theme=resolved, color=tokens["accent"], size=22).pixmap(
+                themed_icon("upload", theme=resolved, color=tokens["accent"], size=22).pixmap(
                     QSize(22, 22)
                 )
             )
@@ -2139,7 +2628,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._shutting_down = True
         self._preview_cancel_event.set()
         self._device_cancel_event.set()
-        self._reveal_anim.stop()
+        self._reveal_group.stop()
         self.route_banner.shutdown()
         self._preview_pool.waitForDone(1500)
         self._device_pool.waitForDone(1500)
