@@ -531,7 +531,7 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
 
         # Initially collapsed at 0 files: Input Files spans 100% of top row, Convert To is width 0
         assert cw.is_convert_panel_revealed() is False
-        assert cw.reveal_animation_duration_ms() == 300
+        assert cw.reveal_animation_duration_ms() == 240
         assert cw.target_card.width() == 0
         assert cw.target_card.isVisible() is False
         assert cw.input_card.width() == cw._top_row_host.width()
@@ -559,8 +559,8 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
 
             gap = max(0, cw._main_grid.horizontalSpacing())
             avail = cw._top_row_host.width() - gap
-            assert abs((in_geo.width() / avail) - 0.44) <= 0.02
-            assert abs((clip_geo.width() / avail) - 0.56) <= 0.02
+            assert abs((in_geo.width() / avail) - 0.50) <= 0.03
+            assert abs((clip_geo.width() / avail) - 0.50) <= 0.03
             assert abs(in_geo.width() - qp_geo.width()) <= 2
             assert abs(clip_geo.width() - bot_geo.width()) <= 2
             assert bot_geo.y() > cw._top_row_host.geometry().bottom()

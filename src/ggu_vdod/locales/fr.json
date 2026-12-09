@@ -493,7 +493,8 @@
     "start_time": "Heure de début",
     "end_time": "Heure de fin",
     "force_reencode_title": "Forcer le réencodage",
-    "force_reencode_desc": "Transcoder le média selon les règles de codec et débit ci-dessous"
+    "force_reencode_desc": "Transcoder le média selon les règles de codec et débit ci-dessous",
+    "toolchains_title": "Chaînes d'outils optionnelles"
   },
   "queue": {
     "restore_banner_msg": "{n} téléchargement(s) inachevé(s) trouvé(s) lors de la session précédente.",

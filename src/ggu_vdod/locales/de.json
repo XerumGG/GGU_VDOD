@@ -493,7 +493,8 @@
     "start_time": "Startzeit",
     "end_time": "Endzeit",
     "force_reencode_title": "Neu kodieren erzwingen",
-    "force_reencode_desc": "Medien mit den unten stehenden Codec- & Bitraten-Regeln neu kodieren"
+    "force_reencode_desc": "Medien mit den unten stehenden Codec- & Bitraten-Regeln neu kodieren",
+    "toolchains_title": "Optionale Toolchains"
   },
   "queue": {
     "restore_banner_msg": "{n} unvollständige(r) Download(s) aus der vorherigen Sitzung gefunden.",

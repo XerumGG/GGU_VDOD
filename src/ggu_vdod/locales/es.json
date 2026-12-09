@@ -493,7 +493,8 @@
     "start_time": "Hora de inicio",
     "end_time": "Hora de fin",
     "force_reencode_title": "Forzar recodificación",
-    "force_reencode_desc": "Transcodificar medios con las reglas de códec y tasa de bits siguientes"
+    "force_reencode_desc": "Transcodificar medios con las reglas de códec y tasa de bits siguientes",
+    "toolchains_title": "Cadenas de herramientas opcionales"
   },
   "queue": {
     "restore_banner_msg": "Se encontraron {n} descarga(s) sin terminar de tu sesión anterior.",

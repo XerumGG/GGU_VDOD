@@ -493,7 +493,8 @@
     "start_time": "开始时间",
     "end_time": "结束时间",
     "force_reencode_title": "强制重新编码",
-    "force_reencode_desc": "使用下方的编解码器与比特率规则进行媒体转码"
+    "force_reencode_desc": "使用下方的编解码器与比特率规则进行媒体转码",
+    "toolchains_title": "可选工具链"
   },
   "queue": {
     "restore_banner_msg": "发现上一次会话中有 {n} 个未完成的下载。",

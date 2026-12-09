@@ -493,7 +493,8 @@
     "start_time": "Start Time",
     "end_time": "End Time",
     "force_reencode_title": "Force Re-Encode",
-    "force_reencode_desc": "Transcode media with the codec & bitrate rules below"
+    "force_reencode_desc": "Transcode media with the codec & bitrate rules below",
+    "toolchains_title": "Optional Toolchains"
   },
   "queue": {
     "restore_banner_msg": "Found {n} unfinished download(s) from your previous session.",
