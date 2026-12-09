@@ -12,6 +12,7 @@ import zipfile
 from ..core.formatting import format_bytes
 from ..services.probe import format_duration_seconds, get_ffprobe_binary_path
 from .graph import TARGET_CATALOG, normalize_ext, shorten_middle
+from .registry import get_default_registry, sniff_format
 
 _EXTRA_CATEGORIES: dict[str, str] = {
     "AVI": "Video",
@@ -63,6 +64,9 @@ class FileProbeInfo:
 
 def get_format_category(ext: str) -> str:
     """Return high-level format category for a normalized extension."""
+    fmt = get_default_registry().get(ext)
+    if fmt is not None:
+        return fmt.category.value
     norm = normalize_ext(ext)
     if norm in _CATALOG_CATEGORIES:
         return _CATALOG_CATEGORIES[norm]
@@ -150,89 +154,8 @@ def _detect_text_format(raw: bytes, ext_hint: str) -> str:
 
 def detect_format_by_magic(path: str | Path) -> str:
     """Detect canonical format extension using magic bytes and extension fallback."""
-    p = Path(path)
-    ext_hint = normalize_ext(p.suffix)
-    if not p.is_file():
-        return ext_hint
-
-    try:
-        with p.open("rb") as fh:
-            head = fh.read(4096)
-    except OSError:
-        return ext_hint
-
-    if not head:
-        return ext_hint or "TXT"
-
-    # Images
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "PNG"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "JPG"
-    if head.startswith((b"GIF87a", b"GIF89a")):
-        return "GIF"
-    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "WEBP"
-    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
-        return "WAV"
-    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"AVI ":
-        return "AVI"
-    if head.startswith(b"BM") and len(head) >= 14:
-        return "BMP"
-    if head.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")) and len(head) >= 6:
-        return "ICO"
-    if head.startswith((b"II*\x00", b"MM\x00*")):
-        return "TIFF"
-
-    # Documents & Archives
-    if head.startswith(b"%PDF-"):
-        return "PDF"
-    if head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
-        return _inspect_zip_or_docx(p, ext_hint)
-    if head.startswith(b"\x1f\x8b\x08"):
-        return "GZ"
-    if len(head) > 262 and head[257:262] == b"ustar":
-        return "TAR"
-
-    # Audio & Video containers
-    if head.startswith(b"fLaC"):
-        return "FLAC"
-    if head.startswith(b"OggS"):
-        if b"OpusHead" in head[:256]:
-            return "OPUS"
-        if ext_hint == "OPUS":
-            return "OPUS"
-        if b"theora" in head[:512] or ext_hint == "OGV":
-            return "OGV"
-        return "OGG"
-    if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
-        return "MP3"
-    if head.startswith(b"\x1a\x45\xdf\xa3"):
-        lower_head = head.lower()
-        if b"webm" in lower_head:
-            return "WEBM"
-        if b"matroska" in lower_head:
-            return "MKV"
-        return ext_hint if ext_hint in {"WEBM", "MKV"} else "MKV"
-    if len(head) >= 12 and head[4:8] == b"ftyp":
-        brand = head[8:12]
-        if brand == b"qt  " or ext_hint == "MOV":
-            return "MOV"
-        if brand == b"M4A " and ext_hint == "M4A":
-            return "M4A"
-        if ext_hint in {"MP4", "MOV", "M4V", "3GP"}:
-            return ext_hint
-        return "MP4"
-    if len(head) >= 8 and head[4:8] in (b"moov", b"mdat", b"wide", b"free"):
-        return "MOV" if ext_hint == "MOV" else "MP4"
-    if head.startswith(b"FLV\x01"):
-        return "FLV"
-
-    # Text / structured formats
-    if _is_mostly_text(head):
-        return _detect_text_format(head, ext_hint)
-
-    return ext_hint or "BIN"
+    detected = sniff_format(path, use_ffprobe=False)
+    return normalize_ext(detected) or "BIN"
 
 
 def _read_text_snippet(path: Path, max_bytes: int = 1024) -> str:

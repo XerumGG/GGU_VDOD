@@ -21,8 +21,9 @@ from PySide6.QtGui import QImage, QImageReader
 
 from ..config.paths import get_default_ffmpeg_path, get_default_output_dir
 from .adapters import build_default_conversion_graph, extract_video_keyframe_bytes
-from .graph import ConversionCancelledError, ConversionGraph, ConversionRoute, normalize_ext
+from .graph import ConversionCancelledError, ConversionGraph, ConversionRoute, TraversionGraph, normalize_ext
 from .hardware import detect_compute_devices
+from .pipeline import ConversionPipeline
 from .probe import FileProbeInfo, probe_file
 
 
@@ -444,14 +445,16 @@ class _ConversionWorkerRunnable(QRunnable):
     def __init__(
         self,
         manager: ConversionQueueManager,
-        graph: ConversionGraph,
+        graph: ConversionGraph | TraversionGraph,
         job: ConversionJob,
         cancel_event: threading.Event,
         pause_event: threading.Event,
+        pipeline: ConversionPipeline | None = None,
     ) -> None:
         super().__init__()
         self._manager = manager
         self._graph = graph
+        self._pipeline = pipeline
         self._job = job
         self._cancel_event = cancel_event
         self._pause_event = pause_event
@@ -481,16 +484,32 @@ class _ConversionWorkerRunnable(QRunnable):
         opts.setdefault("device_id", job.device_id or "auto")
 
         try:
-            out_path = self._graph.execute_route(
-                job.src_path,
-                job.dst_path,
-                prefer_engine=job.prefer_engine,
-                options=opts,
-                cancel_event=self._cancel_event,
-                pause_event=self._pause_event,
-                progress_cb=_progress,
-                log_cb=_log,
-            )
+            if self._pipeline is not None:
+                out_path = self._pipeline.execute(
+                    job.src_path,
+                    job.dst_path,
+                    src_ext=job.src_ext,
+                    dst_ext=job.dst_ext,
+                    route=job.route if not isinstance(job.route, ConversionRoute) else None,
+                    accelerator=job.device_id or "auto",
+                    prefer_engine=job.prefer_engine,
+                    options=opts,
+                    cancel_event=self._cancel_event,
+                    pause_event=self._pause_event,
+                    progress_cb=_progress,
+                    log_cb=_log,
+                )
+            else:
+                out_path = self._graph.execute_route(
+                    job.src_path,
+                    job.dst_path,
+                    prefer_engine=job.prefer_engine,
+                    options=opts,
+                    cancel_event=self._cancel_event,
+                    pause_event=self._pause_event,
+                    progress_cb=_progress,
+                    log_cb=_log,
+                )
             job.elapsed_sec = round(time.perf_counter() - started, 3)
             job.progress = 100.0
             job.status = "completed"
@@ -523,17 +542,22 @@ class ConversionQueueManager(QObject):
         parent: QObject | None = None,
         *,
         max_workers: int = 2,
-        graph: ConversionGraph | None = None,
+        graph: ConversionGraph | TraversionGraph | None = None,
+        pipeline: ConversionPipeline | None = None,
     ) -> None:
         super().__init__(parent)
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(max(1, min(4, int(max_workers))))
         self._graph = graph
+        self._pipeline = pipeline
         self._lock = threading.Lock()
         self._jobs: list[ConversionJob] = []
         self._active_ids: set[str] = set()
         self._cancel_event = threading.Event()
         self._pause_event = threading.Event()
+
+    def set_pipeline(self, pipeline: ConversionPipeline | None) -> None:
+        self._pipeline = pipeline
 
     def _get_graph(self) -> ConversionGraph:
         if self._graph is None:
@@ -597,7 +621,14 @@ class ConversionQueueManager(QObject):
                 self._active_ids.add(job.job_id)
 
         for job in jobs:
-            runnable = _ConversionWorkerRunnable(self, active_graph, job, cancel_ev, pause_ev)
+            runnable = _ConversionWorkerRunnable(
+                self,
+                active_graph,
+                job,
+                cancel_ev,
+                pause_ev,
+                pipeline=self._pipeline,
+            )
             self._pool.start(runnable)
 
         return list(jobs)
@@ -623,6 +654,8 @@ class ConversionQueueManager(QObject):
     def cancel_all(self) -> None:
         self._cancel_event.set()
         self._pause_event.clear()
+        if self._pipeline is not None:
+            self._pipeline.terminate_active_processes()
         self.log_emitted.emit("[Queue] Cancelling active conversions...")
 
     def clear(self) -> None:

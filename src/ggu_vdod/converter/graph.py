@@ -1,25 +1,26 @@
-"""Pure-Python conversion graph, format catalog, and multi-hop route executor."""
+"""Pure-Python conversion graph, TraversionGraph (Bidirectional Dijkstra), and legacy compat."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import heapq
 import inspect
+import math
 from pathlib import Path
 import shutil
 import tempfile
 import threading
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable
 
-FormatCategory = Literal[
-    "Video",
-    "Audio",
-    "Image",
-    "Vector",
-    "Document",
-    "Data",
-    "Archive",
-]
+from .models import (
+    ConversionCancelledError,
+    ConversionEdge as ModelConversionEdge,
+    ConversionError,
+    ConversionRoute as ModelConversionRoute,
+    FormatCategory,
+)
+from .registry import FormatRegistry, canon_ext, get_default_registry
 
 _EXT_ALIASES: dict[str, str] = {
     "JPEG": "JPG",
@@ -32,13 +33,13 @@ _EXT_ALIASES: dict[str, str] = {
     "GZIP": "GZ",
 }
 
-
-class ConversionError(RuntimeError):
-    """Raised when a conversion route is unavailable or fails during execution."""
-
-
-class ConversionCancelledError(ConversionError):
-    """Raised when a conversion is cancelled via cancel_event."""
+_RICH_DOC_CATEGORIES = frozenset(
+    {
+        FormatCategory.DOCUMENT,
+        FormatCategory.SPREADSHEET,
+        FormatCategory.PRESENTATION,
+    }
+)
 
 
 def normalize_ext(ext: str | None) -> str:
@@ -68,17 +69,449 @@ def shorten_middle(text: str, max_len: int = 28) -> str:
     return f"{raw[:head]}…{raw[-tail:]}" if tail > 0 else f"{raw[:head]}…"
 
 
+# ---------------------------------------------------------------------------
+# TraversionGraph (Bidirectional Dijkstra + LRU Cache + Destructive Bridge Guard)
+# ---------------------------------------------------------------------------
+
+
+class TraversionGraph:
+    """Weighted directed format conversion graph with Bidirectional Dijkstra routing."""
+
+    def __init__(
+        self,
+        registry: FormatRegistry | None = None,
+        *,
+        max_hops: int = 4,
+    ) -> None:
+        self._registry = registry or get_default_registry()
+        self._max_hops = max(1, int(max_hops))
+        self._adj: dict[str, list[ModelConversionEdge]] = {}
+        self._rev_adj: dict[str, list[ModelConversionEdge]] = {}
+        self._find_route_cached = functools.lru_cache(maxsize=4096)(self._find_route_impl)
+        self._reachable_cached = functools.lru_cache(maxsize=512)(self._reachable_impl)
+
+    def _invalidate_caches(self) -> None:
+        self._find_route_cached.cache_clear()
+        self._reachable_cached.cache_clear()
+
+    def clear(self) -> None:
+        """Remove all registered edges and clear routing caches."""
+        self._adj.clear()
+        self._rev_adj.clear()
+        self._invalidate_caches()
+
+    def add_edge(self, edge: ModelConversionEdge) -> None:
+        """Register a directed conversion edge and invalidate caches."""
+        src = canon_ext(edge.src)
+        dst = canon_ext(edge.dst)
+        if not src or not dst:
+            raise ValueError("ConversionEdge src and dst must be non-empty")
+        normalized = ModelConversionEdge(
+            src=src,
+            dst=dst,
+            handler_id=edge.handler_id,
+            cost=max(0.0, float(edge.cost)),
+            supports_gpu=bool(edge.supports_gpu),
+            is_remux=bool(edge.is_remux),
+            is_lossless=bool(edge.is_lossless),
+        )
+        self._adj.setdefault(src, []).append(normalized)
+        self._rev_adj.setdefault(dst, []).append(normalized)
+        self._invalidate_caches()
+
+    def add_edges(self, edges: Iterable[ModelConversionEdge]) -> None:
+        """Batch-register edges and invalidate caches once."""
+        for edge in edges:
+            src = canon_ext(edge.src)
+            dst = canon_ext(edge.dst)
+            if not src or not dst:
+                continue
+            normalized = ModelConversionEdge(
+                src=src,
+                dst=dst,
+                handler_id=edge.handler_id,
+                cost=max(0.0, float(edge.cost)),
+                supports_gpu=bool(edge.supports_gpu),
+                is_remux=bool(edge.is_remux),
+                is_lossless=bool(edge.is_lossless),
+            )
+            self._adj.setdefault(src, []).append(normalized)
+            self._rev_adj.setdefault(dst, []).append(normalized)
+        self._invalidate_caches()
+
+    def edges_from(self, src_ext: str) -> tuple[ModelConversionEdge, ...]:
+        return tuple(self._adj.get(canon_ext(src_ext), ()))
+
+    def all_edges(self) -> tuple[ModelConversionEdge, ...]:
+        out: list[ModelConversionEdge] = []
+        for edges in self._adj.values():
+            out.extend(edges)
+        return tuple(out)
+
+    def _category_of(self, ext: str) -> FormatCategory | None:
+        fmt = self._registry.get(ext)
+        return fmt.category if fmt is not None else None
+
+    def _is_lossless_format(self, ext: str) -> bool:
+        fmt = self._registry.get(ext)
+        return bool(fmt.is_lossless) if fmt is not None else False
+
+    def _is_destructive_bridge(
+        self,
+        src_cat: FormatCategory | None,
+        bridge_ext: str,
+        dst_cat: FormatCategory | None,
+    ) -> bool:
+        """Forbid destructive bridges such as rasterizing documents (docx -> png -> pdf)."""
+        bridge_cat = self._category_of(bridge_ext)
+        if (
+            bridge_cat == FormatCategory.IMAGE
+            and src_cat != FormatCategory.IMAGE
+            and dst_cat != FormatCategory.IMAGE
+        ):
+            return True
+        return False
+
+    def _edge_effective_cost(
+        self,
+        edge: ModelConversionEdge,
+        prefer_engine: str,
+        *,
+        src_cat: FormatCategory | None,
+        dst_cat: FormatCategory | None,
+        bridge_ext: str | None = None,
+    ) -> float:
+        cost = edge.cost
+        if prefer_engine and prefer_engine != "auto":
+            hid = edge.handler_id.strip().lower()
+            if hid != prefer_engine and prefer_engine not in hid:
+                cost += 100.0
+        if bridge_ext is not None:
+            if not edge.is_lossless and not self._is_lossless_format(bridge_ext):
+                cost += 2.5
+            if (
+                bridge_ext == "txt"
+                and src_cat in _RICH_DOC_CATEGORIES
+                and dst_cat in _RICH_DOC_CATEGORIES
+            ):
+                cost += 50.0
+        return cost
+
+    def find_route(
+        self,
+        src_ext: str,
+        dst_ext: str,
+        *,
+        prefer_engine: str = "auto",
+        max_hops: int | None = None,
+    ) -> ModelConversionRoute | None:
+        """Find the optimal conversion route using cached Bidirectional Dijkstra."""
+        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        dst = self._registry.resolve_alias(dst_ext) or canon_ext(dst_ext)
+        if not src or not dst:
+            return None
+        pref = (prefer_engine or "auto").strip().lower()
+        hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
+        return self._find_route_cached(src, dst, pref, hops_limit)
+
+    def _find_route_impl(
+        self,
+        src: str,
+        dst: str,
+        pref: str,
+        max_hops: int,
+    ) -> ModelConversionRoute | None:
+        if src == dst:
+            self_edges = [e for e in self._adj.get(src, ()) if e.dst == dst]
+            if self_edges:
+                best = min(
+                    self_edges,
+                    key=lambda e: (
+                        self._edge_effective_cost(e, pref, src_cat=None, dst_cat=None),
+                        e.cost,
+                        e.handler_id,
+                    ),
+                )
+                return ModelConversionRoute(
+                    src=src,
+                    dst=dst,
+                    edges=(best,),
+                    total_cost=round(best.cost, 6),
+                )
+            if src in self._registry or src in self._adj or src in self._rev_adj:
+                copy_edge = ModelConversionEdge(
+                    src=src,
+                    dst=dst,
+                    handler_id="copy",
+                    cost=0.1,
+                    supports_gpu=False,
+                    is_remux=True,
+                    is_lossless=True,
+                )
+                return ModelConversionRoute(
+                    src=src,
+                    dst=dst,
+                    edges=(copy_edge,),
+                    total_cost=0.1,
+                )
+            return None
+
+        if src not in self._adj or dst not in self._rev_adj:
+            return None
+
+        src_cat = self._category_of(src)
+        dst_cat = self._category_of(dst)
+
+        # Bidirectional Dijkstra state:
+        # heap entries: (eff_cost, steps, real_cost, seq, node, edges_tuple, visited_frozenset)
+        seq = 0
+        fwd_heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
+            (0.0, 0, 0.0, seq, src, (), frozenset({src}))
+        ]
+        bwd_heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
+            (0.0, 0, 0.0, seq, dst, (), frozenset({dst}))
+        ]
+
+        fwd_best: dict[str, float] = {src: 0.0}
+        bwd_best: dict[str, float] = {dst: 0.0}
+        fwd_states: dict[str, list[tuple[float, int, float, tuple[ModelConversionEdge, ...], frozenset[str]]]] = {
+            src: [(0.0, 0, 0.0, (), frozenset({src}))]
+        }
+        bwd_states: dict[str, list[tuple[float, int, float, tuple[ModelConversionEdge, ...], frozenset[str]]]] = {
+            dst: [(0.0, 0, 0.0, (), frozenset({dst}))]
+        }
+
+        best_mu = math.inf
+        best_key: tuple[float, int, float] | None = None
+        best_edges: tuple[ModelConversionEdge, ...] | None = None
+        best_real_cost = 0.0
+
+        def _try_join(
+            node: str,
+            f_eff: float,
+            f_steps: int,
+            f_real: float,
+            f_edges: tuple[ModelConversionEdge, ...],
+            f_vis: frozenset[str],
+            b_eff: float,
+            b_steps: int,
+            b_real: float,
+            b_edges_rev: tuple[ModelConversionEdge, ...],
+            b_vis: frozenset[str],
+        ) -> None:
+            nonlocal best_mu, best_key, best_edges, best_real_cost
+            total_steps = f_steps + b_steps
+            if total_steps == 0 or total_steps > max_hops:
+                return
+            if not (f_vis - {node}).isdisjoint(b_vis - {node}):
+                return
+            total_eff = f_eff + b_eff
+            total_real = f_real + b_real
+            cand_key = (total_eff, total_steps, total_real)
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_mu = total_eff
+                best_edges = f_edges + tuple(reversed(b_edges_rev))
+                best_real_cost = total_real
+
+        while fwd_heap or bwd_heap:
+            if fwd_heap and bwd_heap:
+                if fwd_heap[0][0] + bwd_heap[0][0] > best_mu + 1e-9:
+                    break
+                expand_fwd = fwd_heap[0][0] <= bwd_heap[0][0]
+            elif fwd_heap:
+                if fwd_heap[0][0] > best_mu + 1e-9:
+                    break
+                expand_fwd = True
+            else:
+                if bwd_heap[0][0] > best_mu + 1e-9:
+                    break
+                expand_fwd = False
+
+            if expand_fwd:
+                f_eff, f_steps, f_real, _, u, f_edges, f_vis = heapq.heappop(fwd_heap)
+                if f_eff > best_mu + 1e-9:
+                    continue
+                if u in bwd_states:
+                    for b_eff, b_steps, b_real, b_edges_rev, b_vis in bwd_states[u]:
+                        _try_join(u, f_eff, f_steps, f_real, f_edges, f_vis, b_eff, b_steps, b_real, b_edges_rev, b_vis)
+                if f_steps >= max_hops:
+                    continue
+                for edge in self._adj.get(u, ()):
+                    v = edge.dst
+                    if v in f_vis:
+                        continue
+                    is_bridge = v != dst
+                    if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
+                        continue
+                    step_eff = self._edge_effective_cost(
+                        edge,
+                        pref,
+                        src_cat=src_cat,
+                        dst_cat=dst_cat,
+                        bridge_ext=v if is_bridge else None,
+                    )
+                    next_eff = f_eff + step_eff
+                    if next_eff > best_mu + 1e-9:
+                        continue
+                    next_steps = f_steps + 1
+                    next_real = f_real + edge.cost
+                    next_edges = f_edges + (edge,)
+                    next_vis = f_vis | {v}
+                    prev_best = fwd_best.get(v)
+                    if prev_best is None or next_eff <= prev_best + 1e-9:
+                        if prev_best is None or next_eff < prev_best:
+                            fwd_best[v] = next_eff
+                        fwd_states.setdefault(v, []).append(
+                            (next_eff, next_steps, next_real, next_edges, next_vis)
+                        )
+                        if v in bwd_states:
+                            for b_eff, b_steps, b_real, b_edges_rev, b_vis in bwd_states[v]:
+                                _try_join(
+                                    v,
+                                    next_eff,
+                                    next_steps,
+                                    next_real,
+                                    next_edges,
+                                    next_vis,
+                                    b_eff,
+                                    b_steps,
+                                    b_real,
+                                    b_edges_rev,
+                                    b_vis,
+                                )
+                        seq += 1
+                        heapq.heappush(
+                            fwd_heap,
+                            (next_eff, next_steps, next_real, seq, v, next_edges, next_vis),
+                        )
+            else:
+                b_eff, b_steps, b_real, _, u, b_edges_rev, b_vis = heapq.heappop(bwd_heap)
+                if b_eff > best_mu + 1e-9:
+                    continue
+                if u in fwd_states:
+                    for f_eff, f_steps, f_real, f_edges, f_vis in fwd_states[u]:
+                        _try_join(u, f_eff, f_steps, f_real, f_edges, f_vis, b_eff, b_steps, b_real, b_edges_rev, b_vis)
+                if b_steps >= max_hops:
+                    continue
+                for edge in self._rev_adj.get(u, ()):
+                    v = edge.src
+                    if v in b_vis:
+                        continue
+                    is_bridge = v != src
+                    if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
+                        continue
+                    step_eff = self._edge_effective_cost(
+                        edge,
+                        pref,
+                        src_cat=src_cat,
+                        dst_cat=dst_cat,
+                        bridge_ext=v if is_bridge else None,
+                    )
+                    next_eff = b_eff + step_eff
+                    if next_eff > best_mu + 1e-9:
+                        continue
+                    next_steps = b_steps + 1
+                    next_real = b_real + edge.cost
+                    next_edges_rev = b_edges_rev + (edge,)
+                    next_vis = b_vis | {v}
+                    prev_best = bwd_best.get(v)
+                    if prev_best is None or next_eff <= prev_best + 1e-9:
+                        if prev_best is None or next_eff < prev_best:
+                            bwd_best[v] = next_eff
+                        bwd_states.setdefault(v, []).append(
+                            (next_eff, next_steps, next_real, next_edges_rev, next_vis)
+                        )
+                        if v in fwd_states:
+                            for f_eff, f_steps, f_real, f_edges, f_vis in fwd_states[v]:
+                                _try_join(
+                                    v,
+                                    f_eff,
+                                    f_steps,
+                                    f_real,
+                                    f_edges,
+                                    f_vis,
+                                    next_eff,
+                                    next_steps,
+                                    next_real,
+                                    next_edges_rev,
+                                    next_vis,
+                                )
+                        seq += 1
+                        heapq.heappush(
+                            bwd_heap,
+                            (next_eff, next_steps, next_real, seq, v, next_edges_rev, next_vis),
+                        )
+
+        if best_edges is None:
+            return None
+
+        return ModelConversionRoute(
+            src=src,
+            dst=dst,
+            edges=best_edges,
+            total_cost=round(best_real_cost, 6),
+        )
+
+    def reachable_targets(
+        self,
+        src_ext: str,
+        *,
+        max_hops: int | None = None,
+    ) -> frozenset[str]:
+        """Return cached frozenset of all reachable target extensions from src_ext."""
+        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        if not src:
+            return frozenset()
+        hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
+        return self._reachable_cached(src, hops_limit)
+
+    def _reachable_impl(self, src: str, max_hops: int) -> frozenset[str]:
+        reachable: set[str] = set()
+        if src in self._registry or src in self._adj or src in self._rev_adj:
+            reachable.add(src)
+        src_cat = self._category_of(src)
+
+        # Bounded BFS tracking min depth per node; allow reaching dst even if dst is IMAGE,
+        # but do not traverse *through* an IMAGE node when src is non-IMAGE.
+        best_depth: dict[str, int] = {src: 0}
+        queue: list[tuple[int, str]] = [(0, src)]
+        head = 0
+        while head < len(queue):
+            depth, u = queue[head]
+            head += 1
+            if depth >= max_hops:
+                continue
+            for edge in self._adj.get(u, ()):
+                v = edge.dst
+                reachable.add(v)
+                v_cat = self._category_of(v)
+                if src_cat != FormatCategory.IMAGE and v_cat == FormatCategory.IMAGE:
+                    # Can target v directly, but don't expand past v to non-image targets.
+                    continue
+                next_depth = depth + 1
+                prev = best_depth.get(v)
+                if prev is None or next_depth < prev:
+                    best_depth[v] = next_depth
+                    queue.append((next_depth, v))
+        return frozenset(reachable)
+
+
+# ---------------------------------------------------------------------------
+# Legacy ConversionGraph & Catalog (preserved for backward compatibility)
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class FormatSpec:
     """Target format metadata for the Universal Converter catalog."""
 
     ext: str
-    category: FormatCategory
+    category: FormatCategory | str
     engine: str
     description: str = ""
 
 
-# Deduplicated target catalog: every format listed exactly once.
 TARGET_CATALOG: tuple[FormatSpec, ...] = (
     FormatSpec("MP4", "Video", "FFmpeg", "MPEG-4 Part 14 video container"),
     FormatSpec("MKV", "Video", "FFmpeg", "Matroska multimedia container"),
@@ -108,7 +541,7 @@ TARGET_CATALOG: tuple[FormatSpec, ...] = (
 
 @dataclass(frozen=True)
 class ConversionEdge:
-    """Directed transformation edge between two normalized format extensions."""
+    """Legacy directed transformation edge between two normalized format extensions."""
 
     src_ext: str
     dst_ext: str
@@ -178,7 +611,6 @@ class ConversionGraph:
             self.register_format(spec)
 
     def register_format(self, spec: FormatSpec) -> None:
-        """Register or replace a deduplicated format spec in the graph catalog."""
         ext = normalize_ext(spec.ext)
         if not ext:
             raise ValueError("FormatSpec.ext must be non-empty")
@@ -191,15 +623,12 @@ class ConversionGraph:
         self._formats[ext] = normalized
 
     def formats(self) -> tuple[FormatSpec, ...]:
-        """Return all registered catalog formats in insertion order."""
         return tuple(self._formats.values())
 
     def get_format(self, ext: str) -> FormatSpec | None:
-        """Return the FormatSpec for an extension, or None if not in catalog."""
         return self._formats.get(normalize_ext(ext))
 
     def add_edge(self, edge: ConversionEdge) -> None:
-        """Register a directed conversion edge with normalized extensions."""
         src = normalize_ext(edge.src_ext)
         dst = normalize_ext(edge.dst_ext)
         if not src or not dst:
@@ -215,11 +644,9 @@ class ConversionGraph:
         self._edges.setdefault(src, []).append(normalized_edge)
 
     def edges_from(self, src_ext: str) -> tuple[ConversionEdge, ...]:
-        """Return all outgoing edges from a source extension."""
         return tuple(self._edges.get(normalize_ext(src_ext), ()))
 
     def all_edges(self) -> tuple[ConversionEdge, ...]:
-        """Return all registered edges in the graph."""
         out: list[ConversionEdge] = []
         for edges in self._edges.values():
             out.extend(edges)
@@ -237,8 +664,6 @@ class ConversionGraph:
         engine_lower = edge.engine.strip().lower()
         if engine_lower == pref or pref in engine_lower:
             return edge.cost
-        # Strongly penalize non-preferred engines while preserving graceful fallback
-        # when the preferred engine cannot complete a step.
         return edge.cost + 100.0
 
     def find_route(
@@ -248,7 +673,6 @@ class ConversionGraph:
         *,
         prefer_engine: str = "auto",
     ) -> ConversionRoute | None:
-        """Find the shortest conversion route via Dijkstra, honoring prefer_engine."""
         src = normalize_ext(src_ext)
         dst = normalize_ext(dst_ext)
         if not src or not dst:
@@ -292,7 +716,6 @@ class ConversionGraph:
                 )
             return None
 
-        # Dijkstra shortest path: priority key is (effective_cost, steps, real_cost, seq, node, path_edges)
         seq = 0
         heap: list[tuple[float, int, float, int, str, tuple[ConversionEdge, ...]]] = [
             (0.0, 0, 0.0, seq, src, ())
@@ -342,7 +765,6 @@ class ConversionGraph:
         *,
         prefer_engine: str = "auto",
     ) -> set[str]:
-        """Return all catalog formats reachable from src_ext (including valid same-ext)."""
         src = normalize_ext(src_ext)
         if not src:
             return set()
@@ -378,7 +800,6 @@ class ConversionGraph:
         progress_cb: Callable[[float, str], None] | None = None,
         log_cb: Callable[[str], None] | None = None,
     ) -> Path:
-        """Execute a 1-hop or multi-hop conversion inside an isolated temporary directory."""
         src = Path(src_path)
         dst = Path(dst_path)
         opts = dict(options or {})
@@ -463,7 +884,6 @@ class ConversionGraph:
             if os_samefile_safe(src, dst):
                 raise ConversionError(f"Refusing to overwrite source file: {dst}")
 
-            # Move/copy final output out of temporary workspace atomically where possible.
             if dst.exists():
                 dst.unlink()
             try:
@@ -501,6 +921,8 @@ __all__ = [
     "FormatCategory",
     "FormatSpec",
     "TARGET_CATALOG",
+    "TraversionGraph",
     "normalize_ext",
+    "os_samefile_safe",
     "shorten_middle",
 ]

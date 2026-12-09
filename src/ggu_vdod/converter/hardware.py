@@ -146,6 +146,7 @@ def _exec_cmd(
     cmd: list[str],
     *,
     run_fn: RunFn | None,
+    timeout: float = 6.0,
 ) -> CommandResult:
     if run_fn is not None:
         try:
@@ -157,7 +158,42 @@ def _exec_cmd(
             return -1, "", "Invalid mock runner return value"
         except Exception as exc:
             return -1, "", str(exc)
-    return _default_run(cmd)
+    return _default_run(cmd, timeout=max(1, int(round(timeout))))
+
+
+def verify_encoder_self_test(
+    ffmpeg_exe: str,
+    encoder: str,
+    *,
+    hwaccel_args: tuple[str, ...] = (),
+    encoder_args: tuple[str, ...] = (),
+    timeout: float = 3.0,
+    run_fn: RunFn | None = None,
+) -> bool:
+    """Run a mandatory 1-frame null-sink FFmpeg self-test (3s timeout) for an encoder."""
+    if not ffmpeg_exe or not encoder:
+        return False
+    cmd: list[str] = [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *hwaccel_args,
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:d=0.04",
+        "-frames:v",
+        "1",
+        "-c:v",
+        encoder,
+        *encoder_args,
+        "-f",
+        "null",
+        "-",
+    ]
+    rc, _, _ = _exec_cmd(cmd, run_fn=run_fn, timeout=timeout)
+    return rc == 0
 
 
 def _resolve_ffmpeg_binary(ffmpeg_path: str, *, run_fn: RunFn | None) -> str:
@@ -617,6 +653,7 @@ def detect_compute_devices(
     run_fn: RunFn | None = None,
     which_fn: WhichFn | None = None,
     render_nodes: Sequence[str] | None = None,
+    self_test: bool | None = None,
 ) -> tuple[ComputeDevice, ...]:
     """Detect available GPU/CPU compute devices cross-checked against FFmpeg encoders/hwaccels."""
     global _CACHED_DEVICES, _CACHED_FFMPEG_PATH
@@ -672,6 +709,23 @@ def detect_compute_devices(
                 if "-hwaccel" in hwaccel_args and "-hwaccel_device" not in hwaccel_args:
                     hwaccel_args = hwaccel_args + ("-hwaccel_device", str(gpu.nv_index))
                 encoder_args = ("-gpu", str(gpu.nv_index))
+
+            run_self_test = (run_fn is None) if self_test is None else bool(self_test)
+            if run_self_test and ffmpeg_exe:
+                verified_encoders: dict[str, str] = {}
+                for codec_key, enc_name in encoders.items():
+                    if verify_encoder_self_test(
+                        ffmpeg_exe,
+                        enc_name,
+                        hwaccel_args=hwaccel_args,
+                        encoder_args=encoder_args,
+                        timeout=3.0,
+                        run_fn=run_fn,
+                    ):
+                        verified_encoders[codec_key] = enc_name
+                if not verified_encoders:
+                    continue
+                encoders = verified_encoders
 
             short_tag = _BACKEND_SHORT_TAG.get(backend, backend.upper())
             display_label = f"GPU {gpu_idx} · {gpu.name} ({short_tag})"
@@ -754,4 +808,5 @@ __all__ = [
     "detect_compute_devices",
     "get_cached_compute_devices",
     "resolve_compute_device",
+    "verify_encoder_self_test",
 ]
