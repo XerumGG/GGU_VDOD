@@ -11,6 +11,32 @@ logger = logging.getLogger(__name__)
 MAX_COOKIE_FILE_SIZE = 10 * 1024 * 1024
 
 
+class _DefaultCookieCachePolicy:
+    @staticmethod
+    def is_private() -> bool:
+        return False
+
+    @staticmethod
+    def get_temp_dir(prefix: str = "ggu_") -> Path:
+        from ..config.paths import get_config_dir
+
+        d = Path(get_config_dir()) / "cache" / "tmp"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+
+try:
+    from ..core.cache_policy import get_cache_policy
+except ImportError:
+    def get_cache_policy():  # type: ignore[misc]
+        try:
+            from ..core.cache_policy import get_cache_policy as _real_get_cache_policy
+
+            return _real_get_cache_policy()
+        except ImportError:
+            return _DefaultCookieCachePolicy()
+
+
 def inspect_netscape_cookie_file(path):
     """Return a domain-only summary without retaining or exposing cookie values."""
     cookie_path = Path(path)
@@ -110,13 +136,23 @@ def _purge_dir_contents(target_dir: Path) -> int:
     return count
 
 
-def get_temp_cookies_dir() -> Path:
-    """Return path to temporary cookie database copy folder (per-user config dir)."""
-    from ..config.paths import get_config_dir
+def _resolve_temp_cookies_dir(*, create: bool = True) -> Path:
+    """Resolve temp cookie storage directory according to active cache policy."""
+    policy = get_cache_policy()
+    if policy.is_private():
+        tmp_dir = Path(policy.get_temp_dir("ggu_cookies_")) / "temp_cookies"
+    else:
+        from ..config.paths import get_config_dir
 
-    tmp_dir = Path(get_config_dir()) / "temp_cookies"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(get_config_dir()) / "temp_cookies"
+    if create:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
     return tmp_dir
+
+
+def get_temp_cookies_dir() -> Path:
+    """Return path to temporary cookie database copy folder (mode-aware)."""
+    return _resolve_temp_cookies_dir(create=True)
 
 
 def get_process_temp_cookies_dir(pid: int | None = None) -> Path:
@@ -131,12 +167,10 @@ def get_process_temp_cookies_dir(pid: int | None = None) -> Path:
 
 def purge_process_temporary_cookie_files(pid: int | None = None) -> int:
     """Purge only the specified process's temporary cookie files and folder."""
-    from ..config.paths import get_config_dir
-
     resolved_pid = os.getpid() if pid is None else int(pid)
     if resolved_pid < 0:
         raise ValueError("pid must be non-negative")
-    pid_dir = Path(get_config_dir()) / "temp_cookies" / f"pid_{resolved_pid}"
+    pid_dir = _resolve_temp_cookies_dir(create=False) / f"pid_{resolved_pid}"
     if not pid_dir.exists():
         return 0
     count = _purge_dir_contents(pid_dir)
@@ -150,4 +184,7 @@ def purge_process_temporary_cookie_files(pid: int | None = None) -> int:
 
 def purge_all_temporary_cookie_files() -> int:
     """Purge all temporary copied cookie files and database sidecars."""
-    return _purge_dir_contents(get_temp_cookies_dir())
+    target_dir = _resolve_temp_cookies_dir(create=False)
+    if not target_dir.exists():
+        return 0
+    return _purge_dir_contents(target_dir)

@@ -1259,43 +1259,109 @@ def sniff_format(
 # Disk Capability Cache (<app_cache_dir>/converter_capabilities_v2.json)
 # ---------------------------------------------------------------------------
 
+class _DefaultConverterCachePolicy:
+    @staticmethod
+    def is_private() -> bool:
+        return False
+
+    @staticmethod
+    def get_app_cache_dir() -> Path:
+        return Path(get_config_dir()) / "cache"
+
+    @staticmethod
+    def get_metadata_cache_path(name: str) -> Path | None:
+        return Path(get_config_dir()) / "cache" / f"{name}.json"
+
+    @staticmethod
+    def get_cached_metadata(_key: str) -> Any:
+        return None
+
+    @staticmethod
+    def set_cached_metadata(_key: str, _val: Any) -> None:
+        pass
+
+
+try:
+    from ..core.cache_policy import get_cache_policy
+except ImportError:
+    def get_cache_policy():  # type: ignore[misc]
+        try:
+            from ..core.cache_policy import get_cache_policy as _real_get_cache_policy
+
+            return _real_get_cache_policy()
+        except ImportError:
+            return _DefaultConverterCachePolicy()
+
+
 def get_app_cache_dir() -> Path:
     """Return the application cache directory (honors GGU_VDOD config dir overrides)."""
+    policy = get_cache_policy()
+    getter = getattr(policy, "get_app_cache_dir", None)
+    if callable(getter):
+        return Path(getter())
     return Path(get_config_dir()) / "cache"
 
 
-def get_capability_cache_path() -> Path:
-    """Return the default disk path for converter_capabilities_v2.json."""
-    return get_app_cache_dir() / "converter_capabilities_v2.json"
+def get_capability_cache_path() -> Path | None:
+    """Return disk path for converter_capabilities_v2.json, or None in Private Mode."""
+    return get_cache_policy().get_metadata_cache_path("converter_capabilities_v2")
 
 
 class CapabilityCache:
-    """Disk-backed tool capability cache keyed by (binary_path, file_size, mtime_ns)."""
+    """Mode-aware tool capability cache keyed by (binary_path, file_size, mtime_ns)."""
+
+    _RAM_KEY = "converter_capabilities_v2"
 
     def __init__(self, cache_path: Path | str | None = None) -> None:
-        self.cache_path = Path(cache_path) if cache_path else get_capability_cache_path()
+        self._explicit_cache_path: Path | None = Path(cache_path) if cache_path else None
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
+        self._ram_entries: dict[str, dict[str, Any]] = {}
         self._loaded = False
+
+    @property
+    def cache_path(self) -> Path | None:
+        if self._explicit_cache_path is not None:
+            return self._explicit_cache_path
+        return get_capability_cache_path()
+
+    @cache_path.setter
+    def cache_path(self, value: Path | str | None) -> None:
+        self._explicit_cache_path = Path(value) if value is not None else None
+
+    def _readonly_cache_path(self) -> Path:
+        if self._explicit_cache_path is not None:
+            return self._explicit_cache_path
+        disk_path = get_capability_cache_path()
+        if disk_path is not None:
+            return disk_path
+        return get_app_cache_dir() / "converter_capabilities_v2.json"
 
     def _load(self) -> None:
         if self._loaded:
             return
         self._loaded = True
+        read_path = self._readonly_cache_path()
         try:
-            if self.cache_path.is_file():
-                raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if read_path.is_file():
+                raw = json.loads(read_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self._entries = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
         except Exception:
             self._entries = {}
 
     def _save(self) -> None:
+        policy = get_cache_policy()
+        if policy.is_private():
+            return
+        target = self._explicit_cache_path if self._explicit_cache_path is not None else get_capability_cache_path()
+        if target is None:
+            return
         try:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.cache_path.with_suffix(".tmp")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = target.with_suffix(".tmp")
             tmp_path.write_text(json.dumps(self._entries, indent=2), encoding="utf-8")
-            tmp_path.replace(self.cache_path)
+            tmp_path.replace(target)
         except Exception:
             pass
 
@@ -1310,10 +1376,22 @@ class CapabilityCache:
             return None
 
     def get_cached(self, tool_id: str, binary_path: str) -> dict[str, Any] | None:
+        policy = get_cache_policy()
+        is_private = policy.is_private()
         with self._lock:
             self._load()
-            entry = self._entries.get(tool_id)
-            if not entry:
+            entry = None
+            if is_private:
+                ram_map = policy.get_cached_metadata(self._RAM_KEY)
+                if isinstance(ram_map, dict) and tool_id in ram_map:
+                    entry = ram_map.get(tool_id)
+                if entry is None:
+                    entry = self._ram_entries.get(tool_id)
+            elif self._ram_entries:
+                self._ram_entries.clear()
+            if entry is None:
+                entry = self._entries.get(tool_id)
+            if not isinstance(entry, dict):
                 return None
             stat_info = self._stat_binary(binary_path)
             if stat_info is None:
@@ -1333,14 +1411,26 @@ class CapabilityCache:
         if stat_info is None:
             return
         size, mtime_ns = stat_info
+        record = {
+            "binary_path": binary_path,
+            "file_size": size,
+            "mtime_ns": mtime_ns,
+            "data": dict(data),
+        }
+        policy = get_cache_policy()
+        is_private = policy.is_private() or (self._explicit_cache_path is None and get_capability_cache_path() is None)
         with self._lock:
             self._load()
-            self._entries[tool_id] = {
-                "binary_path": binary_path,
-                "file_size": size,
-                "mtime_ns": mtime_ns,
-                "data": dict(data),
-            }
+            if is_private:
+                self._ram_entries[tool_id] = record
+                existing_ram = policy.get_cached_metadata(self._RAM_KEY)
+                ram_payload = dict(existing_ram) if isinstance(existing_ram, dict) else {}
+                ram_payload[tool_id] = record
+                policy.set_cached_metadata(self._RAM_KEY, ram_payload)
+                return
+            if self._ram_entries:
+                self._ram_entries.clear()
+            self._entries[tool_id] = record
             self._save()
 
     def probe_tools_concurrent(
