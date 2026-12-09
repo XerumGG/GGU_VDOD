@@ -174,13 +174,17 @@ class ArchiveHandler(BaseFormatHandler):
         edges: list[ConversionEdge] = []
         seen: set[tuple[str, str]] = set()
         reg_arch = registry_exts(registry, FormatCategory.ARCHIVE)
+        reg_all = registry_exts(registry)
 
         def _has(ext: str) -> bool:
             return not reg_arch or ext in reg_arch
 
-        # 1. Comic-book zero-copy rename edges (cost 1.0)
+        def _has_any(ext: str) -> bool:
+            return not reg_all or ext in reg_all
+
+        # 1. Comic-book zero-copy rename edges (cost 1.0; cbz/cbr/cbt/cb7 may live under DOCUMENT)
         for comic, container in _COMIC_PAIRS:
-            if _has(comic) and _has(container):
+            if _has_any(comic) and _has(container):
                 for s, d in ((comic, container), (container, comic)):
                     if (s, d) not in seen:
                         seen.add((s, d))
