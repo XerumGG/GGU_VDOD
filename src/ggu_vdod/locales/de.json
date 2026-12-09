@@ -605,5 +605,11 @@
     "badge_shutdown": "Herunterfahren",
     "countdown_msg": "Alle Downloads abgeschlossen. PC wird in {s}s {action}.",
     "execute_now": "Jetzt ausführen"
+  },
+  "private_mode": {
+    "pill_label": "Privater Modus",
+    "tooltip_off": "Privater Modus (Aus) — Cache aktiviert",
+    "tooltip_on": "Privater Modus (Ein) — Kein Cache gespeichert",
+    "status_indicator": "Privat · Kein Cache gespeichert"
   }
 }

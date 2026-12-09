@@ -605,5 +605,11 @@
     "badge_shutdown": "Éteindre",
     "countdown_msg": "Tous les téléchargements sont terminés. Le PC va {action} dans {s}s.",
     "execute_now": "Exécuter maintenant"
+  },
+  "private_mode": {
+    "pill_label": "Mode privé",
+    "tooltip_off": "Mode privé (Désactivé) — Cache activé",
+    "tooltip_on": "Mode privé (Activé) — Aucun cache enregistré",
+    "status_indicator": "Privé · Aucun cache enregistré"
   }
 }

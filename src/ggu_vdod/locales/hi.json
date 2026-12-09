@@ -605,5 +605,11 @@
     "badge_shutdown": "PC शट डाउन",
     "countdown_msg": "सभी डाउनलोड पूरे हो गए हैं। PC {s} सेकंड में {action} होगा।",
     "execute_now": "अभी चलाएँ"
+  },
+  "private_mode": {
+    "pill_label": "प्राइवेट मोड",
+    "tooltip_off": "प्राइवेट मोड (बंद) — कैश सक्षम",
+    "tooltip_on": "प्राइवेट मोड (चालू) — कोई कैश सहेजा नहीं गया",
+    "status_indicator": "प्राइवेट · कोई कैश सहेजा नहीं गया"
   }
 }

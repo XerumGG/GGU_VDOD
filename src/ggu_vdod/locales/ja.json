@@ -605,5 +605,11 @@
     "badge_shutdown": "シャットダウン",
     "countdown_msg": "すべてのダウンロードが完了しました。{s}秒後にPCを{action}します。",
     "execute_now": "今すぐ実行"
+  },
+  "private_mode": {
+    "pill_label": "プライベートモード",
+    "tooltip_off": "プライベートモード (オフ) — キャッシュ有効",
+    "tooltip_on": "プライベートモード (オン) — キャッシュを保存しません",
+    "status_indicator": "プライベート · キャッシュ保存なし"
   }
 }

@@ -194,6 +194,36 @@ def create_qt_application(arguments=None):
     return application
 
 
+def _resolve_cache_policy():
+    """Return the shared CachePolicyManager instance if available."""
+    try:
+        from ...core.cache_policy import get_cache_policy
+
+        return get_cache_policy()
+    except ImportError:
+        return None
+
+
+def _sweep_orphan_private_dirs_safely() -> None:
+    policy = _resolve_cache_policy()
+    if policy is None:
+        return
+    try:
+        policy.sweep_orphan_private_dirs()
+    except Exception:
+        pass
+
+
+def _cleanup_cache_policy_safely() -> None:
+    policy = _resolve_cache_policy()
+    if policy is None:
+        return
+    try:
+        policy.cleanup()
+    except Exception:
+        pass
+
+
 def run_qt_application(
     argv=None,
     *,
@@ -214,6 +244,8 @@ def run_qt_application(
     prog_name = sys.argv[0] if sys.argv else "ggu-vdod"
     qt_argv = [prog_name, *unknown_args]
     application = create_qt_application(qt_argv)
+    _sweep_orphan_private_dirs_safely()
+    application.aboutToQuit.connect(_cleanup_cache_policy_safely)
 
     cli_urls = list(getattr(parsed_args, "urls", None) or [])
     guard = None
@@ -229,6 +261,7 @@ def run_qt_application(
         if not guard.try_acquire_or_forward(cli_urls, focus=True):
             guard.close()
             guard.deleteLater()
+            _cleanup_cache_policy_safely()
             return 0
 
     from .main_window import QtMainWindow
@@ -254,5 +287,6 @@ def run_qt_application(
     try:
         return application.exec()
     finally:
+        _cleanup_cache_policy_safely()
         if guard is not None:
             guard.close()
