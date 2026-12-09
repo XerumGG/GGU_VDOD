@@ -1,0 +1,846 @@
+"""FFmpeg media conversion handler with dynamic format probing, remux fast-path, GPU fallback, and two-pass GIF."""
+
+from __future__ import annotations
+
+from collections import deque
+from functools import lru_cache
+import json
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Callable, Sequence
+
+from ...config.paths import get_default_ffmpeg_path
+from ...services.probe import get_ffprobe_binary_path
+from ..hardware import (
+    ComputeDevice,
+    detect_compute_devices,
+    get_cached_compute_devices,
+    resolve_compute_device,
+)
+from .base import (
+    BaseFormatHandler,
+    ConversionContext,
+    ConversionEdge,
+    FormatCategory,
+    check_cancelled,
+    normalize_ext,
+    registry_exts,
+    report_progress,
+)
+
+FFMPEG_MUXER_BLACKLIST: frozenset[str] = frozenset(
+    {
+        "null",
+        "framecrc",
+        "framemd5",
+        "hash",
+        "streamhash",
+        "md5",
+        "crc",
+        "tee",
+        "segment",
+        "stream_segment",
+        "ssegment",
+        "fifo",
+        "uncodedframecrc",
+        "image2pipe",
+        "rawvideo",
+        "v4l2",
+        "dshow",
+        "gdigrab",
+        "avfoundation",
+        "pulse",
+        "alsa",
+        "sdl",
+    }
+)
+
+_FORMAT_LINE_RE = re.compile(r"^\s*([D ])([E ])([d ])\s+([^\s]+)\s*(.*)$")
+_OUT_TIME_HMS_RE = re.compile(r"^(\d+):(\d{2}):(\d+(?:\.\d+)?)$")
+
+_FFMPEG_FORMAT_TO_EXTS: dict[str, tuple[str, ...]] = {
+    "matroska": ("mkv", "mka"),
+    "webm": ("webm",),
+    "mov": ("mov", "mp4", "m4v", "m4a"),
+    "mp4": ("mp4", "m4v"),
+    "ipod": ("m4a", "m4b"),
+    "avi": ("avi",),
+    "flv": ("flv",),
+    "asf": ("wmv", "wma", "asf"),
+    "mpegts": ("ts", "mts", "m2ts"),
+    "mpeg": ("mpg", "mpeg"),
+    "vob": ("vob",),
+    "3gp": ("3gp",),
+    "3g2": ("3g2",),
+    "ogg": ("ogg", "ogv", "oga"),
+    "opus": ("opus",),
+    "mp3": ("mp3",),
+    "mp2": ("mp2",),
+    "wav": ("wav",),
+    "flac": ("flac",),
+    "adts": ("aac",),
+    "aac": ("aac",),
+    "aiff": ("aiff", "aif"),
+    "ac3": ("ac3",),
+    "eac3": ("eac3",),
+    "amr": ("amr",),
+    "alac": ("m4a",),
+    "caf": ("caf",),
+    "gif": ("gif",),
+    "apng": ("apng",),
+    "webp": ("webp",),
+    "mjpeg": ("jpg", "jpeg"),
+    "image2": ("png", "jpg", "bmp", "tiff"),
+    "rm": ("rm", "rmvb"),
+    "nut": ("nut",),
+    "mxf": ("mxf",),
+    "dv": ("dv",),
+    "swf": ("swf",),
+    "f4v": ("f4v",),
+}
+
+_COMPATIBLE_VIDEO_CODECS: dict[str, frozenset[str]] = {
+    "mp4": frozenset({"H264", "HEVC", "H265", "AV1", "MPEG4"}),
+    "m4v": frozenset({"H264", "HEVC", "H265", "MPEG4"}),
+    "mov": frozenset({"H264", "HEVC", "H265", "PRORES", "MPEG4"}),
+    "mkv": frozenset({"H264", "HEVC", "H265", "VP8", "VP9", "AV1", "MPEG4", "THEORA"}),
+    "webm": frozenset({"VP8", "VP9", "AV1"}),
+}
+
+_COMPATIBLE_AUDIO_CODECS: dict[str, frozenset[str]] = {
+    "mp4": frozenset({"AAC", "MP3", "ALAC", "AC3", "EAC3"}),
+    "m4v": frozenset({"AAC", "MP3", "ALAC", "AC3"}),
+    "mov": frozenset({"AAC", "MP3", "ALAC", "PCM_S16LE", "PCM_S24LE"}),
+    "mkv": frozenset({"AAC", "MP3", "OPUS", "VORBIS", "FLAC", "AC3", "EAC3", "PCM_S16LE", "PCM_S24LE", "DTS"}),
+    "webm": frozenset({"OPUS", "VORBIS"}),
+}
+
+_REMUX_CONTAINER_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("mp4", "mkv"),
+        ("mkv", "mp4"),
+        ("mp4", "mov"),
+        ("mov", "mp4"),
+        ("mov", "mkv"),
+        ("mkv", "mov"),
+        ("ts", "mp4"),
+        ("ts", "mkv"),
+        ("flv", "mp4"),
+        ("flv", "mkv"),
+        ("m4v", "mp4"),
+        ("m4v", "mkv"),
+    }
+)
+
+_IMAGE_EXTS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "apng"})
+_AUDIO_TARGET_EXTS: frozenset[str] = frozenset({"mp3", "wav", "flac", "opus", "aac", "ogg", "m4a", "ac3", "aiff"})
+_VIDEO_FALLBACK_EXTS: frozenset[str] = frozenset(
+    {"mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "ts", "m4v", "mpeg", "mpg", "3gp", "ogv", "asf", "vob"}
+)
+
+
+def parse_ffmpeg_formats(output: str) -> tuple[set[str], set[str]]:
+    """Parse `ffmpeg -hide_banner -formats` into (demux_exts, mux_exts), excluding blacklisted muxers."""
+    demux_exts: set[str] = set()
+    mux_exts: set[str] = set()
+    in_table = False
+
+    for raw_line in (output or "").splitlines():
+        if raw_line.strip().startswith("---"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+
+        match = _FORMAT_LINE_RE.match(raw_line)
+        if not match:
+            continue
+        can_demux = match.group(1) == "D"
+        can_mux = match.group(2) == "E"
+        is_device = match.group(3) == "d"
+        if is_device:
+            continue
+
+        names = [n.strip().lower() for n in match.group(4).split(",") if n.strip()]
+        if not names or any(n in FFMPEG_MUXER_BLACKLIST for n in names):
+            continue
+
+        mapped: set[str] = set()
+        for name in names:
+            if name in _FFMPEG_FORMAT_TO_EXTS:
+                mapped.update(_FFMPEG_FORMAT_TO_EXTS[name])
+            elif name.isalnum() and len(name) <= 8:
+                mapped.add(name)
+
+        if can_demux:
+            demux_exts.update(mapped)
+        if can_mux:
+            mux_exts.update(mapped)
+
+    return demux_exts, mux_exts
+
+
+def _resolve_ffmpeg_exe(custom_path: str = "") -> str:
+    if custom_path:
+        p = Path(custom_path)
+        if p.is_file():
+            return str(p)
+        candidate = p / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+        if candidate.is_file():
+            return str(candidate)
+    exe = get_default_ffmpeg_path()
+    if exe and Path(exe).is_file():
+        return str(exe)
+    raise RuntimeError("FFmpeg binary not found")
+
+
+@lru_cache(maxsize=4)
+def _probe_ffmpeg_formats_cached(ffmpeg_exe: str) -> tuple[frozenset[str], frozenset[str]]:
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-formats"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0:
+            return frozenset(), frozenset()
+        demux, mux = parse_ffmpeg_formats(res.stdout)
+        return frozenset(demux), frozenset(mux)
+    except Exception:
+        return frozenset(), frozenset()
+
+
+def _parse_hms(value: str) -> float | None:
+    match = _OUT_TIME_HMS_RE.match(value.strip())
+    if not match:
+        return None
+    hrs, mins, secs = int(match.group(1)), int(match.group(2)), float(match.group(3))
+    return hrs * 3600.0 + mins * 60.0 + secs
+
+
+def parse_ffmpeg_progress_line(line: str, duration_sec: float = 0.0) -> tuple[float | None, bool]:
+    """Parse one FFmpeg `-progress pipe:1` line into (fraction_0_to_1, is_end)."""
+    text = line.strip()
+    if not text or "=" not in text:
+        return None, False
+    key, val = text.split("=", 1)
+    key = key.strip()
+    val = val.strip()
+
+    if key == "progress":
+        return (1.0, True) if val.lower() == "end" else (None, False)
+
+    if duration_sec <= 0:
+        return None, False
+
+    elapsed_sec: float | None = None
+    if key in ("out_time_us", "out_time_ms"):
+        try:
+            us = int(val)
+            if us >= 0:
+                elapsed_sec = us / 1_000_000.0
+        except ValueError:
+            elapsed_sec = None
+    elif key == "out_time":
+        elapsed_sec = _parse_hms(val)
+
+    if elapsed_sec is None:
+        return None, False
+    return max(0.0, min(0.99, elapsed_sec / duration_sec)), False
+
+
+def _probe_codecs_and_duration(src_path: Path, ffmpeg_path: str = "") -> tuple[float, str, str]:
+    """Return (duration_sec, video_codec, audio_codec) via FFprobe when available."""
+    ffprobe_exe = get_ffprobe_binary_path(ffmpeg_path)
+    if not ffprobe_exe:
+        return 0.0, "", ""
+    cmd = [
+        ffprobe_exe,
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        str(src_path),
+    ]
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return 0.0, "", ""
+        data = json.loads(res.stdout)
+        fmt = data.get("format") or {}
+        try:
+            duration = max(0.0, float(fmt.get("duration") or 0.0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        v_codec = ""
+        a_codec = ""
+        for st in data.get("streams") or []:
+            if not isinstance(st, dict):
+                continue
+            ctype = st.get("codec_type")
+            if ctype == "video" and not v_codec:
+                disp = st.get("disposition") or {}
+                if isinstance(disp, dict) and disp.get("attached_pic"):
+                    continue
+                v_codec = str(st.get("codec_name") or "").upper()
+            elif ctype == "audio" and not a_codec:
+                a_codec = str(st.get("codec_name") or "").upper()
+        return duration, v_codec, a_codec
+    except Exception:
+        return 0.0, "", ""
+
+
+def _terminate_process(proc: subprocess.Popen[str]) -> None:
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.5)
+    except Exception:
+        pass
+
+
+def _run_ffmpeg_command(
+    cmd: list[str],
+    *,
+    duration_sec: float,
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[float], Any] | None = None,
+    progress_offset: float = 0.0,
+    progress_span: float = 1.0,
+) -> None:
+    """Run an FFmpeg command with `-progress pipe:1 -nostats` throttled <= 30 Hz."""
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=creationflags,
+    )
+
+    stderr_tail: deque[str] = deque(maxlen=25)
+    line_queue: queue.Queue[str | None] = queue.Queue()
+
+    def _drain_stdout() -> None:
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line_queue.put(line)
+        finally:
+            line_queue.put(None)
+
+    def _drain_stderr() -> None:
+        try:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                stripped = line.strip()
+                if stripped:
+                    stderr_tail.append(stripped)
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain_stdout, daemon=True)
+    t_err = threading.Thread(target=_drain_stderr, daemon=True)
+    t_out.start()
+    t_err.start()
+
+    min_interval = 1.0 / 30.0
+    last_emit = 0.0
+    eof_seen = False
+
+    try:
+        while not eof_seen or proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_process(proc)
+                raise RuntimeError("FFmpeg conversion cancelled")
+
+            try:
+                line = line_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+
+            if line is None:
+                eof_seen = True
+                if proc.poll() is not None:
+                    break
+                continue
+
+            frac, is_end = parse_ffmpeg_progress_line(line, duration_sec=duration_sec)
+            if frac is not None and progress_cb is not None:
+                now = time.monotonic()
+                if is_end or (now - last_emit) >= min_interval:
+                    scaled = progress_offset + frac * progress_span
+                    progress_cb(max(0.0, min(1.0, scaled)))
+                    last_emit = now
+            if is_end and proc.poll() is not None:
+                break
+
+        returncode = proc.wait()
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg conversion cancelled")
+        if returncode != 0:
+            err_detail = " | ".join(stderr_tail) or f"FFmpeg exited with code {returncode}"
+            raise RuntimeError(err_detail)
+    finally:
+        if proc.poll() is None:
+            _terminate_process(proc)
+
+
+def _cpu_video_encode_args(dst_ext: str, video_codec: str = "") -> list[str]:
+    vc = (video_codec or "").strip().lower()
+    if dst_ext == "webm":
+        if "av1" in vc:
+            return ["-c:v", "libsvtav1", "-crf", "32", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
+        return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
+
+    if "av1" in vc:
+        v_args = ["-c:v", "libsvtav1", "-crf", "30", "-pix_fmt", "yuv420p"]
+    elif "hevc" in vc or "265" in vc:
+        v_args = ["-c:v", "libx265", "-preset", "medium", "-crf", "24", "-pix_fmt", "yuv420p"]
+    else:
+        v_args = ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p"]
+
+    if dst_ext in {"mp4", "mov", "m4v"}:
+        return v_args + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    return v_args + ["-c:a", "aac", "-b:a", "192k"]
+
+
+def _gpu_video_encode_args(
+    dst_ext: str,
+    device: ComputeDevice | None,
+    video_codec: str = "",
+) -> tuple[list[str], list[str], bool]:
+    if device is None or device.backend in {"cpu", "auto"}:
+        return [], _cpu_video_encode_args(dst_ext, video_codec), False
+
+    vc = (video_codec or "").strip().lower()
+    if dst_ext == "webm":
+        family = "av1" if "av1" in vc else "vp9"
+        hw_enc = device.encoders.get(family) or device.encoders.get("vp9") or device.encoders.get("av1")
+    else:
+        if "hevc" in vc or "265" in vc:
+            family = "hevc"
+        elif "av1" in vc:
+            family = "av1"
+        else:
+            family = "h264"
+        hw_enc = device.encoders.get(family)
+        if not hw_enc and family != "h264" and (not vc or vc == "auto"):
+            hw_enc = device.encoders.get("h264")
+
+    if not hw_enc:
+        return [], _cpu_video_encode_args(dst_ext, video_codec), False
+
+    out_args: list[str] = ["-c:v", hw_enc, *device.encoder_args]
+    if device.backend == "nvenc":
+        out_args += ["-preset", "p4", "-cq", "23", "-pix_fmt", "yuv420p"]
+    elif device.backend == "qsv":
+        out_args += ["-preset", "medium", "-global_quality", "23"]
+    elif device.backend == "amf":
+        out_args += ["-quality", "balanced", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22"]
+    elif device.backend == "vaapi":
+        out_args += ["-vf", "format=nv12,hwupload", "-qp", "23"]
+    elif device.backend == "videotoolbox":
+        out_args += ["-b:v", "5M", "-pix_fmt", "yuv420p"]
+
+    if dst_ext == "webm":
+        out_args += ["-c:a", "libopus", "-b:a", "128k"]
+    elif dst_ext in {"mp4", "mov", "m4v"}:
+        out_args += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    else:
+        out_args += ["-c:a", "aac", "-b:a", "192k"]
+
+    return list(device.hwaccel_args), out_args, True
+
+
+def _audio_encode_args(dst_ext: str) -> list[str]:
+    mapping: dict[str, list[str]] = {
+        "mp3": ["-vn", "-c:a", "libmp3lame", "-b:a", "320k"],
+        "wav": ["-vn", "-c:a", "pcm_s16le"],
+        "flac": ["-vn", "-c:a", "flac"],
+        "opus": ["-vn", "-c:a", "libopus", "-b:a", "160k"],
+        "aac": ["-vn", "-c:a", "aac", "-b:a", "192k"],
+        "m4a": ["-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+        "ogg": ["-vn", "-c:a", "libvorbis", "-q:a", "5"],
+        "ac3": ["-vn", "-c:a", "ac3", "-b:a", "192k"],
+        "aiff": ["-vn", "-c:a", "pcm_s16be"],
+    }
+    if dst_ext in mapping:
+        return mapping[dst_ext]
+    raise RuntimeError(f"Unsupported FFmpeg audio target: {dst_ext}")
+
+
+def _can_stream_copy(src_ext: str, dst_ext: str, v_codec: str, a_codec: str, *, is_audio_only: bool) -> bool:
+    if is_audio_only:
+        return src_ext == dst_ext and a_codec in {"MP3", "PCM_S16LE", "FLAC", "OPUS", "AAC"}
+    if src_ext == dst_ext:
+        return True
+    if dst_ext not in _COMPATIBLE_VIDEO_CODECS:
+        return False
+    v_ok = not v_codec or v_codec in _COMPATIBLE_VIDEO_CODECS[dst_ext]
+    a_ok = not a_codec or a_codec in _COMPATIBLE_AUDIO_CODECS[dst_ext]
+    return v_ok and a_ok
+
+
+def _build_base_cmd(ffmpeg_exe: str, src_path: Path, hwaccel_args: Sequence[str] = ()) -> list[str]:
+    return [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-y",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        *hwaccel_args,
+        "-i",
+        str(src_path),
+    ]
+
+
+class FFmpegHandler(BaseFormatHandler):
+    """Media handler powered by FFmpeg/FFprobe for video, audio, and animated GIF."""
+
+    id = "ffmpeg"
+    priority = 20
+
+    def is_available(self) -> bool:
+        try:
+            _resolve_ffmpeg_exe()
+            return True
+        except RuntimeError:
+            return False
+
+    def discover_edges(self, registry: Any) -> list[ConversionEdge]:
+        try:
+            ffmpeg_exe = _resolve_ffmpeg_exe()
+        except RuntimeError:
+            return []
+
+        demux_exts, mux_exts = _probe_ffmpeg_formats_cached(ffmpeg_exe)
+        if not demux_exts and not mux_exts:
+            return []
+
+        reg_video = registry_exts(registry, FormatCategory.VIDEO)
+        reg_audio = registry_exts(registry, FormatCategory.AUDIO)
+        reg_image = registry_exts(registry, FormatCategory.IMAGE)
+
+        if reg_video or reg_audio:
+            v_src = (reg_video & demux_exts) if reg_video else (_VIDEO_FALLBACK_EXTS & demux_exts)
+            v_dst = (reg_video & mux_exts) if reg_video else (_VIDEO_FALLBACK_EXTS & mux_exts)
+            a_src = (reg_audio & demux_exts) if reg_audio else (_AUDIO_TARGET_EXTS & demux_exts)
+            a_dst = (reg_audio & mux_exts) if reg_audio else (_AUDIO_TARGET_EXTS & mux_exts)
+            i_src = (reg_image & _IMAGE_EXTS & demux_exts) if reg_image else (_IMAGE_EXTS & demux_exts)
+        else:
+            v_src = _VIDEO_FALLBACK_EXTS & demux_exts
+            v_dst = _VIDEO_FALLBACK_EXTS & mux_exts
+            a_src = _AUDIO_TARGET_EXTS & demux_exts
+            a_dst = _AUDIO_TARGET_EXTS & mux_exts
+            i_src = _IMAGE_EXTS & demux_exts
+
+        edges: list[ConversionEdge] = []
+
+        # Video -> Video (remux fast-path vs GPU-accelerated transcode)
+        for src in sorted(v_src):
+            for dst in sorted(v_dst):
+                if src == dst:
+                    continue
+                is_remux = (src, dst) in _REMUX_CONTAINER_PAIRS
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=1.2 if is_remux else 2.2,
+                        supports_gpu=not is_remux,
+                        is_remux=is_remux,
+                    )
+                )
+
+        # Video -> Audio extraction
+        for src in sorted(v_src):
+            for dst in sorted(a_dst):
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=1.8,
+                        supports_gpu=False,
+                        is_remux=False,
+                    )
+                )
+
+        # Audio -> Audio
+        for src in sorted(a_src):
+            for dst in sorted(a_dst):
+                if src == dst:
+                    continue
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=1.5,
+                        supports_gpu=False,
+                        is_remux=False,
+                    )
+                )
+
+        # Video/Image -> Animated GIF (two-pass palette)
+        if "gif" in mux_exts:
+            for src in sorted(v_src | (i_src - {"gif"})):
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst="gif",
+                        handler_id=self.id,
+                        cost=2.4,
+                        supports_gpu=False,
+                        is_remux=False,
+                    )
+                )
+
+        # Animated GIF -> Video
+        if "gif" in demux_exts:
+            for dst in sorted(v_dst):
+                edges.append(
+                    ConversionEdge(
+                        src="gif",
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=2.0,
+                        supports_gpu=True,
+                        is_remux=False,
+                    )
+                )
+
+        return edges
+
+    def convert(self, ctx: ConversionContext) -> Path:
+        check_cancelled(ctx)
+        options = ctx.options or {}
+        custom_ffmpeg = str(options.get("ffmpeg_path") or "")
+        ffmpeg_exe = _resolve_ffmpeg_exe(custom_ffmpeg)
+
+        src_ext = normalize_ext(ctx.src_ext or ctx.src_path.suffix)
+        dst_ext = normalize_ext(ctx.dst_ext or ctx.dst_path.suffix)
+        ctx.dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+        duration_sec = float(options.get("duration_sec") or 0.0)
+        probed_dur, v_codec, a_codec = _probe_codecs_and_duration(ctx.src_path, ffmpeg_path=custom_ffmpeg)
+        if duration_sec <= 0 and probed_dur > 0:
+            duration_sec = probed_dur
+
+        # 1. Two-pass palette GIF
+        if dst_ext == "gif":
+            return self._convert_two_pass_gif(ctx, ffmpeg_exe, duration_sec)
+
+        # 2. Audio target
+        if dst_ext in _AUDIO_TARGET_EXTS:
+            if not options.get("force_reencode") and _can_stream_copy(
+                src_ext, dst_ext, v_codec, a_codec, is_audio_only=True
+            ):
+                copy_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + ["-vn", "-c:a", "copy", str(ctx.dst_path)]
+                try:
+                    _run_ffmpeg_command(
+                        copy_cmd,
+                        duration_sec=duration_sec,
+                        cancel_event=ctx.cancel_event,
+                        progress_cb=ctx.progress_cb,
+                    )
+                    if ctx.dst_path.is_file() and ctx.dst_path.stat().st_size > 0:
+                        report_progress(ctx, 1.0)
+                        return ctx.dst_path
+                except RuntimeError:
+                    if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+                        raise
+            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + _audio_encode_args(dst_ext) + [str(ctx.dst_path)]
+            _run_ffmpeg_command(
+                cmd,
+                duration_sec=duration_sec,
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        # 3. Zero-copy remux fast-path
+        if not options.get("force_reencode") and _can_stream_copy(
+            src_ext, dst_ext, v_codec, a_codec, is_audio_only=False
+        ):
+            copy_args = ["-c", "copy"]
+            if dst_ext in {"mp4", "mov", "m4v"}:
+                copy_args += ["-movflags", "+faststart"]
+            copy_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + copy_args + [str(ctx.dst_path)]
+            try:
+                _run_ffmpeg_command(
+                    copy_cmd,
+                    duration_sec=duration_sec,
+                    cancel_event=ctx.cancel_event,
+                    progress_cb=ctx.progress_cb,
+                )
+                if ctx.dst_path.is_file() and ctx.dst_path.stat().st_size > 0:
+                    report_progress(ctx, 1.0)
+                    return ctx.dst_path
+            except RuntimeError:
+                if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+                    raise
+                if ctx.dst_path.exists():
+                    ctx.dst_path.unlink(missing_ok=True)
+
+        # 4. GPU transcode + 1-shot CPU fallback
+        device = self._resolve_device(ctx, custom_ffmpeg)
+        video_codec = str(options.get("video_codec") or "")
+        extra_vf = "pad=ceil(iw/2)*2:ceil(ih/2)*2" if src_ext == "gif" else ""
+        hw_in_args, hw_out_args, uses_hw = _gpu_video_encode_args(dst_ext, device, video_codec)
+
+        if uses_hw:
+            out_args = _merge_video_filter(hw_out_args, extra_vf) if extra_vf else hw_out_args
+            hw_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path, hw_in_args) + out_args + [str(ctx.dst_path)]
+            try:
+                _run_ffmpeg_command(
+                    hw_cmd,
+                    duration_sec=duration_sec,
+                    cancel_event=ctx.cancel_event,
+                    progress_cb=ctx.progress_cb,
+                )
+                report_progress(ctx, 1.0)
+                return ctx.dst_path
+            except RuntimeError:
+                if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+                    raise
+                if ctx.dst_path.exists():
+                    ctx.dst_path.unlink(missing_ok=True)
+
+        cpu_out = _cpu_video_encode_args(dst_ext, video_codec)
+        if extra_vf:
+            cpu_out = _merge_video_filter(cpu_out, extra_vf)
+        cpu_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + cpu_out + [str(ctx.dst_path)]
+        _run_ffmpeg_command(
+            cpu_cmd,
+            duration_sec=duration_sec,
+            cancel_event=ctx.cancel_event,
+            progress_cb=ctx.progress_cb,
+        )
+        report_progress(ctx, 1.0)
+        return ctx.dst_path
+
+    def _resolve_device(self, ctx: ConversionContext, custom_ffmpeg: str) -> ComputeDevice:
+        accel = str(getattr(ctx, "accelerator", "auto") or "auto").strip().lower()
+        if accel in {"cpu", "software"}:
+            return resolve_compute_device("cpu", ())
+        options = ctx.options or {}
+        explicit = options.get("device")
+        if isinstance(explicit, ComputeDevice):
+            return explicit
+        devices = get_cached_compute_devices()
+        if not devices:
+            devices = detect_compute_devices(ffmpeg_path=custom_ffmpeg)
+        return resolve_compute_device(accel, devices)
+
+    def _convert_two_pass_gif(
+        self,
+        ctx: ConversionContext,
+        ffmpeg_exe: str,
+        duration_sec: float,
+    ) -> Path:
+        sandbox = ctx.sandbox_dir if ctx.sandbox_dir else ctx.dst_path.parent
+        sandbox.mkdir(parents=True, exist_ok=True)
+        palette_path = sandbox / f"{ctx.dst_path.stem}_palette.png"
+        vf_base = "fps=15,scale='min(480,iw)':-1:flags=lanczos"
+
+        try:
+            # Pass 1: generate optimal palette
+            pass1_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + [
+                "-vf",
+                f"{vf_base},palettegen=stats_mode=diff",
+                str(palette_path),
+            ]
+            _run_ffmpeg_command(
+                pass1_cmd,
+                duration_sec=duration_sec,
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+                progress_offset=0.0,
+                progress_span=0.5,
+            )
+
+            # Pass 2: apply palette with Bayer dithering
+            pass2_cmd = [
+                ffmpeg_exe,
+                "-hide_banner",
+                "-y",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-i",
+                str(ctx.src_path),
+                "-i",
+                str(palette_path),
+                "-lavfi",
+                f"{vf_base}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5",
+                "-loop",
+                "0",
+                str(ctx.dst_path),
+            ]
+            _run_ffmpeg_command(
+                pass2_cmd,
+                duration_sec=duration_sec,
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+                progress_offset=0.5,
+                progress_span=0.5,
+            )
+        finally:
+            palette_path.unlink(missing_ok=True)
+
+        report_progress(ctx, 1.0)
+        return ctx.dst_path
+
+
+def _merge_video_filter(output_args: list[str], extra_vf: str) -> list[str]:
+    if not extra_vf:
+        return list(output_args)
+    merged: list[str] = []
+    idx = 0
+    vf_merged = False
+    while idx < len(output_args):
+        if output_args[idx] == "-vf" and idx + 1 < len(output_args):
+            merged.extend(["-vf", f"{extra_vf},{output_args[idx + 1]}"])
+            vf_merged = True
+            idx += 2
+        else:
+            merged.append(output_args[idx])
+            idx += 1
+    if not vf_merged:
+        merged = ["-vf", extra_vf] + merged
+    return merged
