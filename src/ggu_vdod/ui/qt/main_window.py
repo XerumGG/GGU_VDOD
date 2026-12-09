@@ -100,13 +100,23 @@ from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
 from ...services.power import SleepInhibitor
 from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import (
-    BASE_FONT_SIZE, THEME_PRESETS, apply_theme, normalize_theme,
+    BASE_FONT_SIZE, THEME_PRESETS, _blend_hex, _contrast_ratio, apply_theme, normalize_theme,
     sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_cache_policy():
+    """Return ``(CacheMode, CachePolicyManager)`` when ``core.cache_policy`` is available."""
+    try:
+        from ...core.cache_policy import CacheMode, get_cache_policy
+
+        return CacheMode, get_cache_policy()
+    except ImportError:
+        return None, None
 
 _SPONSORBLOCK_CATEGORY_SPECS = (
     ("sponsor", "advanced.sb_cat_sponsor", "Sponsor"),
@@ -292,6 +302,9 @@ class FormatListWorker(QThread):
                 "noplaylist": True,
                 "remote_components": ["ejs:github"],
             }
+            _cm, _policy = _resolve_cache_policy()
+            if _policy is not None and _policy.is_private():
+                options["cachedir"] = False
             try:
                 from ...config.paths import get_default_qjs_path
                 qjs_bin = get_default_qjs_path()
@@ -735,6 +748,15 @@ class QtMainWindow(FramelessMainWindow):
         self.update_btn.setToolTip(t("home.update_btn", "Check for Updates"))
         self.update_btn.clicked.connect(self._check_for_updates_clicked)
 
+        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
+        self._cache_policy_connected = False
+        self._private_mode_active = self._is_private_mode()
+        self._private_preview_urls: set[str] = set()
+        self._current_preview_is_private = False
+        self._private_queue_urls: set[str] = set()
+        self._pre_private_log_entries = None
+        self._build_private_mode_header_button()
+
         self._build_menu()
         self._build_content()
         self._setup_command_palette_shortcuts()
@@ -750,12 +772,231 @@ class QtMainWindow(FramelessMainWindow):
         self._connect_ui()
         self._apply_preferences()
         self._check_unfinished_queue_on_startup()
+        if self._cache_policy is not None and hasattr(self._cache_policy, "mode_changed"):
+            try:
+                self._cache_policy.mode_changed.connect(self._on_cache_mode_changed)
+                self._cache_policy_connected = True
+            except Exception as exc:
+                logger.debug("Could not connect QtMainWindow cache_policy signal: %s", exc)
+        self._sync_private_mode_ui()
         self._i18n_connected = False
         try:
             i18n.language_changed.connect(self._retranslate_ui)
             self._i18n_connected = True
         except Exception as exc:
             logger.debug("Could not connect QtMainWindow i18n signal: %s", exc)
+
+    def _is_private_mode(self) -> bool:
+        policy = getattr(self, "_cache_policy", None)
+        if policy is None:
+            return False
+        try:
+            return bool(policy.is_private())
+        except Exception:
+            return False
+
+    def _should_persist_history(self) -> bool:
+        policy = getattr(self, "_cache_policy", None)
+        if policy is None:
+            return True
+        try:
+            return bool(policy.should_persist_history())
+        except Exception:
+            return True
+
+    def _build_private_mode_header_button(self) -> None:
+        tb = getattr(self, "title_bar", None)
+        if tb is None:
+            return
+        btn = QToolButton(tb)
+        btn.setObjectName("PrivateModePillBtn")
+        btn.setCheckable(True)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn.setIconSize(QSize(14, 14))
+        btn.setFixedHeight(26)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setText(t("private_mode.pill_label", "Private Mode"))
+        btn.toggled.connect(self._on_private_mode_toggled)
+        self.private_mode_btn = btn
+
+        layout = getattr(tb, "hBoxLayout", None) or tb.layout()
+        if layout is not None:
+            idx = layout.indexOf(tb.theme_combo)
+            if idx >= 0:
+                layout.insertWidget(idx, btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def _on_private_mode_toggled(self, checked: bool) -> None:
+        policy = getattr(self, "_cache_policy", None)
+        if policy is None:
+            self._on_cache_mode_changed("private" if checked else "normal")
+            return
+        target = (
+            (self._cache_mode_cls.PRIVATE if checked else self._cache_mode_cls.NORMAL)
+            if self._cache_mode_cls is not None
+            else ("private" if checked else "normal")
+        )
+        policy.set_mode(target)
+
+    def _on_cache_mode_changed(self, mode) -> None:
+        from shiboken6 import isValid as _is_qt_valid
+
+        if not _is_qt_valid(self):
+            return
+        is_private = (
+            mode == self._cache_mode_cls.PRIVATE
+            if self._cache_mode_cls is not None and isinstance(mode, self._cache_mode_cls)
+            else str(mode).strip().lower().endswith("private")
+        )
+        if is_private and not self._private_mode_active:
+            self._private_mode_active = True
+            self._pre_private_log_entries = (
+                list(self.log_buffer.entries()) if hasattr(self, "log_buffer") else None
+            )
+            self._private_preview_urls.clear()
+            self._current_preview_is_private = False
+            self._private_queue_urls.clear()
+        elif not is_private and self._private_mode_active:
+            self._private_mode_active = False
+            self._clear_private_session_ui_state()
+        self._sync_private_mode_ui()
+
+    def _clear_private_session_ui_state(self) -> None:
+        """Clear Private-session RAM previews, logs, and non-active queue entries without touching outputs."""
+        for url in list(self._private_preview_urls):
+            self._batch_previews.pop(url, None)
+        if self._current_preview_is_private or (
+            self._current_preview_url() and self._current_preview_url() in self._private_preview_urls
+        ):
+            self._clear_preview()
+        self._private_preview_urls.clear()
+        self._current_preview_is_private = False
+
+        if self._pre_private_log_entries is not None and hasattr(self, "log_buffer"):
+            saved_entries = list(self._pre_private_log_entries)
+            self.log_buffer.clear()
+            lock = getattr(self.log_buffer, "_lock", None)
+            entries_deque = getattr(self.log_buffer, "_entries", None)
+            if lock is not None and entries_deque is not None:
+                with lock:
+                    entries_deque.extend(saved_entries)
+            self._set_log_filter(getattr(self, "_active_log_filter", "all"))
+        self._pre_private_log_entries = None
+
+        if self._private_queue_urls and hasattr(self, "queue_table"):
+            private_urls = set(self._private_queue_urls)
+            worker_active = bool(self._download_worker is not None and self._download_worker.isRunning())
+            for row in range(self.queue_table.rowCount() - 1, -1, -1):
+                url = self._row_url(row)
+                if url not in private_urls:
+                    continue
+                status_item = self.queue_table.item(row, 2)
+                role = str(status_item.data(Qt.ItemDataRole.UserRole) or "").strip().lower() if status_item else ""
+                if worker_active and role in ("downloading", "queued", "paused"):
+                    continue
+                self.queue_table.removeRow(row)
+            self._rebuild_queue_row_indices()
+            self._failed_this_run = [
+                entry for entry in self._failed_this_run
+                if (entry.get("url") if isinstance(entry, dict) else "") not in private_urls
+            ]
+            for url in private_urls:
+                self._failed_by_url.pop(url, None)
+            self._update_dock_counts()
+            self._private_queue_urls.clear()
+
+        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "clear_private_session_state"):
+            self.converter_widget.clear_private_session_state()
+
+    def _sync_private_mode_ui(self, theme=None) -> None:
+        is_private = self._is_private_mode()
+        self._private_mode_active = is_private
+
+        btn = getattr(self, "private_mode_btn", None)
+        if btn is not None:
+            with QSignalBlocker(btn):
+                btn.setChecked(is_private)
+            btn.setText(t("private_mode.pill_label", "Private Mode"))
+            btn.setToolTip(
+                t("private_mode.tooltip_on", "Private Mode (On) — No cache saved")
+                if is_private
+                else t("private_mode.tooltip_off", "Private Mode (Off) — Cache enabled")
+            )
+
+        ind = getattr(self, "private_mode_indicator", None)
+        if ind is not None:
+            ind.setText(t("private_mode.status_indicator", "Private · No cache saved"))
+            ind.setToolTip(
+                t("private_mode.tooltip_on", "Private Mode (On) — No cache saved")
+                if is_private
+                else ""
+            )
+            ind.setVisible(is_private)
+
+        self._refresh_private_mode_theme(theme)
+
+    def _refresh_private_mode_theme(self, theme=None) -> None:
+        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        tokens = theme_palette_tokens(resolved)
+        is_private = self._is_private_mode()
+
+        btn = getattr(self, "private_mode_btn", None)
+        if btn is not None:
+            if is_private:
+                bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.22)
+                hover_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.30)
+                border_col = tokens["accent"]
+                border_hover = tokens["accent_hover"]
+                fg = tokens["text"]
+                if _contrast_ratio(QColor(bg), QColor(fg)) < 4.5:
+                    fg = "#17191c" if tokens["is_light"] else "#f4f7fb"
+                icon_fg = (
+                    tokens["accent"]
+                    if _contrast_ratio(QColor(bg), QColor(tokens["accent"])) >= 3.0
+                    else fg
+                )
+                font_weight = "600"
+            else:
+                bg = tokens["surface_2"]
+                hover_bg = tokens["surface_hover"]
+                border_col = tokens["border"]
+                border_hover = tokens["border_strong"]
+                fg = tokens["muted"]
+                if _contrast_ratio(QColor(bg), QColor(fg)) < 4.5:
+                    fg = tokens["text"]
+                icon_fg = fg
+                font_weight = "500"
+
+            btn.setIcon(themed_icon("private_mode", theme=resolved, color=icon_fg, size=14))
+            btn.setStyleSheet(
+                f"QToolButton#PrivateModePillBtn {{"
+                f" background: {bg}; color: {fg};"
+                f" border: 1.5px solid {border_col}; border-radius: 13px;"
+                f" padding: 2px 10px; min-height: 20px; font-weight: {font_weight};"
+                f"}}"
+                f"QToolButton#PrivateModePillBtn:hover {{"
+                f" background: {hover_bg}; border-color: {border_hover}; color: {tokens['text']};"
+                f"}}"
+            )
+
+        ind = getattr(self, "private_mode_indicator", None)
+        if ind is not None:
+            from .theme import app_font_tokens
+            ind_font = QFont(ind.font())
+            ind_font.setPointSize(app_font_tokens()["pt_sm"])
+            ind.setFont(ind_font)
+            ind_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.16)
+            ind_fg = tokens["text"]
+            if _contrast_ratio(QColor(ind_bg), QColor(ind_fg)) < 4.5:
+                ind_fg = "#17191c" if tokens["is_light"] else "#f4f7fb"
+            ind.setStyleSheet(
+                f"QLabel#PrivateModeIndicator {{"
+                f" background: {ind_bg}; color: {ind_fg};"
+                f" border: 1px solid {tokens['accent']}; border-radius: 6px;"
+                f" padding: 1px 7px; font-weight: 600;"
+                f"}}"
+            )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1100,6 +1341,21 @@ class QtMainWindow(FramelessMainWindow):
 
         # Slim 28px Status Bar
         self.transfer_status = TransferStatusBar(self)
+        self.transfer_status.status_label.setMinimumWidth(80)
+        self.private_mode_indicator = QLabel(
+            t("private_mode.status_indicator", "Private · No cache saved"),
+            self.transfer_status,
+        )
+        self.private_mode_indicator.setObjectName("PrivateModeIndicator")
+        self.private_mode_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.private_mode_indicator.setVisible(self._is_private_mode())
+        ts_layout = self.transfer_status.layout()
+        if ts_layout is not None:
+            clip_idx = ts_layout.indexOf(self.transfer_status.clipboard_indicator)
+            if clip_idx >= 0:
+                ts_layout.insertWidget(clip_idx, self.private_mode_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                ts_layout.addWidget(self.private_mode_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
         main_vbox.addWidget(self.transfer_status)
 
         self.setCentralWidget(root)
@@ -2522,7 +2778,7 @@ class QtMainWindow(FramelessMainWindow):
         now = int(time.time())
         if now - last_check >= 86400:
             self._config["last_update_check"] = now
-            if self._persist_settings:
+            if self._persist_settings and self._should_persist_history():
                 settings_manager.replace(self._config)
             self._scheduled_update_timer.start(2000)
 
@@ -2922,7 +3178,7 @@ class QtMainWindow(FramelessMainWindow):
         self.log_box.appendPlainText(f"[INFO] Developer Mode {state}.")
 
     def _save_settings(self):
-        if not self._persist_settings:
+        if not self._persist_settings or not self._should_persist_history():
             return
         self._config = self._settings_from_ui()
         settings_manager.replace(self._config)
@@ -4061,6 +4317,7 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_restore_banner.refresh_theme(resolved_theme)
         if hasattr(self, "converter_widget"):
             self.converter_widget.refresh_theme(resolved_theme)
+        self._refresh_private_mode_theme(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
@@ -4632,6 +4889,13 @@ class QtMainWindow(FramelessMainWindow):
             return
         self._ghost_timer.stop()
         self._current_preview_data = preview
+        if self._is_private_mode():
+            cur_url = self._current_preview_url()
+            if cur_url:
+                self._private_preview_urls.add(cur_url)
+            self._current_preview_is_private = True
+        else:
+            self._current_preview_is_private = False
         if self._batch_urls:
             self._batch_previews[self._current_preview_url()] = preview
         self.preview_title.setText(preview["title"])
@@ -4829,6 +5093,8 @@ class QtMainWindow(FramelessMainWindow):
                 format_type=settings.get("format", "video"),
                 fingerprint=current_fingerprint,
             )
+            if self._is_private_mode():
+                self._private_queue_urls.update(u for u in urls if u)
 
             self.download_button.setEnabled(False)
             self._last_run_cancelled = False
@@ -5156,7 +5422,7 @@ class QtMainWindow(FramelessMainWindow):
 
     def _record_queued_history_batch(self, items, format_type="", fingerprint=""):
         """Batch-write Queued entries into history.json in a single atomic save."""
-        if not items:
+        if not items or not self._should_persist_history():
             return
         try:
             history = load_history()
@@ -5314,6 +5580,8 @@ class QtMainWindow(FramelessMainWindow):
 
     def _on_queue_items_planned(self, pairs):
         self._queue_reset(pairs)
+        if self._is_private_mode():
+            self._private_queue_urls.update(url for _title, url in pairs if url)
         worker = self._download_worker
         if worker is not None:
             fingerprint = compute_settings_fingerprint(worker.settings)
@@ -5448,7 +5716,7 @@ class QtMainWindow(FramelessMainWindow):
             if snap_timer is not None and snap_timer.isActive():
                 snap_timer.stop()
             db = getattr(self, "archive_db", None)
-            if db is not None and not getattr(db, "_closed", False):
+            if db is not None and not getattr(db, "_closed", False) and self._should_persist_history():
                 try:
                     db.clear_queue_snapshot()
                 except Exception as exc:
@@ -5486,7 +5754,7 @@ class QtMainWindow(FramelessMainWindow):
         if snap_timer is not None and snap_timer.isActive():
             snap_timer.stop()
         db = getattr(self, "archive_db", None)
-        if db is not None and not getattr(db, "_closed", False):
+        if db is not None and not getattr(db, "_closed", False) and self._should_persist_history():
             try:
                 db.clear_queue_snapshot()
             except Exception as exc:
@@ -5592,6 +5860,8 @@ class QtMainWindow(FramelessMainWindow):
             timer.start()
 
     def _persist_queue_snapshot_now(self) -> None:
+        if not self._should_persist_history():
+            return
         db = getattr(self, "archive_db", None)
         if db is None or getattr(db, "_closed", False):
             return
@@ -5684,6 +5954,8 @@ class QtMainWindow(FramelessMainWindow):
         if banner is not None:
             banner.hide()
         self._sync_top_zone_spacing()
+        if not self._should_persist_history():
+            return
         db = getattr(self, "archive_db", None)
         if db is not None and not getattr(db, "_closed", False):
             try:
@@ -6462,7 +6734,7 @@ class QtMainWindow(FramelessMainWindow):
                 none_idx = combo.findData("none")
                 combo.setCurrentIndex(none_idx if none_idx >= 0 else 0)
         self._config["post_queue_action"] = "none"
-        if self._persist_settings:
+        if self._persist_settings and self._should_persist_history():
             mgr = getattr(self, "settings_manager", None) or settings_manager
             mgr.set("post_queue_action", "none")
 
@@ -6598,15 +6870,16 @@ class QtMainWindow(FramelessMainWindow):
                 or (self._download_worker is not None and self._download_worker.cancelled)
             )
             history_status = "Cancelled" if is_cancelled else "Failed"
-        update_history_entry(
-            url,
-            history_status,
-            title=title,
-            format_type=format_type,
-            fingerprint=fingerprint,
-            output_dir=output_dir,
-            final_file=final_file,
-        )
+        if self._should_persist_history():
+            update_history_entry(
+                url,
+                history_status,
+                title=title,
+                format_type=format_type,
+                fingerprint=fingerprint,
+                output_dir=output_dir,
+                final_file=final_file,
+            )
         if succeeded and self.queue_table.rowCount() > 1:
             self._play_notification_sound()
 
@@ -6664,6 +6937,12 @@ class QtMainWindow(FramelessMainWindow):
                 watcher.stop()
             except Exception as exc:
                 logger.debug("Could not stop clipboard watcher on shutdown: %s", exc)
+        if getattr(self, "_cache_policy_connected", False) and self._cache_policy is not None:
+            self._cache_policy_connected = False
+            try:
+                self._cache_policy.mode_changed.disconnect(self._on_cache_mode_changed)
+            except (RuntimeError, TypeError):
+                pass
         if getattr(self, "_i18n_connected", False):
             self._i18n_connected = False
             try:
@@ -6724,6 +7003,11 @@ class QtMainWindow(FramelessMainWindow):
             _kill_own_ffmpeg_children()
         except Exception as exc:
             logger.warning("Cleanup failed during window close: %s", exc)
+        if getattr(self, "_cache_policy", None) is not None:
+            try:
+                self._cache_policy.cleanup()
+            except Exception as exc:
+                logger.debug("Cache policy cleanup failed during window close: %s", exc)
         super().closeEvent(event)
 
     # Dialog Connectors
@@ -6758,7 +7042,7 @@ class QtMainWindow(FramelessMainWindow):
             bindings, speed = dlg.get_settings()
             self._config["key_bindings"] = bindings
             self._config["scroll_speed"] = speed
-            if self._persist_settings:
+            if self._persist_settings and self._should_persist_history():
                 settings_manager.replace(self._config)
             self._apply_preferences()
 
@@ -7269,6 +7553,7 @@ class QtMainWindow(FramelessMainWindow):
             )
             self.update_btn.setToolTip(tip)
             self.update_btn.setAccessibleName(t("home.update_btn", "Check for Updates"))
+        self._sync_private_mode_ui()
 
         # Main Page Labels & Headers
         if hasattr(self, "url_card_title_lbl"):

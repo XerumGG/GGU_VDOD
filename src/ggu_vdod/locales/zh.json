@@ -493,7 +493,8 @@
     "start_time": "开始时间",
     "end_time": "结束时间",
     "force_reencode_title": "强制重新编码",
-    "force_reencode_desc": "使用下方的编解码器与比特率规则进行媒体转码"
+    "force_reencode_desc": "使用下方的编解码器与比特率规则进行媒体转码",
+    "toolchains_title": "可选工具链"
   },
   "queue": {
     "restore_banner_msg": "发现上一次会话中有 {n} 个未完成的下载。",
@@ -604,5 +605,11 @@
     "badge_shutdown": "关机",
     "countdown_msg": "所有下载已完成。电脑将在 {s} 秒后{action}。",
     "execute_now": "立即执行"
+  },
+  "private_mode": {
+    "pill_label": "隐私模式",
+    "tooltip_off": "隐私模式（关闭）— 已启用缓存",
+    "tooltip_on": "隐私模式（开启）— 不保存缓存",
+    "status_indicator": "隐私 · 不保存缓存"
   }
 }

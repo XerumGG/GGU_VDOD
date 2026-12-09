@@ -493,7 +493,8 @@
     "start_time": "Startzeit",
     "end_time": "Endzeit",
     "force_reencode_title": "Neu kodieren erzwingen",
-    "force_reencode_desc": "Medien mit den unten stehenden Codec- & Bitraten-Regeln neu kodieren"
+    "force_reencode_desc": "Medien mit den unten stehenden Codec- & Bitraten-Regeln neu kodieren",
+    "toolchains_title": "Optionale Toolchains"
   },
   "queue": {
     "restore_banner_msg": "{n} unvollständige(r) Download(s) aus der vorherigen Sitzung gefunden.",
@@ -604,5 +605,11 @@
     "badge_shutdown": "Herunterfahren",
     "countdown_msg": "Alle Downloads abgeschlossen. PC wird in {s}s {action}.",
     "execute_now": "Jetzt ausführen"
+  },
+  "private_mode": {
+    "pill_label": "Privater Modus",
+    "tooltip_off": "Privater Modus (Aus) — Cache aktiviert",
+    "tooltip_on": "Privater Modus (Ein) — Kein Cache gespeichert",
+    "status_indicator": "Privat · Kein Cache gespeichert"
   }
 }

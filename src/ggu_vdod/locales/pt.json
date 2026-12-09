@@ -493,7 +493,8 @@
     "start_time": "Tempo inicial",
     "end_time": "Tempo final",
     "force_reencode_title": "Forçar recodificação",
-    "force_reencode_desc": "Transcodificar mídia com as regras de codec e taxa de bits abaixo"
+    "force_reencode_desc": "Transcodificar mídia com as regras de codec e taxa de bits abaixo",
+    "toolchains_title": "Conjuntos de ferramentas opcionais"
   },
   "queue": {
     "restore_banner_msg": "Encontrados {n} download(s) inacabado(s) da sessão anterior.",
@@ -604,5 +605,11 @@
     "badge_shutdown": "Desligar PC",
     "countdown_msg": "Todos os downloads terminaram. O PC vai {action} em {s}s.",
     "execute_now": "Executar agora"
+  },
+  "private_mode": {
+    "pill_label": "Modo privado",
+    "tooltip_off": "Modo privado (Desativado) — Cache ativado",
+    "tooltip_on": "Modo privado (Ativado) — Nenhum cache salvo",
+    "status_indicator": "Privado · Sem cache salvo"
   }
 }

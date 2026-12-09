@@ -101,6 +101,16 @@ from .theme import (
 
 logger = logging.getLogger(__name__)
 
+
+def _resolve_cache_policy():
+    """Return ``(CacheMode, CachePolicyManager)`` when ``core.cache_policy`` is available."""
+    try:
+        from ...core.cache_policy import CacheMode, get_cache_policy
+
+        return CacheMode, get_cache_policy()
+    except ImportError:
+        return None, None
+
 # Single-row scrollable 14-category pill strip (All + all 14 FormatCategory values).
 _CATEGORY_TABS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("All", "converter.cat_all", "All", ("All",)),
@@ -914,6 +924,15 @@ class ConverterWorkspaceWidget(QWidget):
         super().__init__(parent)
         self._shutting_down = False
         self._applying_theme = False
+        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
+        self._private_mode_active: bool = self._is_private_mode()
+        self._private_preview_keys: set[tuple[str, int, int]] = set()
+        self._private_temp_files: list[Path] = []
+        self._private_job_ids: set[str] = set()
+        self._pre_private_log_text: str | None = None
+        self._pre_private_log_count: int = 0
+        self._cache_policy_connected: bool = False
+
         self._graph: ConversionGraph = self._build_graph()
         self._preview_cache = QuickPreviewCache(max_entries=64)
         self._preview_pool = QThreadPool(self)
@@ -986,6 +1005,135 @@ class ConverterWorkspaceWidget(QWidget):
         self._sync_staged_empty_state()
         self._apply_top_row_geometry()
         self._start_device_probe()
+        if self._cache_policy is not None and hasattr(self._cache_policy, "mode_changed"):
+            try:
+                self._cache_policy.mode_changed.connect(self._on_cache_mode_changed)
+                self._cache_policy_connected = True
+            except Exception as exc:
+                logger.debug("Could not connect ConverterWorkspaceWidget cache mode signal: %s", exc)
+
+    def _is_private_mode(self) -> bool:
+        policy = getattr(self, "_cache_policy", None)
+        if policy is None:
+            return False
+        try:
+            return bool(policy.is_private())
+        except Exception:
+            return False
+
+    def should_persist_history(self) -> bool:
+        """Return False when Private Mode disables persisting recent format/file state."""
+        policy = getattr(self, "_cache_policy", None)
+        if policy is None:
+            return True
+        try:
+            return bool(policy.should_persist_history())
+        except Exception:
+            return True
+
+    def get_preview_temp_dir(self) -> Path:
+        """Return the active Quick Preview temp directory routed through CachePolicyManager."""
+        policy = getattr(self, "_cache_policy", None)
+        if policy is not None:
+            try:
+                temp_dir = Path(policy.get_temp_dir("ggu_prev_"))
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                return temp_dir
+            except Exception as exc:
+                logger.debug("CachePolicy get_temp_dir fallback for preview: %s", exc)
+        fallback = Path(tempfile.gettempdir()) / "ggu_prev_samples"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+    def _on_cache_mode_changed(self, mode) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        is_private = (
+            mode == self._cache_mode_cls.PRIVATE
+            if self._cache_mode_cls is not None and isinstance(mode, self._cache_mode_cls)
+            else str(mode).strip().lower().endswith("private")
+        )
+        if is_private and not self._private_mode_active:
+            self._private_mode_active = True
+            self._pre_private_log_text = self.log_box.toPlainText()
+            self._pre_private_log_count = self._log_count
+            self._private_preview_keys.clear()
+            self._private_temp_files.clear()
+            self._private_job_ids.clear()
+        elif not is_private and self._private_mode_active:
+            self.clear_private_session_state()
+
+    def clear_private_session_state(self) -> None:
+        """Clear Private-session RAM previews, temp sample stages, and logs without touching outputs."""
+        self._private_mode_active = False
+
+        if self._private_preview_keys:
+            lock = getattr(self._preview_cache, "_lock", None)
+            store = getattr(self._preview_cache, "_store", None)
+            if lock is not None and isinstance(store, dict):
+                with lock:
+                    for key in self._private_preview_keys:
+                        store.pop(key, None)
+            else:
+                self._preview_cache.clear()
+            if self._selected_path_key and self._selected_path_key in self._staged_probes:
+                cur_key = QuickPreviewCache.make_key(self._staged_probes[self._selected_path_key].path)
+                if cur_key in self._private_preview_keys:
+                    self._reset_quick_preview()
+            elif not self._staged_paths:
+                self._reset_quick_preview()
+            self._private_preview_keys.clear()
+
+        if self._private_temp_files:
+            private_keys = {
+                os.path.normcase(os.path.abspath(str(p)))
+                for p in self._private_temp_files
+            }
+            for sample_path in list(self._private_temp_files):
+                if sample_path in self._temp_sample_files:
+                    self._temp_sample_files.remove(sample_path)
+            self._private_temp_files.clear()
+            for key in private_keys:
+                if key in self._staged_rows:
+                    self.remove_staged_file(key)
+
+        if self._private_job_ids:
+            active_ids = {j.job_id for j in self._queue_manager.jobs() if getattr(j, "status", "") in ("queued", "running", "paused")}
+            removable = self._private_job_ids - active_ids
+            if removable:
+                for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
+                    matched = any(
+                        r_idx == row_idx and jid in removable
+                        for jid, r_idx in list(self._job_rows.items())
+                    )
+                    if matched:
+                        self.queue_table.removeRow(row_idx)
+                for jid in removable:
+                    self._job_rows.pop(jid, None)
+                    self._job_progress_bars.pop(jid, None)
+                    self._jobs_by_id.pop(jid, None)
+                # Re-index remaining rows
+                reindexed: dict[str, int] = {}
+                for row_idx in range(self.queue_table.rowCount()):
+                    idx_item = self.queue_table.item(row_idx, 0)
+                    if idx_item is not None:
+                        idx_item.setText(str(row_idx + 1))
+                for jid, job in self._jobs_by_id.items():
+                    for row_idx in range(self.queue_table.rowCount()):
+                        item = self.queue_table.item(row_idx, 1)
+                        if item is not None and item.data(Qt.ItemDataRole.ToolTipRole) == job.src_path.name:
+                            reindexed[jid] = row_idx
+                            break
+                self._job_rows = reindexed
+                self._update_bottom_tab_counts()
+            self._private_job_ids.clear()
+
+        if self._pre_private_log_text is not None:
+            self.log_box.setPlainText(self._pre_private_log_text)
+            self._log_count = self._pre_private_log_count
+            self._pre_private_log_text = None
+            self._pre_private_log_count = 0
+            self._update_bottom_tab_counts()
 
     def _build_graph(self) -> ConversionGraph:
         ffmpeg_exe = get_default_ffmpeg_path()
@@ -1787,8 +1935,8 @@ class ConverterWorkspaceWidget(QWidget):
             self.stage_files([Path(f) for f in files])
 
     def stage_sample_file(self) -> Path | None:
-        """Generate and stage a tiny temporary sample file inside $TEMP (never repo or %LOCALAPPDATA%)."""
-        sample_dir = Path(tempfile.gettempdir()) / "ggu_vdod_samples"
+        """Generate and stage a tiny temporary sample file inside the active temp directory."""
+        sample_dir = self.get_preview_temp_dir() / "ggu_vdod_samples"
         sample_dir.mkdir(parents=True, exist_ok=True)
         existing_keys = {
             os.path.normcase(os.path.abspath(str(p))) for p in self._staged_paths
@@ -1835,6 +1983,8 @@ class ConverterWorkspaceWidget(QWidget):
         if chosen is not None and chosen.is_file():
             if chosen not in self._temp_sample_files:
                 self._temp_sample_files.append(chosen)
+            if self._is_private_mode() and chosen not in self._private_temp_files:
+                self._private_temp_files.append(chosen)
             self.stage_files([chosen])
             return chosen
         return None
@@ -1977,6 +2127,8 @@ class ConverterWorkspaceWidget(QWidget):
         self._preview_seq += 1
         seq = self._preview_seq
         cache_key = QuickPreviewCache.make_key(path)
+        if self._is_private_mode():
+            self._private_preview_keys.add(cache_key)
         cached = self._preview_cache.get(cache_key)
         if cached is not None:
             hit = QuickPreviewResult(
@@ -2199,6 +2351,8 @@ class ConverterWorkspaceWidget(QWidget):
         self._paused = False
         self._active_job_id = jobs[0].job_id
         for job in jobs:
+            if self._is_private_mode():
+                self._private_job_ids.add(job.job_id)
             self._append_job_row(job)
 
         self.route_banner.set_route(
@@ -2626,6 +2780,12 @@ class ConverterWorkspaceWidget(QWidget):
     def shutdown(self) -> None:
         """Stop preview/device/conversion pools and banner/reveal animations cleanly on close."""
         self._shutting_down = True
+        if getattr(self, "_cache_policy_connected", False) and self._cache_policy is not None:
+            self._cache_policy_connected = False
+            try:
+                self._cache_policy.mode_changed.disconnect(self._on_cache_mode_changed)
+            except (RuntimeError, TypeError):
+                pass
         self._preview_cancel_event.set()
         self._device_cancel_event.set()
         self._reveal_group.stop()

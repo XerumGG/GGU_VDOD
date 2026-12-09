@@ -493,7 +493,8 @@
     "start_time": "Start Time",
     "end_time": "End Time",
     "force_reencode_title": "Force Re-Encode",
-    "force_reencode_desc": "Transcode media with the codec & bitrate rules below"
+    "force_reencode_desc": "Transcode media with the codec & bitrate rules below",
+    "toolchains_title": "Optional Toolchains"
   },
   "queue": {
     "restore_banner_msg": "Found {n} unfinished download(s) from your previous session.",
@@ -604,5 +605,11 @@
     "badge_shutdown": "Shut down PC",
     "countdown_msg": "All downloads finished. PC will {action} in {s}s.",
     "execute_now": "Execute Now"
+  },
+  "private_mode": {
+    "pill_label": "Private Mode",
+    "tooltip_off": "Private Mode (Off) — Cache enabled",
+    "tooltip_on": "Private Mode (On) — No cache saved",
+    "status_indicator": "Private · No cache saved"
   }
 }
