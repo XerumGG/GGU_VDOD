@@ -23,6 +23,28 @@ from .registry import FormatRegistry, canon_ext, get_default_registry, sniff_for
 _DEFAULT_GPU_SEMAPHORE = threading.Semaphore(1)
 
 
+class _DefaultPipelineCachePolicy:
+    @staticmethod
+    def get_temp_dir(prefix: str = "ggu_") -> Path:
+        from ..config.paths import get_config_dir
+
+        d = Path(get_config_dir()) / "cache" / "tmp"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+
+try:
+    from ..core.cache_policy import get_cache_policy
+except ImportError:
+    def get_cache_policy():  # type: ignore[misc]
+        try:
+            from ..core.cache_policy import get_cache_policy as _real_get_cache_policy
+
+            return _real_get_cache_policy()
+        except ImportError:
+            return _DefaultPipelineCachePolicy()
+
+
 def _terminate_process(proc: subprocess.Popen[Any]) -> None:
     """Best-effort clean termination of a child subprocess."""
     try:
@@ -206,7 +228,9 @@ class ConversionPipeline:
                 f"handlers: {', '.join(active_route.engines)})"
             )
 
-        tmp_ctx = tempfile.TemporaryDirectory(prefix="ggu_conv_")
+        temp_root = Path(get_cache_policy().get_temp_dir("ggu_conv_"))
+        temp_root.mkdir(parents=True, exist_ok=True)
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="ggu_conv_", dir=str(temp_root))
         try:
             sandbox_dir = Path(tmp_ctx.name)
             current_input = src

@@ -63,6 +63,70 @@ from .model import DownloadJob, JobStatus, make_job
 logger = logging.getLogger(__name__)
 
 
+class _DefaultDownloadCachePolicy:
+    @staticmethod
+    def is_private() -> bool:
+        return False
+
+    @staticmethod
+    def get_temp_dir(prefix: str = "ggu_") -> Path:
+        from ..config.paths import get_config_dir
+
+        d = Path(get_config_dir()) / "cache" / "tmp"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @staticmethod
+    def should_persist_history() -> bool:
+        return True
+
+
+try:
+    from ..core.cache_policy import get_cache_policy
+except ImportError:
+    def get_cache_policy():  # type: ignore[misc]
+        try:
+            from ..core.cache_policy import get_cache_policy as _real_get_cache_policy
+
+            return _real_get_cache_policy()
+        except ImportError:
+            return _DefaultDownloadCachePolicy()
+
+
+def build_ytdlp_cli_flags(policy=None) -> list[str]:
+    """Return mode-specific yt-dlp CLI flags (e.g. ``--no-cache-dir`` in Private Mode)."""
+    active_policy = policy if policy is not None else get_cache_policy()
+    if active_policy.is_private():
+        return ["--no-cache-dir"]
+    return []
+
+
+def apply_cache_policy_ytdlp_opts(ydl_opts: dict, policy=None) -> dict:
+    """Apply CachePolicyManager constraints (``cachedir=False`` in Private Mode) onto ``ydl_opts``."""
+    active_policy = policy if policy is not None else get_cache_policy()
+    if active_policy.is_private():
+        ydl_opts["cachedir"] = False
+    return ydl_opts
+
+
+def _stage_cookiefile_for_policy(cookies_file: str, policy=None) -> str:
+    """Route cookie file staging into ``get_temp_dir()`` during Private Mode."""
+    active_policy = policy if policy is not None else get_cache_policy()
+    if not cookies_file or not os.path.exists(cookies_file):
+        return cookies_file
+    if not active_policy.is_private():
+        return cookies_file
+    try:
+        cookie_tmp_dir = Path(active_policy.get_temp_dir("ggu_cookies_"))
+        cookie_tmp_dir.mkdir(parents=True, exist_ok=True)
+        staged = cookie_tmp_dir / f"cookies_{os.getpid()}_{uuid.uuid4().hex[:8]}.txt"
+        shutil.copy2(cookies_file, staged)
+        return str(staged)
+    except OSError as exc:
+        logger.debug("Failed staging private cookie file: %s", exc)
+        return cookies_file
+
+
 class DownloadCancelled(Exception):
     """Raised from a progress hook to stop the active yt-dlp operation."""
 
@@ -570,14 +634,14 @@ def _apply_impersonate_opts(ydl_opts: dict) -> None:
         logger.debug("Browser TLS impersonation unavailable: %s", exc)
 
 
-def _apply_cookies_and_proxy(ydl_opts: dict, settings: dict) -> None:
+def _apply_cookies_and_proxy(ydl_opts: dict, settings: dict, *, policy=None) -> None:
     """Apply cookies and proxy configuration from settings onto ydl_opts."""
     if not settings:
         return
     browser = settings.get("cookies_browser")
     cookies_file = settings.get("cookies_file")
     if cookies_file and os.path.exists(cookies_file):
-        ydl_opts["cookiefile"] = cookies_file
+        ydl_opts["cookiefile"] = _stage_cookiefile_for_policy(cookies_file, policy=policy)
     elif browser and browser not in ("None", "custom", "Custom cookies.txt file..."):
         ydl_opts["cookiesfrombrowser"] = (browser.lower(),)
 
@@ -787,6 +851,7 @@ def expand_playlist_urls(urls, log=None, max_items=PLAYLIST_EXPANSION_CAP, setti
         "extract_flat": True,
         "remote_components": ["ejs:github"],
     }
+    apply_cache_policy_ytdlp_opts(base_opts)
     js_runtimes = _collect_js_runtimes()
     if js_runtimes:
         base_opts["js_runtimes"] = js_runtimes
@@ -1790,7 +1855,7 @@ class DownloadEngine:
                     final_snapshot = list(queue_jobs)
                 if unfinished:
                     self._emit_queue_snapshot(final_snapshot, db=active_db)
-                elif queue_jobs:
+                elif queue_jobs and get_cache_policy().should_persist_history():
                     try:
                         active_db.clear_queue_snapshot()
                     except Exception as exc:
@@ -1825,7 +1890,7 @@ class DownloadEngine:
     def _emit_queue_snapshot(self, jobs: list[DownloadJob], db: ArchiveDB | None = None) -> None:
         snapshot_jobs = list(jobs)
         with self._snapshot_lock:
-            if db is not None:
+            if db is not None and get_cache_policy().should_persist_history():
                 try:
                     db.save_queue_snapshot(snapshot_jobs)
                 except Exception as exc:
@@ -1840,6 +1905,7 @@ class DownloadEngine:
     ) -> None:
         """Persist paused queue state before exposing PAUSED on the live job."""
         target_db = db or self.archive_db
+        persist_history = get_cache_policy().should_persist_history()
         snapshot_jobs: list[DownloadJob] = []
         with self._snapshot_lock:
             with self._queue_lock:
@@ -1848,7 +1914,7 @@ class DownloadEngine:
                 paused_copy = DownloadJob.from_dict(job.to_dict())
                 paused_copy.mark_paused(status_label)
                 snapshot_jobs = [paused_copy if j is job else j for j in base_jobs]
-                if target_db is not None:
+                if target_db is not None and persist_history:
                     try:
                         target_db.save_queue_snapshot(snapshot_jobs)
                     except Exception as exc:
@@ -2019,6 +2085,85 @@ class DownloadEngine:
         self._error(url, err_msg)
         return "failed"
 
+    def get_ytdlp_flags(self) -> list[str]:
+        """Return CLI-equivalent yt-dlp flags for the active cache policy."""
+        return build_ytdlp_cli_flags()
+
+    def build_ytdlp_options(
+        self,
+        url: str = "",
+        settings: dict | None = None,
+        *,
+        output_dir: str | None = None,
+        target_ext: str | None = None,
+        job_temp_dir: str = "",
+        progress_hook=None,
+    ) -> dict:
+        """Build and return the yt-dlp options dictionary for a URL and settings."""
+        cfg = dict(self.settings if settings is None else settings)
+        resolved_output_dir = output_dir or cfg.get("output_dir") or get_default_output_dir()
+        is_audio = cfg.get("format") == "audio"
+        resolved_ext = target_ext or (AUDIO_FORMAT_EXTENSIONS if is_audio else VIDEO_FORMAT_EXTENSIONS).get(
+            str(cfg.get("output_format") or "").upper(), ""
+        ).lower()
+        if not resolved_ext:
+            resolved_ext = "mp3" if is_audio else "mp4"
+
+        policy = get_cache_policy()
+        resolved_temp_dir = job_temp_dir
+        if not resolved_temp_dir and policy.is_private():
+            dl_tmp_root = Path(policy.get_temp_dir("ggu_dl_"))
+            dl_tmp_root.mkdir(parents=True, exist_ok=True)
+            resolved_temp_dir = str(dl_tmp_root / f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}")
+
+        shorts_filter = normalize_shorts_filter(cfg.get("shorts_filter", "all"))
+        ydl_opts: dict = {
+            "outtmpl": output_template(cfg, resolved_output_dir, resolved_ext),
+            "noplaylist": cfg.get("single_only", True),
+            "quiet": True,
+            "no_warnings": False,
+            "age_limit": 99,
+            "logger": YTDLPEventLogger(self._log),
+            "retries": MAX_RETRIES,
+            "fragment_retries": MAX_RETRIES,
+            "file_access_retries": MAX_RETRIES,
+            "concurrent_fragment_downloads": 4,
+            "postprocessors": [],
+        }
+        if progress_hook is not None:
+            ydl_opts["progress_hooks"] = [progress_hook]
+        if cfg.get("continuedl"):
+            ydl_opts["continuedl"] = True
+
+        ratelimit_bps = compute_worker_ratelimit(
+            cfg.get("speed_limit_kbps", 0),
+            self._current_active_worker_count(),
+        )
+        if ratelimit_bps is not None:
+            ydl_opts["ratelimit"] = ratelimit_bps
+        shorts_match_filter = _make_shorts_match_filter(shorts_filter)
+        if shorts_match_filter is not None:
+            ydl_opts["match_filter"] = shorts_match_filter
+        if resolved_temp_dir:
+            ydl_opts["paths"] = {"home": resolved_output_dir, "temp": resolved_temp_dir}
+
+        js_runtimes = _collect_js_runtimes()
+        if js_runtimes:
+            ydl_opts["js_runtimes"] = js_runtimes
+        ydl_opts["remote_components"] = ["ejs:github"]
+        _apply_impersonate_opts(ydl_opts)
+        if cfg.get("youtube_alt_clients"):
+            ydl_opts.setdefault("extractor_args", {}).setdefault("youtube", {})["player_client"] = [
+                "visionos", "web",
+            ]
+        if url:
+            _inject_domain_auth(ydl_opts, url, log=self._log)
+
+        _apply_cookies_and_proxy(ydl_opts, cfg, policy=policy)
+        apply_sponsorblock_and_chapter_opts(ydl_opts, cfg)
+        apply_cache_policy_ytdlp_opts(ydl_opts, policy=policy)
+        return ydl_opts
+
     def process_url(self, url, settings):
         """Download and post-process one URL with the given flat settings dict."""
         output_dir = settings.get("output_dir") or get_default_output_dir()
@@ -2034,6 +2179,7 @@ class DownloadEngine:
         if not yt_dlp_mod:
             raise RuntimeError("yt-dlp library is missing.")
 
+        policy = get_cache_policy()
         job = self.current_job if (self.current_job is not None and self.current_job.url == url) else None
         pause_event = self._get_pause_event(job.job_id) if job is not None else None
         stats_key = job.job_id if job is not None else url
@@ -2122,12 +2268,17 @@ class DownloadEngine:
         if job is not None:
             with self._queue_lock:
                 job_temp_dir = self._paused_temp_dirs.get(job.job_id, "")
-        if not job_temp_dir and output_dir and os.path.isdir(output_dir):
-            job_temp_dir = os.path.join(
-                output_dir,
-                f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}",
-            )
-            if job is not None:
+        if not job_temp_dir:
+            if policy.is_private():
+                dl_tmp_root = Path(policy.get_temp_dir("ggu_dl_"))
+                dl_tmp_root.mkdir(parents=True, exist_ok=True)
+                job_temp_dir = str(dl_tmp_root / f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}")
+            elif output_dir and os.path.isdir(output_dir):
+                job_temp_dir = os.path.join(
+                    output_dir,
+                    f".ggu_work_{os.getpid()}_{uuid.uuid4().hex[:8]}",
+                )
+            if job is not None and job_temp_dir:
                 with self._queue_lock:
                     self._paused_temp_dirs[job.job_id] = job_temp_dir
         if job_temp_dir:
@@ -2215,8 +2366,14 @@ class DownloadEngine:
         else:
             self._log("[WARNING] FFmpeg binary not found! Video merging and container conversion may be limited.")
 
-        # Cookies and proxy configuration
-        _apply_cookies_and_proxy(ydl_opts, settings)
+        # Cookies and proxy configuration (staged in temp dir when Private Mode is active)
+        _apply_cookies_and_proxy(ydl_opts, settings, policy=policy)
+        staged_cookie_path = (
+            ydl_opts.get("cookiefile")
+            if policy.is_private() and ydl_opts.get("cookiefile") != settings.get("cookies_file")
+            else ""
+        )
+        apply_cache_policy_ytdlp_opts(ydl_opts, policy=policy)
 
         # Subtitles configuration
         if settings.get("embed_subtitles"):
@@ -2558,24 +2715,25 @@ class DownloadEngine:
                         filesize_bytes = int(os.path.getsize(final_file))
                     except OSError:
                         filesize_bytes = 0
-                try:
-                    active_db.record_download(
-                        ArchivedRecord(
-                            media_key=media_key,
-                            extractor=ext_name,
-                            video_id=vid_id,
-                            url=url,
-                            title=resolved_title or url,
-                            file_path=final_file or "",
-                            format_id=format_id,
-                            height=resolved_height,
-                            abr=resolved_abr,
-                            ext=target_ext,
-                            filesize_bytes=filesize_bytes,
+                if policy.should_persist_history():
+                    try:
+                        active_db.record_download(
+                            ArchivedRecord(
+                                media_key=media_key,
+                                extractor=ext_name,
+                                video_id=vid_id,
+                                url=url,
+                                title=resolved_title or url,
+                                file_path=final_file or "",
+                                format_id=format_id,
+                                height=resolved_height,
+                                abr=resolved_abr,
+                                ext=target_ext,
+                                filesize_bytes=filesize_bytes,
+                            )
                         )
-                    )
-                except Exception as exc:
-                    logger.warning("Failed recording download to archive DB: %s", exc)
+                    except Exception as exc:
+                        logger.warning("Failed recording download to archive DB: %s", exc)
 
                 if job is not None:
                     job.title = resolved_title or job.title
@@ -2598,6 +2756,11 @@ class DownloadEngine:
         finally:
             _clear_job_ffmpeg_pids(job_track_id)
             self._remove_active_stat(stats_key)
+            if staged_cookie_path and os.path.isfile(staged_cookie_path):
+                try:
+                    os.remove(staged_cookie_path)
+                except OSError:
+                    pass
             if not paused_flag:
                 if job is not None:
                     with self._queue_lock:

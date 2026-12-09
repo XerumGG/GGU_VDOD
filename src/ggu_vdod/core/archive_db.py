@@ -227,6 +227,18 @@ def evaluate_duplicate_policy(
     )
 
 
+def _should_persist_history() -> bool:
+    """Check cache policy lazily so importing archive_db never imports PySide6."""
+    try:
+        from .cache_policy import get_cache_policy
+
+        return bool(get_cache_policy().should_persist_history())
+    except ImportError:
+        return True
+    except Exception:
+        return True
+
+
 class ArchiveDB:
     """Thread-safe SQLite WAL database for download deduplication and queue snapshots."""
 
@@ -241,7 +253,11 @@ class ArchiveDB:
         self._local = threading.local()
         self._connections: list[sqlite3.Connection] = []
         self._closed = False
-        self._init_schema()
+        self._schema_initialized = False
+        self._ephemeral_records: dict[str, ArchivedRecord] = {}
+        self._ephemeral_queue: list[tuple[str, str]] = []
+        if _should_persist_history():
+            self._init_schema()
 
     def __enter__(self) -> ArchiveDB:
         return self
@@ -269,6 +285,8 @@ class ArchiveDB:
 
     def _init_schema(self) -> None:
         with self._write_lock:
+            if self._schema_initialized:
+                return
             conn = self._get_conn()
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
@@ -276,12 +294,23 @@ class ArchiveDB:
             with conn:
                 conn.execute(_CREATE_DOWNLOADED_MEDIA_SQL)
                 conn.execute(_CREATE_QUEUE_SNAPSHOT_SQL)
+            self._schema_initialized = True
+
+    def clear_ephemeral_state(self) -> None:
+        """Clear session-only in-memory tracking used while history persistence is disabled."""
+        with self._write_lock:
+            self._ephemeral_records.clear()
+            self._ephemeral_queue.clear()
 
     def lookup(self, media_key: str) -> ArchivedRecord | None:
         """Return the archived record for ``media_key``, or ``None`` if absent."""
         key = str(media_key or "").strip()
         if not key:
             return None
+        if not _should_persist_history():
+            with self._write_lock:
+                return self._ephemeral_records.get(key)
+        self._init_schema()
         conn = self._get_conn()
         row = conn.execute(
             """
@@ -310,11 +339,28 @@ class ArchiveDB:
         )
 
     def record_download(self, record: ArchivedRecord) -> None:
-        """Insert or update a downloaded media record atomically."""
+        """Insert or update a downloaded media record atomically (RAM-only when Private)."""
         downloaded_at = record.downloaded_at.strip() if record.downloaded_at else ""
         if not downloaded_at:
             downloaded_at = datetime.now(timezone.utc).isoformat()
         with self._write_lock:
+            if not _should_persist_history():
+                self._ephemeral_records[str(record.media_key)] = ArchivedRecord(
+                    media_key=str(record.media_key),
+                    extractor=str(record.extractor or ""),
+                    video_id=str(record.video_id or ""),
+                    url=str(record.url or ""),
+                    title=str(record.title or ""),
+                    file_path=str(record.file_path or ""),
+                    format_id=str(record.format_id or ""),
+                    height=int(record.height or 0),
+                    abr=int(record.abr or 0),
+                    ext=str(record.ext or ""),
+                    filesize_bytes=int(record.filesize_bytes or 0),
+                    downloaded_at=downloaded_at,
+                )
+                return
+            self._init_schema()
             conn = self._get_conn()
             with conn:
                 conn.execute(
@@ -373,6 +419,10 @@ class ArchiveDB:
             ))
 
         with self._write_lock:
+            if not _should_persist_history():
+                self._ephemeral_queue = [(row[2], row[3]) for row in rows]
+                return
+            self._init_schema()
             conn = self._get_conn()
             with conn:
                 conn.execute("DELETE FROM queue_snapshot")
@@ -388,17 +438,26 @@ class ArchiveDB:
 
     def load_unfinished_queue(self) -> list[DownloadJob]:
         """Load unfinished queue jobs ordered by position, resetting active items to queued."""
-        conn = self._get_conn()
-        placeholders = ", ".join("?" for _ in _UNFINISHED_STATUSES)
-        rows = conn.execute(
-            f"""
-            SELECT status, job_json
-            FROM queue_snapshot
-            WHERE status IN ({placeholders})
-            ORDER BY position ASC
-            """,
-            _UNFINISHED_STATUSES,
-        ).fetchall()
+        if not _should_persist_history():
+            with self._write_lock:
+                rows = [
+                    {"status": status_str, "job_json": job_json}
+                    for status_str, job_json in self._ephemeral_queue
+                    if status_str in _UNFINISHED_STATUSES
+                ]
+        else:
+            self._init_schema()
+            conn = self._get_conn()
+            placeholders = ", ".join("?" for _ in _UNFINISHED_STATUSES)
+            rows = conn.execute(
+                f"""
+                SELECT status, job_json
+                FROM queue_snapshot
+                WHERE status IN ({placeholders})
+                ORDER BY position ASC
+                """,
+                _UNFINISHED_STATUSES,
+            ).fetchall()
         restored: list[DownloadJob] = []
         for row in rows:
             data = json.loads(row["job_json"])
@@ -413,6 +472,10 @@ class ArchiveDB:
     def clear_queue_snapshot(self) -> None:
         """Delete all rows from the persisted queue snapshot."""
         with self._write_lock:
+            if not _should_persist_history():
+                self._ephemeral_queue.clear()
+                return
+            self._init_schema()
             conn = self._get_conn()
             with conn:
                 conn.execute("DELETE FROM queue_snapshot")

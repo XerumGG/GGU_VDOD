@@ -1,11 +1,14 @@
 """Media metadata retrieval shared by present and future desktop interfaces."""
 
+import hashlib
 import html
 from itertools import islice
 import json
 import logging
 import os
+from pathlib import Path
 import re
+import threading
 import urllib.parse
 import urllib.request
 
@@ -19,6 +22,165 @@ from .metadata import (
     best_thumbnail_url, download_thumbnail_bytes, format_duration,
     friendly_source_name, open_url, preview_target_url, youtube_video_id,
 )
+
+_PREVIEW_CACHE_LOCK = threading.Lock()
+_MAX_METADATA_DISK_ENTRIES = 256
+
+
+class _DefaultPreviewCachePolicy:
+    @staticmethod
+    def is_private() -> bool:
+        return False
+
+    @staticmethod
+    def get_thumbnail_dir() -> Path | None:
+        from ..config.paths import get_config_dir
+
+        return Path(get_config_dir()) / "cache" / "thumbnails"
+
+    @staticmethod
+    def get_metadata_cache_path(name: str) -> Path | None:
+        from ..config.paths import get_config_dir
+
+        return Path(get_config_dir()) / "cache" / f"{name}.json"
+
+    @staticmethod
+    def get_cached_metadata(_key: str):
+        return None
+
+    @staticmethod
+    def set_cached_metadata(_key: str, _val) -> None:
+        pass
+
+
+try:
+    from ..core.cache_policy import get_cache_policy
+except ImportError:
+    def get_cache_policy():  # type: ignore[misc]
+        try:
+            from ..core.cache_policy import get_cache_policy as _real_get_cache_policy
+
+            return _real_get_cache_policy()
+        except ImportError:
+            return _DefaultPreviewCachePolicy()
+
+
+def _preview_cache_hash(value: str) -> str:
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:24]
+
+
+def cache_thumbnail_bytes(thumbnail_url: str, data: bytes | bytearray | memoryview | None) -> Path | None:
+    """Persist thumbnail bytes to disk in Normal Mode or keep in RAM LRU in Private Mode."""
+    url_key = str(thumbnail_url or "").strip()
+    if not url_key or not data:
+        return None
+    raw = bytes(data)
+    policy = get_cache_policy()
+    if policy.is_private():
+        policy.set_cached_metadata(f"thumb:{url_key}", raw)
+        return None
+    thumb_dir = policy.get_thumbnail_dir()
+    if thumb_dir is None:
+        policy.set_cached_metadata(f"thumb:{url_key}", raw)
+        return None
+    try:
+        dest_dir = Path(thumb_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{_preview_cache_hash(url_key)}.bin"
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(dest)
+        return dest
+    except OSError as exc:
+        logger.debug("Failed caching thumbnail bytes to disk: %s", exc)
+        return None
+
+
+def get_cached_thumbnail_bytes(thumbnail_url: str) -> bytes | None:
+    """Retrieve cached thumbnail bytes from RAM LRU (Private Mode) or disk (Normal Mode)."""
+    url_key = str(thumbnail_url or "").strip()
+    if not url_key:
+        return None
+    policy = get_cache_policy()
+    if policy.is_private():
+        cached = policy.get_cached_metadata(f"thumb:{url_key}")
+        return bytes(cached) if isinstance(cached, (bytes, bytearray)) else None
+    thumb_dir = policy.get_thumbnail_dir()
+    if thumb_dir is None:
+        cached = policy.get_cached_metadata(f"thumb:{url_key}")
+        return bytes(cached) if isinstance(cached, (bytes, bytearray)) else None
+    dest = Path(thumb_dir) / f"{_preview_cache_hash(url_key)}.bin"
+    try:
+        if dest.is_file():
+            return dest.read_bytes()
+    except OSError as exc:
+        logger.debug("Failed reading cached thumbnail bytes: %s", exc)
+    return None
+
+
+def cache_preview_metadata(url: str, preview: dict) -> Path | None:
+    """Cache preview metadata in RAM LRU (Private Mode) or metadata JSON (Normal Mode)."""
+    if not isinstance(preview, dict):
+        return None
+    target = preview_target_url(url)
+    key = f"preview:{target}"
+    entry = {k: v for k, v in preview.items() if k != "thumbnail_data"}
+    policy = get_cache_policy()
+    if policy.is_private():
+        policy.set_cached_metadata(key, entry)
+        return None
+    meta_path = policy.get_metadata_cache_path("preview_metadata")
+    if meta_path is None:
+        policy.set_cached_metadata(key, entry)
+        return None
+    path_obj = Path(meta_path)
+    with _PREVIEW_CACHE_LOCK:
+        store: dict[str, dict] = {}
+        try:
+            if path_obj.is_file():
+                raw = json.loads(path_obj.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    store = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except Exception:
+            store = {}
+        store.pop(key, None)
+        store[key] = entry
+        while len(store) > _MAX_METADATA_DISK_ENTRIES:
+            oldest_key = next(iter(store))
+            store.pop(oldest_key, None)
+        try:
+            path_obj.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path_obj.with_suffix(".tmp")
+            tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(path_obj)
+            return path_obj
+        except OSError as exc:
+            logger.debug("Failed caching preview metadata to disk: %s", exc)
+            return None
+
+
+def get_cached_preview_metadata(url: str) -> dict | None:
+    """Retrieve cached preview metadata from RAM LRU (Private Mode) or disk (Normal Mode)."""
+    target = preview_target_url(url)
+    key = f"preview:{target}"
+    policy = get_cache_policy()
+    if policy.is_private():
+        cached = policy.get_cached_metadata(key)
+        return dict(cached) if isinstance(cached, dict) else None
+    meta_path = policy.get_metadata_cache_path("preview_metadata")
+    if meta_path is None:
+        cached = policy.get_cached_metadata(key)
+        return dict(cached) if isinstance(cached, dict) else None
+    path_obj = Path(meta_path)
+    with _PREVIEW_CACHE_LOCK:
+        try:
+            if path_obj.is_file():
+                raw = json.loads(path_obj.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get(key), dict):
+                    return dict(raw[key])
+        except Exception as exc:
+            logger.debug("Failed reading cached preview metadata: %s", exc)
+    return None
 
 
 class PreviewError(Exception):
@@ -146,6 +308,11 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
         if final_error is not None:
             public_preview = get_public_title_preview(target_url, proxy=proxy)
             if public_preview:
+                cache_preview_metadata(target_url, public_preview)
+                cache_thumbnail_bytes(
+                    public_preview.get("thumbnail_url", ""),
+                    public_preview.get("thumbnail_data"),
+                )
                 return public_preview
             raise PreviewError(str(final_error)) from final_error
 
@@ -196,6 +363,8 @@ def fetch_preview(url, browser="None", cookies_file: str | None = None, proxy=""
         result["is_playlist"] = True
         result["playlist_title"] = playlist_title
         result["playlist_count"] = playlist_count
+    cache_preview_metadata(target_url, result)
+    cache_thumbnail_bytes(thumbnail_url, thumbnail_data)
     return result
 
 

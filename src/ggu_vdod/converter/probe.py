@@ -41,6 +41,30 @@ _MEDIA_CATEGORIES = frozenset({"Video", "Audio"})
 _TEXT_EXTS = frozenset({"MD", "JSON", "CSV", "XML", "HTML", "TXT", "SVG"})
 
 
+class _DefaultProbeCachePolicy:
+    @staticmethod
+    def is_private() -> bool:
+        return False
+
+    @staticmethod
+    def get_cached_metadata(_key: str):
+        return None
+
+    @staticmethod
+    def set_cached_metadata(_key: str, _val) -> None:
+        pass
+
+
+def _get_cache_policy():
+    """Resolve active CachePolicyManager lazily without importing PySide6 at module load."""
+    try:
+        from ..core.cache_policy import get_cache_policy
+
+        return get_cache_policy()
+    except ImportError:
+        return _DefaultProbeCachePolicy()
+
+
 @dataclass(frozen=True)
 class FileProbeInfo:
     """Probed metadata and instant inspection summary for a staged input file."""
@@ -261,10 +285,30 @@ def probe_file(
     """Inspect a file using magic bytes, optional FFprobe, and 1KB text snippets."""
     p = Path(path)
     filename = p.name
+    mtime_ns = 0
     try:
-        size_bytes = p.stat().st_size if p.is_file() else 0
+        if p.is_file():
+            st = p.stat()
+            size_bytes = st.st_size
+            mtime_ns = st.st_mtime_ns
+        else:
+            size_bytes = 0
     except OSError:
         size_bytes = 0
+
+    policy = _get_cache_policy()
+    cache_key = ""
+    if policy.is_private() and mtime_ns:
+        cache_key = f"probe:{p.resolve()}:{size_bytes}:{mtime_ns}:{bool(run_ffprobe)}:{custom_ffmpeg_path}"
+        cached = policy.get_cached_metadata(cache_key)
+        if isinstance(cached, FileProbeInfo):
+            return cached
+        if isinstance(cached, dict):
+            try:
+                return FileProbeInfo(**cached)
+            except TypeError:
+                pass
+
     size_text = format_bytes(size_bytes)
 
     ext = detect_format_by_magic(p)
@@ -340,7 +384,7 @@ def probe_file(
         codec=codec,
     )
 
-    return FileProbeInfo(
+    info = FileProbeInfo(
         path=p,
         filename=filename,
         ext=ext,
@@ -357,6 +401,9 @@ def probe_file(
         text_snippet=text_snippet,
         ffprobe_used=ffprobe_used,
     )
+    if cache_key and policy.is_private():
+        policy.set_cached_metadata(cache_key, info)
+    return info
 
 
 __all__ = [
