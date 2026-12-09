@@ -113,7 +113,8 @@ def _pure_yaml_load(text: str) -> Any:
     def _parse_block(idx: int, min_indent: int) -> tuple[Any, int]:
         first = lines[idx]
         first_indent = len(first) - len(first.lstrip(" "))
-        is_list = first.lstrip(" ").startswith("- ")
+        first_stripped = first.lstrip(" ")
+        is_list = first_stripped == "-" or first_stripped.startswith("- ")
         if is_list:
             items: list[Any] = []
             while idx < len(lines):
@@ -122,9 +123,9 @@ def _pure_yaml_load(text: str) -> Any:
                 if ind < min_indent:
                     break
                 stripped = ln.lstrip(" ")
-                if not stripped.startswith("- "):
+                if stripped != "-" and not stripped.startswith("- "):
                     break
-                rest = stripped[2:].strip()
+                rest = "" if stripped == "-" else stripped[2:].strip()
                 idx += 1
                 if not rest:
                     if idx < len(lines) and (len(lines[idx]) - len(lines[idx].lstrip(" "))) > ind:
@@ -151,7 +152,7 @@ def _pure_yaml_load(text: str) -> Any:
             if ind < min_indent or ind < first_indent:
                 break
             stripped = ln.lstrip(" ")
-            if stripped.startswith("- ") or ":" not in stripped:
+            if stripped == "-" or stripped.startswith("- ") or ":" not in stripped:
                 break
             k, v = stripped.split(":", 1)
             key = k.strip().strip('"').strip("'")
