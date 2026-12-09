@@ -92,7 +92,7 @@ from .playlist_picker_dialog import PlaylistPickerDialog
 from .dialogs import (
     AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog, DownloadPlanDialog,
     ErrorAlertDialog, FontPreferencesDialog, HelpCenterDialog, KeyBindingsDialog, LibraryDialog,
-    LinkHistoryDialog, PowerCountdownDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
+    LinkHistoryDialog, OptionalToolchainsWidget, PowerCountdownDialog, SubtitleLanguagesDialog, SupportedPlatformsDialog,
     ThemePreferencesDialog, UpdateCheckDialog,
     _build_batch_recovery_report_compat, _format_batch_recovery_text_compat,
 )
@@ -2261,6 +2261,18 @@ class QtMainWindow(FramelessMainWindow):
         ffmpeg_layout.addLayout(ffmpeg_status_row)
         ffmpeg_vbox.addWidget(self.ffmpeg_box)
 
+        self.toolchains_box = QGroupBox(_escape_qt_amp(t("drawer.toolchains_title", "Optional Toolchains")))
+        tc_layout = QVBoxLayout(self.toolchains_box)
+        tc_layout.setContentsMargins(16, 18, 16, 16)
+        tc_layout.setSpacing(8)
+        saved_tc_paths = dict(self._config.get("toolchain_paths", {}) or {})
+        if detected_ffmpeg and "ffmpeg" not in saved_tc_paths:
+            saved_tc_paths["ffmpeg"] = detected_ffmpeg
+        self.toolchains_widget = OptionalToolchainsWidget(overrides=saved_tc_paths, parent=self.toolchains_box)
+        self.toolchains_widget.toolchain_path_changed.connect(self._on_toolchain_path_changed)
+        tc_layout.addWidget(self.toolchains_widget)
+        ffmpeg_vbox.addWidget(self.toolchains_box)
+
         self.lib_box = QGroupBox(_escape_qt_amp(t("drawer.lib_card_title", "yt-dlp & Core Libraries")))
         lib_layout = QVBoxLayout(self.lib_box)
         lib_layout.setContentsMargins(16, 18, 16, 16)
@@ -2761,6 +2773,17 @@ class QtMainWindow(FramelessMainWindow):
             "custom_presets": sanitize_custom_presets(self._config.get("custom_presets", [])),
             "active_preset_id": str(getattr(self, "_active_preset_id", "") or "").strip(),
         }
+
+    def _on_toolchain_path_changed(self, key: str, path: str) -> None:
+        tc_paths = dict(self._config.get("toolchain_paths", {}) or {})
+        if path:
+            tc_paths[key] = path
+        else:
+            tc_paths.pop(key, None)
+        self._config["toolchain_paths"] = tc_paths
+        if key == "ffmpeg" and hasattr(self, "ffmpeg_path_input"):
+            self.ffmpeg_path_input.setText(path)
+        self._persist_settings()
 
     def _on_converter_device_changed(self, device_id: str) -> None:
         if getattr(self, "_restoring_settings", False):
