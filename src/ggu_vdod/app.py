@@ -45,6 +45,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Start minimized or hidden to the system tray when tray support is available.",
     )
     parser.add_argument(
+        "--private",
+        dest="private",
+        action="store_true",
+        default=False,
+        help="Launch in Private Mode (ephemeral RAM/temp-only cache; no disk cache, logs, or history persisted).",
+    )
+    parser.add_argument(
         "urls",
         nargs="*",
         help="Optional media or playlist URLs to enqueue on startup or forward to the running window.",
@@ -61,19 +68,23 @@ def parse_cli_args(
 
 
 def apply_cli_profile_args(parsed: argparse.Namespace) -> None:
-    """Apply --profile / --config-dir overrides immediately when provided."""
+    """Apply --profile / --config-dir / --private overrides immediately when provided."""
     config_dir = getattr(parsed, "config_dir", None)
     profile = getattr(parsed, "profile", None)
-    if config_dir is None and profile is None:
-        return
-    from .config.paths import set_active_config_dir, set_active_profile
+    if config_dir is not None or profile is not None:
+        from .config.paths import set_active_config_dir, set_active_profile
 
-    if profile is not None:
-        if config_dir is None:
-            set_active_config_dir(None)
-        set_active_profile(profile or None)
-    if config_dir is not None:
-        set_active_config_dir(config_dir or None)
+        if profile is not None:
+            if config_dir is None:
+                set_active_config_dir(None)
+            set_active_profile(profile or None)
+        if config_dir is not None:
+            set_active_config_dir(config_dir or None)
+
+    if getattr(parsed, "private", False):
+        from .core.cache_policy import CacheMode, get_cache_policy
+
+        get_cache_policy().set_mode(CacheMode.PRIVATE)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -1,5 +1,6 @@
 """Crash report writer: app version, OS, last action, sanitized settings, traceback."""
 
+from collections import deque
 from datetime import datetime
 import json as _json
 import logging
@@ -13,6 +14,20 @@ import traceback
 logger = logging.getLogger(__name__)
 
 _last_action: str = ""
+_in_memory_crash_reports: deque[str] = deque(maxlen=20)
+_in_memory_lock = threading.Lock()
+
+
+def get_in_memory_crash_reports() -> list[str]:
+    """Return sanitized crash reports captured in RAM during Private Mode."""
+    with _in_memory_lock:
+        return list(_in_memory_crash_reports)
+
+
+def clear_in_memory_crash_reports() -> None:
+    """Clear in-memory crash diagnostics."""
+    with _in_memory_lock:
+        _in_memory_crash_reports.clear()
 
 
 def set_last_action(action: str | None) -> None:
@@ -65,6 +80,13 @@ def write_crash_report(exc_type, exc_value, exc_tb, last_action: str | None = No
             "--- traceback ---",
             sanitized_tb,
         ])
+
+        from ..core.cache_policy import get_cache_policy
+
+        if not get_cache_policy().should_persist_logs():
+            with _in_memory_lock:
+                _in_memory_crash_reports.append(body)
+            return None
 
         crash_dir = _crash_dir()
         stamp = datetime.now().strftime("crash_%Y%m%d_%H%M%S_%f")

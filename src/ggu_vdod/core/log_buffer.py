@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import logging
+from pathlib import Path
 import re
 import threading
 import time
@@ -162,10 +164,11 @@ def matches_filter_mode(entry: LogEntry, mode: str) -> bool:
 class LogBuffer:
     """Thread-safe bounded ring buffer of structured :class:`LogEntry` items."""
 
-    def __init__(self, maxlen: int = 2000):
+    def __init__(self, maxlen: int = 2000, log_file: str | Path | None = None):
         self._maxlen = max(1, int(maxlen))
         self._entries: deque[LogEntry] = deque(maxlen=self._maxlen)
         self._lock = threading.RLock()
+        self._log_file = Path(log_file) if log_file is not None else None
 
     @property
     def maxlen(self) -> int:
@@ -191,6 +194,16 @@ class LogBuffer:
                 entry = LogEntry(timestamp=stamp, level=resolved_level, text=line)
                 self._entries.append(entry)
                 added.append(entry)
+            target_file = self._log_file
+
+        if target_file is not None and should_persist_logs():
+            try:
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                with target_file.open("a", encoding="utf-8") as fh:
+                    for entry in added:
+                        fh.write(f"[{entry.timestamp}] [{entry.level}] {entry.text}\n")
+            except OSError:
+                pass
         return added
 
     def entries(self) -> list[LogEntry]:
@@ -216,3 +229,149 @@ class LogBuffer:
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
+
+
+def should_persist_logs() -> bool:
+    """Return True when disk logging is permitted by the active cache policy."""
+    from .cache_policy import get_cache_policy
+
+    return get_cache_policy().should_persist_logs()
+
+
+def get_default_log_file_path() -> Path:
+    """Return the Normal Mode disk log file path without creating directories."""
+    from .cache_policy import get_cache_policy
+
+    return get_cache_policy().get_app_cache_dir() / "logs" / "ggu_vdod.log"
+
+
+_ACTIVE_CONTROLLERS_LOCK = threading.Lock()
+_ACTIVE_CONTROLLERS: list[PolicyLogFileController] = []
+
+
+class PolicyLogFileController:
+    """Attach or detach a ``logging.FileHandler`` in sync with cache policy mode."""
+
+    def __init__(
+        self,
+        target_logger: logging.Logger | str | None = None,
+        log_path: str | Path | None = None,
+        *,
+        level: int = logging.INFO,
+        formatter: logging.Formatter | None = None,
+        policy=None,
+    ) -> None:
+        from .cache_policy import get_cache_policy
+
+        self._lock = threading.RLock()
+        if isinstance(target_logger, logging.Logger):
+            self._logger = target_logger
+        else:
+            self._logger = logging.getLogger(target_logger or "ggu_vdod")
+        self._explicit_log_path = Path(log_path) if log_path is not None else None
+        self._level = int(level)
+        self._formatter = formatter or logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+        )
+        self._policy = policy if policy is not None else get_cache_policy()
+        self._handler: logging.FileHandler | None = None
+        self._closed = False
+
+        self._policy.mode_changed.connect(self._on_mode_changed)
+        with _ACTIVE_CONTROLLERS_LOCK:
+            _ACTIVE_CONTROLLERS.append(self)
+        self.sync()
+
+    @property
+    def is_attached(self) -> bool:
+        with self._lock:
+            return self._handler is not None
+
+    @property
+    def handler(self) -> logging.FileHandler | None:
+        with self._lock:
+            return self._handler
+
+    def _resolve_log_path(self) -> Path:
+        if self._explicit_log_path is not None:
+            return self._explicit_log_path
+        return self._policy.get_app_cache_dir() / "logs" / "ggu_vdod.log"
+
+    def _on_mode_changed(self, _mode=None) -> None:
+        self.sync()
+
+    def sync(self) -> None:
+        """Attach FileHandler in Normal Mode; detach and close it in Private Mode."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._policy.should_persist_logs():
+                if self._handler is None:
+                    log_path = self._resolve_log_path()
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    handler = logging.FileHandler(log_path, encoding="utf-8")
+                    handler.setLevel(self._level)
+                    handler.setFormatter(self._formatter)
+                    self._logger.addHandler(handler)
+                    self._handler = handler
+            else:
+                self._detach_locked()
+
+    def _detach_locked(self) -> None:
+        handler = self._handler
+        self._handler = None
+        if handler is None:
+            return
+        try:
+            self._logger.removeHandler(handler)
+        except Exception:
+            pass
+        try:
+            handler.flush()
+        except Exception:
+            pass
+        try:
+            handler.close()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        """Detach any active FileHandler and unsubscribe from mode changes."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._detach_locked()
+        try:
+            self._policy.mode_changed.disconnect(self._on_mode_changed)
+        except Exception:
+            pass
+        with _ACTIVE_CONTROLLERS_LOCK:
+            if self in _ACTIVE_CONTROLLERS:
+                _ACTIVE_CONTROLLERS.remove(self)
+
+
+def attach_policy_file_handler(
+    target_logger: logging.Logger | str | None = None,
+    log_path: str | Path | None = None,
+    *,
+    level: int = logging.INFO,
+    formatter: logging.Formatter | None = None,
+    policy=None,
+) -> PolicyLogFileController:
+    """Create and register a policy-aware ``logging.FileHandler`` controller."""
+    return PolicyLogFileController(
+        target_logger=target_logger,
+        log_path=log_path,
+        level=level,
+        formatter=formatter,
+        policy=policy,
+    )
+
+
+def detach_policy_file_handlers() -> None:
+    """Close and detach all registered :class:`PolicyLogFileController` instances."""
+    with _ACTIVE_CONTROLLERS_LOCK:
+        controllers = list(_ACTIVE_CONTROLLERS)
+    for controller in controllers:
+        controller.close()

@@ -75,6 +75,11 @@ def get_config_dir():
     return base_app_dir
 
 
+def get_cache_dir():
+    """Return the persistent application cache directory under the active config dir."""
+    return os.path.join(get_config_dir(), "cache")
+
+
 def get_default_output_dir():
     """Choose a writable, conventional downloads folder."""
     downloads = os.path.join(os.path.expanduser("~"), "Downloads")
