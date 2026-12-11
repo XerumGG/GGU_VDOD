@@ -1,0 +1,902 @@
+"""3-Tier image & RAW media extractor (gallery-dl -> Smart HTML Scrape -> yt-dlp fallback)."""
+
+from __future__ import annotations
+
+from html.parser import HTMLParser
+import importlib.util
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import threading
+from typing import Any, Callable, Sequence
+from urllib.parse import urljoin, urlsplit
+import urllib.request
+import uuid
+
+from ..core.cache_policy import get_cache_policy
+from .cdn_unresizer import (
+    _DEFAULT_USER_AGENT,
+    resolve_best_image_url,
+    upgrade_cdn_url,
+    verify_url_head,
+)
+from .models import (
+    IMAGE_EXTENSIONS,
+    RAW_IMAGE_EXTENSIONS,
+    ImageAsset,
+    ImageDownloadOptions,
+    coerce_options,
+    extract_domain,
+    extract_ext_from_url,
+    normalize_image_ext,
+    sanitize_filename,
+)
+
+logger = logging.getLogger(__name__)
+
+_TRACKER_NAME_HINTS: frozenset[str] = frozenset(
+    {
+        "pixel.gif",
+        "spacer.gif",
+        "blank.gif",
+        "1x1.gif",
+        "1x1.png",
+        "transparent.gif",
+        "clear.gif",
+    }
+)
+_SRCSET_ENTRY_RE = re.compile(
+    r"(?:^|,\s*)([^\s,][^\s]*?(?:,[^\s,]+)*?)(?:\s+(\d+(?:\.\d+)?[wx]))?(?=\s*(?:,|$))",
+    re.IGNORECASE,
+)
+_META_IMAGE_KEYS: frozenset[str] = frozenset(
+    {
+        "og:image",
+        "og:image:url",
+        "og:image:secure_url",
+        "twitter:image",
+        "twitter:image:src",
+        "image",
+        "thumbnail",
+    }
+)
+_IMG_ATTR_CANDIDATES: tuple[str, ...] = (
+    "data-orig-file",
+    "data-large-file",
+    "data-full-url",
+    "data-highres",
+    "data-zoom-image",
+    "data-original",
+    "data-lazy-src",
+    "data-src",
+    "src",
+)
+_SRCSET_ATTR_CANDIDATES: tuple[str, ...] = ("data-srcset", "srcset")
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def detect_image_engines() -> dict[str, bool]:
+    """Detect available image extraction, transport, and processing backends."""
+    has_gdl = _has_module("gallery_dl") or bool(shutil.which("gallery-dl"))
+    return {
+        "gallery_dl": has_gdl,
+        "httpx": _has_module("httpx"),
+        "curl_cffi": _has_module("curl_cffi"),
+        "yt_dlp": _has_module("yt_dlp"),
+        "pillow": _has_module("PIL"),
+    }
+
+
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Image extraction cancelled")
+
+
+def _emit_log(log_cb: Callable[[str], None] | None, message: str) -> None:
+    if log_cb is not None:
+        try:
+            log_cb(message)
+        except Exception:
+            pass
+    logger.debug("%s", message)
+
+
+def _stage_cookiefile(cookies_file: str) -> str:
+    """Copy user cookies into the Private Mode temp dir when Private Mode is active."""
+    if not cookies_file or not os.path.exists(cookies_file):
+        return ""
+    policy = get_cache_policy()
+    if not policy.is_private():
+        return cookies_file
+    try:
+        tmp_dir = Path(policy.get_temp_dir("ggu_img_cookies_"))
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        staged = tmp_dir / f"cookies_{os.getpid()}_{uuid.uuid4().hex[:8]}.txt"
+        shutil.copy2(cookies_file, staged)
+        return str(staged)
+    except OSError:
+        return cookies_file
+
+
+def _parse_int_dim(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    m = re.search(r"(\d+)", str(value))
+    return max(0, int(m.group(1))) if m else 0
+
+
+def _pick_best_from_srcset(srcset_val: str) -> str:
+    """Select the highest-resolution candidate URL from a ``srcset`` attribute."""
+    raw = str(srcset_val or "").strip()
+    if not raw:
+        return ""
+
+    # Split robustly when URLs contain commas (e.g. Cloudinary transforms)
+    tokens = re.split(r",\s+(?=(?:https?://|//|/|\.\.?/|data:|[A-Za-z0-9_.-]+/))", raw)
+    if len(tokens) == 1 and "," in raw:
+        # Fallback simple split when entries are `url 1x,url 2x` without space after comma
+        alt_tokens = re.split(r"(?<=[wx]),\s*", raw, flags=re.IGNORECASE)
+        if len(alt_tokens) > 1:
+            tokens = alt_tokens
+
+    best_url = ""
+    best_score = -1.0
+    for token in tokens:
+        part = token.strip()
+        if not part:
+            continue
+        pieces = part.rsplit(None, 1)
+        if len(pieces) == 2 and re.match(r"^\d+(?:\.\d+)?[wx]$", pieces[1], re.IGNORECASE):
+            cand_url = pieces[0].strip()
+            desc = pieces[1].lower()
+            try:
+                val = float(desc[:-1])
+                score = val if desc.endswith("w") else val * 1000.0
+            except ValueError:
+                score = 1.0
+        else:
+            cand_url = part
+            score = 1.0
+        if cand_url and score >= best_score:
+            best_score = score
+            best_url = cand_url
+    return best_url
+
+
+def _is_valid_http_image_candidate(url: str, width: int = 0, height: int = 0) -> bool:
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    lower = raw.lower()
+    if lower.startswith(("data:", "blob:", "javascript:", "mailto:", "#")):
+        return False
+    if width == 1 and height == 1:
+        return False
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        return False
+    base = Path(parts.path or "").name.lower()
+    if base in _TRACKER_NAME_HINTS:
+        return False
+    return True
+
+
+def _extract_json_ld_urls(payload: Any, results: list[tuple[str, str, int, int]]) -> None:
+    """Recursively collect image URLs from parsed JSON-LD structures."""
+    if isinstance(payload, str):
+        cand = payload.strip()
+        if cand:
+            results.append((cand, "", 0, 0))
+        return
+    if isinstance(payload, list):
+        for item in payload:
+            _extract_json_ld_urls(item, results)
+        return
+    if not isinstance(payload, dict):
+        return
+
+    obj_type = str(payload.get("@type") or "").lower()
+    if obj_type == "imageobject":
+        for key in ("contentUrl", "url", "thumbnailUrl"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                w = _parse_int_dim(payload.get("width"))
+                h = _parse_int_dim(payload.get("height"))
+                title = str(payload.get("name") or payload.get("caption") or "").strip()
+                results.append((val.strip(), title, w, h))
+
+    for key in ("image", "contentUrl", "thumbnailUrl", "associatedMedia", "logo"):
+        if key in payload:
+            val = payload[key]
+            if isinstance(val, str) and val.strip():
+                results.append((val.strip(), str(payload.get("name") or payload.get("headline") or ""), 0, 0))
+            elif isinstance(val, (dict, list)):
+                _extract_json_ld_urls(val, results)
+
+    for key, val in payload.items():
+        if key not in {"image", "contentUrl", "thumbnailUrl", "associatedMedia", "logo"}:
+            if isinstance(val, (dict, list)):
+                _extract_json_ld_urls(val, results)
+
+
+class _SmartImageHTMLParser(HTMLParser):
+    """Zero-dependency HTML parser for images, srcset, picture, meta tags, JSON-LD, and RAW links."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_href: str = ""
+        self.page_title: str = ""
+        self._in_title: bool = False
+        self._in_json_ld: bool = False
+        self._title_chunks: list[str] = []
+        self._json_ld_chunks: list[str] = []
+        self.candidates: list[dict[str, Any]] = []
+        self.json_ld_blobs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs if k}
+
+        if tag_l == "base" and attr_map.get("href") and not self.base_href:
+            self.base_href = attr_map["href"]
+            return
+
+        if tag_l == "title":
+            self._in_title = True
+            return
+
+        if tag_l == "script":
+            stype = attr_map.get("type", "").lower()
+            if "ld+json" in stype:
+                self._in_json_ld = True
+                self._json_ld_chunks.clear()
+            return
+
+        if tag_l == "meta":
+            key = (attr_map.get("property") or attr_map.get("name") or attr_map.get("itemprop") or "").lower()
+            content = attr_map.get("content") or ""
+            if key in _META_IMAGE_KEYS and content:
+                self.candidates.append({"url": content, "title": "", "width": 0, "height": 0, "source": f"meta:{key}"})
+            return
+
+        if tag_l == "link":
+            rel = attr_map.get("rel", "").lower()
+            as_attr = attr_map.get("as", "").lower()
+            href = attr_map.get("href") or ""
+            if href and (rel == "image_src" or ("preload" in rel and as_attr == "image")):
+                self.candidates.append({"url": href, "title": "", "width": 0, "height": 0, "source": "link"})
+            return
+
+        if tag_l == "source":
+            for s_attr in _SRCSET_ATTR_CANDIDATES:
+                if attr_map.get(s_attr):
+                    picked = _pick_best_from_srcset(attr_map[s_attr])
+                    if picked:
+                        self.candidates.append({"url": picked, "title": "", "width": 0, "height": 0, "source": "picture:source"})
+                        return
+            if attr_map.get("src"):
+                self.candidates.append({"url": attr_map["src"], "title": "", "width": 0, "height": 0, "source": "picture:source"})
+            return
+
+        if tag_l == "img":
+            w = _parse_int_dim(attr_map.get("width"))
+            h = _parse_int_dim(attr_map.get("height"))
+            alt = attr_map.get("alt") or attr_map.get("title") or ""
+            best_url = ""
+            for s_attr in _SRCSET_ATTR_CANDIDATES:
+                if attr_map.get(s_attr):
+                    best_url = _pick_best_from_srcset(attr_map[s_attr])
+                    if best_url:
+                        break
+            if not best_url:
+                for i_attr in _IMG_ATTR_CANDIDATES:
+                    if attr_map.get(i_attr):
+                        best_url = attr_map[i_attr]
+                        break
+            if best_url:
+                self.candidates.append({"url": best_url, "title": alt, "width": w, "height": h, "source": "img"})
+            return
+
+        if tag_l == "a" and attr_map.get("href"):
+            href = attr_map["href"]
+            ext = extract_ext_from_url(href)
+            if ext in IMAGE_EXTENSIONS:
+                title = attr_map.get("title") or attr_map.get("download") or ""
+                self.candidates.append({"url": href, "title": title, "width": 0, "height": 0, "source": "anchor"})
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "title" and self._in_title:
+            self._in_title = False
+            self.page_title = "".join(self._title_chunks).strip()
+        elif tag_l == "script" and self._in_json_ld:
+            self._in_json_ld = False
+            blob = "".join(self._json_ld_chunks).strip()
+            if blob:
+                self.json_ld_blobs.append(blob)
+            self._json_ld_chunks.clear()
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title_chunks.append(data)
+        elif self._in_json_ld:
+            self._json_ld_chunks.append(data)
+
+
+def parse_html_images(
+    html_text: str,
+    base_url: str,
+    *,
+    upgrade_cdn: bool = True,
+    include_raw: bool = True,
+    max_assets: int = 200,
+) -> list[ImageAsset]:
+    """Parse HTML text for image/RAW candidates and return deduplicated :class:`ImageAsset` items."""
+    parser = _SmartImageHTMLParser()
+    try:
+        parser.feed(html_text or "")
+        parser.close()
+    except Exception as exc:
+        logger.debug("HTML parse warning for %s: %s", base_url, exc)
+
+    effective_base = urljoin(base_url, parser.base_href) if parser.base_href else base_url
+    gallery_name = sanitize_filename(parser.page_title, fallback="") if parser.page_title else ""
+
+    raw_candidates = list(parser.candidates)
+    for blob in parser.json_ld_blobs:
+        try:
+            parsed = json.loads(blob)
+        except Exception:
+            continue
+        ld_urls: list[tuple[str, str, int, int]] = []
+        _extract_json_ld_urls(parsed, ld_urls)
+        for u, title, w, h in ld_urls:
+            raw_candidates.append({"url": u, "title": title, "width": w, "height": h, "source": "json-ld"})
+
+    assets: list[ImageAsset] = []
+    seen_urls: set[str] = set()
+    source_domain = extract_domain(base_url)
+
+    for item in raw_candidates:
+        resolved = urljoin(effective_base, str(item.get("url") or "").strip())
+        w = int(item.get("width") or 0)
+        h = int(item.get("height") or 0)
+        if not _is_valid_http_image_candidate(resolved, width=w, height=h):
+            continue
+
+        upgraded = upgrade_cdn_url(resolved) if upgrade_cdn else resolved
+        ext = extract_ext_from_url(upgraded) or extract_ext_from_url(resolved)
+        if not include_raw and ext in RAW_IMAGE_EXTENSIONS:
+            continue
+        if upgraded in seen_urls:
+            continue
+        seen_urls.add(upgraded)
+
+        assets.append(
+            ImageAsset(
+                url=upgraded,
+                original_url=resolved,
+                source_url=base_url,
+                title=str(item.get("title") or "").strip(),
+                ext=ext,
+                width=w,
+                height=h,
+                thumbnail_url=resolved if resolved != upgraded else "",
+                domain=extract_domain(upgraded) or source_domain,
+                gallery_name=gallery_name,
+                engine="smart-scrape",
+                tier=2,
+                headers={"Referer": base_url},
+                metadata={"discovery": item.get("source", "html")},
+            )
+        )
+        if len(assets) >= max_assets:
+            break
+
+    return assets
+
+
+def _fetch_html_sync(url: str, options: ImageDownloadOptions) -> tuple[str, str, str]:
+    """Fetch *url* returning ``(final_url, content_type, text_or_empty)``."""
+    headers = {
+        "User-Agent": options.user_agent or _DEFAULT_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
+    }
+    headers.update(options.headers)
+
+    if _has_module("httpx"):
+        import httpx
+
+        with httpx.Client(
+            http2=_has_module("h2"),
+            follow_redirects=True,
+            timeout=options.timeout_seconds,
+            verify=options.verify_ssl,
+            headers=headers,
+        ) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            ctype = str(resp.headers.get("content-type") or "").lower()
+            text = resp.text if "image/" not in ctype else ""
+            return str(resp.url), ctype, text
+
+    if _has_module("curl_cffi"):
+        try:
+            from curl_cffi import requests as cf_requests
+
+            resp = cf_requests.get(
+                url,
+                headers=headers,
+                timeout=options.timeout_seconds,
+                allow_redirects=True,
+                verify=options.verify_ssl,
+                impersonate="chrome",
+            )
+            resp.raise_for_status()
+            ctype = str(resp.headers.get("content-type") or "").lower()
+            text = resp.text if "image/" not in ctype else ""
+            return str(getattr(resp, "url", url) or url), ctype, text
+        except Exception as exc:
+            logger.debug("curl_cffi HTML fetch fallback for %s: %s", url, exc)
+
+    ctx = None if options.verify_ssl else ssl._create_unverified_context()
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=options.timeout_seconds, context=ctx) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        final_url = str(resp.geturl() or url)
+        if "image/" in ctype:
+            return final_url, ctype, ""
+        charset = resp.headers.get_content_charset() or "utf-8"
+        raw = resp.read(4 * 1024 * 1024)
+        return final_url, ctype, raw.decode(charset, errors="replace")
+
+
+def _extract_tier1_gallery_dl(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Tier 1 extraction via ``gallery-dl --dump-json`` (when installed)."""
+    gdl_bin = shutil.which("gallery-dl")
+    if gdl_bin:
+        cmd = [gdl_bin]
+    elif _has_module("gallery_dl"):
+        cmd = [sys.executable, "-m", "gallery_dl"]
+    else:
+        return []
+
+    policy = get_cache_policy()
+    cmd.extend(["--dump-json"])
+
+    if policy.is_private():
+        # Ensure gallery-dl writes zero cache files in Private Mode
+        cmd.extend(["--config-ignore", "-o", "cache.file=null"])
+
+    if options.cookies_file:
+        staged = _stage_cookiefile(options.cookies_file)
+        if staged:
+            cmd.extend(["--cookies", staged])
+    elif options.cookies_browser and options.cookies_browser.lower() not in {"none", "custom"}:
+        cmd.extend(["--cookies-from-browser", options.cookies_browser.lower()])
+
+    cmd.append(url)
+    _emit_log(log_cb, f"[gallery-dl] Scanning {url}")
+
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    env = os.environ.copy()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    if policy.is_private():
+        temp_home = str(policy.get_temp_dir("ggu_gdl_"))
+        env["GALLERYDL_CACHE"] = ""
+        env["XDG_CACHE_HOME"] = temp_home
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=creationflags,
+    )
+
+    try:
+        while proc.poll() is None:
+            _check_cancelled(cancel_event)
+            try:
+                stdout, stderr = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            stdout, stderr = proc.communicate()
+    except InterruptedError:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
+
+    if proc.returncode != 0 and not (stdout or "").strip():
+        _emit_log(log_cb, f"[gallery-dl] No results ({(stderr or '').strip()[:160]})")
+        return []
+
+    raw_text = (stdout or "").strip()
+    if not raw_text:
+        return []
+
+    entries: list[tuple[str, dict[str, Any]]] = []
+    try:
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, list) and len(item) >= 2 and isinstance(item[0], int):
+                    if item[0] == 3 and isinstance(item[1], str):
+                        meta = item[2] if len(item) >= 3 and isinstance(item[2], dict) else {}
+                        entries.append((item[1], meta))
+                elif isinstance(item, dict) and item.get("url"):
+                    entries.append((str(item["url"]), item))
+    except json.JSONDecodeError:
+        for line in raw_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, list) and len(obj) >= 2 and obj[0] == 3 and isinstance(obj[1], str):
+                meta = obj[2] if len(obj) >= 3 and isinstance(obj[2], dict) else {}
+                entries.append((obj[1], meta))
+            elif isinstance(obj, dict) and obj.get("url"):
+                entries.append((str(obj["url"]), obj))
+
+    assets: list[ImageAsset] = []
+    seen: set[str] = set()
+    for img_url, meta in entries:
+        _check_cancelled(cancel_event)
+        clean = str(img_url or "").strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        ext = normalize_image_ext(meta.get("extension") or meta.get("ext")) or extract_ext_from_url(clean)
+        if not options.include_raw and ext in RAW_IMAGE_EXTENSIONS:
+            continue
+        filename = str(meta.get("filename") or "")
+        if filename and ext and not filename.lower().endswith(f".{ext}"):
+            filename = f"{filename}.{ext}"
+        author_meta = meta.get("author")
+        author_name = author_meta.get("name", "") if isinstance(author_meta, dict) else ""
+        gallery = str(
+            meta.get("gallery_title")
+            or meta.get("category")
+            or meta.get("subcategory")
+            or author_name
+            or ""
+        ).strip()
+        assets.append(
+            ImageAsset(
+                url=clean,
+                original_url=clean,
+                source_url=url,
+                title=str(meta.get("title") or meta.get("description") or "").strip(),
+                filename=sanitize_filename(filename, fallback="") if filename else "",
+                ext=ext,
+                width=_parse_int_dim(meta.get("width")),
+                height=_parse_int_dim(meta.get("height")),
+                size_bytes=max(0, int(meta.get("filesize") or meta.get("size") or 0)),
+                thumbnail_url=str(meta.get("thumbnail") or "").strip(),
+                domain=extract_domain(clean) or extract_domain(url),
+                gallery_name=gallery,
+                engine="gallery-dl",
+                tier=1,
+                headers={"Referer": url},
+                metadata=dict(meta),
+            )
+        )
+        if len(assets) >= options.max_assets_per_url:
+            break
+
+    return assets
+
+
+def _extract_tier2_smart_scrape(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Tier 2 extraction: direct image/RAW links or Smart HTML Scrape + CDN unresize."""
+    _check_cancelled(cancel_event)
+    direct_ext = extract_ext_from_url(url)
+    if direct_ext in IMAGE_EXTENSIONS:
+        if not options.include_raw and direct_ext in RAW_IMAGE_EXTENSIONS:
+            return []
+        if options.upgrade_cdn_urls:
+            best_url, head_res = resolve_best_image_url(
+                url,
+                verify_head=options.probe_head,
+                timeout=min(options.timeout_seconds, 10.0),
+                headers=options.headers,
+                verify_ssl=options.verify_ssl,
+            )
+        else:
+            best_url = url
+            head_res = (
+                verify_url_head(
+                    url,
+                    timeout=min(options.timeout_seconds, 10.0),
+                    headers=options.headers,
+                    verify_ssl=options.verify_ssl,
+                )
+                if options.probe_head
+                else None
+            )
+        resolved_ext = (head_res.inferred_ext if head_res else "") or extract_ext_from_url(best_url) or direct_ext
+        return [
+            ImageAsset(
+                url=best_url,
+                original_url=url,
+                source_url=url,
+                ext=resolved_ext,
+                size_bytes=head_res.content_length if head_res else 0,
+                domain=extract_domain(best_url),
+                engine="direct",
+                tier=2,
+            )
+        ]
+
+    _emit_log(log_cb, f"[smart-scrape] Fetching {url}")
+    try:
+        final_url, ctype, html_text = _fetch_html_sync(url, options)
+    except Exception as exc:
+        _emit_log(log_cb, f"[smart-scrape] Fetch failed for {url}: {exc}")
+        return []
+
+    _check_cancelled(cancel_event)
+    if "image/" in ctype:
+        best_url = upgrade_cdn_url(final_url) if options.upgrade_cdn_urls else final_url
+        from .models import CONTENT_TYPE_TO_EXT
+
+        inferred_ext = CONTENT_TYPE_TO_EXT.get(ctype.split(";")[0].strip(), "") or extract_ext_from_url(best_url)
+        return [
+            ImageAsset(
+                url=best_url,
+                original_url=final_url,
+                source_url=url,
+                ext=inferred_ext,
+                domain=extract_domain(best_url),
+                engine="direct",
+                tier=2,
+            )
+        ]
+
+    if not html_text:
+        return []
+
+    assets = parse_html_images(
+        html_text,
+        final_url,
+        upgrade_cdn=options.upgrade_cdn_urls,
+        include_raw=options.include_raw,
+        max_assets=options.max_assets_per_url,
+    )
+
+    if options.probe_head and assets:
+        # Probe up to first 24 discovered assets to verify upgraded URLs & populate sizes
+        for asset in assets[:24]:
+            _check_cancelled(cancel_event)
+            if asset.url != asset.original_url or not asset.ext or asset.size_bytes == 0:
+                res = verify_url_head(
+                    asset.url,
+                    timeout=min(options.timeout_seconds, 8.0),
+                    headers=asset.headers,
+                    verify_ssl=options.verify_ssl,
+                )
+                if res.ok and (not res.content_type or res.is_image):
+                    if res.final_url:
+                        asset.url = res.final_url
+                    if res.content_length > 0:
+                        asset.size_bytes = res.content_length
+                    if not asset.ext and res.inferred_ext:
+                        asset.ext = res.inferred_ext
+                elif not res.ok and asset.original_url and asset.original_url != asset.url:
+                    # Fallback to original pre-upgrade URL if CDN upgrade returned 404/403
+                    fallback_res = verify_url_head(
+                        asset.original_url,
+                        timeout=min(options.timeout_seconds, 8.0),
+                        headers=asset.headers,
+                        verify_ssl=options.verify_ssl,
+                    )
+                    if fallback_res.ok:
+                        asset.url = fallback_res.final_url or asset.original_url
+                        if fallback_res.content_length > 0:
+                            asset.size_bytes = fallback_res.content_length
+                        if not asset.ext and fallback_res.inferred_ext:
+                            asset.ext = fallback_res.inferred_ext
+
+    return assets
+
+
+def _extract_tier3_ytdlp(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Tier 3 fallback extraction using ``yt-dlp`` (``download=False``) for covers/thumbnails."""
+    _check_cancelled(cancel_event)
+    if not _has_module("yt_dlp"):
+        return []
+
+    import yt_dlp
+
+    policy = get_cache_policy()
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+        "ignoreerrors": True,
+    }
+    if policy.is_private():
+        ydl_opts["cachedir"] = False
+    if options.cookies_file:
+        staged = _stage_cookiefile(options.cookies_file)
+        if staged:
+            ydl_opts["cookiefile"] = staged
+    elif options.cookies_browser and options.cookies_browser.lower() not in {"none", "custom"}:
+        ydl_opts["cookiesfrombrowser"] = (options.cookies_browser.lower(),)
+
+    _emit_log(log_cb, f"[yt-dlp] Extracting cover/thumbnails for {url}")
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        _emit_log(log_cb, f"[yt-dlp] Fallback failed for {url}: {exc}")
+        return []
+
+    if not isinstance(info, dict):
+        return []
+
+    items = info.get("entries") if isinstance(info.get("entries"), list) else [info]
+    assets: list[ImageAsset] = []
+    seen: set[str] = set()
+
+    for entry in items:
+        _check_cancelled(cancel_event)
+        if not isinstance(entry, dict):
+            continue
+        title = str(entry.get("title") or info.get("title") or "").strip()
+        gallery = str(info.get("title") or entry.get("extractor_key") or "").strip()
+        best_thumb_url = ""
+        best_w = 0
+        best_h = 0
+
+        thumbs = entry.get("thumbnails")
+        if isinstance(thumbs, list) and thumbs:
+            scored: list[tuple[int, int, int, str]] = []
+            for t in thumbs:
+                if not isinstance(t, dict) or not t.get("url"):
+                    continue
+                tw = _parse_int_dim(t.get("width"))
+                th = _parse_int_dim(t.get("height"))
+                pref = int(t.get("preference") or 0)
+                scored.append((tw * th, pref, tw, str(t["url"]).strip()))
+            if scored:
+                scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+                _, _, _, best_thumb_url = scored[0]
+                for t in thumbs:
+                    if isinstance(t, dict) and str(t.get("url") or "").strip() == best_thumb_url:
+                        best_w = _parse_int_dim(t.get("width"))
+                        best_h = _parse_int_dim(t.get("height"))
+                        break
+
+        if not best_thumb_url and entry.get("thumbnail"):
+            best_thumb_url = str(entry["thumbnail"]).strip()
+
+        if not best_thumb_url:
+            continue
+
+        upgraded = upgrade_cdn_url(best_thumb_url) if options.upgrade_cdn_urls else best_thumb_url
+        if upgraded in seen:
+            continue
+        seen.add(upgraded)
+
+        ext = extract_ext_from_url(upgraded) or "jpg"
+        assets.append(
+            ImageAsset(
+                url=upgraded,
+                original_url=best_thumb_url,
+                source_url=str(entry.get("webpage_url") or url),
+                title=title,
+                ext=ext,
+                width=best_w,
+                height=best_h,
+                thumbnail_url=best_thumb_url if best_thumb_url != upgraded else "",
+                domain=extract_domain(upgraded) or extract_domain(url),
+                gallery_name=gallery,
+                engine="yt-dlp",
+                tier=3,
+            )
+        )
+        if len(assets) >= options.max_assets_per_url:
+            break
+
+    return assets
+
+
+def extract_images(
+    urls: str | Sequence[str],
+    options: ImageDownloadOptions | dict[str, Any] | None = None,
+    cancel_event: threading.Event | None = None,
+    log_cb: Callable[[str], None] | None = None,
+) -> list[ImageAsset]:
+    """Discover image and RAW assets across *urls* using the 3-Tier pipeline.
+
+    Tier 1: ``gallery-dl`` (when installed)
+    Tier 2: Smart HTML Scrape (``srcset``, ``<picture>``, ``data-src``, OpenGraph, JSON-LD, RAW links)
+    Tier 3: ``yt-dlp`` cover/thumbnail fallback (``download=False``)
+    """
+    opts = coerce_options(options)
+    url_list = [urls] if isinstance(urls, str) else list(urls or [])
+    cleaned_urls = [str(u or "").strip() for u in url_list if str(u or "").strip()]
+    if not cleaned_urls:
+        return []
+
+    engine_mode = opts.engine.lower().strip()
+    engines = detect_image_engines()
+    all_assets: list[ImageAsset] = []
+    seen_global: set[str] = set()
+
+    for target_url in cleaned_urls:
+        _check_cancelled(cancel_event)
+        found: list[ImageAsset] = []
+
+        if engine_mode in {"gallery-dl", "gallery_dl"}:
+            if engines["gallery_dl"]:
+                found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
+        elif engine_mode in {"smart-scrape", "smart_scrape", "scrape", "html"}:
+            found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
+        elif engine_mode in {"yt-dlp", "yt_dlp", "ytdlp"}:
+            if engines["yt_dlp"]:
+                found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
+        else:
+            # Auto 3-Tier Cascade
+            direct_ext = extract_ext_from_url(target_url)
+            if direct_ext in IMAGE_EXTENSIONS:
+                found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
+            if not found and engines["gallery_dl"]:
+                found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
+            if not found:
+                found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
+            if not found and engines["yt_dlp"]:
+                found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
+
+        for asset in found:
+            if asset.url not in seen_global:
+                seen_global.add(asset.url)
+                all_assets.append(asset)
+
+    return all_assets
