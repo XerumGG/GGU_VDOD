@@ -239,11 +239,15 @@ class NavigationRail(QFrame):
         self._developer_mode = False
         self._active_index = 0
         self._queue_count = 0
+        self._images_count = 0
         self._session_count = 0
         self._converter_count = 0
         self._mailpit_online = False
         self._advanced_override_count = 0
         self._ffmpeg_ready = False
+        self._image_engine_gallery_dl = False
+        self._image_engine_http2 = True
+        self._image_engine_status_text = ""
         self._applying_theme = False
         self._i18n_connected = False
 
@@ -259,6 +263,7 @@ class NavigationRail(QFrame):
             self._width_anim_group.addAnimation(anim)
 
         self._init_ui()
+        self._detect_default_image_engines()
         self.refresh_theme()
         self.retranslate_ui()
 
@@ -338,6 +343,11 @@ class NavigationRail(QFrame):
         dl_inner.addWidget(self.queue_badge)
         root.addWidget(self.downloader_btn)
 
+        self.images_btn, img_inner = self._make_nav_button(4)
+        self.images_badge = self._make_badge_pill()
+        img_inner.addWidget(self.images_badge)
+        root.addWidget(self.images_btn)
+
         self.sessions_btn, sess_inner = self._make_nav_button(1)
         self.session_badge = self._make_badge_pill()
         sess_inner.addWidget(self.session_badge)
@@ -392,8 +402,22 @@ class NavigationRail(QFrame):
         ff_row.addWidget(self.ffmpeg_label, 1, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(self.ffmpeg_row_widget)
 
+        # Image engine compact status row
+        self.image_engine_row_widget = QWidget(self)
+        self.image_engine_row_widget.setStyleSheet("background: transparent;")
+        img_row = QHBoxLayout(self.image_engine_row_widget)
+        img_row.setContentsMargins(8, 2, 4, 2)
+        img_row.setSpacing(6)
+        self.image_engine_dot = self._make_dot()
+        self.image_engine_label = QLabel(self.image_engine_row_widget)
+        self.image_engine_label.setObjectName("muted")
+        img_row.addWidget(self.image_engine_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        img_row.addWidget(self.image_engine_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        root.addWidget(self.image_engine_row_widget)
+
         self._nav_buttons = (
             self.downloader_btn,
+            self.images_btn,
             self.sessions_btn,
             self.inbox_btn,
             self.converter_btn,
@@ -403,6 +427,7 @@ class NavigationRail(QFrame):
             1: self.sessions_btn,
             2: self.inbox_btn,
             3: self.converter_btn,
+            4: self.images_btn,
         }
         self.set_active_index(0)
         self._sync_developer_visibility()
@@ -452,6 +477,7 @@ class NavigationRail(QFrame):
         self.workspace_header.setVisible(not compact)
         self._sync_developer_visibility()
         self.ffmpeg_label.setVisible(not compact)
+        self.image_engine_label.setVisible(not compact)
         self._apply_button_labels()
         self._update_badges()
         self.refresh_theme()
@@ -475,6 +501,10 @@ class NavigationRail(QFrame):
         self._queue_count = max(0, int(count))
         self._update_badges()
 
+    def set_images_count(self, count: int) -> None:
+        self._images_count = max(0, int(count))
+        self._update_badges()
+
     def set_session_count(self, count: int) -> None:
         self._session_count = max(0, int(count))
         self._update_badges()
@@ -496,10 +526,42 @@ class NavigationRail(QFrame):
         self._apply_ffmpeg_text()
         self.refresh_theme()
 
+    def _detect_default_image_engines(self) -> None:
+        try:
+            from ...image_downloader import detect_image_engines
+
+            engines = detect_image_engines()
+            if isinstance(engines, dict):
+                self._image_engine_gallery_dl = bool(engines.get("gallery_dl", False))
+                self._image_engine_http2 = bool(engines.get("httpx", False) or engines.get("curl_cffi", True))
+        except Exception:
+            self._image_engine_gallery_dl = False
+            self._image_engine_http2 = True
+
+    def set_image_engine_status(self, status_or_engines=None, http2: bool = True) -> None:
+        """Update the footer image-engine readiness indicator from a dict, string, or bool."""
+        if isinstance(status_or_engines, dict):
+            self._image_engine_gallery_dl = bool(status_or_engines.get("gallery_dl", False))
+            self._image_engine_http2 = bool(
+                status_or_engines.get("httpx", False) or status_or_engines.get("curl_cffi", True)
+            )
+            self._image_engine_status_text = ""
+        elif isinstance(status_or_engines, str):
+            self._image_engine_status_text = status_or_engines.strip()
+        else:
+            self._image_engine_gallery_dl = bool(status_or_engines)
+            self._image_engine_http2 = bool(http2)
+            self._image_engine_status_text = ""
+        self._apply_image_engine_text()
+        self.refresh_theme()
+
     def _update_badges(self) -> None:
         compact = self._compact
         self.queue_badge.setText(str(self._queue_count))
         self.queue_badge.setVisible(not compact and self._queue_count > 0)
+
+        self.images_badge.setText(str(self._images_count))
+        self.images_badge.setVisible(not compact and self._images_count > 0)
 
         self.session_badge.setText(str(self._session_count))
         self.session_badge.setVisible(not compact and self._session_count > 0)
@@ -514,6 +576,7 @@ class NavigationRail(QFrame):
 
     def _apply_button_labels(self) -> None:
         dl_text = t("nav.downloader", "Downloader")
+        img_text = t("nav.images", "Images")
         sess_text = t("nav.sessions", "Sessions")
         conv_text = t("nav.converter", "Converter")
         inbox_text = t("nav.test_inbox", "Test Inbox")
@@ -521,6 +584,7 @@ class NavigationRail(QFrame):
 
         pairs = (
             (self.downloader_btn, dl_text),
+            (self.images_btn, img_text),
             (self.sessions_btn, sess_text),
             (self.converter_btn, conv_text),
             (self.inbox_btn, inbox_text),
@@ -539,6 +603,24 @@ class NavigationRail(QFrame):
         self.ffmpeg_label.setText(label)
         self.ffmpeg_row_widget.setToolTip(label)
 
+    def _apply_image_engine_text(self) -> None:
+        if self._image_engine_status_text:
+            label = self._image_engine_status_text
+        elif self._image_engine_gallery_dl:
+            label = (
+                t("nav.image_engine_gallery_dl", "gallery-dl + HTTP/2 ready")
+                if self._image_engine_http2
+                else t("nav.image_engine_gallery_dl_basic", "gallery-dl ready")
+            )
+        else:
+            label = (
+                t("nav.image_engine_smart", "Smart Scrape + HTTP/2 ready")
+                if self._image_engine_http2
+                else t("nav.image_engine_smart_basic", "Smart Scrape ready")
+            )
+        self.image_engine_label.setText(label)
+        self.image_engine_row_widget.setToolTip(label)
+
     def retranslate_ui(self) -> None:
         if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "workspace_header", None)):
             self._disconnect_i18n()
@@ -548,6 +630,7 @@ class NavigationRail(QFrame):
         self.collapse_btn.setToolTip(t("menu.toggle_sidebar", "Toggle sidebar"))
         self._apply_button_labels()
         self._apply_ffmpeg_text()
+        self._apply_image_engine_text()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -583,7 +666,7 @@ class NavigationRail(QFrame):
                 f"background: {tokens['accent']}; color: {tokens['accent_fg']}; "
                 f"border: none; border-radius: 8px; padding: 0 5px;"
             )
-            for badge in (self.queue_badge, self.session_badge, self.converter_badge):
+            for badge in (self.queue_badge, self.images_badge, self.session_badge, self.converter_badge):
                 badge.setFont(badge_font)
                 badge.setStyleSheet(neutral_badge_qss)
             self.advanced_badge.setFont(badge_font)
@@ -595,11 +678,23 @@ class NavigationRail(QFrame):
             ffmpeg_color = tokens["success"] if self._ffmpeg_ready else tokens["warn"]
             self.ffmpeg_dot.setStyleSheet(f"background: {ffmpeg_color}; border-radius: 4px; border: none;")
 
+            img_engine_color = (
+                tokens["success"]
+                if (self._image_engine_http2 or self._image_engine_gallery_dl)
+                else tokens["warn"]
+            )
+            self.image_engine_dot.setStyleSheet(f"background: {img_engine_color}; border-radius: 4px; border: none;")
+            footer_pt = max(7, font_tokens["pt_sm"] - 1)
+            self.image_engine_label.setStyleSheet(
+                f"color: {tokens['muted']}; font-size: {footer_pt}pt; background: transparent;"
+            )
+
             self._footer_sep.setStyleSheet(f"background: {tokens['border']}; border: none;")
             self.collapse_btn.setIcon(_sidebar_toggle_icon(tokens["muted"], self._compact, size=16))
 
             for btn, icon_name in (
                 (self.downloader_btn, "download"),
+                (self.images_btn, "images"),
                 (self.sessions_btn, "account"),
                 (self.converter_btn, "convert"),
                 (self.inbox_btn, "mail"),

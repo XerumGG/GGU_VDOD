@@ -78,6 +78,7 @@ from .account_panel import AccountSessionWidget
 from .clipboard_watcher import SmartClipboardWatcher
 from .command_palette import CommandPalette
 from .converter_widget import ConverterWorkspaceWidget
+from .images_widget import ImagesWorkspaceWidget
 from .controls import (
     AdvancedOptionsDrawer,
     AnimatedToggleSwitch,
@@ -908,6 +909,8 @@ class QtMainWindow(FramelessMainWindow):
 
         if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "clear_private_session_state"):
             self.converter_widget.clear_private_session_state()
+        if hasattr(self, "images_widget") and hasattr(self.images_widget, "clear_private_session_state"):
+            self.images_widget.clear_private_session_state()
 
     def _sync_private_mode_ui(self, theme=None) -> None:
         is_private = self._is_private_mode()
@@ -1321,21 +1324,25 @@ class QtMainWindow(FramelessMainWindow):
         self.account_widget = AccountSessionWidget(self)
         self.test_inbox_widget = MailpitTestInboxWidget(self)
         self.converter_widget = ConverterWorkspaceWidget(self)
+        self.images_widget = ImagesWorkspaceWidget(self)
         self.page_stack.addWidget(self.content_scroll)
         self.page_stack.addWidget(self.account_widget)
         self.page_stack.addWidget(self.test_inbox_widget)
         self.page_stack.addWidget(self.converter_widget)
+        self.page_stack.addWidget(self.images_widget)
 
         self.main_tab_widget = _PageStackTabAdapter(self, self.page_stack, self.nav_rail)
         self.main_tab_widget.setTabText(0, t("nav.home", "Downloader Queue"))
         self.main_tab_widget.setTabText(1, t("nav.auth", "Account Sessions"))
         self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
         self.main_tab_widget.setTabText(3, t("nav.converter", "Converter"))
+        self.main_tab_widget.setTabText(4, t("nav.images", "Images"))
 
         self.account_widget.session_count_changed.connect(self.nav_rail.set_session_count)
         self.test_inbox_widget.server_status_changed.connect(self.nav_rail.set_mailpit_online)
         self.converter_widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
         self.converter_widget.device_changed.connect(self._on_converter_device_changed)
+        self.images_widget.discovered_count_changed.connect(self.nav_rail.set_images_count)
         if hasattr(self.account_widget, "table"):
             self.nav_rail.set_session_count(self.account_widget.table.rowCount())
 
@@ -4317,6 +4324,8 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_restore_banner.refresh_theme(resolved_theme)
         if hasattr(self, "converter_widget"):
             self.converter_widget.refresh_theme(resolved_theme)
+        if hasattr(self, "images_widget"):
+            self.images_widget.refresh_theme(resolved_theme)
         self._refresh_private_mode_theme(resolved_theme)
 
         seg_qss = (
@@ -4364,7 +4373,7 @@ class QtMainWindow(FramelessMainWindow):
         self._update_batch_nav_icons(resolved_theme)
 
         if hasattr(self, "main_tab_widget"):
-            tab_icons = ("download", "account", "mail", "convert")
+            tab_icons = ("download", "account", "mail", "convert", "images")
             for idx, icon_name in enumerate(tab_icons):
                 if idx < self.main_tab_widget.count():
                     self.main_tab_widget.setTabIcon(
@@ -4450,6 +4459,8 @@ class QtMainWindow(FramelessMainWindow):
             self._update_ffmpeg_status_label()
         if hasattr(self, "converter_widget"):
             self.converter_widget.refresh_theme(theme)
+        if hasattr(self, "images_widget"):
+            self.images_widget.refresh_theme(theme)
         self._refresh_queue_status_colors()
         sync_widget_tree_palettes(self, theme)
 
@@ -6927,7 +6938,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "transfer_status"):
+        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "images_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
@@ -7864,6 +7875,8 @@ class QtMainWindow(FramelessMainWindow):
 
         if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "retranslate_ui"):
             self.converter_widget.retranslate_ui()
+        if hasattr(self, "images_widget") and hasattr(self.images_widget, "retranslate_ui"):
+            self.images_widget.retranslate_ui()
 
         # Navigation Rail & Adapter Tabs
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):
@@ -7875,6 +7888,8 @@ class QtMainWindow(FramelessMainWindow):
                 self.main_tab_widget.setTabText(2, self._tab_label(t("nav.mailpit", "Local Test Inbox (Mailpit)")))
             if self.main_tab_widget.count() > 3:
                 self.main_tab_widget.setTabText(3, self._tab_label(t("nav.converter", "Converter")))
+            if self.main_tab_widget.count() > 4:
+                self.main_tab_widget.setTabText(4, self._tab_label(t("nav.images", "Images")))
 
         # System Tray Menu & Tooltip
         if hasattr(self, "_tray_cancel_act"):
