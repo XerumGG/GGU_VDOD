@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "Фильтр мин. разрешения",
-    "res_any": "Любое разрешение",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "Все",
     "folder_struct_lbl": "Структура папок",
     "folder_flat": "Плоская (одна папка)",
     "folder_gallery": "По галерее / названию",
@@ -697,6 +693,17 @@
     "status_completed": "Готово",
     "status_skipped": "Пропущено",
     "status_failed": "Ошибка",
-    "status_cancelled": "Отменено"
+    "status_cancelled": "Отменено",
+    "paste_btn": "Вставить",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "Неизвестно",
+    "exif_none": "Нет EXIF / Неизвестно",
+    "zoom_res": "Разрешение: {value}",
+    "zoom_tier": "Источник: {value}",
+    "zoom_exif": "Метаданные: {value}",
+    "filtered_empty_title": "Нет изображений, подходящих под фильтр разрешения",
+    "filtered_empty_hint": "Снизьте минимальное разрешение или выберите Все"
   }
 }

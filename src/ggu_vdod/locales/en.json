@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "Min Resolution Filter",
-    "res_any": "Any Resolution",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "All",
     "folder_struct_lbl": "Folder Structure",
     "folder_flat": "Flat (Single folder)",
     "folder_gallery": "By Gallery / Title",
@@ -697,6 +693,17 @@
     "status_completed": "Completed",
     "status_skipped": "Skipped",
     "status_failed": "Failed",
-    "status_cancelled": "Cancelled"
+    "status_cancelled": "Cancelled",
+    "paste_btn": "Paste",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "Unknown",
+    "exif_none": "No EXIF / Unknown",
+    "zoom_res": "Resolution: {value}",
+    "zoom_tier": "Source: {value}",
+    "zoom_exif": "Metadata: {value}",
+    "filtered_empty_title": "No images match the resolution filter",
+    "filtered_empty_hint": "Lower Min Resolution Filter or select All to view all discovered images"
   }
 }

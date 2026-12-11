@@ -112,11 +112,10 @@ _SAVE_AS_CHOICES: tuple[tuple[str, str, str], ...] = (
 )
 
 _MIN_RES_CHOICES: tuple[tuple[str, str, str], ...] = (
-    ("any", "images.res_any", "Any Resolution"),
-    ("720p", "images.res_720p", ">= 720p (HD)"),
-    ("1080p", "images.res_1080p", ">= 1080p (FHD)"),
-    ("1440p", "images.res_1440p", ">= 1440p (2K)"),
-    ("2160p", "images.res_2160p", ">= 2160p (4K)"),
+    ("any", "images.res_any", "All"),
+    ("800", "images.res_800px", ">= 800px"),
+    ("1920", "images.res_1920px", ">= 1920px"),
+    ("3840", "images.res_3840px", ">= 3840px"),
 )
 
 _FOLDER_STRUCTURES: tuple[tuple[str, str, str], ...] = (
@@ -291,6 +290,62 @@ def _asset_resolution(asset: object) -> str:
     if w > 0 and h > 0:
         return f"{w}x{h}"
     return "—"
+
+
+def _parse_min_res_px(value: object) -> int:
+    raw = str(value or "").strip().lower()
+    if not raw or raw in {"any", "all", "none", "0"}:
+        return 0
+    mapping = {"720p": 720, "1080p": 1920, "1440p": 2560, "2160p": 3840, "4k": 3840}
+    if raw in mapping:
+        return mapping[raw]
+    m = re.search(r"(\d{2,5})", raw)
+    return max(0, int(m.group(1))) if m else 0
+
+
+def _asset_matches_min_res(asset: object, min_px: int) -> bool:
+    if min_px <= 0:
+        return True
+    w = int(getattr(asset, "width", 0) or 0)
+    h = int(getattr(asset, "height", 0) or 0)
+    if w <= 0 and h <= 0:
+        return True
+    return max(w, h) >= min_px
+
+
+def _extract_exif_summary(asset: object, raw_bytes: bytes | None = None) -> str:
+    explicit = str(getattr(asset, "exif_summary", "") or "").strip()
+    if explicit:
+        return explicit
+    meta = getattr(asset, "metadata", None)
+    if isinstance(meta, dict):
+        parts: list[str] = []
+        for k in ("exif_summary", "color_space", "mode", "camera", "model", "icc_profile"):
+            val = meta.get(k)
+            if val:
+                parts.append(f"{k}: {val}" if k not in ("exif_summary", "color_space") else str(val))
+        if parts:
+            return " · ".join(parts[:3])
+    if raw_bytes:
+        try:
+            import io
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                bits: list[str] = []
+                if im.mode:
+                    bits.append(f"Color {im.mode}")
+                if im.info.get("icc_profile"):
+                    bits.append("ICC Profile")
+                exif = im.getexif() if hasattr(im, "getexif") else None
+                if exif and len(exif) > 0:
+                    bits.append(f"EXIF ({len(exif)} tags)")
+                else:
+                    bits.append("No EXIF")
+                return " · ".join(bits)
+        except Exception:
+            pass
+    return ""
 
 
 def _reveal_path_in_explorer(path: Path) -> None:
@@ -592,6 +647,44 @@ class _ImageZoomDialog(QDialog):
         hdr.addWidget(self.meta_lbl, 0)
         root.addLayout(hdr)
 
+        # Detailed resolution, source tier, and EXIF/color metadata strip
+        self.detail_bar = QFrame(self)
+        self.detail_bar.setObjectName("ImageZoomMetaBar")
+        detail_row = QHBoxLayout(self.detail_bar)
+        detail_row.setContentsMargins(10, 6, 10, 6)
+        detail_row.setSpacing(12)
+
+        w = int(getattr(asset, "width", 0) or 0)
+        h = int(getattr(asset, "height", 0) or 0)
+        if w > 0 and h > 0:
+            mp = (w * h) / 1_000_000.0
+            res_detail = f"{w}x{h} ({mp:.1f} MP)" if mp >= 0.1 else f"{w}x{h}"
+        else:
+            res_detail = t("images.res_unknown", "Unknown")
+        tier_num = int(getattr(asset, "source_tier", None) or getattr(asset, "tier", 2) or 2)
+        engine_name = str(getattr(asset, "engine", "") or "smart_scrape")
+        tier_detail = f"Tier {tier_num} · {engine_name}"
+        exif_summary = _extract_exif_summary(asset) or t("images.exif_none", "No EXIF / Unknown")
+
+        self.res_info_lbl = QLabel(
+            t("images.zoom_res", "Resolution: {value}", value=res_detail), self.detail_bar
+        )
+        self.res_info_lbl.setObjectName("muted")
+        self.tier_info_lbl = QLabel(
+            t("images.zoom_tier", "Source: {value}", value=tier_detail), self.detail_bar
+        )
+        self.tier_info_lbl.setObjectName("muted")
+        self.exif_info_lbl = QLabel(
+            t("images.zoom_exif", "Metadata: {value}", value=exif_summary), self.detail_bar
+        )
+        self.exif_info_lbl.setObjectName("muted")
+        self.exif_info_lbl.setWordWrap(False)
+
+        detail_row.addWidget(self.res_info_lbl, 0)
+        detail_row.addWidget(self.tier_info_lbl, 0)
+        detail_row.addWidget(self.exif_info_lbl, 1)
+        root.addWidget(self.detail_bar)
+
         # Canvas
         self.canvas_frame = QFrame(self)
         self.canvas_frame.setObjectName("ImageZoomCanvas")
@@ -652,6 +745,11 @@ class _ImageZoomDialog(QDialog):
 
     def _apply_theme(self) -> None:
         resolved, tokens = self._active_tokens()
+        if hasattr(self, "detail_bar"):
+            self.detail_bar.setStyleSheet(
+                f"QFrame#ImageZoomMetaBar {{ background: {tokens['surface_2']}; "
+                f"border: 1px solid {tokens['border']}; border-radius: 8px; }}"
+            )
         self.canvas_frame.setStyleSheet(
             f"QFrame#ImageZoomCanvas {{ background: {tokens['media_background']}; "
             f"border: 1px solid {tokens['border']}; border-radius: 10px; }}"
@@ -686,6 +784,18 @@ class _ImageZoomDialog(QDialog):
         pm = _pixmap_from_bytes(raw_bytes)
         if not pm.isNull():
             self._pixmap = pm
+            if hasattr(self, "res_info_lbl") and (
+                int(getattr(self.asset, "width", 0) or 0) <= 0 or int(getattr(self.asset, "height", 0) or 0) <= 0
+            ):
+                pw, ph = pm.width(), pm.height()
+                if pw > 0 and ph > 0:
+                    mp = (pw * ph) / 1_000_000.0
+                    res_detail = f"{pw}x{ph} ({mp:.1f} MP)" if mp >= 0.1 else f"{pw}x{ph}"
+                    self.res_info_lbl.setText(t("images.zoom_res", "Resolution: {value}", value=res_detail))
+            if hasattr(self, "exif_info_lbl"):
+                summary = _extract_exif_summary(self.asset, raw_bytes)
+                if summary:
+                    self.exif_info_lbl.setText(t("images.zoom_exif", "Metadata: {value}", value=summary))
             self._render_canvas()
 
     def _open_url(self) -> None:
@@ -1154,6 +1264,11 @@ class ImagesWorkspaceWidget(QWidget):
         title_col.addWidget(self.url_title_lbl)
         title_col.addWidget(self.url_subtitle_lbl)
 
+        self.paste_urls_btn = QPushButton(card)
+        self.paste_urls_btn.setObjectName("ConverterCompactBtn")
+        self.paste_urls_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.paste_urls_btn.clicked.connect(self.paste_urls_from_clipboard)
+
         self.load_sample_btn = QPushButton(card)
         self.load_sample_btn.setObjectName("ConverterCompactBtn")
         self.load_sample_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1172,6 +1287,7 @@ class ImagesWorkspaceWidget(QWidget):
         self.clear_urls_btn.clicked.connect(self.clear_urls_and_assets)
 
         hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.paste_urls_btn, 0, Qt.AlignmentFlag.AlignTop)
         hdr.addWidget(self.load_sample_btn, 0, Qt.AlignmentFlag.AlignTop)
         hdr.addWidget(self.scan_btn, 0, Qt.AlignmentFlag.AlignTop)
         hdr.addWidget(self.clear_urls_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -1341,6 +1457,7 @@ class ImagesWorkspaceWidget(QWidget):
         self.min_res_combo = _make_combo()
         for key, _loc, fallback in _MIN_RES_CHOICES:
             self.min_res_combo.addItem(fallback, key)
+        self.min_res_combo.currentIndexChanged.connect(self._on_min_res_filter_changed)
         grid.addLayout(_field_block(self.min_res_lbl, self.min_res_combo), 1, 1)
 
         # Row 2: Folder Structure | Parallel Streams
@@ -1559,6 +1676,22 @@ class ImagesWorkspaceWidget(QWidget):
 
     # --- Actions: URL Input, Sample, Scan, Selection ---
 
+    def paste_urls_from_clipboard(self) -> None:
+        """Paste URLs from the system clipboard into the URL box without duplicating existing lines."""
+        cb = QApplication.clipboard()
+        clip_text = cb.text() if cb is not None else ""
+        if not clip_text or not clip_text.strip():
+            return
+        existing = self.url_input.toPlainText().strip()
+        if not existing:
+            self.url_input.setPlainText(clip_text.strip())
+            return
+        existing_lines = [ln.strip() for ln in existing.splitlines() if ln.strip()]
+        seen = set(existing_lines)
+        added = [ln.strip() for ln in clip_text.splitlines() if ln.strip() and ln.strip() not in seen]
+        if added:
+            self.url_input.setPlainText("\n".join(existing_lines + added))
+
     def load_sample_urls(self) -> None:
         """Populate the URL box with representative high-res & CDN image links."""
         self.url_input.setPlainText("\n".join(_SAMPLE_IMAGE_URLS))
@@ -1684,12 +1817,9 @@ class ImagesWorkspaceWidget(QWidget):
                     runnable.signals.ready.connect(self._on_thumbnail_ready)
                     self._thumb_pool.start(runnable)
 
-        self._sync_assets_empty_state()
         avail_w = max(self.assets_scroll.viewport().width(), self.assets_card.width() - 32)
         self._update_grid_columns_for_width(avail_w)
-        self._reflow_asset_grid()
-        self._update_selection_summary()
-        self.discovered_count_changed.emit(len(self._assets))
+        self._apply_resolution_filter()
         QTimer.singleShot(0, self._sync_grid_columns)
 
     def _on_thumbnail_ready(self, asset_key: str, _url: str, raw_bytes: bytes) -> None:
@@ -1712,22 +1842,43 @@ class ImagesWorkspaceWidget(QWidget):
     def _on_card_selection_toggled(self, _asset_key: str, _selected: bool) -> None:
         self._update_selection_summary()
 
+    def _visible_assets(self) -> list[object]:
+        min_px = _parse_min_res_px(self.min_res_combo.currentData()) if hasattr(self, "min_res_combo") else 0
+        return [a for a in self._assets if _asset_matches_min_res(a, min_px)]
+
+    def _on_min_res_filter_changed(self, _index: int = 0) -> None:
+        self._apply_resolution_filter()
+
+    def _apply_resolution_filter(self) -> None:
+        visible = self._visible_assets()
+        visible_keys = {_asset_key(a) for a in visible}
+        for key, card in self._asset_cards.items():
+            card.setVisible(key in visible_keys)
+        self._reflow_asset_grid()
+        self._sync_assets_empty_state()
+        self._update_selection_summary()
+        self.discovered_count_changed.emit(len(visible))
+
     def select_all_assets(self) -> None:
-        """Select every discovered image card."""
-        for card in self._asset_cards.values():
-            card.set_selected(True, emit_signal=False)
+        """Select every visible discovered image card."""
+        visible_keys = {_asset_key(a) for a in self._visible_assets()}
+        for key, card in self._asset_cards.items():
+            if key in visible_keys:
+                card.set_selected(True, emit_signal=False)
         self._update_selection_summary()
 
     def deselect_all_assets(self) -> None:
-        """Deselect every discovered image card."""
-        for card in self._asset_cards.values():
-            card.set_selected(False, emit_signal=False)
+        """Deselect every visible discovered image card."""
+        visible_keys = {_asset_key(a) for a in self._visible_assets()}
+        for key, card in self._asset_cards.items():
+            if key in visible_keys:
+                card.set_selected(False, emit_signal=False)
         self._update_selection_summary()
 
     def selected_assets(self) -> list[object]:
-        """Return the list of currently selected ImageAsset objects."""
+        """Return the list of currently visible & selected ImageAsset objects."""
         out: list[object] = []
-        for asset in self._assets:
+        for asset in self._visible_assets():
             card = self._asset_cards.get(_asset_key(asset))
             if card.is_selected() if card is not None else bool(getattr(asset, "selected", False)):
                 out.append(asset)
@@ -1771,17 +1922,32 @@ class ImagesWorkspaceWidget(QWidget):
         cols = max(2, min(4, self._grid_columns))
         for c in range(4):
             self.assets_grid_layout.setColumnStretch(c, 1 if c < cols else 0)
-        for idx, asset in enumerate(self._assets):
+        visible = self._visible_assets()
+        for idx, asset in enumerate(visible):
             card = self._asset_cards.get(_asset_key(asset))
             if card is None:
                 continue
+            card.setVisible(True)
             self.assets_grid_layout.addWidget(card, idx // cols, idx % cols)
 
     def _sync_assets_empty_state(self) -> None:
-        has_assets = bool(self._assets)
-        self.assets_stack.setCurrentIndex(1 if has_assets else 0)
-        self.select_all_btn.setEnabled(has_assets)
-        self.select_none_btn.setEnabled(has_assets)
+        visible = self._visible_assets()
+        has_visible = bool(visible)
+        self.assets_stack.setCurrentIndex(1 if has_visible else 0)
+        self.select_all_btn.setEnabled(has_visible)
+        self.select_none_btn.setEnabled(has_visible)
+        if not has_visible and self._assets:
+            self.assets_empty_title.setText(
+                t("images.filtered_empty_title", "No images match the resolution filter")
+            )
+            self.assets_empty_hint.setText(
+                t("images.filtered_empty_hint", "Lower Min Resolution Filter or select All to view all discovered images")
+            )
+        else:
+            self.assets_empty_title.setText(t("images.empty_assets_title", "No images discovered yet"))
+            self.assets_empty_hint.setText(
+                t("images.empty_assets_hint", "Paste image or gallery URLs above, or click Load Sample, then Scan Media")
+            )
 
     def _set_tier_badge(self, state: str, text: str) -> None:
         self._tier_badge_key = state
@@ -1812,9 +1978,10 @@ class ImagesWorkspaceWidget(QWidget):
         )
 
     def _update_selection_summary(self) -> None:
-        total = len(self._assets)
+        visible = self._visible_assets()
+        total = len(visible)
         selected = [
-            a for a in self._assets
+            a for a in visible
             if (self._asset_cards[_asset_key(a)].is_selected() if _asset_key(a) in self._asset_cards else bool(getattr(a, "selected", False)))
         ]
         sel_count = len(selected)
@@ -1869,10 +2036,7 @@ class ImagesWorkspaceWidget(QWidget):
         """Queue selected images and launch async ImageDownloader worker."""
         if self._download_worker is not None and self._download_worker.isRunning():
             return
-        chosen = [
-            a for a in self._assets
-            if (self._asset_cards[_asset_key(a)].is_selected() if _asset_key(a) in self._asset_cards else bool(getattr(a, "selected", False)))
-        ]
+        chosen = self.selected_assets()
         if not chosen:
             return
 
@@ -2212,6 +2376,7 @@ class ImagesWorkspaceWidget(QWidget):
         try:
             resolved, tokens = self._active_theme_and_tokens(theme)
 
+            self.paste_urls_btn.setIcon(themed_icon("paste", theme=resolved, color=tokens["text"], size=13))
             self.scan_btn.setIcon(themed_icon("zoom", theme=resolved, color=tokens["accent_fg"], size=14))
             self.clear_urls_btn.setIcon(themed_icon("trash", theme=resolved, color=tokens["text"], size=14))
             self.browse_dir_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=14))
@@ -2250,6 +2415,7 @@ class ImagesWorkspaceWidget(QWidget):
         self.url_subtitle_lbl.setText(
             t("images.url_card_subtitle", "Direct RAW/image links, social carousels, portfolios, or any webpage")
         )
+        self.paste_urls_btn.setText(t("images.paste_btn", "Paste"))
         self.load_sample_btn.setText(t("images.load_sample_btn", "Load Sample"))
         self.scan_btn.setText(t("images.scan_btn", "Scan Media"))
         self.clear_urls_btn.setText(t("images.clear_btn", "Clear"))
@@ -2264,10 +2430,7 @@ class ImagesWorkspaceWidget(QWidget):
         self._set_tier_badge(self._tier_badge_key, self._tier_badge_text)
         self.select_all_btn.setText(t("images.select_all", "Select All"))
         self.select_none_btn.setText(t("images.select_none", "None"))
-        self.assets_empty_title.setText(t("images.empty_assets_title", "No images discovered yet"))
-        self.assets_empty_hint.setText(
-            t("images.empty_assets_hint", "Paste image or gallery URLs above, or click Load Sample, then Scan Media")
-        )
+        self._sync_assets_empty_state()
 
         self.options_title_lbl.setText(t("images.options_title", "Download & Output"))
         self.engine_lbl.setText(t("images.engine_lbl", "Extraction Engine"))
