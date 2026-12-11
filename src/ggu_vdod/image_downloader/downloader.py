@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from http.cookiejar import MozillaCookieJar
 import importlib.util
 import logging
 import os
 from pathlib import Path
+import shutil
 import ssl
 import threading
 import time
 from typing import Any, Callable, Sequence
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 from ..config.paths import get_default_output_dir
@@ -28,6 +31,7 @@ from .models import (
     coerce_options,
     extract_domain,
     extract_ext_from_url,
+    meets_min_resolution,
     normalize_image_ext,
     normalize_save_as,
     parse_min_resolution,
@@ -218,21 +222,24 @@ class ImageDownloader:
         target.mkdir(parents=True, exist_ok=True)
         return target
 
-    def _seed_existing_hashes(self, target_dir: Path) -> None:
-        if target_dir in self._indexed_dirs or not target_dir.is_dir():
+    def _seed_existing_hashes(self, base_dir: Path, target_dir: Path) -> None:
+        if get_cache_policy().is_private():
             return
-        self._indexed_dirs.add(target_dir)
-        for item in target_dir.iterdir():
-            if not item.is_file() or item.name.endswith(".part"):
+        for scan_dir in (base_dir, target_dir):
+            if scan_dir in self._indexed_dirs or not scan_dir.is_dir():
                 continue
-            ext = normalize_image_ext(item.suffix)
-            if ext not in IMAGE_EXTENSIONS:
-                continue
-            try:
-                digest = _hash_file_sha256(item)
-                self._seen_hashes.setdefault(digest, item)
-            except OSError:
-                continue
+            self._indexed_dirs.add(scan_dir)
+            for item in scan_dir.rglob("*") if scan_dir == base_dir else scan_dir.iterdir():
+                if not item.is_file() or item.name.endswith(".part"):
+                    continue
+                ext = normalize_image_ext(item.suffix)
+                if ext not in IMAGE_EXTENSIONS:
+                    continue
+                try:
+                    digest = _hash_file_sha256(item)
+                    self._seen_hashes.setdefault(digest, item)
+                except OSError:
+                    continue
 
     def _unique_destination(self, target_dir: Path, filename: str, target_ext: str) -> Path:
         cleaned = sanitize_filename(filename, fallback="image")
@@ -248,6 +255,41 @@ class ImageDownloader:
             counter += 1
         return candidate
 
+    def _cookie_header_for_url(self, url: str, cookies_file: str) -> str:
+        if not cookies_file or not os.path.exists(cookies_file):
+            return ""
+        staged: Path | None = None
+        try:
+            tmp_dir = Path(get_cache_policy().get_temp_dir("ggu_img_"))
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            staged = tmp_dir / f"cookies_{os.getpid()}_{uuid.uuid4().hex[:8]}.txt"
+            shutil.copy2(cookies_file, staged)
+            jar = MozillaCookieJar()
+            jar.load(str(staged), ignore_discard=True, ignore_expires=True)
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower()
+            path = parts.path or "/"
+            is_https = parts.scheme.lower() == "https"
+            pairs: list[str] = []
+            for c in jar:
+                if c.secure and not is_https:
+                    continue
+                cdom = (c.domain or "").lstrip(".").lower()
+                if not cdom:
+                    continue
+                if host == cdom or host.endswith(f".{cdom}"):
+                    if path.startswith(c.path or "/"):
+                        pairs.append(f"{c.name}={c.value}")
+            return "; ".join(pairs)
+        except Exception:
+            return ""
+        finally:
+            if staged is not None:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def _build_request_headers(self, asset: ImageAsset, opts: ImageDownloadOptions) -> dict[str, str]:
         headers: dict[str, str] = {
             "User-Agent": opts.user_agent or _DEFAULT_USER_AGENT,
@@ -255,6 +297,12 @@ class ImageDownloader:
         }
         headers.update(opts.headers)
         headers.update(asset.headers)
+        if asset.source_url and "referer" not in {k.lower() for k in headers}:
+            headers["Referer"] = asset.source_url
+        if opts.cookies_file and "cookie" not in {k.lower() for k in headers}:
+            cookie_hdr = self._cookie_header_for_url(asset.url, opts.cookies_file)
+            if cookie_hdr:
+                headers["Cookie"] = cookie_hdr
         return headers
 
     async def _stream_to_part_httpx(
@@ -369,22 +417,21 @@ class ImageDownloader:
             self._hash_lock = asyncio.Lock()
 
         min_px = parse_min_resolution(opts.min_resolution)
-        if min_px > 0 and asset.width > 0 and asset.height > 0:
-            if min(asset.width, asset.height) < min_px:
-                res = ImageJobResult(
-                    asset=asset,
-                    url=asset.url,
-                    status="skipped",
-                    width=asset.width,
-                    height=asset.height,
-                    ext=asset.ext,
-                    engine=asset.engine,
-                    skipped_reason="below_min_resolution",
-                    elapsed_seconds=time.monotonic() - started,
-                )
-                self._notify_status(asset, "skipped", f"Below {min_px}px")
-                self._notify_item_done(res)
-                return res
+        if not meets_min_resolution(asset.width, asset.height, opts.min_resolution):
+            res = ImageJobResult(
+                asset=asset,
+                url=asset.url,
+                status="skipped",
+                width=asset.width,
+                height=asset.height,
+                ext=asset.ext,
+                engine=asset.engine,
+                skipped_reason="below_min_resolution",
+                elapsed_seconds=time.monotonic() - started,
+            )
+            self._notify_status(asset, "skipped", f"Below {min_px}px")
+            self._notify_item_done(res)
+            return res
 
         async with semaphore:
             part_path: Path | None = None
@@ -431,7 +478,7 @@ class ImageDownloader:
                 if w == 0 and h == 0:
                     w, h = asset.width, asset.height
 
-                if min_px > 0 and w > 0 and h > 0 and min(w, h) < min_px:
+                if not meets_min_resolution(w, h, opts.min_resolution):
                     part_path.unlink(missing_ok=True)
                     res = ImageJobResult(
                         asset=asset,
@@ -455,7 +502,7 @@ class ImageDownloader:
 
                 async with self._hash_lock:
                     if opts.dedupe_sha256:
-                        self._seed_existing_hashes(target_dir)
+                        self._seed_existing_hashes(self._resolve_base_output_dir(opts), target_dir)
                         existing = self._seen_hashes.get(sha256_hex)
                         if existing is not None:
                             part_path.unlink(missing_ok=True)
@@ -473,7 +520,7 @@ class ImageDownloader:
                                 skipped_reason="duplicate_sha256",
                                 elapsed_seconds=time.monotonic() - started,
                             )
-                            self._notify_status(asset, "skipped", "Duplicate (SHA-256)")
+                            self._notify_status(asset, "skipped", "Skipped (Duplicate)")
                             self._notify_item_done(res)
                             return res
 

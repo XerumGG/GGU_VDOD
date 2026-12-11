@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "সর্বনিম্ন রেজোলিউশন ফিল্টার",
-    "res_any": "যেকোনো রেজোলিউশন",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "সব",
     "folder_struct_lbl": "ফোল্ডার কাঠামো",
     "folder_flat": "ফ্ল্যাট (একক ফোল্ডার)",
     "folder_gallery": "গ্যালারি / শিরোনাম অনুযায়ী",
@@ -697,6 +693,17 @@
     "status_completed": "সম্পন্ন",
     "status_skipped": "এড়িয়ে যাওয়া",
     "status_failed": "ব্যর্থ",
-    "status_cancelled": "বাতিল"
+    "status_cancelled": "বাতিল",
+    "paste_btn": "পেস্ট",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "অজানা",
+    "exif_none": "EXIF নেই / অজানা",
+    "zoom_res": "রেজোলিউশন: {value}",
+    "zoom_tier": "উৎস: {value}",
+    "zoom_exif": "মেটাডেটা: {value}",
+    "filtered_empty_title": "রেজোলিউশন ফিল্টারের সাথে কোনো ছবি মেলেনি",
+    "filtered_empty_hint": "সব ছবি দেখতে সর্বনিম্ন রেজোলিউশন ফিল্টার কমান বা সব নির্বাচন করুন"
   }
 }

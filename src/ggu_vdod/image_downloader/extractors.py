@@ -69,6 +69,7 @@ _META_IMAGE_KEYS: frozenset[str] = frozenset(
 _IMG_ATTR_CANDIDATES: tuple[str, ...] = (
     "data-orig-file",
     "data-large-file",
+    "data-full-src",
     "data-full-url",
     "data-highres",
     "data-zoom-image",
@@ -78,6 +79,19 @@ _IMG_ATTR_CANDIDATES: tuple[str, ...] = (
     "src",
 )
 _SRCSET_ATTR_CANDIDATES: tuple[str, ...] = ("data-srcset", "srcset")
+_CSS_BG_URL_RE = re.compile(
+    r"background(?:-image)?\s*:[^;]*?\burl\(\s*(['\"]?)(.+?)\1\s*\)",
+    re.IGNORECASE,
+)
+_SPRITE_HINTS: tuple[str, ...] = (
+    "sprite",
+    "spacer",
+    "pixel",
+    "blank",
+    "1x1",
+    "favicon",
+    "transparent",
+)
 
 
 def _has_module(name: str) -> bool:
@@ -113,21 +127,30 @@ def _emit_log(log_cb: Callable[[str], None] | None, message: str) -> None:
     logger.debug("%s", message)
 
 
-def _stage_cookiefile(cookies_file: str) -> str:
-    """Copy user cookies into the Private Mode temp dir when Private Mode is active."""
+def _stage_cookiefile(cookies_file: str) -> tuple[str, bool]:
+    """Stage user cookies inside ``get_cache_policy().get_temp_dir('ggu_img_')``.
+
+    Returns ``(staged_path, should_delete_after_use)``.
+    """
     if not cookies_file or not os.path.exists(cookies_file):
-        return ""
+        return "", False
     policy = get_cache_policy()
-    if not policy.is_private():
-        return cookies_file
     try:
-        tmp_dir = Path(policy.get_temp_dir("ggu_img_cookies_"))
+        tmp_dir = Path(policy.get_temp_dir("ggu_img_"))
         tmp_dir.mkdir(parents=True, exist_ok=True)
         staged = tmp_dir / f"cookies_{os.getpid()}_{uuid.uuid4().hex[:8]}.txt"
         shutil.copy2(cookies_file, staged)
-        return str(staged)
+        return str(staged), True
     except OSError:
-        return cookies_file
+        return cookies_file, False
+
+
+def _cleanup_staged_cookiefile(path: str, should_delete: bool) -> None:
+    if should_delete and path:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _parse_int_dim(value: Any) -> int:
@@ -184,7 +207,7 @@ def _is_valid_http_image_candidate(url: str, width: int = 0, height: int = 0) ->
     lower = raw.lower()
     if lower.startswith(("data:", "blob:", "javascript:", "mailto:", "#")):
         return False
-    if width == 1 and height == 1:
+    if 0 < width <= 32 and 0 < height <= 32:
         return False
     try:
         parts = urlsplit(raw)
@@ -193,7 +216,7 @@ def _is_valid_http_image_candidate(url: str, width: int = 0, height: int = 0) ->
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         return False
     base = Path(parts.path or "").name.lower()
-    if base in _TRACKER_NAME_HINTS:
+    if base in _TRACKER_NAME_HINTS or any(hint in base for hint in _SPRITE_HINTS):
         return False
     return True
 
@@ -320,6 +343,21 @@ class _SmartImageHTMLParser(HTMLParser):
             if ext in IMAGE_EXTENSIONS:
                 title = attr_map.get("title") or attr_map.get("download") or ""
                 self.candidates.append({"url": href, "title": title, "width": 0, "height": 0, "source": "anchor"})
+
+        style_val = attr_map.get("style") or ""
+        if style_val and "url(" in style_val.lower():
+            for _quote, bg_url in _CSS_BG_URL_RE.findall(style_val):
+                cleaned_bg = bg_url.strip()
+                if cleaned_bg:
+                    self.candidates.append(
+                        {
+                            "url": cleaned_bg,
+                            "title": attr_map.get("aria-label") or attr_map.get("title") or "",
+                            "width": _parse_int_dim(attr_map.get("width")),
+                            "height": _parse_int_dim(attr_map.get("height")),
+                            "source": "css-background",
+                        }
+                    )
 
     def handle_endtag(self, tag: str) -> None:
         tag_l = tag.lower()
@@ -490,10 +528,12 @@ def _extract_tier1_gallery_dl(
         # Ensure gallery-dl writes zero cache files in Private Mode
         cmd.extend(["--config-ignore", "-o", "cache.file=null"])
 
+    staged_cookie = ""
+    delete_cookie = False
     if options.cookies_file:
-        staged = _stage_cookiefile(options.cookies_file)
-        if staged:
-            cmd.extend(["--cookies", staged])
+        staged_cookie, delete_cookie = _stage_cookiefile(options.cookies_file)
+        if staged_cookie:
+            cmd.extend(["--cookies", staged_cookie])
     elif options.cookies_browser and options.cookies_browser.lower() not in {"none", "custom"}:
         cmd.extend(["--cookies-from-browser", options.cookies_browser.lower()])
 
@@ -509,34 +549,37 @@ def _extract_tier1_gallery_dl(
         env["GALLERYDL_CACHE"] = ""
         env["XDG_CACHE_HOME"] = temp_home
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        creationflags=creationflags,
-    )
-
     try:
-        while proc.poll() is None:
-            _check_cancelled(cancel_event)
-            try:
-                stdout, stderr = proc.communicate(timeout=0.25)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        else:
-            stdout, stderr = proc.communicate()
-    except InterruptedError:
-        proc.terminate()
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            creationflags=creationflags,
+        )
+
         try:
-            proc.wait(timeout=1.5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        raise
+            while proc.poll() is None:
+                _check_cancelled(cancel_event)
+                try:
+                    stdout, stderr = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            else:
+                stdout, stderr = proc.communicate()
+        except InterruptedError:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+    finally:
+        _cleanup_staged_cookiefile(staged_cookie, delete_cookie)
 
     if proc.returncode != 0 and not (stdout or "").strip():
         _emit_log(log_cb, f"[gallery-dl] No results ({(stderr or '').strip()[:160]})")
@@ -705,9 +748,10 @@ def _extract_tier2_smart_scrape(
 
     if options.probe_head and assets:
         # Probe up to first 24 discovered assets to verify upgraded URLs & populate sizes
-        for asset in assets[:24]:
-            _check_cancelled(cancel_event)
-            if asset.url != asset.original_url or not asset.ext or asset.size_bytes == 0:
+        filtered_assets: list[ImageAsset] = []
+        for idx, asset in enumerate(assets):
+            if idx < 24 and (asset.url != asset.original_url or not asset.ext or asset.size_bytes == 0):
+                _check_cancelled(cancel_event)
                 res = verify_url_head(
                     asset.url,
                     timeout=min(options.timeout_seconds, 8.0),
@@ -722,7 +766,6 @@ def _extract_tier2_smart_scrape(
                     if not asset.ext and res.inferred_ext:
                         asset.ext = res.inferred_ext
                 elif not res.ok and asset.original_url and asset.original_url != asset.url:
-                    # Fallback to original pre-upgrade URL if CDN upgrade returned 404/403
                     fallback_res = verify_url_head(
                         asset.original_url,
                         timeout=min(options.timeout_seconds, 8.0),
@@ -735,6 +778,22 @@ def _extract_tier2_smart_scrape(
                             asset.size_bytes = fallback_res.content_length
                         if not asset.ext and fallback_res.inferred_ext:
                             asset.ext = fallback_res.inferred_ext
+
+            # Skip tiny UI sprites (< 512 B, or < 2 KB icon/sprite/gif/ico)
+            is_tiny_sprite = (
+                (0 < asset.size_bytes < 512)
+                or (
+                    0 < asset.size_bytes < 2048
+                    and (
+                        asset.ext in {"gif", "ico"}
+                        or (0 < asset.width <= 64)
+                        or any(tok in asset.filename.lower() for tok in ("sprite", "icon", "badge", "logo", "spacer", "pixel"))
+                    )
+                )
+            )
+            if not is_tiny_sprite:
+                filtered_assets.append(asset)
+        assets = filtered_assets
 
     return assets
 
@@ -762,10 +821,12 @@ def _extract_tier3_ytdlp(
     }
     if policy.is_private():
         ydl_opts["cachedir"] = False
+    staged_cookie = ""
+    delete_cookie = False
     if options.cookies_file:
-        staged = _stage_cookiefile(options.cookies_file)
-        if staged:
-            ydl_opts["cookiefile"] = staged
+        staged_cookie, delete_cookie = _stage_cookiefile(options.cookies_file)
+        if staged_cookie:
+            ydl_opts["cookiefile"] = staged_cookie
     elif options.cookies_browser and options.cookies_browser.lower() not in {"none", "custom"}:
         ydl_opts["cookiesfrombrowser"] = (options.cookies_browser.lower(),)
 
@@ -776,6 +837,8 @@ def _extract_tier3_ytdlp(
     except Exception as exc:
         _emit_log(log_cb, f"[yt-dlp] Fallback failed for {url}: {exc}")
         return []
+    finally:
+        _cleanup_staged_cookiefile(staged_cookie, delete_cookie)
 
     if not isinstance(info, dict):
         return []

@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "最小解像度フィルタ",
-    "res_any": "指定なし",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "すべて",
     "folder_struct_lbl": "フォルダ構成",
     "folder_flat": "フラット (単一フォルダ)",
     "folder_gallery": "ギャラリー / タイトル別",
@@ -697,6 +693,17 @@
     "status_completed": "完了",
     "status_skipped": "スキップ",
     "status_failed": "失敗",
-    "status_cancelled": "キャンセル"
+    "status_cancelled": "キャンセル",
+    "paste_btn": "貼り付け",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "不明",
+    "exif_none": "EXIFなし / 不明",
+    "zoom_res": "解像度: {value}",
+    "zoom_tier": "ソース: {value}",
+    "zoom_exif": "メタデータ: {value}",
+    "filtered_empty_title": "解像度フィルタに一致する画像がありません",
+    "filtered_empty_hint": "最小解像度フィルタを下げるか、すべてを選択してください"
   }
 }

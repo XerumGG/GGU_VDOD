@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "Mindestauflösung",
-    "res_any": "Beliebige Auflösung",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "Alle",
     "folder_struct_lbl": "Ordnerstruktur",
     "folder_flat": "Flach (ein Ordner)",
     "folder_gallery": "Nach Galerie / Titel",
@@ -697,6 +693,17 @@
     "status_completed": "Abgeschlossen",
     "status_skipped": "Übersprungen",
     "status_failed": "Fehlgeschlagen",
-    "status_cancelled": "Abgebrochen"
+    "status_cancelled": "Abgebrochen",
+    "paste_btn": "Einfügen",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "Unbekannt",
+    "exif_none": "Keine EXIF-Daten / Unbekannt",
+    "zoom_res": "Auflösung: {value}",
+    "zoom_tier": "Quelle: {value}",
+    "zoom_exif": "Metadaten: {value}",
+    "filtered_empty_title": "Keine Bilder entsprechen dem Auflösungsfilter",
+    "filtered_empty_hint": "Mindestauflösung senken oder Alle wählen, um alle Bilder anzuzeigen"
   }
 }

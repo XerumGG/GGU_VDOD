@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "مرشح الدقة الدنيا",
-    "res_any": "أي دقة",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "الكل",
     "folder_struct_lbl": "هيكل المجلدات",
     "folder_flat": "مسطح (مجلد واحد)",
     "folder_gallery": "حسب المعرض / العنوان",
@@ -697,6 +693,17 @@
     "status_completed": "مكتمل",
     "status_skipped": "تم التخطي",
     "status_failed": "فشل",
-    "status_cancelled": "ملغى"
+    "status_cancelled": "ملغى",
+    "paste_btn": "لصق",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "غير معروف",
+    "exif_none": "لا توجد بيانات EXIF",
+    "zoom_res": "الدقة: {value}",
+    "zoom_tier": "المصدر: {value}",
+    "zoom_exif": "البيانات الوصفية: {value}",
+    "filtered_empty_title": "لا توجد صور تطابق مرشح الدقة",
+    "filtered_empty_hint": "اختر دقة أقل أو الكل لعرض جميع الصور المكتشفة"
   }
 }

@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "न्यूनतम रिज़ॉल्यूशन फ़िल्टर",
-    "res_any": "कोई भी रिज़ॉल्यूशन",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "सभी",
     "folder_struct_lbl": "फ़ोल्डर संरचना",
     "folder_flat": "समतल (एक फ़ोल्डर)",
     "folder_gallery": "गैलरी / शीर्षक के अनुसार",
@@ -697,6 +693,17 @@
     "status_completed": "पूर्ण",
     "status_skipped": "छोड़ा गया",
     "status_failed": "विफल",
-    "status_cancelled": "रद्द"
+    "status_cancelled": "रद्द",
+    "paste_btn": "पेस्ट करें",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "अज्ञात",
+    "exif_none": "कोई EXIF नहीं / अज्ञात",
+    "zoom_res": "रिज़ॉल्यूशन: {value}",
+    "zoom_tier": "स्रोत: {value}",
+    "zoom_exif": "मेटाडेटा: {value}",
+    "filtered_empty_title": "रिज़ॉल्यूशन फ़िल्टर से कोई छवि मेल नहीं खाती",
+    "filtered_empty_hint": "सभी छवियां देखने के लिए न्यूनतम रिज़ॉल्यूशन फ़िल्टर कम करें या सभी चुनें"
   }
 }

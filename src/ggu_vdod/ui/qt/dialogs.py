@@ -3555,6 +3555,7 @@ class PowerCountdownDialog(QDialog):
 
 _OPTIONAL_TOOLCHAINS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("ffmpeg", "FFmpeg", ("ffmpeg",), "-version"),
+    ("gallery-dl", "gallery-dl", ("gallery-dl",), "--version"),
     ("imagemagick", "ImageMagick", ("magick", "convert"), "-version"),
     ("pandoc", "Pandoc", ("pandoc",), "--version"),
     ("7zip", "7-Zip", ("7z", "7zz", "7za"), "i"),
@@ -3591,6 +3592,20 @@ def _probe_single_toolchain(
             if found:
                 exe_path = found
                 break
+
+    if not exe_path and key == "gallery-dl":
+        try:
+            import importlib.metadata
+            import importlib.util
+
+            if importlib.util.find_spec("gallery_dl") is not None:
+                try:
+                    ver = importlib.metadata.version("gallery-dl")
+                    return key, True, f"Ready ({ver})", "Python package (gallery_dl)"
+                except importlib.metadata.PackageNotFoundError:
+                    return key, True, "Ready (Python)", "Python package (gallery_dl)"
+        except Exception:
+            pass
 
     if not exe_path:
         return key, False, "Not detected", ""
@@ -3663,7 +3678,7 @@ class OptionalToolchainsWidget(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.verticalHeader().setVisible(False)
         self.table.setHorizontalHeaderLabels(["Toolchain", "Status / Version", "Binary Path", ""])
-        self.table.setFixedHeight(196)
+        self.table.setFixedHeight(max(196, 28 * len(_OPTIONAL_TOOLCHAINS) + 30))
 
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)

@@ -657,11 +657,7 @@
     "save_gif": "GIF",
     "save_ico": "ICO",
     "min_res_lbl": "最小分辨率过滤",
-    "res_any": "不限分辨率",
-    "res_720p": ">= 720p (HD)",
-    "res_1080p": ">= 1080p (FHD)",
-    "res_1440p": ">= 1440p (2K)",
-    "res_2160p": ">= 2160p (4K)",
+    "res_any": "全部",
     "folder_struct_lbl": "目录结构",
     "folder_flat": "扁平 (单一文件夹)",
     "folder_gallery": "按图库 / 标题",
@@ -697,6 +693,17 @@
     "status_completed": "已完成",
     "status_skipped": "已跳过",
     "status_failed": "失败",
-    "status_cancelled": "已取消"
+    "status_cancelled": "已取消",
+    "paste_btn": "粘贴",
+    "res_800px": ">= 800px",
+    "res_1920px": ">= 1920px",
+    "res_3840px": ">= 3840px",
+    "res_unknown": "未知",
+    "exif_none": "无 EXIF / 未知",
+    "zoom_res": "分辨率: {value}",
+    "zoom_tier": "来源: {value}",
+    "zoom_exif": "元数据: {value}",
+    "filtered_empty_title": "没有符合分辨率过滤条件的图片",
+    "filtered_empty_hint": "降低最小分辨率过滤或选择全部以查看所有图片"
   }
 }

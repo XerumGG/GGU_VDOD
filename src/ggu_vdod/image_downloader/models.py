@@ -72,6 +72,14 @@ CONTENT_TYPE_TO_EXT: dict[str, str] = {
 
 _INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _MULTISPACE_RE = re.compile(r"\s+")
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_HEIGHT_PRESET_TOKENS: frozenset[str] = frozenset(
+    {"480p", "720p", "hd", "1080p", "fhd", "1440p", "2k", "qhd", "2160p", "4k", "uhd", "8k"}
+)
 _RESOLUTION_PRESETS: dict[str, int] = {
     "any": 0,
     "all": 0,
@@ -148,6 +156,9 @@ def sanitize_filename(name: str, fallback: str = "image") -> str:
     cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip(" .")
     if not cleaned:
         cleaned = fallback
+    stem_part = cleaned.partition(".")[0].upper()
+    if stem_part in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
     if len(cleaned) > 160:
         stem, dot, ext = cleaned.rpartition(".")
         if dot and len(ext) <= 8:
@@ -158,7 +169,7 @@ def sanitize_filename(name: str, fallback: str = "image") -> str:
 
 
 def parse_min_resolution(value: str | int | None) -> int:
-    """Parse a minimum resolution filter (e.g. ``'1080p'``, ``'4K'``, ``1200``) to pixels."""
+    """Parse a minimum resolution filter (e.g. ``'1080p'``, ``'>= 800px'``, ``800``) to pixels."""
     if value is None or isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
@@ -169,12 +180,26 @@ def parse_min_resolution(value: str | int | None) -> int:
     if text in _RESOLUTION_PRESETS:
         return _RESOLUTION_PRESETS[text]
     for token, px in _RESOLUTION_PRESETS.items():
-        if token not in {"0", "any", "all", "none"} and token in text:
+        if token not in {"0", "any", "all", "none"} and re.search(rf"\b{re.escape(token)}\b", text):
             return px
     match = re.search(r"(\d{2,5})", text)
     if match:
         return max(0, int(match.group(1)))
     return 0
+
+
+def meets_min_resolution(width: int, height: int, min_resolution: str | int | None) -> bool:
+    """Return True if ``(width, height)`` satisfies *min_resolution* (or dimensions are unknown)."""
+    min_px = parse_min_resolution(min_resolution)
+    if min_px <= 0 or (width <= 0 and height <= 0):
+        return True
+    text = str(min_resolution or "").strip().lower()
+    is_height_preset = any(
+        re.search(rf"\b{re.escape(tok)}\b", text) for tok in _HEIGHT_PRESET_TOKENS
+    )
+    if is_height_preset and width > 0 and height > 0:
+        return min(width, height) >= min_px
+    return max(width, height) >= min_px
 
 
 def normalize_save_as(value: str | None) -> str:
@@ -279,6 +304,69 @@ class ImageAsset:
     def display_name(self) -> str:
         return self.filename or self.title or self.url
 
+    @property
+    def id(self) -> str:
+        return self.asset_id
+
+    @id.setter
+    def id(self, value: str) -> None:
+        self.asset_id = str(value or "").strip()
+
+    @property
+    def preview_url(self) -> str:
+        return self.thumbnail_url or self.original_url or self.url
+
+    @preview_url.setter
+    def preview_url(self, value: str) -> None:
+        self.thumbnail_url = str(value or "").strip()
+
+    @property
+    def source_tier(self) -> str:
+        override = self.metadata.get("source_tier")
+        if override:
+            return str(override)
+        return f"Tier {self.tier} ({self.engine})" if self.engine else f"Tier {self.tier}"
+
+    @source_tier.setter
+    def source_tier(self, value: str) -> None:
+        self.metadata["source_tier"] = str(value or "").strip()
+
+    @property
+    def site_name(self) -> str:
+        override = self.metadata.get("site_name")
+        if override:
+            return str(override)
+        return self.domain or self.gallery_name
+
+    @site_name.setter
+    def site_name(self, value: str) -> None:
+        self.metadata["site_name"] = str(value or "").strip()
+
+    @property
+    def exif_summary(self) -> str:
+        explicit = self.metadata.get("exif_summary")
+        if explicit:
+            return str(explicit)
+        parts: list[str] = []
+        for label, key in (
+            ("Camera", "camera"),
+            ("Model", "model"),
+            ("Color", "color_space"),
+            ("Profile", "icc_profile_name"),
+        ):
+            val = self.metadata.get(key)
+            if val:
+                parts.append(f"{label}: {val}")
+        if parts:
+            return " · ".join(parts)
+        if self.ext and self.resolution_label:
+            return f"{self.ext.upper()} · {self.resolution_label}"
+        return self.ext.upper() if self.ext else ""
+
+    @exif_summary.setter
+    def exif_summary(self, value: str) -> None:
+        self.metadata["exif_summary"] = str(value or "").strip()
+
 
 @dataclass(slots=True)
 class ImageDownloadOptions:
@@ -316,6 +404,39 @@ class ImageDownloadOptions:
         self.image_quality = max(1, min(100, int(self.image_quality or 92)))
         self.headers = sanitize_header_dict(self.headers)
 
+    @property
+    def folder_mode(self) -> str:
+        return self.folder_structure
+
+    @folder_mode.setter
+    def folder_mode(self, value: str) -> None:
+        norm = str(value or "flat").strip().lower()
+        self.folder_structure = norm if norm in {"flat", "gallery", "domain"} else "flat"
+
+    @property
+    def concurrency(self) -> int:
+        return self.parallel_streams
+
+    @concurrency.setter
+    def concurrency(self, value: int) -> None:
+        self.parallel_streams = max(1, min(16, int(value or 4)))
+
+    @property
+    def deduplicate_sha256(self) -> bool:
+        return self.dedupe_sha256
+
+    @deduplicate_sha256.setter
+    def deduplicate_sha256(self, value: bool) -> None:
+        self.dedupe_sha256 = bool(value)
+
+    @property
+    def extractor_mode(self) -> str:
+        return self.engine
+
+    @extractor_mode.setter
+    def extractor_mode(self, value: str) -> None:
+        self.engine = str(value or "auto").strip().lower()
+
 
 @dataclass(slots=True)
 class ImageJobResult:
@@ -347,6 +468,16 @@ def coerce_options(options: ImageDownloadOptions | dict[str, Any] | None) -> Ima
         return options
     if not isinstance(options, dict):
         return ImageDownloadOptions()
+    alias_map = {
+        "folder_mode": "folder_structure",
+        "concurrency": "parallel_streams",
+        "deduplicate_sha256": "dedupe_sha256",
+        "extractor_mode": "engine",
+    }
+    normalized = dict(options)
+    for alias, target in alias_map.items():
+        if alias in normalized and target not in normalized:
+            normalized[target] = normalized[alias]
     valid_names = {f.name for f in fields(ImageDownloadOptions)}
-    filtered = {k: v for k, v in options.items() if k in valid_names}
+    filtered = {k: v for k, v in normalized.items() if k in valid_names}
     return ImageDownloadOptions(**filtered)
