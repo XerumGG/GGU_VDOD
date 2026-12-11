@@ -1,0 +1,740 @@
+"""Async concurrent HTTP/2 image downloader with atomic .part writes, SHA-256 dedupe, and Private Mode caching."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib.util
+import logging
+import os
+from pathlib import Path
+import ssl
+import threading
+import time
+from typing import Any, Callable, Sequence
+import urllib.request
+import uuid
+
+from ..config.paths import get_default_output_dir
+from ..core.cache_policy import get_cache_policy
+from .cdn_unresizer import _DEFAULT_USER_AGENT
+from .models import (
+    CONTENT_TYPE_TO_EXT,
+    IMAGE_EXTENSIONS,
+    RAW_IMAGE_EXTENSIONS,
+    ImageAsset,
+    ImageDownloadOptions,
+    ImageJobResult,
+    coerce_options,
+    extract_domain,
+    extract_ext_from_url,
+    normalize_image_ext,
+    normalize_save_as,
+    parse_min_resolution,
+    sanitize_filename,
+)
+from .postprocess import postprocess_image
+
+logger = logging.getLogger(__name__)
+
+_CHUNK_SIZE = 64 * 1024
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def _thumb_cache_hash(url: str) -> str:
+    return hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:24]
+
+
+def clear_private_session_state() -> None:
+    """Clear ephemeral in-memory image preview caches without touching user deliverables."""
+    try:
+        policy = get_cache_policy()
+        policy.clear_ephemeral_caches()
+    except Exception as exc:
+        logger.debug("Failed clearing private session state: %s", exc)
+
+
+def _run_coro_sync(coro: Any) -> Any:
+    """Execute *coro* synchronously even if an event loop is already running on this thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    result_box: dict[str, Any] = {}
+    exc_box: dict[str, BaseException] = {}
+
+    def _runner() -> None:
+        try:
+            result_box["value"] = asyncio.run(coro)
+        except BaseException as exc:  # noqa: BLE001
+            exc_box["error"] = exc
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join()
+    if "error" in exc_box:
+        raise exc_box["error"]
+    return result_box.get("value")
+
+
+def _probe_image_dimensions(path: Path, ext_hint: str = "") -> tuple[int, int]:
+    """Return ``(width, height)`` using Pillow if available, else ``(0, 0)``."""
+    ext = normalize_image_ext(ext_hint or path.suffix)
+    if ext == "svg" or ext in RAW_IMAGE_EXTENSIONS or not _has_module("PIL"):
+        return 0, 0
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            w, h = img.size
+            return max(0, int(w)), max(0, int(h))
+    except Exception:
+        return 0, 0
+
+
+def _hash_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(_CHUNK_SIZE)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class ImageDownloader:
+    """Concurrent async image downloader supporting HTTP/2, pause/cancel, SHA-256 dedupe, and Private Mode."""
+
+    def __init__(
+        self,
+        options: ImageDownloadOptions | dict[str, Any] | None = None,
+        *,
+        on_progress: Callable[[ImageAsset, int, int | None], None] | None = None,
+        on_status: Callable[[ImageAsset, str, str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        on_item_done: Callable[[ImageJobResult], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        self.options = coerce_options(options)
+        self.on_progress = on_progress
+        self.on_status = on_status
+        self.on_log = on_log
+        self.on_item_done = on_item_done
+        self._cancel_event = cancel_event or threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()  # Set means running (not paused)
+        self._hash_lock: asyncio.Lock | None = None
+        self._seen_hashes: dict[str, Path] = {}
+        self._indexed_dirs: set[Path] = set()
+
+    def pause(self) -> None:
+        """Pause active streaming downloads without discarding partial files or completed outputs."""
+        self._pause_event.clear()
+
+    def resume(self) -> None:
+        """Resume paused downloads."""
+        self._pause_event.set()
+
+    def is_paused(self) -> bool:
+        return not self._pause_event.is_set()
+
+    def cancel(self) -> None:
+        """Cancel active downloads cleanly (waking any paused workers)."""
+        self._cancel_event.set()
+        self._pause_event.set()
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def clear_private_session_state(self) -> None:
+        """Clear in-memory caches and ephemeral session state without deleting user deliverables."""
+        clear_private_session_state()
+
+    def _log(self, msg: str) -> None:
+        if self.on_log is not None:
+            try:
+                self.on_log(msg)
+            except Exception:
+                pass
+        logger.debug("%s", msg)
+
+    def _notify_status(self, asset: ImageAsset, status: str, detail: str = "") -> None:
+        if self.on_status is not None:
+            try:
+                self.on_status(asset, status, detail)
+            except Exception:
+                pass
+
+    def _notify_progress(self, asset: ImageAsset, done: int, total: int | None) -> None:
+        if self.on_progress is not None:
+            try:
+                self.on_progress(asset, done, total)
+            except Exception:
+                pass
+
+    def _notify_item_done(self, result: ImageJobResult) -> None:
+        if self.on_item_done is not None:
+            try:
+                self.on_item_done(result)
+            except Exception:
+                pass
+
+    async def _wait_if_paused_or_cancelled(self) -> None:
+        while not self._pause_event.is_set():
+            if self._cancel_event.is_set():
+                raise InterruptedError("Cancelled by user")
+            await asyncio.sleep(0.05)
+        if self._cancel_event.is_set():
+            raise InterruptedError("Cancelled by user")
+
+    def _resolve_base_output_dir(self, opts: ImageDownloadOptions) -> Path:
+        raw = str(opts.output_dir or "").strip()
+        if raw:
+            base = Path(raw)
+        else:
+            base = Path(get_default_output_dir())
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+    def _resolve_target_dir(self, asset: ImageAsset, opts: ImageDownloadOptions) -> Path:
+        base = self._resolve_base_output_dir(opts)
+        structure = opts.folder_structure
+        if structure == "gallery":
+            sub = sanitize_filename(asset.gallery_name or asset.domain or "gallery", fallback="gallery")
+            target = base / sub
+        elif structure == "domain":
+            sub = sanitize_filename(asset.domain or extract_domain(asset.url) or "unknown", fallback="unknown")
+            target = base / sub
+        else:
+            target = base
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def _seed_existing_hashes(self, target_dir: Path) -> None:
+        if target_dir in self._indexed_dirs or not target_dir.is_dir():
+            return
+        self._indexed_dirs.add(target_dir)
+        for item in target_dir.iterdir():
+            if not item.is_file() or item.name.endswith(".part"):
+                continue
+            ext = normalize_image_ext(item.suffix)
+            if ext not in IMAGE_EXTENSIONS:
+                continue
+            try:
+                digest = _hash_file_sha256(item)
+                self._seen_hashes.setdefault(digest, item)
+            except OSError:
+                continue
+
+    def _unique_destination(self, target_dir: Path, filename: str, target_ext: str) -> Path:
+        cleaned = sanitize_filename(filename, fallback="image")
+        stem, dot, orig_ext = cleaned.rpartition(".")
+        if not dot or len(orig_ext) > 8:
+            stem = cleaned
+            orig_ext = ""
+        ext = normalize_image_ext(target_ext or orig_ext) or "jpg"
+        candidate = target_dir / f"{stem}.{ext}"
+        counter = 1
+        while candidate.exists():
+            candidate = target_dir / f"{stem} ({counter}).{ext}"
+            counter += 1
+        return candidate
+
+    def _build_request_headers(self, asset: ImageAsset, opts: ImageDownloadOptions) -> dict[str, str]:
+        headers: dict[str, str] = {
+            "User-Agent": opts.user_agent or _DEFAULT_USER_AGENT,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        }
+        headers.update(opts.headers)
+        headers.update(asset.headers)
+        return headers
+
+    async def _stream_to_part_httpx(
+        self,
+        client: Any,
+        url: str,
+        headers: dict[str, str],
+        part_path: Path,
+        asset: ImageAsset,
+        timeout: float,
+    ) -> tuple[str, str, int]:
+        hasher = hashlib.sha256()
+        total_written = 0
+        async with client.stream("GET", url, headers=headers, timeout=timeout) as resp:
+            resp.raise_for_status()
+            ctype = str(resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            try:
+                total_len = int(resp.headers.get("content-length") or 0) or None
+            except (TypeError, ValueError):
+                total_len = None
+
+            with part_path.open("wb") as fh:
+                async for chunk in resp.aiter_bytes(_CHUNK_SIZE):
+                    await self._wait_if_paused_or_cancelled()
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    total_written += len(chunk)
+                    self._notify_progress(asset, total_written, total_len)
+
+        return hasher.hexdigest(), ctype, total_written
+
+    async def _stream_to_part_curl_cffi(
+        self,
+        session: Any,
+        url: str,
+        headers: dict[str, str],
+        part_path: Path,
+        asset: ImageAsset,
+        timeout: float,
+    ) -> tuple[str, str, int]:
+        hasher = hashlib.sha256()
+        total_written = 0
+        async with session.stream("GET", url, headers=headers, timeout=timeout, allow_redirects=True) as resp:
+            if int(resp.status_code) >= 400:
+                raise RuntimeError(f"HTTP {resp.status_code} for {url}")
+            ctype = str(resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            try:
+                total_len = int(resp.headers.get("content-length") or 0) or None
+            except (TypeError, ValueError):
+                total_len = None
+
+            with part_path.open("wb") as fh:
+                async for chunk in resp.aiter_content(chunk_size=_CHUNK_SIZE):
+                    await self._wait_if_paused_or_cancelled()
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    total_written += len(chunk)
+                    self._notify_progress(asset, total_written, total_len)
+
+        return hasher.hexdigest(), ctype, total_written
+
+    def _stream_to_part_urllib_sync(
+        self,
+        url: str,
+        headers: dict[str, str],
+        part_path: Path,
+        asset: ImageAsset,
+        timeout: float,
+        verify_ssl: bool,
+    ) -> tuple[str, str, int]:
+        ctx = None if verify_ssl else ssl._create_unverified_context()
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        hasher = hashlib.sha256()
+        total_written = 0
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            try:
+                total_len = int(resp.headers.get("Content-Length") or 0) or None
+            except (TypeError, ValueError):
+                total_len = None
+            with part_path.open("wb") as fh:
+                while True:
+                    while not self._pause_event.is_set():
+                        if self._cancel_event.is_set():
+                            raise InterruptedError("Cancelled by user")
+                        time.sleep(0.05)
+                    if self._cancel_event.is_set():
+                        raise InterruptedError("Cancelled by user")
+                    chunk = resp.read(_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    total_written += len(chunk)
+                    self._notify_progress(asset, total_written, total_len)
+        return hasher.hexdigest(), ctype, total_written
+
+    async def _download_single(
+        self,
+        asset: ImageAsset,
+        opts: ImageDownloadOptions,
+        semaphore: asyncio.Semaphore,
+        http_client: Any = None,
+        client_kind: str = "urllib",
+    ) -> ImageJobResult:
+        started = time.monotonic()
+        if self._hash_lock is None:
+            self._hash_lock = asyncio.Lock()
+
+        min_px = parse_min_resolution(opts.min_resolution)
+        if min_px > 0 and asset.width > 0 and asset.height > 0:
+            if min(asset.width, asset.height) < min_px:
+                res = ImageJobResult(
+                    asset=asset,
+                    url=asset.url,
+                    status="skipped",
+                    width=asset.width,
+                    height=asset.height,
+                    ext=asset.ext,
+                    engine=asset.engine,
+                    skipped_reason="below_min_resolution",
+                    elapsed_seconds=time.monotonic() - started,
+                )
+                self._notify_status(asset, "skipped", f"Below {min_px}px")
+                self._notify_item_done(res)
+                return res
+
+        async with semaphore:
+            part_path: Path | None = None
+            try:
+                await self._wait_if_paused_or_cancelled()
+                self._notify_status(asset, "downloading", asset.url)
+                target_dir = self._resolve_target_dir(asset, opts)
+
+                part_name = f".{sanitize_filename(asset.filename, fallback='img')}.{uuid.uuid4().hex[:8]}.part"
+                part_path = target_dir / part_name
+                headers = self._build_request_headers(asset, opts)
+
+                if client_kind == "httpx" and http_client is not None:
+                    sha256_hex, ctype, bytes_dl = await self._stream_to_part_httpx(
+                        http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
+                    )
+                elif client_kind == "curl_cffi" and http_client is not None:
+                    sha256_hex, ctype, bytes_dl = await self._stream_to_part_curl_cffi(
+                        http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
+                    )
+                else:
+                    sha256_hex, ctype, bytes_dl = await asyncio.to_thread(
+                        self._stream_to_part_urllib_sync,
+                        asset.url,
+                        headers,
+                        part_path,
+                        asset,
+                        opts.timeout_seconds,
+                        opts.verify_ssl,
+                    )
+
+                await self._wait_if_paused_or_cancelled()
+
+                # Determine actual source extension
+                inferred_ext = (
+                    CONTENT_TYPE_TO_EXT.get(ctype, "")
+                    or normalize_image_ext(asset.ext)
+                    or extract_ext_from_url(asset.url)
+                    or "jpg"
+                )
+
+                # Probe real dimensions via Pillow
+                w, h = _probe_image_dimensions(part_path, inferred_ext)
+                if w == 0 and h == 0:
+                    w, h = asset.width, asset.height
+
+                if min_px > 0 and w > 0 and h > 0 and min(w, h) < min_px:
+                    part_path.unlink(missing_ok=True)
+                    res = ImageJobResult(
+                        asset=asset,
+                        url=asset.url,
+                        status="skipped",
+                        sha256=sha256_hex,
+                        bytes_downloaded=bytes_dl,
+                        width=w,
+                        height=h,
+                        ext=inferred_ext,
+                        engine=asset.engine,
+                        skipped_reason="below_min_resolution",
+                        elapsed_seconds=time.monotonic() - started,
+                    )
+                    self._notify_status(asset, "skipped", f"Below {min_px}px ({w}x{h})")
+                    self._notify_item_done(res)
+                    return res
+
+                save_as_norm = normalize_save_as(opts.save_as)
+                final_ext = inferred_ext if save_as_norm == "original" else save_as_norm
+
+                async with self._hash_lock:
+                    if opts.dedupe_sha256:
+                        self._seed_existing_hashes(target_dir)
+                        existing = self._seen_hashes.get(sha256_hex)
+                        if existing is not None:
+                            part_path.unlink(missing_ok=True)
+                            res = ImageJobResult(
+                                asset=asset,
+                                url=asset.url,
+                                status="skipped",
+                                output_path=str(existing),
+                                sha256=sha256_hex,
+                                bytes_downloaded=bytes_dl,
+                                width=w,
+                                height=h,
+                                ext=inferred_ext,
+                                engine=asset.engine,
+                                skipped_reason="duplicate_sha256",
+                                elapsed_seconds=time.monotonic() - started,
+                            )
+                            self._notify_status(asset, "skipped", "Duplicate (SHA-256)")
+                            self._notify_item_done(res)
+                            return res
+
+                    final_path = self._unique_destination(target_dir, asset.filename, final_ext)
+
+                    needs_post = bool(opts.strip_exif) or (save_as_norm != "original" and save_as_norm != inferred_ext)
+                    postprocessed = False
+                    if needs_post:
+                        self._notify_status(asset, "processing", f"Post-processing ({final_ext})")
+                        # Stage with proper extension in cache-policy temp dir so ImageHandler/Pillow knows src_ext
+                        tmp_dir = get_cache_policy().get_temp_dir("ggu_img_dl_")
+                        tmp_dir.mkdir(parents=True, exist_ok=True)
+                        tmp_src = tmp_dir / f"src_{uuid.uuid4().hex[:8]}.{inferred_ext}"
+                        os.replace(part_path, tmp_src)
+                        part_path = None
+                        try:
+                            await asyncio.to_thread(
+                                postprocess_image,
+                                tmp_src,
+                                final_path,
+                                target_format=save_as_norm,
+                                strip_exif=bool(opts.strip_exif),
+                                quality=opts.image_quality,
+                                cancel_event=self._cancel_event,
+                            )
+                            postprocessed = True
+                        finally:
+                            try:
+                                tmp_src.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                    else:
+                        os.replace(part_path, final_path)
+                        part_path = None
+
+                    if opts.dedupe_sha256:
+                        self._seen_hashes[sha256_hex] = final_path
+
+                res = ImageJobResult(
+                    asset=asset,
+                    url=asset.url,
+                    status="completed",
+                    output_path=str(final_path),
+                    sha256=sha256_hex,
+                    bytes_downloaded=bytes_dl,
+                    width=w,
+                    height=h,
+                    ext=final_ext,
+                    engine=asset.engine,
+                    postprocessed=postprocessed,
+                    elapsed_seconds=time.monotonic() - started,
+                )
+                self._notify_status(asset, "completed", final_path.name)
+                self._notify_item_done(res)
+                return res
+
+            except InterruptedError as exc:
+                if part_path is not None:
+                    try:
+                        part_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                res = ImageJobResult(
+                    asset=asset,
+                    url=asset.url,
+                    status="cancelled",
+                    ext=asset.ext,
+                    engine=asset.engine,
+                    error=str(exc),
+                    elapsed_seconds=time.monotonic() - started,
+                )
+                self._notify_status(asset, "cancelled", str(exc))
+                self._notify_item_done(res)
+                return res
+            except Exception as exc:
+                if part_path is not None:
+                    try:
+                        part_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                self._log(f"[image-downloader] Failed {asset.url}: {exc}")
+                res = ImageJobResult(
+                    asset=asset,
+                    url=asset.url,
+                    status="failed",
+                    ext=asset.ext,
+                    engine=asset.engine,
+                    error=str(exc),
+                    elapsed_seconds=time.monotonic() - started,
+                )
+                self._notify_status(asset, "failed", str(exc))
+                self._notify_item_done(res)
+                return res
+
+    async def download_asset(
+        self,
+        asset: ImageAsset,
+        options: ImageDownloadOptions | dict[str, Any] | None = None,
+    ) -> ImageJobResult:
+        """Download a single :class:`ImageAsset` asynchronously."""
+        results = await self.download_all([asset], options=options)
+        return results[0]
+
+    async def download_all(
+        self,
+        assets: Sequence[ImageAsset],
+        options: ImageDownloadOptions | dict[str, Any] | None = None,
+    ) -> list[ImageJobResult]:
+        """Download *assets* concurrently using HTTP/2 (when available) and bounded semaphore."""
+        opts = coerce_options(options) if options is not None else self.options
+        selected_assets = [a for a in (assets or []) if a.selected]
+        if not selected_assets:
+            return []
+
+        self._hash_lock = asyncio.Lock()
+        semaphore = asyncio.Semaphore(opts.parallel_streams)
+
+        if _has_module("httpx"):
+            import httpx
+
+            http2_ok = _has_module("h2")
+            async with httpx.AsyncClient(
+                http2=http2_ok,
+                follow_redirects=True,
+                verify=opts.verify_ssl,
+                timeout=opts.timeout_seconds,
+            ) as client:
+                tasks = [
+                    self._download_single(asset, opts, semaphore, http_client=client, client_kind="httpx")
+                    for asset in selected_assets
+                ]
+                return list(await asyncio.gather(*tasks))
+
+        if _has_module("curl_cffi"):
+            from curl_cffi.requests import AsyncSession
+
+            async with AsyncSession(
+                impersonate="chrome",
+                verify=opts.verify_ssl,
+                max_clients=max(10, opts.parallel_streams * 2),
+            ) as session:
+                tasks = [
+                    self._download_single(asset, opts, semaphore, http_client=session, client_kind="curl_cffi")
+                    for asset in selected_assets
+                ]
+                return list(await asyncio.gather(*tasks))
+
+        tasks = [
+            self._download_single(asset, opts, semaphore, http_client=None, client_kind="urllib")
+            for asset in selected_assets
+        ]
+        return list(await asyncio.gather(*tasks))
+
+    def download_all_sync(
+        self,
+        assets: Sequence[ImageAsset],
+        options: ImageDownloadOptions | dict[str, Any] | None = None,
+    ) -> list[ImageJobResult]:
+        """Synchronous convenience wrapper around :meth:`download_all`."""
+        return _run_coro_sync(self.download_all(assets, options=options))
+
+    async def fetch_thumbnail(
+        self,
+        url: str,
+        *,
+        max_bytes: int = 5 * 1024 * 1024,
+        headers: dict[str, str] | None = None,
+    ) -> bytes | None:
+        """Fetch thumbnail preview bytes, respecting ``get_cache_policy()`` (RAM in Private, disk in Normal)."""
+        target = str(url or "").strip()
+        if not target:
+            return None
+
+        policy = get_cache_policy()
+        cache_key = f"img_thumb:{target}"
+
+        if policy.is_private():
+            cached = policy.get_cached_metadata(cache_key)
+            if isinstance(cached, (bytes, bytearray)):
+                return bytes(cached)
+        else:
+            thumb_dir = policy.get_thumbnail_dir()
+            if thumb_dir is not None:
+                disk_path = Path(thumb_dir) / f"{_thumb_cache_hash(target)}.bin"
+                try:
+                    if disk_path.is_file():
+                        return disk_path.read_bytes()
+                except OSError:
+                    pass
+
+        req_headers = {"User-Agent": self.options.user_agent or _DEFAULT_USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
+        req_headers.update(self.options.headers)
+        if headers:
+            req_headers.update({str(k): str(v) for k, v in headers.items() if k and v is not None})
+
+        raw_bytes: bytes | None = None
+        try:
+            if _has_module("httpx"):
+                import httpx
+
+                async with httpx.AsyncClient(
+                    http2=_has_module("h2"),
+                    follow_redirects=True,
+                    verify=self.options.verify_ssl,
+                    timeout=min(self.options.timeout_seconds, 12.0),
+                ) as client:
+                    resp = await client.get(target, headers=req_headers)
+                    if resp.status_code < 400:
+                        raw_bytes = resp.content[:max_bytes]
+            elif _has_module("curl_cffi"):
+                from curl_cffi.requests import AsyncSession
+
+                async with AsyncSession(impersonate="chrome", verify=self.options.verify_ssl) as session:
+                    resp = await session.get(
+                        target,
+                        headers=req_headers,
+                        timeout=min(self.options.timeout_seconds, 12.0),
+                        allow_redirects=True,
+                    )
+                    if int(resp.status_code) < 400:
+                        raw_bytes = bytes(resp.content)[:max_bytes]
+            else:
+                def _urllib_get() -> bytes:
+                    ctx = None if self.options.verify_ssl else ssl._create_unverified_context()
+                    req = urllib.request.Request(target, headers=req_headers, method="GET")
+                    with urllib.request.urlopen(req, timeout=min(self.options.timeout_seconds, 12.0), context=ctx) as r:
+                        return r.read(max_bytes)
+
+                raw_bytes = await asyncio.to_thread(_urllib_get)
+        except Exception as exc:
+            self._log(f"[thumb] Preview fetch failed for {target}: {exc}")
+            return None
+
+        if not raw_bytes:
+            return None
+
+        if policy.is_private():
+            policy.set_cached_metadata(cache_key, raw_bytes)
+        else:
+            thumb_dir = policy.get_thumbnail_dir()
+            if thumb_dir is not None:
+                try:
+                    dest_dir = Path(thumb_dir)
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / f"{_thumb_cache_hash(target)}.bin"
+                    tmp = dest.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
+                    tmp.write_bytes(raw_bytes)
+                    os.replace(tmp, dest)
+                except OSError:
+                    pass
+            else:
+                policy.set_cached_metadata(cache_key, raw_bytes)
+
+        return raw_bytes
+
+    def fetch_thumbnail_sync(
+        self,
+        url: str,
+        *,
+        max_bytes: int = 5 * 1024 * 1024,
+        headers: dict[str, str] | None = None,
+    ) -> bytes | None:
+        """Synchronous convenience wrapper around :meth:`fetch_thumbnail`."""
+        return _run_coro_sync(self.fetch_thumbnail(url, max_bytes=max_bytes, headers=headers))
