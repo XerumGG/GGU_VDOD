@@ -50,6 +50,22 @@ _BUILTIN_SVG_TEMPLATES: dict[str, str] = {
         '<line x1="2" y1="2" x2="22" y2="22"/>'
         "</svg>"
     ),
+    "svg/icons/images.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3" y="6" width="15" height="15" rx="2"/>'
+        '<circle cx="8" cy="11" r="1.5"/>'
+        '<path d="M18 16l-3.5-3.5a1.8 1.8 0 0 0-2.55 0L6.5 18"/>'
+        '<path d="M7 3h12a2 2 0 0 1 2 2v12"/>'
+        "</svg>"
+    ),
+    "svg/icons/zoom.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="11" cy="11" r="7"/>'
+        '<line x1="21" y1="21" x2="16.4" y2="16.4"/>'
+        "</svg>"
+    ),
 }
 
 
