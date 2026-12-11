@@ -149,8 +149,12 @@ def strip_image_metadata(
             if clean.mode == "P" and "transparency" in clean.info:
                 clean = clean.convert("RGBA")
 
-            # Strip all EXIF, GPS, XMP, and text chunks while keeping pixel data intact
+            icc_profile = clean.info.get("icc_profile")
+
+            # Strip all EXIF, GPS, XMP, and text chunks while keeping pixel data and ICC profile intact
             clean.info.clear()
+
+            icc_kwargs = {"icc_profile": icc_profile} if isinstance(icc_profile, (bytes, bytearray)) and icc_profile else {}
 
             if pil_fmt == "JPEG":
                 if clean.mode not in {"RGB", "L"}:
@@ -163,19 +167,22 @@ def strip_image_metadata(
                         clean = clean.convert("RGB")
                 if src_ext in {"jpg", "jpeg"} and orientation == 1:
                     try:
-                        clean.save(staged_out, format="JPEG", quality="keep")
+                        clean.save(staged_out, format="JPEG", quality="keep", **icc_kwargs)
                     except (ValueError, OSError):
-                        clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True)
+                        clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
                 else:
-                    clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True)
+                    clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
             elif pil_fmt == "PNG":
-                clean.save(staged_out, format="PNG", optimize=True)
+                clean.save(staged_out, format="PNG", optimize=True, **icc_kwargs)
             elif pil_fmt == "WEBP":
-                clean.save(staged_out, format="WEBP", lossless=True, quality=100)
+                clean.save(staged_out, format="WEBP", lossless=True, quality=100, **icc_kwargs)
             elif pil_fmt in {"TIFF"}:
-                clean.save(staged_out, format="TIFF", compression="tiff_deflate")
+                clean.save(staged_out, format="TIFF", compression="tiff_deflate", **icc_kwargs)
             else:
-                clean.save(staged_out, format=pil_fmt)
+                try:
+                    clean.save(staged_out, format=pil_fmt, **icc_kwargs)
+                except TypeError:
+                    clean.save(staged_out, format=pil_fmt)
 
     part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
     shutil.copyfile(staged_out, part_dst)

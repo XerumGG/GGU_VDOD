@@ -17,6 +17,9 @@ from .models import (
     ImageDownloadOptions,
     ImageJobResult,
     coerce_options,
+    meets_min_resolution,
+    parse_min_resolution,
+    sanitize_filename,
 )
 from .postprocess import postprocess_image, strip_image_metadata, strip_svg_metadata
 
@@ -34,9 +37,12 @@ __all__ = [
     "detect_image_engines",
     "extract_images",
     "get_upgrade_candidates",
+    "meets_min_resolution",
     "parse_html_images",
+    "parse_min_resolution",
     "postprocess_image",
     "resolve_best_image_url",
+    "sanitize_filename",
     "strip_image_metadata",
     "strip_svg_metadata",
     "upgrade_cdn_url",
