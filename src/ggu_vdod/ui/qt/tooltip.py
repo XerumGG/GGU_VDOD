@@ -159,6 +159,8 @@ class AnimatedToolTipFilter(QObject):
         self._last_target = None
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not isinstance(watched, QObject):
+            return False
         if event.type() == QEvent.Type.ToolTip:
             if isinstance(watched, QWidget):
                 curr = watched

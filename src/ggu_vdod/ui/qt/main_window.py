@@ -10,14 +10,14 @@ import sys
 import time
 import urllib.parse
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
-    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
+    QStyle, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -74,6 +74,9 @@ from ...preview.metadata import download_thumbnail_bytes
 from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
+from .account_popover import AccountPopover, UpgradeOrSignInDialog
+from ...auth.models import AccountTier, GateDecision, GateReason
+from ...auth.service import get_auth_service
 from .clipboard_watcher import SmartClipboardWatcher
 from .command_palette import CommandPalette
 from .converter_widget import ConverterWorkspaceWidget
@@ -645,8 +648,38 @@ class RestartCleanupWorker(QThread):
             logger.warning("Failed stopping child ffmpeg processes before restart: %s", exc)
 
 
+class _QualityBadgeDelegate(QStyledItemDelegate):
+    """Draw right-aligned account/lock badge icons inside the Video Quality dropdown."""
+
+    BADGE_ROLE = Qt.ItemDataRole.UserRole + 71
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        super().paint(painter, option, index)
+        badge_name = str(index.data(self.BADGE_ROLE) or "").strip()
+        if not badge_name:
+            return
+        app = QApplication.instance()
+        raw_theme = app.property("ggu_theme") if app is not None else None
+        resolved = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
+        tokens = theme_palette_tokens(resolved)
+        color = tokens["warn"] if badge_name == "lock_badge" else tokens["muted"]
+        icon = themed_icon(badge_name, theme=resolved, color=color, size=14)
+        pm = icon.pixmap(14, 14)
+        if pm.isNull():
+            return
+        rect: QRect = option.rect
+        x = rect.right() - 22
+        y = rect.top() + max(0, (rect.height() - 14) // 2)
+        painter.save()
+        painter.drawPixmap(x, y, 14, 14, pm)
+        painter.restore()
+
+
 class QtMainWindow(FramelessMainWindow):
     """Production PySide6 MainWindow for GGU_VDOD with frameless single-viewport workspace."""
+
+    sign_out_requested = Signal()
+    sign_in_requested = Signal()
 
     def __init__(self, settings=None, persist_settings=True):
         super().__init__()
@@ -755,6 +788,11 @@ class QtMainWindow(FramelessMainWindow):
         self._current_preview_is_private = False
         self._private_queue_urls: set[str] = set()
         self._pre_private_log_entries = None
+        self._auth_service = get_auth_service()
+        self._auth_signals_connected = False
+        self._account_popover = None
+        self._last_allowed_quality = "720p"
+        self._build_account_header_pill()
         self._build_private_mode_header_button()
 
         self._build_menu()
@@ -779,12 +817,223 @@ class QtMainWindow(FramelessMainWindow):
             except Exception as exc:
                 logger.debug("Could not connect QtMainWindow cache_policy signal: %s", exc)
         self._sync_private_mode_ui()
+        self._connect_auth_service_signals()
+        self._sync_auth_ui()
         self._i18n_connected = False
         try:
             i18n.language_changed.connect(self._retranslate_ui)
             self._i18n_connected = True
         except Exception as exc:
             logger.debug("Could not connect QtMainWindow i18n signal: %s", exc)
+
+    def _connect_auth_service_signals(self) -> None:
+        if getattr(self, "_auth_signals_connected", False) or self._auth_service is None:
+            return
+        try:
+            self._auth_service.auth_state_changed.connect(self._on_auth_service_changed)
+            self._auth_service.profile_updated.connect(self._on_auth_service_changed)
+            self._auth_service.quotas_updated.connect(self._on_auth_service_changed)
+            self._auth_signals_connected = True
+        except Exception as exc:
+            logger.debug("Could not connect AuthService signals: %s", exc)
+
+    def _on_auth_service_changed(self, *_args) -> None:
+        from shiboken6 import isValid as _is_qt_valid
+
+        if not _is_qt_valid(self):
+            return
+        self._sync_auth_ui()
+
+    def _build_account_header_pill(self) -> None:
+        tb = getattr(self, "title_bar", None)
+        if tb is None:
+            return
+        btn = QToolButton(tb)
+        btn.setObjectName("AccountPillBtn")
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn.setIconSize(QSize(14, 14))
+        btn.setFixedHeight(26)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setText(t("ameba_auth.sign_in_pill", "Sign In"))
+        btn.clicked.connect(self._toggle_account_popover)
+        self.account_pill_btn = btn
+
+        layout = getattr(tb, "hBoxLayout", None) or tb.layout()
+        if layout is not None:
+            idx = layout.indexOf(tb.theme_combo)
+            if idx >= 0:
+                layout.insertWidget(idx, btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def _toggle_account_popover(self) -> None:
+        btn = getattr(self, "account_pill_btn", None)
+        if btn is None:
+            return
+        if self._account_popover is None:
+            pop = AccountPopover(self._auth_service, self)
+            pop.sign_in_requested.connect(self._request_sign_in_gate)
+            pop.sign_out_requested.connect(self._request_sign_out)
+            self._account_popover = pop
+        if self._account_popover.isVisible():
+            self._account_popover.hide()
+            return
+        self._account_popover.refresh_from_service()
+        anchor = btn.mapToGlobal(QPoint(0, btn.height() + 4))
+        x = max(0, anchor.x() + btn.width() - self._account_popover.width())
+        self._account_popover.move(x, anchor.y())
+        self._account_popover.show()
+
+    def _request_sign_in_gate(self) -> None:
+        self.sign_in_requested.emit()
+
+    def _request_sign_out(self) -> None:
+        self.sign_out_requested.emit()
+
+    def _check_gate_or_prompt(self, decision: GateDecision) -> bool:
+        """Return True if *decision* is allowed; otherwise show UpgradeOrSignInDialog and return False."""
+        if decision.allowed:
+            return True
+        dlg = UpgradeOrSignInDialog(decision, self)
+        if dlg.exec() == UpgradeOrSignInDialog.RESULT_SIGN_IN:
+            self._request_sign_in_gate()
+        return False
+
+    def _sync_auth_ui(self, theme=None) -> None:
+        svc = getattr(self, "_auth_service", None)
+        if svc is None:
+            return
+        tier = svc.tier
+        profile = svc.profile
+        btn = getattr(self, "account_pill_btn", None)
+        if btn is not None:
+            if tier == AccountTier.PRO:
+                raw_name = profile.display_name if profile else "AMEBA"
+                short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
+                btn.setText(f"{short_name} · {t('ameba_auth.plan_pro', 'PRO')}")
+                btn.setToolTip(f"{raw_name} ({t('ameba_auth.plan_pro', 'PRO')})")
+            elif tier == AccountTier.FREE:
+                raw_name = profile.display_name if profile else "AMEBA"
+                short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
+                btn.setText(f"{short_name} · {t('ameba_auth.plan_free', 'FREE')}")
+                btn.setToolTip(f"{raw_name} ({t('ameba_auth.plan_free', 'FREE')})")
+            else:
+                btn.setText(t("ameba_auth.sign_in_pill", "Sign In"))
+                btn.setToolTip(t("ameba_auth.sign_in_free_btn", "Sign In / Create Free Account"))
+        self._refresh_account_pill_theme(theme)
+        self._sync_quality_combo_badges(theme)
+        pop = getattr(self, "_account_popover", None)
+        if pop is not None and pop.isVisible():
+            pop.refresh_from_service()
+        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "sync_auth_tier"):
+            self.converter_widget.sync_auth_tier()
+        if hasattr(self, "images_widget") and hasattr(self.images_widget, "sync_auth_tier"):
+            self.images_widget.sync_auth_tier()
+
+    def _refresh_account_pill_theme(self, theme=None) -> None:
+        btn = getattr(self, "account_pill_btn", None)
+        if btn is None:
+            return
+        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        tokens = theme_palette_tokens(resolved)
+        svc = getattr(self, "_auth_service", None)
+        tier = svc.tier if svc is not None else AccountTier.ANONYMOUS
+
+        if tier == AccountTier.PRO:
+            bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.22)
+            hover_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.30)
+            border_col = tokens["accent"]
+            fg = tokens["text"]
+            icon_name = "pro_star"
+            icon_fg = tokens["accent"] if _contrast_ratio(QColor(bg), QColor(tokens["accent"])) >= 3.0 else fg
+        else:
+            bg = tokens["surface_2"]
+            hover_bg = tokens["surface_hover"]
+            border_col = tokens["border"]
+            fg = tokens["text"]
+            icon_name = "account_badge"
+            icon_fg = tokens["text"]
+
+        btn.setIcon(themed_icon(icon_name, theme=resolved, color=icon_fg, size=14))
+        btn.setStyleSheet(
+            f"QToolButton#AccountPillBtn {{"
+            f" background: {bg}; color: {fg};"
+            f" border: 1.5px solid {border_col}; border-radius: 13px;"
+            f" padding: 2px 8px; min-height: 20px; font-weight: 600;"
+            f"}}"
+            f"QToolButton#AccountPillBtn:hover {{"
+            f" background: {hover_bg}; border-color: {tokens['border_strong']}; color: {tokens['text']};"
+            f"}}"
+        )
+
+    def _sync_quality_combo_badges(self, theme=None) -> None:
+        combo = getattr(self, "quality_combo", None)
+        if combo is None:
+            return
+        is_video = getattr(self, "video_radio", None) is None or self.video_radio.isChecked()
+        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        tokens = theme_palette_tokens(resolved)
+        svc = getattr(self, "_auth_service", None)
+        ent = svc.entitlements if svc is not None else None
+        tier = svc.tier if svc is not None else AccountTier.ANONYMOUS
+
+        for idx in range(combo.count()):
+            text = combo.itemText(idx)
+            badge_icon_name = ""
+            if is_video and ent is not None:
+                if tier == AccountTier.ANONYMOUS:
+                    dec = ent.check_video_quality(text)
+                    if not dec.allowed and dec.badge == "account":
+                        badge_icon_name = "account_badge"
+                elif tier == AccountTier.FREE:
+                    q_dec = ent.check_quota("videos", 1)
+                    if not q_dec.allowed and q_dec.badge == "lock":
+                        # Mark 4K/8K/HD items with lock_badge when Free video quota is exhausted.
+                        badge_icon_name = "lock_badge"
+
+            combo.setItemData(idx, badge_icon_name, _QualityBadgeDelegate.BADGE_ROLE)
+            if badge_icon_name:
+                color = tokens["warn"] if badge_icon_name == "lock_badge" else tokens["muted"]
+                combo.setItemIcon(idx, themed_icon(badge_icon_name, theme=resolved, color=color, size=14))
+            else:
+                combo.setItemIcon(idx, QIcon())
+
+        # If Anonymous user starts with a >720p quality saved from before, default safely to 720p.
+        if is_video and tier == AccountTier.ANONYMOUS and ent is not None:
+            cur_text = combo.currentText()
+            if not ent.check_video_quality(cur_text).allowed:
+                idx_720 = combo.findText("720p")
+                if idx_720 >= 0:
+                    with QSignalBlocker(combo):
+                        combo.setCurrentIndex(idx_720)
+                self._last_allowed_quality = "720p"
+            else:
+                self._last_allowed_quality = cur_text
+
+    def _on_quality_combo_activated(self, index: int) -> None:
+        combo = getattr(self, "quality_combo", None)
+        if combo is None or index < 0:
+            return
+        if getattr(self, "video_radio", None) is not None and not self.video_radio.isChecked():
+            return
+        svc = getattr(self, "_auth_service", None)
+        if svc is None:
+            return
+        chosen = combo.itemText(index)
+        dec = svc.entitlements.check_video_quality(chosen)
+        if dec.allowed:
+            self._last_allowed_quality = chosen
+            return
+        fallback = getattr(self, "_last_allowed_quality", "720p")
+        with QSignalBlocker(combo):
+            fb_idx = combo.findText(fallback)
+            if fb_idx >= 0:
+                combo.setCurrentIndex(fb_idx)
+            else:
+                idx_720 = combo.findText("720p")
+                if idx_720 >= 0:
+                    combo.setCurrentIndex(idx_720)
+        self._check_gate_or_prompt(dec)
 
     def _is_private_mode(self) -> bool:
         policy = getattr(self, "_cache_policy", None)
@@ -1641,6 +1890,8 @@ class QtMainWindow(FramelessMainWindow):
         self.quality_lbl_widget.setObjectName("muted")
         self.quality_combo = QComboBox()
         self.quality_combo.addItems(VIDEO_QUALITIES)
+        self._quality_badge_delegate = _QualityBadgeDelegate(self.quality_combo)
+        self.quality_combo.setItemDelegate(self._quality_badge_delegate)
         self.quality_combo.setMinimumWidth(0)
         self.quality_combo.setFixedHeight(36)
         self.quality_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
@@ -2556,9 +2807,11 @@ class QtMainWindow(FramelessMainWindow):
         self.url_text.textChanged.connect(self._schedule_preview)
         self.url_text.textChanged.connect(self._refresh_download_plan_pill)
         self.video_radio.toggled.connect(self._sync_format_controls)
+        self.quality_combo.activated.connect(self._on_quality_combo_activated)
         self.quality_combo.currentIndexChanged.connect(self._on_manual_option_changed)
         self.output_format_combo.currentIndexChanged.connect(self._on_manual_option_changed)
         self.output_path.textChanged.connect(self._refresh_download_plan_pill)
+        self.single_only_check.toggled.connect(self._on_single_only_toggled)
         self.single_only_check.toggled.connect(self._refresh_download_plan_pill)
         self.preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         self.cookie_file_input.textChanged.connect(self._invalidate_cookie_consent)
@@ -2569,6 +2822,7 @@ class QtMainWindow(FramelessMainWindow):
         self.cancel_button.clicked.connect(self._cancel_download)
         self.log_box.textChanged.connect(self._update_dock_counts)
 
+        self.max_concurrent_spin.valueChanged.connect(self._on_max_concurrent_changed)
         self.max_concurrent_spin.valueChanged.connect(self._update_advanced_override_indicators)
         self.speed_limit_combo.currentIndexChanged.connect(self._on_speed_limit_combo_changed)
         self.speed_limit_custom_spin.valueChanged.connect(self._update_advanced_override_indicators)
@@ -2612,6 +2866,9 @@ class QtMainWindow(FramelessMainWindow):
             self.compression_combo,
         ):
             combo.currentIndexChanged.connect(self._on_manual_option_changed)
+        self.sponsorblock_mode_combo.currentIndexChanged.connect(
+            self._on_sponsorblock_mode_changed
+        )
         self.sponsorblock_mode_combo.currentIndexChanged.connect(
             self._sync_sponsorblock_categories_enabled
         )
@@ -2940,8 +3197,51 @@ class QtMainWindow(FramelessMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         self._update_options_summary()
+        self._sync_quality_combo_badges()
         if not getattr(self, "_applying_preset", False) and not getattr(self, "_restoring_settings", False):
             self._on_manual_option_changed()
+
+    def _on_single_only_toggled(self, checked: bool) -> None:
+        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
+            return
+        if checked:
+            return
+        svc = getattr(self, "_auth_service", None)
+        if svc is None:
+            return
+        dec = svc.entitlements.check_playlist_mode(single_only=False, item_count=1)
+        if not dec.allowed:
+            with QSignalBlocker(self.single_only_check):
+                self.single_only_check.setChecked(True)
+            self._check_gate_or_prompt(dec)
+
+    def _on_max_concurrent_changed(self, value: int) -> None:
+        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
+            return
+        svc = getattr(self, "_auth_service", None)
+        if svc is None:
+            return
+        dec = svc.entitlements.check_concurrent_workers(value)
+        if not dec.allowed:
+            cap = svc.entitlements.effective_limits()["max_concurrent_workers"]
+            with QSignalBlocker(self.max_concurrent_spin):
+                self.max_concurrent_spin.setValue(max(1, cap))
+            self._check_gate_or_prompt(dec)
+
+    def _on_sponsorblock_mode_changed(self, _index: int) -> None:
+        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
+            return
+        mode = str(self.sponsorblock_mode_combo.currentData() or "off")
+        if mode == "off":
+            return
+        svc = getattr(self, "_auth_service", None)
+        if svc is None:
+            return
+        dec = svc.entitlements.check_feature("sponsorblock")
+        if not dec.allowed:
+            with QSignalBlocker(self.sponsorblock_mode_combo):
+                self.sponsorblock_mode_combo.setCurrentIndex(0)
+            self._check_gate_or_prompt(dec)
 
     def _settings_from_ui(self, include_cookie_file=False):
         """Return every user-facing setting using the stable Qt configuration schema."""
@@ -3564,6 +3864,7 @@ class QtMainWindow(FramelessMainWindow):
             self._active_preset_id = ""
             self._config["active_preset_id"] = ""
             self._sync_preset_combo_selection()
+        self._sync_quality_combo_badges()
         self._update_advanced_override_indicators()
         if self._persist_settings:
             self._save_settings()
@@ -3771,6 +4072,15 @@ class QtMainWindow(FramelessMainWindow):
                 self._save_settings()
             return
         if kind == "preset":
+            svc = getattr(self, "_auth_service", None)
+            if svc is not None:
+                preset = get_preset_by_id(value, self._custom_presets_list())
+                if preset is not None and getattr(preset, "category", "") == "creator":
+                    dec = svc.entitlements.check_feature("creator_presets")
+                    if not dec.allowed:
+                        self._sync_preset_combo_selection()
+                        self._check_gate_or_prompt(dec)
+                        return
             self.apply_preset(value)
             return
         if kind == "action":
@@ -3822,6 +4132,7 @@ class QtMainWindow(FramelessMainWindow):
         finally:
             self._applying_preset = False
 
+        self._sync_quality_combo_badges()
         self._update_advanced_override_indicators()
         if self._persist_settings:
             self._save_settings()
@@ -3977,6 +4288,12 @@ class QtMainWindow(FramelessMainWindow):
         entries: list[dict] | None = None,
         fetcher=None,
     ) -> bool:
+        svc = getattr(self, "_auth_service", None)
+        if svc is not None:
+            dec = svc.entitlements.check_feature("playlist")
+            if not dec.allowed:
+                self._check_gate_or_prompt(dec)
+                return False
         target_url = str(url or self._current_preview_url() or self._first_url() or "").strip()
         if not target_url and entries is None:
             self._show_inline_toast(
@@ -4190,6 +4507,16 @@ class QtMainWindow(FramelessMainWindow):
                 self._active_command_palette = None
 
     def _on_title_theme_selected(self, name: str):
+        svc = getattr(self, "_auth_service", None)
+        if svc is not None:
+            dec = svc.entitlements.check_theme(name)
+            if not dec.allowed:
+                if hasattr(self, "title_bar"):
+                    self.title_bar.set_current_theme_name(
+                        self._config.get("theme_name") or theme_name(self._config.get("theme_colors"))
+                    )
+                self._check_gate_or_prompt(dec)
+                return
         if name in THEME_PRESETS:
             self._config["theme_name"] = name
             self._config["theme_colors"] = deepcopy(THEME_PRESETS[name])
@@ -4325,7 +4652,9 @@ class QtMainWindow(FramelessMainWindow):
             self.converter_widget.refresh_theme(resolved_theme)
         if hasattr(self, "images_widget"):
             self.images_widget.refresh_theme(resolved_theme)
+        self._refresh_account_pill_theme(resolved_theme)
         self._refresh_private_mode_theme(resolved_theme)
+        self._sync_quality_combo_badges(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
@@ -4987,6 +5316,38 @@ class QtMainWindow(FramelessMainWindow):
                 QMessageBox.warning(self, "No links provided", "Please paste at least one valid video link before clicking Download.")
                 return
 
+            svc = getattr(self, "_auth_service", None)
+            if svc is not None:
+                ent = svc.entitlements
+                is_video_mode = self.video_radio.isChecked()
+                if is_video_mode:
+                    dec = ent.check_video_download(
+                        self.quality_combo.currentText(),
+                        item_count=len(urls),
+                        single_only=self.single_only_check.isChecked(),
+                        max_concurrent=int(self.max_concurrent_spin.value()),
+                    )
+                else:
+                    dec = ent.check_playlist_mode(self.single_only_check.isChecked(), len(urls))
+                    if dec.allowed:
+                        dec = ent.check_concurrent_workers(int(self.max_concurrent_spin.value()))
+                    if dec.allowed:
+                        dec = ent.check_quota("videos", len(urls))
+                if not dec.allowed:
+                    self._check_gate_or_prompt(dec)
+                    return
+                if self.start_time_input.text().strip() or self.end_time_input.text().strip():
+                    trim_dec = ent.check_feature("trimming")
+                    if not trim_dec.allowed:
+                        self._check_gate_or_prompt(trim_dec)
+                        return
+                sb_mode = str(self.sponsorblock_mode_combo.currentData() or "off")
+                if sb_mode != "off":
+                    sb_dec = ent.check_feature("sponsorblock")
+                    if not sb_dec.allowed:
+                        self._check_gate_or_prompt(sb_dec)
+                        return
+
             if clean_res.removed_duplicates > 0:
                 msg = t(
                     "home.cleaned_links_toast",
@@ -5103,6 +5464,8 @@ class QtMainWindow(FramelessMainWindow):
                 format_type=settings.get("format", "video"),
                 fingerprint=current_fingerprint,
             )
+            if svc is not None:
+                svc.consume_quota("videos", len(urls))
             if self._is_private_mode():
                 self._private_queue_urls.update(u for u in urls if u)
 
@@ -6571,6 +6934,12 @@ class QtMainWindow(FramelessMainWindow):
         return failed
 
     def _show_batch_recovery_dialog(self):
+        svc = getattr(self, "_auth_service", None)
+        if svc is not None:
+            dec = svc.entitlements.check_feature("recovery_report")
+            if not dec.allowed:
+                self._check_gate_or_prompt(dec)
+                return
         failures = self._collect_failures_for_recovery()
         if not failures:
             QMessageBox.information(self, "No failures recorded", "No failed downloads recorded for this run or in history.")
@@ -6953,6 +7322,13 @@ class QtMainWindow(FramelessMainWindow):
                 self._cache_policy.mode_changed.disconnect(self._on_cache_mode_changed)
             except (RuntimeError, TypeError):
                 pass
+        if getattr(self, "_auth_signals_connected", False) and getattr(self, "_auth_service", None) is not None:
+            self._auth_signals_connected = False
+            for sig_name in ("auth_state_changed", "profile_updated", "quotas_updated"):
+                try:
+                    getattr(self._auth_service, sig_name).disconnect(self._on_auth_service_changed)
+                except Exception:
+                    pass
         if getattr(self, "_i18n_connected", False):
             self._i18n_connected = False
             try:
@@ -7104,6 +7480,12 @@ class QtMainWindow(FramelessMainWindow):
                 self._save_settings()
 
     def _show_theme_dialog(self):
+        svc = getattr(self, "_auth_service", None)
+        if svc is not None:
+            dec = svc.entitlements.check_theme("Custom")
+            if not dec.allowed:
+                self._check_gate_or_prompt(dec)
+                return
         dlg = ThemePreferencesDialog(self._config.get("theme_colors"), self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             name, colors = dlg.get_theme_settings()
@@ -7898,4 +8280,5 @@ class QtMainWindow(FramelessMainWindow):
             self._tray_quit_act.setText(t("tray.quit", "Quit GGU_VDOD"))
         self._sync_tray_menu_state()
         self._refresh_tray_appearance()
+        self._sync_auth_ui()
 

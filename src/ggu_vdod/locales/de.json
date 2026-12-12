@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#112 Entwicklungs-Build : v0.4.7",
+    "dev_build": "#139 Entwicklungs-Build : v0.4.8",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -705,5 +705,49 @@
     "zoom_exif": "Metadaten: {value}",
     "filtered_empty_title": "Keine Bilder entsprechen dem Auflösungsfilter",
     "filtered_empty_hint": "Mindestauflösung senken oder Alle wählen, um alle Bilder anzuzeigen"
+  },
+  "ameba_auth": {
+    "welcome_title": "Willkommen bei AMEBA Studio",
+    "welcome_subtitle": "Anmelden für 1080p–8K-Downloads, GPU-Konvertierung und Synchronisierung.",
+    "continue_google": "Mit Google fortfahren",
+    "continue_github": "Mit GitHub fortfahren",
+    "continue_discord": "Mit Discord fortfahren",
+    "waiting_browser": "Warte auf Browser-Anmeldung...",
+    "cancel_oauth": "Abbrechen",
+    "or_email_divider": "oder per E-Mail fortfahren",
+    "email_placeholder": "du@beispiel.de",
+    "send_code_btn": "6-stelligen Code senden",
+    "sending_code": "Code wird gesendet...",
+    "otp_hint": "6-stelligen Code eingeben, gesendet an {email}",
+    "otp_placeholder": "123456",
+    "verify_btn": "Bestätigen & AMEBA Studio öffnen",
+    "verifying_btn": "Wird geprüft...",
+    "resend_countdown": "Erneut senden ({seconds}s)",
+    "resend_btn": "Code erneut senden",
+    "change_email_btn": "Ändern",
+    "guest_prompt": "Nur ein schneller 720p-Download? Ohne Konto fortfahren",
+    "sign_in_pill": "Anmelden",
+    "plan_free": "FREE",
+    "plan_pro": "PRO",
+    "plan_guest": "GAST",
+    "display_name_lbl": "Anzeigename",
+    "save_name_btn": "Speichern",
+    "quotas_header": "24h-Kontingente",
+    "quota_videos": "Videos",
+    "quota_images": "RAW-Bilder",
+    "quota_conversions": "Konvertierungen",
+    "quota_unlimited": "Unbegrenzt",
+    "quota_resets_in": "Zurücksetzen in {time}",
+    "refresh_btn": "Aktualisieren",
+    "upgrade_pro_btn": "Auf Pro upgraden",
+    "pro_active_lbl": "Pro-Tarif aktiv",
+    "sign_out_btn": "Abmelden",
+    "sign_in_free_btn": "Anmelden / Kostenloses Konto erstellen",
+    "not_now_btn": "Nicht jetzt",
+    "close_btn": "Schließen",
+    "gate_account_title": "Kostenlos anmelden zum Freischalten",
+    "gate_quota_title": "Tageskontingent erreicht",
+    "gate_pro_title": "Pro-Funktion",
+    "pro_placeholder_msg": "Pro-Checkout (Schritt 4) folgt in Kürze: unbegrenzte Kontingente, 8 parallele Worker und Theme-Editor."
   }
 }

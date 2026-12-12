@@ -66,6 +66,44 @@ if (-not $pyinstallerReady) {
     }
 }
 
+# Generate a local, ignored module containing only the public Supabase URL and anon key.
+# Process environment values take precedence over values in the repository .env file.
+Write-Host "[INFO] Preparing public AMEBA Supabase build configuration..." -ForegroundColor Cyan
+$BuildConfigScript = @'
+import os
+import sys
+from pathlib import Path
+
+repo_root = Path(sys.argv[1])
+sys.path.insert(0, str(repo_root / "src"))
+from ggu_vdod.config.ameba import _read_local_supabase_values
+
+local_values = _read_local_supabase_values(repo_root / ".env")
+
+def configured_value(name):
+    return os.environ.get(name, "").strip() or str(local_values.get(name) or "").strip()
+
+url = configured_value("AMEBA_SUPABASE_URL")
+anon_key = configured_value("AMEBA_SUPABASE_ANON_KEY")
+if not url or not anon_key:
+    module_path = repo_root / "src" / "ggu_vdod" / "config" / "_build_supabase.py"
+    module_path.unlink(missing_ok=True)
+    print("[ERROR] AMEBA_SUPABASE_URL and AMEBA_SUPABASE_ANON_KEY must be set in the process environment or repository .env.")
+    raise SystemExit(2)
+
+module_path = repo_root / "src" / "ggu_vdod" / "config" / "_build_supabase.py"
+module_path.write_text(
+    f"DEFAULT_SUPABASE_URL = {url!r}\n"
+    f"DEFAULT_SUPABASE_ANON_KEY = {anon_key!r}\n",
+    encoding="utf-8",
+)
+'@
+& $VenvPython -c $BuildConfigScript $RepoRoot
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] Could not prepare the public AMEBA build configuration (exit code $LASTEXITCODE)." -ForegroundColor Red
+    Complete-BuildScript -Code $LASTEXITCODE
+}
+
 # Execute PyInstaller into standard dist directory using GGU_VDOD.spec
 Write-Host "[INFO] Running PyInstaller via GGU_VDOD.spec into permanent 'dist' directory..." -ForegroundColor Green
 $originalPath = $env:Path

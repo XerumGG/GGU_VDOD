@@ -133,6 +133,8 @@ class PopupWindowPolicy(QObject):
     _COMPACT_DIALOG_NAMES = frozenset({"ErrorAlertDialog", "AddCredentialDialog"})
 
     def eventFilter(self, watched, event):
+        if not isinstance(watched, QObject):
+            return False
         if isinstance(watched, QDialog) and event.type() == QEvent.Type.Polish:
             if (
                 isinstance(watched, self._SKIP_DIALOG_TYPES)
@@ -215,6 +217,12 @@ def _sweep_orphan_private_dirs_safely() -> None:
 
 
 def _cleanup_cache_policy_safely() -> None:
+    try:
+        from ...auth.service import get_auth_service
+
+        get_auth_service().clear_private_session_state()
+    except Exception:
+        pass
     policy = _resolve_cache_policy()
     if policy is None:
         return
@@ -244,6 +252,15 @@ def run_qt_application(
     prog_name = sys.argv[0] if sys.argv else "ggu-vdod"
     qt_argv = [prog_name, *unknown_args]
     application = create_qt_application(qt_argv)
+    try:
+        from ...config.manager import settings_manager
+        from .theme import apply_theme, normalize_theme
+
+        saved_theme = settings_manager.get("theme_colors", None)
+        if isinstance(saved_theme, dict):
+            apply_theme(application, normalize_theme(saved_theme))
+    except Exception:
+        pass
     _sweep_orphan_private_dirs_safely()
     application.aboutToQuit.connect(_cleanup_cache_policy_safely)
 
@@ -264,25 +281,152 @@ def run_qt_application(
             _cleanup_cache_policy_safely()
             return 0
 
-    from .main_window import QtMainWindow
+    from ...auth.models import AuthState
+    from ...auth.service import get_auth_service
 
-    window = QtMainWindow()
+    auth_service = get_auth_service()
+
+    pending_urls = list(cli_urls)
+    state_holder: dict[str, object] = {
+        "main_window": None,
+        "gate_window": None,
+        "initial_launch": True,
+    }
+
     if guard is not None:
-        guard.urls_received.connect(window.enqueue_external_urls)
-        guard.focus_requested.connect(window.bring_to_front)
         application.aboutToQuit.connect(guard.close)
 
-    if getattr(parsed_args, "minimized", False):
-        if hasattr(window, "start_minimized_to_tray"):
-            window.start_minimized_to_tray()
-        elif hasattr(window, "can_hide_to_tray") and window.can_hide_to_tray():
-            window.hide_to_tray(show_message=False)
-        else:
-            window.showMinimized()
+        def _on_guard_urls(urls):
+            win = state_holder["main_window"]
+            if win is not None:
+                win.enqueue_external_urls(urls)
+            else:
+                for u in urls or ():
+                    if u and u not in pending_urls:
+                        pending_urls.append(u)
+
+        def _on_guard_focus():
+            win = state_holder["main_window"]
+            if win is not None:
+                win.bring_to_front()
+                return
+            gate = state_holder["gate_window"]
+            if gate is not None:
+                gate.showNormal()
+                gate.raise_()
+                gate.activateWindow()
+
+        guard.urls_received.connect(_on_guard_urls)
+        guard.focus_requested.connect(_on_guard_focus)
+
+    def _close_gate_safely() -> None:
+        gate = state_holder["gate_window"]
+        state_holder["gate_window"] = None
+        if gate is not None:
+            try:
+                gate.close()
+                gate.deleteLater()
+            except Exception:
+                pass
+
+    def _close_main_safely() -> None:
+        win = state_holder["main_window"]
+        state_holder["main_window"] = None
+        if win is not None:
+            try:
+                win._force_quit = True
+            except Exception:
+                pass
+            try:
+                win.close()
+                win.deleteLater()
+            except Exception:
+                pass
+
+    def _open_auth_gate(*, for_sign_in: bool = False) -> None:
+        from .auth_gate_window import AuthGateWindow
+
+        _ = for_sign_in
+        if state_holder["gate_window"] is not None:
+            gate = state_holder["gate_window"]
+            gate.showNormal()
+            gate.raise_()
+            gate.activateWindow()
+            return
+
+        prev_quit = application.quitOnLastWindowClosed()
+        application.setQuitOnLastWindowClosed(False)
+        try:
+            gate = AuthGateWindow(auth_service=auth_service)
+            state_holder["gate_window"] = gate
+            gate.authenticated.connect(lambda _st: _open_main_window())
+            gate.show()
+            if state_holder["main_window"] is not None:
+                _close_main_safely()
+        finally:
+            application.setQuitOnLastWindowClosed(prev_quit)
+
+    def _on_sign_out_requested() -> None:
+        auth_service.sign_out()
+        _open_auth_gate(for_sign_in=False)
+
+    def _on_sign_in_requested() -> None:
+        _open_auth_gate(for_sign_in=True)
+
+    def _on_session_expired(_reason: str) -> None:
+        if state_holder["main_window"] is not None or state_holder["gate_window"] is None:
+            _open_auth_gate(for_sign_in=False)
+
+    def _open_main_window() -> None:
+        if state_holder["main_window"] is not None:
+            _close_gate_safely()
+            return
+
+        from .main_window import QtMainWindow
+
+        prev_quit = application.quitOnLastWindowClosed()
+        application.setQuitOnLastWindowClosed(False)
+        try:
+            window = QtMainWindow()
+            state_holder["main_window"] = window
+            if hasattr(window, "sign_out_requested"):
+                window.sign_out_requested.connect(_on_sign_out_requested)
+            if hasattr(window, "sign_in_requested"):
+                window.sign_in_requested.connect(_on_sign_in_requested)
+
+            is_initial = bool(state_holder["initial_launch"])
+            state_holder["initial_launch"] = False
+
+            if is_initial and getattr(parsed_args, "minimized", False):
+                if hasattr(window, "start_minimized_to_tray"):
+                    window.start_minimized_to_tray()
+                elif hasattr(window, "can_hide_to_tray") and window.can_hide_to_tray():
+                    window.hide_to_tray(show_message=False)
+                else:
+                    window.showMinimized()
+            else:
+                window.show()
+
+            if pending_urls:
+                to_enqueue = list(pending_urls)
+                pending_urls.clear()
+                window.enqueue_external_urls(to_enqueue)
+
+            _close_gate_safely()
+        finally:
+            application.setQuitOnLastWindowClosed(prev_quit)
+
+    if hasattr(auth_service, "session_expired"):
+        try:
+            auth_service.session_expired.connect(_on_session_expired)
+        except Exception:
+            pass
+
+    auth_service.try_restore_session()
+    if auth_service.state in (AuthState.SIGNED_IN, AuthState.OFFLINE_GRACE, AuthState.GUEST):
+        _open_main_window()
     else:
-        window.show()
-    if cli_urls:
-        window.enqueue_external_urls(cli_urls)
+        _open_auth_gate(for_sign_in=False)
 
     try:
         return application.exec()

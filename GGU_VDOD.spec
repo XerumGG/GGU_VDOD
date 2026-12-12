@@ -12,6 +12,12 @@ hiddenimports = [
     'yt_dlp',
     'curl_cffi',
     'httpx',
+    'httpcore',
+    'h11',
+    'certifi',
+    'idna',
+    'anyio',
+    'dotenv',
     'bs4',
     'gallery_dl',
     'qframelesswindow',
@@ -35,6 +41,7 @@ hiddenimports = [
     'ggu_vdod.core.url_utils',
     'ggu_vdod.core.version',
     'ggu_vdod.config',
+    'ggu_vdod.config.ameba',
     'ggu_vdod.config.manager',
     'ggu_vdod.config.paths',
     'ggu_vdod.config.store',
@@ -95,10 +102,16 @@ hiddenimports = [
     'ggu_vdod.auth',
     'ggu_vdod.auth.credman',
     'ggu_vdod.auth.crypto',
+    'ggu_vdod.auth.entitlements',
     'ggu_vdod.auth.mailpit',
     'ggu_vdod.auth.manager',
+    'ggu_vdod.auth.models',
+    'ggu_vdod.auth.pkce_loopback',
     'ggu_vdod.auth.sanitizer',
+    'ggu_vdod.auth.service',
     'ggu_vdod.auth.store',
+    'ggu_vdod.auth.supabase_client',
+    'ggu_vdod.auth.token_store',
     'ggu_vdod.services',
     'ggu_vdod.services.audio',
     'ggu_vdod.services.cookies',
@@ -114,7 +127,9 @@ hiddenimports = [
     'ggu_vdod.ui',
     'ggu_vdod.ui.qt',
     'ggu_vdod.ui.qt.account_panel',
+    'ggu_vdod.ui.qt.account_popover',
     'ggu_vdod.ui.qt.application',
+    'ggu_vdod.ui.qt.auth_gate_window',
     'ggu_vdod.ui.qt.bubble_progress_banner',
     'ggu_vdod.ui.qt.clipboard_watcher',
     'ggu_vdod.ui.qt.command_palette',
@@ -131,6 +146,10 @@ hiddenimports = [
     'ggu_vdod.ui.qt.update_banner',
     'ggu_vdod.ui.qt.widgets',
 ]
+
+build_supabase_module = SPEC_ROOT / 'src' / 'ggu_vdod' / 'config' / '_build_supabase.py'
+if build_supabase_module.is_file():
+    hiddenimports.append('ggu_vdod.config._build_supabase')
 
 for pkg in ('PySide6', 'yt_dlp', 'curl_cffi', 'qframelesswindow'):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)

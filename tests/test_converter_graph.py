@@ -508,7 +508,7 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
         assert rail.developer_header.geometry().bottom() < rail.inbox_btn.y()
         win.developer_mode_act.setChecked(False)
         qt_app.processEvents()
-        assert win.main_tab_widget.count() == 4
+        assert win.main_tab_widget.count() == 5
         rail.converter_btn.click()
         qt_app.processEvents()
         assert win.page_stack.currentIndex() == 3

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "GGU_VDOD - メディアダウンローダー＆コンバーター",
-    "dev_build": "#112 開発ビルド : v0.4.7",
+    "dev_build": "#139 開発ビルド : v0.4.8",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -705,5 +705,49 @@
     "zoom_exif": "メタデータ: {value}",
     "filtered_empty_title": "解像度フィルタに一致する画像がありません",
     "filtered_empty_hint": "最小解像度フィルタを下げるか、すべてを選択してください"
+  },
+  "ameba_auth": {
+    "welcome_title": "AMEBA Studio へようこそ",
+    "welcome_subtitle": "サインインして 1080p–8K ダウンロード、GPU 変換、クラウド同期を利用できます。",
+    "continue_google": "Google で続行",
+    "continue_github": "GitHub で続行",
+    "continue_discord": "Discord で続行",
+    "waiting_browser": "ブラウザでのサインインを待機しています...",
+    "cancel_oauth": "キャンセル",
+    "or_email_divider": "またはメールで続行",
+    "email_placeholder": "you@example.com",
+    "send_code_btn": "6桁の認証コードを送信",
+    "sending_code": "送信中...",
+    "otp_hint": "{email} に送信された6桁のコードを入力してください",
+    "otp_placeholder": "123456",
+    "verify_btn": "認証して AMEBA Studio を開始",
+    "verifying_btn": "確認中...",
+    "resend_countdown": "再送信 ({seconds}s)",
+    "resend_btn": "コードを再送信",
+    "change_email_btn": "変更",
+    "guest_prompt": "720p のクイックダウンロードのみ？アカウントなしで続行",
+    "sign_in_pill": "サインイン",
+    "plan_free": "FREE",
+    "plan_pro": "PRO",
+    "plan_guest": "GUEST",
+    "display_name_lbl": "表示名",
+    "save_name_btn": "保存",
+    "quotas_header": "24時間ローリングクォータ",
+    "quota_videos": "動画",
+    "quota_images": "RAW画像",
+    "quota_conversions": "変換",
+    "quota_unlimited": "無制限",
+    "quota_resets_in": "{time} 後にリセット",
+    "refresh_btn": "更新",
+    "upgrade_pro_btn": "Pro にアップグレード",
+    "pro_active_lbl": "Pro プラン有効",
+    "sign_out_btn": "サインアウト",
+    "sign_in_free_btn": "サインイン / 無料アカウント作成",
+    "not_now_btn": "今はしない",
+    "close_btn": "閉じる",
+    "gate_account_title": "無料サインインでロック解除",
+    "gate_quota_title": "無料クォータの上限に達しました",
+    "gate_pro_title": "Pro プラン機能",
+    "pro_placeholder_msg": "Pro チェックアウト（ステップ4）は近日公開予定です。Pro で無制限クォータ、8同時ワーカー、カスタムテーマエディタが利用できます。"
   }
 }

@@ -21,4 +21,9 @@ def _isolate_default_appdata(monkeypatch, tmp_path):
 
     monkeypatch.setattr(paths, "_ACTIVE_CONFIG_DIR", None)
     monkeypatch.setattr(paths, "_ACTIVE_PROFILE", "")
+
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+
+    reset_auth_service_for_tests(unlocked=True)
     yield
+    reset_auth_service_for_tests(unlocked=True)

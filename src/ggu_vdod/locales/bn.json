@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#112 ডেভেলপমেন্ট বিল্ড : v0.4.7",
+    "dev_build": "#139 ডেভেলপমেন্ট বিল্ড : v0.4.8",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -705,5 +705,49 @@
     "zoom_exif": "মেটাডেটা: {value}",
     "filtered_empty_title": "রেজোলিউশন ফিল্টারের সাথে কোনো ছবি মেলেনি",
     "filtered_empty_hint": "সব ছবি দেখতে সর্বনিম্ন রেজোলিউশন ফিল্টার কমান বা সব নির্বাচন করুন"
+  },
+  "ameba_auth": {
+    "welcome_title": "AMEBA Studio-তে স্বাগতম",
+    "welcome_subtitle": "1080p–8K ডাউনলোড, GPU রূপান্তর এবং ক্লাউড সিঙ্ক আনলক করতে সাইন ইন করুন।",
+    "continue_google": "Google দিয়ে চালিয়ে যান",
+    "continue_github": "GitHub দিয়ে চালিয়ে যান",
+    "continue_discord": "Discord দিয়ে চালিয়ে যান",
+    "waiting_browser": "ব্রাউজার সাইন-ইন এর জন্য অপেক্ষা করা হচ্ছে...",
+    "cancel_oauth": "বাতিল করুন",
+    "or_email_divider": "অথবা ইমেইল দিয়ে চালিয়ে যান",
+    "email_placeholder": "you@example.com",
+    "send_code_btn": "৬-সংখ্যার কোড পাঠান",
+    "sending_code": "কোড পাঠানো হচ্ছে...",
+    "otp_hint": "{email}-এ পাঠানো ৬-সংখ্যার কোড দিন",
+    "otp_placeholder": "123456",
+    "verify_btn": "যাচাই করুন ও প্রবেশ করুন",
+    "verifying_btn": "যাচাই করা হচ্ছে...",
+    "resend_countdown": "পুনরায় পাঠান ({seconds}s)",
+    "resend_btn": "কোড পুনরায় পাঠান",
+    "change_email_btn": "পরিবর্তন",
+    "guest_prompt": "শুধু দ্রুত 720p ডাউনলোড চান? অ্যাকাউন্ট ছাড়াই চালিয়ে যান",
+    "sign_in_pill": "সাইন ইন",
+    "plan_free": "FREE",
+    "plan_pro": "PRO",
+    "plan_guest": "GUEST",
+    "display_name_lbl": "প্রদর্শিত নাম",
+    "save_name_btn": "সংরক্ষণ",
+    "quotas_header": "২৪ ঘণ্টার কোটা",
+    "quota_videos": "ভিডিও",
+    "quota_images": "RAW ছবি",
+    "quota_conversions": "রূপান্তর",
+    "quota_unlimited": "সীমাহীন",
+    "quota_resets_in": "{time}-এ রিসেট হবে",
+    "refresh_btn": "রিফ্রেশ",
+    "upgrade_pro_btn": "Pro-তে আপগ্রেড করুন",
+    "pro_active_lbl": "Pro প্ল্যান সক্রিয়",
+    "sign_out_btn": "সাইন আউট",
+    "sign_in_free_btn": "সাইন ইন / ফ্রি অ্যাকাউন্ট তৈরি করুন",
+    "not_now_btn": "এখন নয়",
+    "close_btn": "বন্ধ করুন",
+    "gate_account_title": "আনলক করতে বিনামূল্যে সাইন ইন করুন",
+    "gate_quota_title": "বিনামূল্যের দৈনিক কোটা শেষ",
+    "gate_pro_title": "Pro প্ল্যান ফিচার",
+    "pro_placeholder_msg": "Pro চেকআউট (ধাপ ৪) শীঘ্রই আসছে: সীমাহীন কোটা, ৮টি সমান্তরাল ওয়ার্কার এবং কাস্টম থিম এডিটর।"
   }
 }

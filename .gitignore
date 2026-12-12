@@ -12,6 +12,7 @@ auth_sessions.dat
 .env
 .env.*
 !.env.example
+src/ggu_vdod/config/_build_supabase.py
 *.cookies.txt
 
 # Virtual Environment

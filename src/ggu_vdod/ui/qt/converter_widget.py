@@ -1769,8 +1769,47 @@ class ConverterWorkspaceWidget(QWidget):
             self.device_combo.setToolTip(self.device_combo.currentText())
         self._update_route_and_actions()
 
+    def _prompt_gate_decision(self, decision) -> bool:
+        if decision.allowed:
+            return True
+        win = self.window()
+        if win is not None and hasattr(win, "_check_gate_or_prompt"):
+            return win._check_gate_or_prompt(decision)
+        from .account_popover import UpgradeOrSignInDialog
+
+        UpgradeOrSignInDialog(decision, self).exec()
+        return False
+
+    def sync_auth_tier(self) -> None:
+        """Keep Anonymous users on CPU-only device mode when auto is selected."""
+        try:
+            from ...auth.models import AccountTier
+            from ...auth.service import get_auth_service
+
+            svc = get_auth_service()
+            if svc.tier == AccountTier.ANONYMOUS:
+                if self.selected_device_id().lower() not in ("cpu",):
+                    self.set_selected_device_id("cpu")
+        except Exception:
+            pass
+
     def _on_device_combo_changed(self, _index: int) -> None:
         data = str(self.device_combo.currentData() or "auto").strip() or "auto"
+        try:
+            from ...auth.service import get_auth_service
+
+            svc = get_auth_service()
+            dec = svc.entitlements.check_converter(
+                file_count=1,
+                category=getattr(self, "_active_category", "All"),
+                device_id=data,
+            )
+            if not dec.allowed:
+                self.set_selected_device_id("cpu")
+                self._prompt_gate_decision(dec)
+                return
+        except Exception:
+            pass
         self._selected_device_id = data
         self.device_combo.setToolTip(self.device_combo.currentText())
         self._update_route_and_actions()
@@ -1801,6 +1840,21 @@ class ConverterWorkspaceWidget(QWidget):
             btn.style().polish(btn)
 
     def _on_category_clicked(self, category: str) -> None:
+        try:
+            from ...auth.service import get_auth_service
+
+            svc = get_auth_service()
+            dec = svc.entitlements.check_converter(
+                file_count=1,
+                category=category,
+                device_id="cpu",
+            )
+            if not dec.allowed:
+                self._sync_category_pills()
+                self._prompt_gate_decision(dec)
+                return
+        except Exception:
+            pass
         self._active_category = category
         self._sync_category_pills()
         self._refresh_target_grid()
@@ -2309,6 +2363,21 @@ class ConverterWorkspaceWidget(QWidget):
         if not self._staged_paths or self._queue_manager.is_running():
             return []
 
+        try:
+            from ...auth.service import get_auth_service
+
+            svc = get_auth_service()
+            dec = svc.entitlements.check_converter(
+                file_count=len(self._staged_paths),
+                category=getattr(self, "_active_category", "All"),
+                device_id=self.selected_device_id(),
+            )
+            if not dec.allowed:
+                self._prompt_gate_decision(dec)
+                return []
+        except Exception:
+            svc = None
+
         prefer_engine = self._current_prefer_engine()
         dest_mode = self._current_dest_mode()
         dst_ext = self._selected_target_ext
@@ -2374,6 +2443,8 @@ class ConverterWorkspaceWidget(QWidget):
             prefer_engine=prefer_engine,
             device_id=device_id,
         )
+        if svc is not None:
+            svc.consume_quota("conversions", len(jobs))
         self._update_bottom_tab_counts()
         return jobs
 

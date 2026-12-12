@@ -66,15 +66,38 @@ def lazy_import(module_name: str) -> Any | None:
 
 def which_binary(name: str, custom_path: str = "") -> str | None:
     """Resolve a CLI executable from *custom_path* or system PATH."""
+    is_win_magick = sys.platform == "win32" and name.lower() in (
+        "magick",
+        "magick.exe",
+        "imagemagick",
+        "convert",
+        "convert.exe",
+    )
+
+    def _valid_candidate(resolved: str | None) -> str | None:
+        if not resolved:
+            return None
+        if is_win_magick and Path(resolved).name.lower() == "convert.exe":
+            return None
+        return resolved
+
     if custom_path:
         p = Path(custom_path)
         if p.is_file():
-            return str(p)
+            hit = _valid_candidate(str(p))
+            if hit:
+                return hit
         exe_name = f"{name}.exe" if sys.platform == "win32" and not name.lower().endswith(".exe") else name
         candidate = p / exe_name
         if candidate.is_file():
-            return str(candidate)
-    return shutil.which(name)
+            hit = _valid_candidate(str(candidate))
+            if hit:
+                return hit
+    if is_win_magick:
+        if name.lower() in ("convert", "convert.exe"):
+            return None
+        return _valid_candidate(shutil.which("magick.exe")) or _valid_candidate(shutil.which("magick"))
+    return _valid_candidate(shutil.which(name))
 
 
 def check_cancelled(ctx: ConversionContext) -> None:

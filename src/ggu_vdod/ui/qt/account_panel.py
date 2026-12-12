@@ -410,6 +410,21 @@ class AccountSessionWidget(QWidget):
         self.session_count_changed.emit(len(active_list))
 
     def _add_session(self):
+        try:
+            from ...auth.service import get_auth_service
+
+            dec = get_auth_service().entitlements.check_saved_session_create(self.table.rowCount())
+            if not dec.allowed:
+                win = self.window()
+                if win is not None and hasattr(win, "_check_gate_or_prompt"):
+                    win._check_gate_or_prompt(dec)
+                else:
+                    from .account_popover import UpgradeOrSignInDialog
+
+                    UpgradeOrSignInDialog(dec, self).exec()
+                return
+        except Exception:
+            pass
         dlg = AddCredentialDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             domain, account, secret, mode = dlg.get_data()

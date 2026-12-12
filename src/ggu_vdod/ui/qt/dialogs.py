@@ -3556,7 +3556,12 @@ class PowerCountdownDialog(QDialog):
 _OPTIONAL_TOOLCHAINS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("ffmpeg", "FFmpeg", ("ffmpeg",), "-version"),
     ("gallery-dl", "gallery-dl", ("gallery-dl",), "--version"),
-    ("imagemagick", "ImageMagick", ("magick", "convert"), "-version"),
+    (
+        "imagemagick",
+        "ImageMagick",
+        ("magick.exe", "magick") if sys.platform == "win32" else ("magick", "convert"),
+        "-version",
+    ),
     ("pandoc", "Pandoc", ("pandoc",), "--version"),
     ("7zip", "7-Zip", ("7z", "7zz", "7za"), "i"),
     ("typst", "Typst", ("typst",), "--version"),
@@ -3575,7 +3580,12 @@ def _probe_single_toolchain(
     exe_path = ""
     custom = str(custom_path or "").strip()
     if custom and os.path.isfile(custom):
-        exe_path = custom
+        if not (
+            key == "imagemagick"
+            and sys.platform == "win32"
+            and os.path.basename(custom).lower() == "convert.exe"
+        ):
+            exe_path = custom
     elif key == "ffmpeg":
         try:
             from ...config.paths import get_default_ffmpeg_path
@@ -3588,8 +3598,16 @@ def _probe_single_toolchain(
 
     if not exe_path:
         for cand in candidates:
+            if key == "imagemagick" and sys.platform == "win32" and cand.lower() in ("convert", "convert.exe"):
+                continue
             found = shutil.which(cand)
             if found:
+                if (
+                    key == "imagemagick"
+                    and sys.platform == "win32"
+                    and os.path.basename(found).lower() == "convert.exe"
+                ):
+                    continue
                 exe_path = found
                 break
 

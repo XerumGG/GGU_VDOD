@@ -66,6 +66,51 @@ _BUILTIN_SVG_TEMPLATES: dict[str, str] = {
         '<line x1="21" y1="21" x2="16.4" y2="16.4"/>'
         "</svg>"
     ),
+    "svg/icons/account_badge.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<circle cx="12" cy="9.5" r="2.8"/>'
+        '<path d="M7.2 18.2a5.2 5.2 0 0 1 9.6 0"/>'
+        "</svg>"
+    ),
+    "svg/icons/pro_star.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polygon points="12 4.5 14.2 9.1 19.2 9.8 15.6 13.3 16.5 18.3 12 15.9 7.5 18.3 8.4 13.3 4.8 9.8 9.8 9.1 12 4.5"/>'
+        '<path d="M4.5 17.5a9.5 9.5 0 0 1-1.5-6"/>'
+        '<path d="M19.5 17.5a9.5 9.5 0 0 0 1.5-6"/>'
+        "</svg>"
+    ),
+    "svg/icons/lock_badge.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="5" y="11" width="14" height="10" rx="2"/>'
+        '<path d="M8 11V7a4 4 0 0 1 8 0v4"/>'
+        "</svg>"
+    ),
+    "svg/icons/oauth_google.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M20.5 12.2a8.5 8.5 0 1 1-2.5-6.1"/>'
+        '<path d="M20.5 12.2H12"/>'
+        "</svg>"
+    ),
+    "svg/icons/oauth_github.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3"/>'
+        '<path d="M15 22v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22"/>'
+        "</svg>"
+    ),
+    "svg/icons/oauth_discord.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M7.5 6.5a12 12 0 0 1 9 0l2 3.5a11 11 0 0 1 0 7.5l-3.5 1.5-1.2-2a9 9 0 0 1-3.6 0l-1.2 2L5.5 17.5a11 11 0 0 1 0-7.5z"/>'
+        '<circle cx="9.5" cy="12.5" r="1"/>'
+        '<circle cx="14.5" cy="12.5" r="1"/>'
+        "</svg>"
+    ),
 }
 
 
