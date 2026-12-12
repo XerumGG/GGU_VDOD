@@ -50,7 +50,6 @@ from ...core.log_buffer import LogBuffer, matches_filter_mode
 from ...core.plan_preview import build_download_plan
 from ...core.playlist_filter import normalize_shorts_filter
 from ...core.power_actions import (
-    POST_QUEUE_ACTIONS,
     execute_power_action,
     is_power_transition_action,
     normalize_post_queue_action,
@@ -7169,7 +7168,6 @@ class QtMainWindow(FramelessMainWindow):
 
     def _on_update_check_done(self, release):
         from ...services import updates
-        from ...core.version import DEVELOPMENT_BUILD_LABEL
         if not isinstance(release, dict):
             self.log_box.appendPlainText("[WARNING] Update check returned malformed release data.")
             self.update_banner.show_error(

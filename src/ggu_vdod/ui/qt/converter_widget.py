@@ -71,13 +71,11 @@ from ...converter import (
     ConversionGraph,
     ConversionRoute,
     FileProbeInfo,
-    FormatSpec,
     build_default_conversion_graph,
     get_cached_compute_devices,
     normalize_ext,
     probe_file,
     resolve_compute_device,
-    shorten_middle,
 )
 from ...converter.worker import (
     ConversionJob,
@@ -845,7 +843,7 @@ class _EnhancedPreviewRunnable(QRunnable):
                                     max_xyz[idx] = max(max_xyz[idx], val)
                         elif line.startswith("f "):
                             faces += 1
-                lines = [f"3D Mesh (.OBJ)", f"Vertices: {verts:,}", f"Faces: {faces:,}"]
+                lines = ["3D Mesh (.OBJ)", f"Vertices: {verts:,}", f"Faces: {faces:,}"]
                 if verts > 0 and min_xyz[0] != float("inf"):
                     dims = [max_xyz[i] - min_xyz[i] for i in range(3)]
                     lines.append(f"Bounds: {dims[0]:.2f} x {dims[1]:.2f} x {dims[2]:.2f}")

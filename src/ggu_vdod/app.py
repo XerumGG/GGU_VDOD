@@ -93,6 +93,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed, unknown_args = parse_cli_args(arg_list)
     apply_cli_profile_args(parsed)
 
+    from .config.ameba import load_ameba_environment
+
+    load_ameba_environment()
+
     from .ui.qt.application import run_qt_application
 
     return run_qt_application(

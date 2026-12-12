@@ -5,13 +5,11 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import logging
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
-import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -33,9 +31,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QFont,
     QFontMetrics,
-    QImage,
     QPainter,
     QPixmap,
     QPixmapCache,
@@ -73,7 +69,6 @@ from ...services.i18n import t
 from .controls import AnimatedToggleSwitch
 from .icons import themed_icon
 from .theme import (
-    MIN_FONT_SIZE,
     _blend_hex,
     _contrast_ratio,
     app_font_tokens,
@@ -507,7 +502,6 @@ class _ImageScanWorker(QThread):
         if not assets:
             return ""
         tiers = {int(getattr(a, "tier", 2) or 2) for a in assets}
-        engines = [str(getattr(a, "engine", "") or "") for a in assets if getattr(a, "engine", "")]
         if 1 in tiers:
             return "Tier 1 · gallery-dl"
         if 2 in tiers:

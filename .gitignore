@@ -10,6 +10,8 @@ settings.json
 auth_sessions.json
 auth_sessions.dat
 .env
+.env.*
+!.env.example
 *.cookies.txt
 
 # Virtual Environment

@@ -9,7 +9,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from typing import Any, Sequence
 
 from ...config.paths import get_default_ffmpeg_path
