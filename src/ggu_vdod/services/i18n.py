@@ -189,9 +189,16 @@ class I18nService:
         self._load_translations(target_code)
 
         if save_pref:
-            from ..config.manager import settings_manager
-            settings_manager.set("language", lang_code)
-            settings_manager.save()
+            should_save = True
+            try:
+                from ..core.cache_policy import get_cache_policy
+                should_save = bool(get_cache_policy().should_persist_history())
+            except Exception:
+                should_save = True
+            if should_save:
+                from ..config.manager import settings_manager
+                settings_manager.set("language", lang_code)
+                settings_manager.save()
 
         self.apply_layout_direction()
         self._emit_language_changed(target_code)

@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#139 Version de développement : v0.4.8",
+    "title": "AMEBA Studio - Téléchargeur et Convertisseur de Médias",
+    "dev_build": "#141 Version de développement : v0.4.9",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -53,7 +53,7 @@
     "help_center": "Centre d'aide",
     "platforms": "Plateformes prises en charge...",
     "updates": "Vérifier les mises à jour...",
-    "about_app": "À propos de GGU_VDOD",
+    "about_app": "À propos de AMEBA Studio",
     "import_file": "Importer une liste de liens depuis un fichier...",
     "import_clip": "Importer des liens depuis le presse-papiers",
     "export_failed": "Exporter les liens échoués...",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "Afficher/masquer la barre latérale",
     "open_advanced": "Options avancées...",
     "focus_logs": "Aller au journal d'activité",
-    "uninstall_app": "Désinstaller GGU_VDOD...",
+    "uninstall_app": "Désinstaller AMEBA Studio...",
     "developer_mode": "Mode développeur",
     "import_bookmarks": "Importer les favoris du navigateur (.html)...",
     "clipboard_watcher": "Surveillance intelligente du presse-papiers",
@@ -138,7 +138,9 @@
     "single_video_desc": "Ignorer les paramètres de playlist dans les URL collées",
     "cancel_btn": "Annuler",
     "open_folder_tooltip": "Ouvrir le dossier d'enregistrement",
-    "converter": "Convertisseur"
+    "converter": "Convertisseur",
+    "copy_log_tooltip": "Copier toutes les lignes de journal visibles dans le presse-papiers.",
+    "workspace_cleared": "Espace de travail effacé"
   },
   "preview": {
     "prev": "Précédent",
@@ -189,7 +191,8 @@
     "anonymous": "Anonyme",
     "never": "Jamais",
     "status_active": "Actif",
-    "status_expired": "Expiré"
+    "status_expired": "Expiré",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "Boîte de réception de test locale (Mailpit)",
@@ -220,8 +223,8 @@
     "codec_desc": "Réencodez la vidéo avec les codecs H.264, H.265, etc.",
     "res_desc": "Remplacez la résolution et la fréquence d'images.",
     "sample_desc": "Ajustez la fréquence audio et les canaux.",
-    "center_title": "Centre d'aide GGU_VDOD",
-    "doc_header": "Guide d'utilisation et documentation GGU_VDOD",
+    "center_title": "Centre d'aide AMEBA Studio",
+    "doc_header": "Guide d'utilisation et documentation AMEBA Studio",
     "doc_subtitle": "Guide de référence pour les sessions, les tests et le téléchargement.",
     "tab_account": "Sessions et Boîte de réception",
     "tab_download": "Téléchargement de médias",
@@ -362,7 +365,7 @@
     "engine_pandoc": "Préférer Pandoc",
     "save_dest": "Destination",
     "dest_source": "Même dossier que la source",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "Choisir un dossier personnalisé...",
     "convert_btn_single": "Convertir 1 fichier en .{ext}",
     "convert_btn_plural": "Convertir {count} fichiers en .{ext}",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · Logiciel",
     "device_auto_fmt": "{short_tag} (Auto)",
     "route_step_single_hw": "{steps} étape · {engines} ({device})",
-    "route_step_plural_hw": "{steps} étapes · {engines} ({device})"
+    "route_step_plural_hw": "{steps} étapes · {engines} ({device})",
+    "tab_queue_base": "File de conversion",
+    "tab_log_base": "Journal du moteur"
   },
   "history": {
     "title": "Historique des téléchargements locaux",
@@ -438,12 +443,13 @@
     "hide_details": "Masquer les détails techniques",
     "copy_details": "Copier les détails",
     "copied": "Copié !",
-    "refresh": "Actualiser"
+    "refresh": "Actualiser",
+    "fallback_cpu_x264": "Passer au CPU (libx264)"
   },
   "updater": {
     "available_title": "Mise à jour disponible",
     "available_tag": "Mise à jour disponible : {tag}",
-    "available_msg": "Une nouvelle version de GGU_VDOD est disponible. Télécharger et installer maintenant ?",
+    "available_msg": "Une nouvelle version de AMEBA Studio est disponible. Télécharger et installer maintenant ?",
     "waiting": "En attente...",
     "downloading_title": "Téléchargement de la mise à jour {tag}...",
     "connecting": "Connexion...",
@@ -465,11 +471,11 @@
     "hide_window": "Masquer dans la zone de notification",
     "cancel_queue": "Annuler la file active",
     "open_folder": "Ouvrir le dossier d’enregistrement",
-    "quit": "Quitter GGU_VDOD",
-    "status_idle": "GGU_VDOD — Inactif",
-    "status_downloading": "GGU_VDOD — Téléchargement ({active})",
-    "status_error": "GGU_VDOD — Attention requise",
-    "hidden_title": "GGU_VDOD s’exécute en arrière-plan",
+    "quit": "Quitter AMEBA Studio",
+    "status_idle": "AMEBA Studio — Inactif",
+    "status_downloading": "AMEBA Studio — Téléchargement ({active})",
+    "status_error": "AMEBA Studio — Attention requise",
+    "hidden_title": "AMEBA Studio s’exécute en arrière-plan",
     "hidden_body": "Réduit dans la zone de notification. Cliquez sur l’icône pour restaurer.",
     "completed_title": "File de téléchargement terminée",
     "completed_body": "{succeeded} élément(s) téléchargé(s) avec succès.",
@@ -615,7 +621,9 @@
     "pill_label": "Mode privé",
     "tooltip_off": "Mode privé (Désactivé) — Cache activé",
     "tooltip_on": "Mode privé (Activé) — Aucun cache enregistré",
-    "status_indicator": "Privé · Aucun cache enregistré"
+    "status_indicator": "Privé · Aucun cache enregistré",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "Mode navigation privée — RAM uniquement, aucun cache enregistré"
   },
   "images": {
     "url_card_title": "URL d'images et de galeries",
@@ -642,10 +650,10 @@
     "exif_stripped": "EXIF supprimé",
     "exif_kept": "EXIF conservé",
     "engine_lbl": "Moteur d'extraction",
-    "engine_auto": "Auto (Niveau 1 -> 2 -> 3)",
-    "engine_gallery_dl": "Niveau 1 : gallery-dl",
-    "engine_smart_scrape": "Niveau 2 : Smart Scrape + CDN",
-    "engine_yt_dlp": "Niveau 3 : Miniatures yt-dlp",
+    "engine_auto": "Auto (Recommandé)",
+    "engine_gallery_dl": "Extracteur de galeries",
+    "engine_smart_scrape": "Web & CDN haute résolution",
+    "engine_yt_dlp": "Pochettes et miniatures",
     "save_as_lbl": "Enregistrer sous",
     "save_original": "Original (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "Source : {value}",
     "zoom_exif": "Métadonnées : {value}",
     "filtered_empty_title": "Aucune image ne correspond au filtre de résolution",
-    "filtered_empty_hint": "Réduisez la résolution minimale ou choisissez Toutes pour tout afficher"
+    "filtered_empty_hint": "Réduisez la résolution minimale ou choisissez Toutes pour tout afficher",
+    "loading_title": "Chargement...",
+    "loading_hint": "Recherche des images et médias...",
+    "scan_error_title": "Impossible de charger les images",
+    "scan_error_generic": "Échec de l'extraction des images depuis l'URL fournie.",
+    "tab_queue_base": "File de téléchargement",
+    "tab_log_base": "Flux de journal"
   },
   "ameba_auth": {
     "welcome_title": "Bienvenue dans AMEBA Studio",
@@ -725,7 +739,7 @@
     "resend_countdown": "Renvoyer ({seconds}s)",
     "resend_btn": "Renvoyer le code",
     "change_email_btn": "Modifier",
-    "guest_prompt": "Juste un téléchargement rapide en 720p ? Continuer sans compte",
+    "guest_prompt": "Continuer en tant qu'invité",
     "sign_in_pill": "Connexion",
     "plan_free": "GRATUIT",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "Connectez-vous gratuitement pour débloquer",
     "gate_quota_title": "Quota quotidien gratuit atteint",
     "gate_pro_title": "Fonctionnalité Pro",
-    "pro_placeholder_msg": "Le paiement Pro (Étape 4) arrive bientôt : quotas illimités, 8 téléchargements simultanés et éditeur de thèmes."
+    "pro_placeholder_msg": "Le paiement Pro (Étape 4) arrive bientôt : quotas illimités, 8 téléchargements simultanés et éditeur de thèmes.",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

@@ -131,8 +131,8 @@ class QtThemeTests(unittest.TestCase):
             tooltip._fade_anim.setCurrentTime(tooltip._fade_anim.duration())
             self.application.processEvents()
             self.assertTrue(tooltip.isVisible())
-            self.assertIn("#ffffff", tooltip.styleSheet().lower())
-            self.assertIn("#0f0e0e", tooltip.styleSheet().lower())
+            self.assertIn(THEME_PRESETS["White"]["panel_background"], tooltip.styleSheet().lower())
+            self.assertIn(THEME_PRESETS["White"]["text"], tooltip.styleSheet().lower())
         finally:
             tooltip.hide()
             apply_theme(self.application, THEME_PRESETS["Dark"])

@@ -25,6 +25,7 @@ from ...core.constants import (
     APP_NAME, DEFAULT_KEY_BINDINGS, KEY_BINDING_CHOICES, SCROLL_SPEED_DEFAULT,
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
+from ...core.error_diagnostics import TechnicalDetails, diagnose_error
 from ...core.plan_preview import DownloadPlan, build_download_plan
 from ...core.power_actions import execute_power_action, normalize_post_queue_action
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
@@ -95,6 +96,20 @@ def _is_theme_change_event(event) -> bool:
         QEvent.Type.PaletteChange,
         QEvent.Type.ApplicationPaletteChange,
     )
+
+
+def _style_dialog_elevated(dialog: QDialog, active_theme=None) -> dict:
+    """Style a QDialog with the active theme's elevated surface and sync native titlebar/palettes."""
+    resolved_theme = _active_qt_theme() if active_theme is None else active_theme
+    tokens = theme_palette_tokens(resolved_theme)
+    if not dialog.objectName():
+        dialog.setObjectName(type(dialog).__name__)
+    obj_name = dialog.objectName()
+    dialog.setStyleSheet(
+        f"QDialog#{obj_name} {{ background-color: {tokens['bg_card']}; color: {tokens['text']}; }}"
+    )
+    sync_widget_tree_palettes(dialog, resolved_theme)
+    return tokens
 
 
 _DEFAULT_MENU_SHORTCUTS = {
@@ -272,7 +287,7 @@ class KeyBindingsDialog(QDialog):
             _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -427,7 +442,7 @@ class SupportedPlatformsDialog(QDialog):
             tokens = theme_palette_tokens(active_theme)
             _set_label_themed_icon(self.header_icon_lbl, "globe", theme=active_theme, color=tokens["info"], size=18)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -501,7 +516,16 @@ def get_installed_component_version(name: str, module_name: str) -> str:
         exe = get_default_ffmpeg_path()
         if exe and os.path.exists(exe):
             try:
-                res = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=4)
+                creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                res = subprocess.run(
+                    [exe, "-version"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=4,
+                    creationflags=creationflags,
+                )
                 m = re.search(r"ffmpeg version\s+([^\s]+)", res.stdout, re.IGNORECASE)
                 if m:
                     return m.group(1)
@@ -515,7 +539,16 @@ def get_installed_component_version(name: str, module_name: str) -> str:
         exe = get_default_ffprobe_path()
         if exe and os.path.exists(exe):
             try:
-                res = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=4)
+                creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                res = subprocess.run(
+                    [exe, "-version"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=4,
+                    creationflags=creationflags,
+                )
                 m = re.search(r"ffprobe version\s+([^\s]+)", res.stdout, re.IGNORECASE)
                 if m:
                     return m.group(1)
@@ -646,6 +679,8 @@ class PackageUpdateWorker(QThread):
                     cmd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=180,
                     creationflags=creation_flags,
                 )
@@ -738,7 +773,7 @@ class UpdateCheckDialog(QDialog):
             _apply_button_icon(self.update_btn, "update", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.refresh_btn, "update", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -1134,7 +1169,7 @@ class DeepMediaInspectorDialog(QDialog):
             _apply_button_icon(self.copy_json_btn, "copy", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -1369,7 +1404,7 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         from ...services.i18n import t
 
-        self.setWindowTitle(t("menu.about_app", "About GGU_VDOD"))
+        self.setWindowTitle(t("menu.about_app", "About AMEBA Studio"))
         self.resize(650, 520)
         self._applying_theme = False
 
@@ -1463,7 +1498,7 @@ class AboutDialog(QDialog):
             )
             self.text_edit.setHtml(self._build_about_html(tokens, ft))
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -1497,7 +1532,7 @@ class HelpCenterDialog(QDialog):
         super().__init__(parent)
         from ...services.i18n import t
 
-        self.setWindowTitle(t("help.center_title", "GGU_VDOD Help Center & Quick Guide"))
+        self.setWindowTitle(t("help.center_title", "AMEBA Studio Help Center & Quick Guide"))
         self.resize(780, 580)
         self.setMinimumSize(700, 500)
         self._doc = self._doc_palette()
@@ -1590,10 +1625,33 @@ class HelpCenterDialog(QDialog):
         try:
             active_theme = _active_qt_theme()
             tokens = theme_palette_tokens(active_theme)
+            self._doc = self._doc_palette()
+            ft = app_font_tokens()
+            self._ft = ft
             self.setWindowIcon(app_window_icon(active_theme))
+            self.hdr_box.setStyleSheet(
+                f"QFrame#panel {{ background: {tokens['bg_card']};"
+                f" border: 1px solid {tokens['border_strong']}; border-radius: 8px; }}"
+            )
+            self.title_lbl.setStyleSheet(
+                f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']}; background: transparent;"
+            )
+            self.subtitle_lbl.setStyleSheet(
+                f"font-size: {ft['pt_sm']}pt; color: {tokens['muted']}; margin-top: 2px; background: transparent;"
+            )
+            self.tabs.setStyleSheet(f"""
+                QTabWidget::pane {{ border: 1px solid {tokens['border']}; border-radius: 8px; background: {tokens['bg_canvas']}; }}
+                QTabBar::tab {{
+                    background: {tokens['bg_card']}; color: {tokens['muted']}; border: 1px solid {tokens['border']};
+                    padding: 9px 18px; font-size: {ft['pt_sm']}pt; font-weight: 600; border-top-left-radius: 6px; border-top-right-radius: 6px;
+                    margin-right: 4px;
+                }}
+                QTabBar::tab:selected {{ background: {tokens['bg_input']}; color: {tokens['text']}; border-bottom: 2px solid {tokens['accent']}; font-weight: 700; }}
+                QTabBar::tab:hover {{ color: {tokens['text']}; background: {tokens['bg_input']}; }}
+            """)
             _set_label_themed_icon(self.header_icon_lbl, "help", theme=active_theme, color=tokens["info"], size=22)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -1848,7 +1906,7 @@ class LinkHistoryDialog(QDialog):
             _apply_button_icon(self.retry_failed_btn, "download", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.retry_cancelled_btn, "history", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -2131,7 +2189,7 @@ class LibraryDialog(QDialog):
             _apply_button_icon(self.folder_btn, "folder", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.probe_btn, "preview", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -2379,13 +2437,18 @@ def _format_batch_recovery_text_compat(report: dict) -> str:
 
 
 class ErrorAlertDialog(QDialog):
-    """Actionable failure alert displaying summary, recommendation, copyable details, and sanitized logs."""
+    """Actionable failure alert displaying code, root cause, recovery action, technical details, and CPU fallback."""
 
     RESULT_RETRY = 2
     RESULT_CHANGE_DIR = 3
     RESULT_AUTH_SETUP = 4
     RESULT_FFMPEG_BROWSE = 5
     RESULT_CHANGE_QUALITY = 6
+    RESULT_FALLBACK_CPU_X264 = 7
+    RESULT_UPDATE_TOOLS = 8
+    RESULT_OPEN_ACCOUNT = 9
+
+    fallback_cpu_x264_requested = Signal()
 
     _ACTION_BUTTONS = {
         "retry": ("Retry Download", RESULT_RETRY),
@@ -2394,6 +2457,9 @@ class ErrorAlertDialog(QDialog):
         "auth_setup": ("Setup Verification / Auth", RESULT_AUTH_SETUP),
         "ffmpeg_browse": ("Browse FFmpeg", RESULT_FFMPEG_BROWSE),
         "change_quality": ("Change Quality", RESULT_CHANGE_QUALITY),
+        "fallback_cpu_x264": ("Switch to CPU (libx264)", RESULT_FALLBACK_CPU_X264),
+        "update_tools": ("Check for Updates", RESULT_UPDATE_TOOLS),
+        "open_account": ("Account & Quotas", RESULT_OPEN_ACCOUNT),
     }
 
     _ACTION_ICONS = {
@@ -2403,20 +2469,50 @@ class ErrorAlertDialog(QDialog):
         "auth_setup": "account",
         "ffmpeg_browse": "settings",
         "change_quality": "settings",
+        "fallback_cpu_x264": "settings",
+        "update_tools": "update",
+        "open_account": "account",
     }
 
     def __init__(self, error_details, parent=None, url: str = ""):
         super().__init__(parent)
         from ...auth.sanitizer import sanitize_log_text
-        from ...services.errors import ErrorDetails
         from ...services.i18n import t
 
-        self.details: ErrorDetails = error_details
-        self.url: str = sanitize_log_text(str(url or getattr(error_details, "url", "") or "")).strip()
+        if isinstance(error_details, (str, Exception)):
+            error_details = diagnose_error(error_details, url=url)
+
+        self.details = error_details
+        tech = getattr(error_details, "technical", None)
+        tech_url = getattr(tech, "url", "") if tech is not None else ""
+        self.url: str = sanitize_log_text(
+            str(url or getattr(error_details, "url", "") or tech_url or "")
+        ).strip()
+        self._technical: TechnicalDetails | None = tech if isinstance(tech, TechnicalDetails) else None
+        self._code: str = str(getattr(error_details, "code", "ERR_UNHANDLED_EXCEPTION") or "ERR_UNHANDLED_EXCEPTION")
+        self._subcode: str = str(getattr(error_details, "subcode", "") or "")
+        self._title_text: str = str(getattr(error_details, "title", "Operation Failed") or "Operation Failed")
+        self._root_cause_text: str = str(
+            getattr(error_details, "simple_message", None)
+            or getattr(error_details, "root_cause", "")
+            or ""
+        )
+        self._recovery_text: str = str(
+            getattr(error_details, "recommendation", None)
+            or getattr(error_details, "recovery_action", "")
+            or ""
+        )
+        self._action_type: str | None = getattr(error_details, "action_type", None)
+        self._can_fallback_cpu_x264: bool = bool(
+            getattr(error_details, "can_fallback_cpu_x264", False)
+            or self._action_type == "fallback_cpu_x264"
+        )
+
+        self.setObjectName("ErrorAlertDialog")
         prefix = t("dialogs.alert_prefix", "Alert")
-        self.setWindowTitle(f"{prefix}: {self.details.title}")
-        self.resize(540, 260)
-        self.setMinimumSize(420, 180)
+        self.setWindowTitle(f"{prefix}: {self._title_text}")
+        self.resize(660, 300)
+        self.setMinimumSize(560, 220)
 
         if _should_play_audio_alerts(parent):
             import inspect
@@ -2425,43 +2521,81 @@ class ErrorAlertDialog(QDialog):
             sig = inspect.signature(play_error_sound)
             params = list(sig.parameters)
             kwargs = {"enabled": True} if "enabled" in sig.parameters else {}
+            sound_type = str(getattr(self.details, "sound_type", "MB_ICONEXCLAMATION") or "MB_ICONEXCLAMATION")
             if "sound_type" in params:
-                play_error_sound(self.details.sound_type, self.details.code, **kwargs)
+                play_error_sound(sound_type, self._code, **kwargs)
             else:
-                play_error_sound(self.details.code, **kwargs)
+                play_error_sound(self._code, **kwargs)
 
         self._build_ui()
 
     def _sanitized_raw_log(self) -> str:
         from ...auth.sanitizer import sanitize_log_text
-        return sanitize_log_text(self.details.raw_log or "").strip()
+
+        sections: list[str] = []
+        if self._technical is not None:
+            tech_lines: list[str] = []
+            if self._technical.engine:
+                tech_lines.append(f"Engine: {sanitize_log_text(self._technical.engine)}")
+            if self._technical.exit_code is not None:
+                tech_lines.append(f"Exit Code: {self._technical.exit_code}")
+            if self._technical.url:
+                tech_lines.append(f"URL: {sanitize_log_text(self._technical.url)}")
+            if self._technical.path:
+                tech_lines.append(f"Path: {sanitize_log_text(self._technical.path)}")
+            if self._technical.stderr_tail:
+                tech_lines.append(f"Stderr Tail:\n{sanitize_log_text(self._technical.stderr_tail)}")
+            if tech_lines:
+                sections.append("\n".join(tech_lines))
+
+        raw_log = sanitize_log_text(getattr(self.details, "raw_log", "") or "").strip()
+        if raw_log:
+            if not sections:
+                sections.append(raw_log)
+            else:
+                tail = sanitize_log_text(self._technical.stderr_tail or "").strip() if self._technical else ""
+                if not tail or raw_log != tail:
+                    sections.append(f"Raw Output:\n{raw_log}")
+
+        return "\n\n".join(sections).strip()
 
     def _formatted_details(self) -> str:
-        parts = [f"[{self.details.code}] {self.details.title}"]
+        code_tag = f"{self._code} · {self._subcode}" if self._subcode else self._code
+        parts = [f"[{code_tag}] {self._title_text}"]
         if self.url:
             parts.append(f"URL: {self.url}")
-        parts.append(f"Summary: {self.details.simple_message}")
-        if self.details.recommendation:
-            parts.append(f"Recommendation: {self.details.recommendation}")
+        parts.append(f"Root Cause: {self._root_cause_text}")
+        if self._recovery_text:
+            parts.append(f"Recovery Action: {self._recovery_text}")
         raw = self._sanitized_raw_log()
         if raw:
             parts.append(f"Technical Details:\n{raw}")
         return "\n\n".join(parts)
 
+    def _trigger_cpu_x264_fallback(self) -> None:
+        self.fallback_cpu_x264_requested.emit()
+        self.done(self.RESULT_FALLBACK_CPU_X264)
+
     def _build_ui(self):
         from ...services.i18n import t
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
 
         title_row = QHBoxLayout()
-        title_row.setSpacing(8)
+        title_row.setSpacing(10)
         self.alert_icon_lbl = QLabel(self)
         title_row.addWidget(self.alert_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title_lbl = QLabel(self.details.title, self)
+        self.title_lbl = QLabel(self._title_text, self)
         self.title_lbl.setObjectName("sectionTitle")
+        self.title_lbl.setWordWrap(True)
         title_row.addWidget(self.title_lbl, 1)
+
+        code_text = f"{self._code} · {self._subcode}" if self._subcode else self._code
+        self.code_badge_lbl = QLabel(code_text, self)
+        self.code_badge_lbl.setObjectName("ErrorCodeBadge")
+        title_row.addWidget(self.code_badge_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(title_row)
 
         self.url_lbl = None
@@ -2472,13 +2606,14 @@ class ErrorAlertDialog(QDialog):
             self.url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             layout.addWidget(self.url_lbl)
 
-        self.outcome_lbl = QLabel(f"Not downloaded. {self.details.simple_message}", self)
+        self.outcome_lbl = QLabel(f"Not downloaded. {self._root_cause_text}", self)
         self.outcome_lbl.setWordWrap(True)
+        self.root_cause_lbl = self.outcome_lbl
         layout.addWidget(self.outcome_lbl)
 
         self.recommendation_lbl = None
-        if self.details.recommendation:
-            self.recommendation_lbl = QLabel(self.details.recommendation, self)
+        if self._recovery_text:
+            self.recommendation_lbl = QLabel(self._recovery_text, self)
             self.recommendation_lbl.setObjectName("muted")
             self.recommendation_lbl.setWordWrap(True)
             layout.addWidget(self.recommendation_lbl)
@@ -2486,6 +2621,7 @@ class ErrorAlertDialog(QDialog):
         sanitized_log = self._sanitized_raw_log()
         self.details_toggle_btn = QPushButton(t("dialogs.show_details", "Show Technical Details"), self)
         self.details_toggle_btn.setCheckable(True)
+        self.details_toggle_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.details_toggle_btn.toggled.connect(self._toggle_raw_log)
         self.details_toggle_btn.setVisible(bool(sanitized_log))
 
@@ -2493,34 +2629,52 @@ class ErrorAlertDialog(QDialog):
         self.raw_log_box.setObjectName("logBox")
         self.raw_log_box.setReadOnly(True)
         self.raw_log_box.setPlainText(sanitized_log)
-        self.raw_log_box.setMinimumHeight(110)
-        self.raw_log_box.setMaximumHeight(200)
+        self.raw_log_box.setMinimumHeight(120)
+        self.raw_log_box.setMaximumHeight(220)
         self.raw_log_box.setVisible(False)
         layout.addWidget(self.raw_log_box)
 
-        # Button Bar
+        # Button Bar (generous spacing and >= 14px horizontal padding so labels never clip)
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         if sanitized_log:
             btn_row.addWidget(self.details_toggle_btn)
 
         self.copy_btn = QPushButton(t("dialogs.copy_details", "Copy Details"), self)
+        self.copy_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.copy_btn.clicked.connect(self._copy_details)
         btn_row.addWidget(self.copy_btn)
 
         btn_row.addStretch(1)
 
+        self.fallback_cpu_btn = None
+        if self._can_fallback_cpu_x264 and self._action_type != "fallback_cpu_x264":
+            self.fallback_cpu_btn = QPushButton(
+                t("dialogs.fallback_cpu_x264", "Switch to CPU (libx264)"),
+                self,
+            )
+            self.fallback_cpu_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.fallback_cpu_btn.clicked.connect(self._trigger_cpu_x264_fallback)
+            btn_row.addWidget(self.fallback_cpu_btn)
+
         self.action_btn = None
         self._action_icon_name = None
-        action_spec = self._ACTION_BUTTONS.get(self.details.action_type)
+        action_spec = self._ACTION_BUTTONS.get(self._action_type)
         if action_spec is not None:
             btn_label, result_code = action_spec
-            self._action_icon_name = self._ACTION_ICONS.get(self.details.action_type, "check")
+            self._action_icon_name = self._ACTION_ICONS.get(self._action_type, "check")
             self.action_btn = QPushButton(btn_label, self)
             self.action_btn.setObjectName("primary")
-            self.action_btn.clicked.connect(lambda _checked=False, code=result_code: self.done(code))
+            self.action_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            if self._action_type == "fallback_cpu_x264":
+                self.action_btn.clicked.connect(self._trigger_cpu_x264_fallback)
+                self.fallback_cpu_btn = self.action_btn
+            else:
+                self.action_btn.clicked.connect(lambda _checked=False, code=result_code: self.done(code))
             btn_row.addWidget(self.action_btn)
 
         self.close_btn = QPushButton(t("dialogs.close", "Close"), self)
+        self.close_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.close_btn.clicked.connect(self.accept)
         btn_row.addWidget(self.close_btn)
 
@@ -2533,14 +2687,77 @@ class ErrorAlertDialog(QDialog):
         self._applying_theme = True
         try:
             active_theme = _active_qt_theme()
-            tokens = theme_palette_tokens(active_theme)
+            tokens = _style_dialog_elevated(self, active_theme)
+            ft = app_font_tokens()
+            severity = str(getattr(self.details, "severity", "WARNING") or "WARNING").upper()
+            is_critical = severity == "CRITICAL"
+            badge_bg = tokens["danger_soft"] if is_critical else tokens["warn_soft"]
+            badge_fg = tokens["danger"] if is_critical else tokens["warn"]
+            badge_border = tokens["danger_border"] if is_critical else tokens["border_strong"]
+            self.code_badge_lbl.setStyleSheet(
+                f"QLabel#ErrorCodeBadge {{"
+                f"  background-color: {badge_bg}; color: {badge_fg};"
+                f"  border: 1px solid {badge_border}; border-radius: 6px;"
+                f"  padding: 2px 8px; font-family: '{get_mono_font_family()}', monospace;"
+                f"  font-size: {ft['pt_sm']}pt; font-weight: 700;"
+                f"}}"
+            )
+            btn_qss = "QPushButton { padding: 7px 16px; min-height: 22px; }"
+            primary_qss = (
+                f"QPushButton#primary {{"
+                f"  background-color: {tokens['accent']}; color: {tokens['accent_fg']};"
+                f"  border: 1px solid {tokens['accent']}; border-radius: 8px;"
+                f"  padding: 7px 16px; min-height: 22px; font-weight: 600;"
+                f"}}"
+                f"QPushButton#primary:hover {{"
+                f"  background-color: {tokens['accent_hover']}; border-color: {tokens['accent_hover']};"
+                f"}}"
+            )
+            self.details_toggle_btn.setStyleSheet(btn_qss)
+            self.copy_btn.setStyleSheet(btn_qss)
+            self.close_btn.setStyleSheet(btn_qss)
+            if self.fallback_cpu_btn is not None and self.fallback_cpu_btn is not self.action_btn:
+                self.fallback_cpu_btn.setStyleSheet(btn_qss)
+                _apply_button_icon(self.fallback_cpu_btn, "settings", theme=active_theme, tokens=tokens)
+            if self.action_btn is not None:
+                self.action_btn.setStyleSheet(primary_qss)
+                _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
+
             _set_label_themed_icon(self.alert_icon_lbl, "alert", theme=active_theme, color=tokens["danger"], size=22)
             _apply_button_icon(self.details_toggle_btn, "preview", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.copy_btn, "copy", theme=active_theme, tokens=tokens)
-            if self.action_btn is not None:
-                _apply_button_icon(self.action_btn, self._action_icon_name or "check", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+
+            # Guarantee zero button clipping across any combination of action + CPU fallback buttons
+            buttons = [self.copy_btn, self.close_btn]
+            if self.details_toggle_btn.isVisibleTo(self) or bool(self._sanitized_raw_log()):
+                buttons.append(self.details_toggle_btn)
+            if self.fallback_cpu_btn is not None and self.fallback_cpu_btn is not self.action_btn:
+                buttons.append(self.fallback_cpu_btn)
+            if self.action_btn is not None:
+                buttons.append(self.action_btn)
+
+            for b in buttons:
+                b.ensurePolished()
+                b.setMinimumWidth(b.sizeHint().width())
+
+            # Ensure details toggle fits both "Show" and "Hide" labels without resizing later
+            show_w = self.details_toggle_btn.sizeHint().width()
+            cur_text = self.details_toggle_btn.text()
+            from ...services.i18n import t
+            hide_lbl = t("dialogs.hide_details", "Hide Technical Details")
+            show_lbl = t("dialogs.show_details", "Show Technical Details")
+            alt_lbl = hide_lbl if cur_text == show_lbl else show_lbl
+            self.details_toggle_btn.setText(alt_lbl)
+            alt_w = self.details_toggle_btn.sizeHint().width()
+            self.details_toggle_btn.setText(cur_text)
+            self.details_toggle_btn.setMinimumWidth(max(show_w, alt_w))
+
+            required_w = sum(max(b.minimumWidth(), b.sizeHint().width()) for b in buttons) + 8 * max(0, len(buttons) - 1) + 56
+            min_w = max(560, required_w)
+            self.setMinimumWidth(min_w)
+            if self.width() < min_w:
+                self.resize(min_w, self.height())
         finally:
             self._applying_theme = False
 
@@ -2558,7 +2775,12 @@ class ErrorAlertDialog(QDialog):
             if expanded
             else t("dialogs.show_details", "Show Technical Details")
         )
-        self.adjustSize()
+        self.details_toggle_btn.updateGeometry()
+        if self.layout() is not None:
+            self.layout().activate()
+        target_w = max(self.width(), self.minimumWidth())
+        target_h = max(self.minimumHeight(), self.sizeHint().height())
+        self.resize(target_w, target_h)
 
     def _copy_details(self):
         from ...services.i18n import t
@@ -2692,7 +2914,10 @@ class BatchRecoveryDialog(QDialog):
             _apply_button_icon(self.export_btn, "folder", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.retry_btn, "history", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "cancel", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            btn_qss = "QPushButton { padding: 7px 16px; min-height: 22px; }"
+            for b in (self.copy_btn, self.export_btn, self.close_btn):
+                b.setStyleSheet(btn_qss)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -2832,7 +3057,7 @@ class SubtitleLanguagesDialog(QDialog):
             return
         self._applying_theme = True
         try:
-            sync_widget_tree_palettes(self, _active_qt_theme())
+            _style_dialog_elevated(self)
         finally:
             self._applying_theme = False
 
@@ -2959,7 +3184,7 @@ class FontPreferencesDialog(QDialog):
             _set_label_themed_icon(self.header_icon_lbl, "font", theme=active_theme, color=tokens["info"], size=20)
             _apply_button_icon(self.save_btn, "check", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -3087,7 +3312,7 @@ class ThemePreferencesDialog(QDialog):
             _apply_button_icon(self.reset_btn, "update", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.cancel_btn, "cancel", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.apply_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -3352,7 +3577,7 @@ class DownloadPlanDialog(QDialog):
             self.cli_box.setFont(mono)
             _apply_button_icon(self.copy_cmd_btn, "copy", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -3543,7 +3768,7 @@ class PowerCountdownDialog(QDialog):
                 tokens=tokens,
                 color=exec_color,
             )
-            sync_widget_tree_palettes(self, active_theme)
+            _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
 
@@ -3635,6 +3860,8 @@ def _probe_single_toolchain(
             [exe_path, ver_flag],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
             creationflags=creationflags,
         )

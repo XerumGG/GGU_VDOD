@@ -7,11 +7,9 @@ import json
 import math
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 from typing import Any
 
-from ggu_vdod.converter.handlers.base import BaseFormatHandler
+from ggu_vdod.converter.handlers.base import BaseFormatHandler, run_cancellable_cli
 from ggu_vdod.converter.models import ConversionContext, ConversionEdge
 
 _TRIMESH_FORMATS = ("stl", "obj", "ply", "glb", "gltf", "3mf", "dae")
@@ -169,20 +167,15 @@ class Model3DHandler(BaseFormatHandler):
         return ctx.dst_path
 
     def _convert_assimp(self, assimp_exe: str, ctx: ConversionContext) -> Path:
-        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        proc = subprocess.Popen(
+        opts = ctx.options or {}
+        run_cancellable_cli(
             [assimp_exe, "export", str(ctx.src_path), str(ctx.dst_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
+            cancel_event=ctx.cancel_event,
+            timeout=120.0,
+            error_prefix="assimp failed",
+            register_process=opts.get("_register_process"),
+            unregister_process=opts.get("_unregister_process"),
         )
-        stdout, stderr = proc.communicate(timeout=120.0)
-        if proc.returncode != 0:
-            detail = (stderr or stdout or f"exit code {proc.returncode}").strip()
-            raise RuntimeError(f"assimp failed: {detail}")
         if ctx.progress_cb is not None:
             ctx.progress_cb(100)
         return ctx.dst_path

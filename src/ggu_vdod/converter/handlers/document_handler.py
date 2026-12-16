@@ -10,11 +10,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from ggu_vdod.converter.handlers.base import BaseFormatHandler
+from ggu_vdod.converter.handlers.base import BaseFormatHandler, run_cancellable_cli
 from ggu_vdod.converter.models import ConversionContext, ConversionEdge
 
 _PYMUPDF_INPUTS = ("pdf", "xps", "epub", "mobi", "fb2", "cbz", "svg", "hwpx", "pclm", "xhtml")
@@ -80,29 +79,12 @@ def _has_module(name: str) -> bool:
 
 
 def _run_cli(cmd: list[str], cancel_event=None, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    proc = subprocess.Popen(
+    return run_cancellable_cli(
         cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=creationflags,
+        cancel_event=cancel_event,
+        timeout=timeout,
+        error_prefix=f"Command failed ({cmd[0]})",
     )
-    try:
-        if cancel_event is not None and cancel_event.is_set():
-            proc.terminate()
-            raise RuntimeError("Conversion cancelled")
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise RuntimeError(f"Command timed out: {' '.join(cmd)}")
-    if proc.returncode != 0:
-        detail = (stderr or stdout or f"exit code {proc.returncode}").strip()
-        raise RuntimeError(f"Command failed ({cmd[0]}): {detail}")
-    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 @lru_cache(maxsize=4)

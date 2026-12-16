@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - Загрузчик и конвертер медиа",
-    "dev_build": "#139 Сборка для разработчиков : v0.4.8",
+    "title": "AMEBA Studio - Загрузчик и конвертер медиа",
+    "dev_build": "#141 Сборка для разработчиков : v0.4.9",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -53,7 +53,7 @@
     "help_center": "Центр справки",
     "platforms": "Поддерживаемые платформы...",
     "updates": "Проверить обновления...",
-    "about_app": "О программе GGU_VDOD",
+    "about_app": "О программе AMEBA Studio",
     "import_file": "Импортировать список ссылок из файла...",
     "import_clip": "Импортировать ссылки из буфера обмена",
     "export_failed": "Экспортировать неудачные ссылки...",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "Показать/скрыть боковую панель",
     "open_advanced": "Дополнительные параметры...",
     "focus_logs": "Перейти к журналу",
-    "uninstall_app": "Удалить GGU_VDOD...",
+    "uninstall_app": "Удалить AMEBA Studio...",
     "developer_mode": "Режим разработчика",
     "import_bookmarks": "Импорт закладок браузера (.html)...",
     "clipboard_watcher": "Умный мониторинг буфера обмена",
@@ -138,7 +138,9 @@
     "single_video_desc": "Игнорировать параметры плейлиста во вставленных ссылках",
     "cancel_btn": "Отмена",
     "open_folder_tooltip": "Открыть папку сохранения",
-    "converter": "Конвертер"
+    "converter": "Конвертер",
+    "copy_log_tooltip": "Скопировать все видимые строки журнала в буфер обмена.",
+    "workspace_cleared": "Рабочая область очищена"
   },
   "preview": {
     "prev": "Пред.",
@@ -189,7 +191,8 @@
     "anonymous": "Анонимный",
     "never": "Никогда",
     "status_active": "Активна",
-    "status_expired": "Истекла"
+    "status_expired": "Истекла",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "Локальный почтовый ящик (Mailpit - Тестовая среда)",
@@ -220,8 +223,8 @@
     "codec_desc": "Перекодирование видео (H.264, H.265 и др.) с целевым битрейтом.",
     "res_desc": "Изменение разрешения и частоты кадров (напр. 60 FPS).",
     "sample_desc": "Изменение частоты аудио и каналов.",
-    "center_title": "Центр справки и руководство GGU_VDOD",
-    "doc_header": "Документация и руководство пользователя GGU_VDOD",
+    "center_title": "Центр справки и руководство AMEBA Studio",
+    "doc_header": "Документация и руководство пользователя AMEBA Studio",
     "doc_subtitle": "Руководство по сессиям, тестированию и загрузке медиа.",
     "tab_account": "Сессии аккаунтов и Mailpit",
     "tab_download": "Загрузка медиа",
@@ -362,7 +365,7 @@
     "engine_pandoc": "Предпочитать Pandoc",
     "save_dest": "Папка сохранения",
     "dest_source": "Та же папка, что и исходник",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "Выбрать другую папку...",
     "convert_btn_single": "Конвертировать 1 файл в .{ext}",
     "convert_btn_plural": "Конвертировать {count} файлов в .{ext}",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · Программный",
     "device_auto_fmt": "{short_tag} (Авто)",
     "route_step_single_hw": "{steps} шаг · {engines} ({device})",
-    "route_step_plural_hw": "{steps} шага(ов) · {engines} ({device})"
+    "route_step_plural_hw": "{steps} шага(ов) · {engines} ({device})",
+    "tab_queue_base": "Очередь конвертации",
+    "tab_log_base": "Журнал движка"
   },
   "history": {
     "title": "История локальных загрузок",
@@ -438,12 +443,13 @@
     "hide_details": "Скрыть технические подробности",
     "copy_details": "Копировать подробности",
     "copied": "Скопировано!",
-    "refresh": "Обновить"
+    "refresh": "Обновить",
+    "fallback_cpu_x264": "Переключиться на CPU (libx264)"
   },
   "updater": {
     "available_title": "Доступно обновление",
     "available_tag": "Доступно обновление: {tag}",
-    "available_msg": "Доступна новая версия GGU_VDOD. Скачать и установить её сейчас?",
+    "available_msg": "Доступна новая версия AMEBA Studio. Скачать и установить её сейчас?",
     "waiting": "Ожидание...",
     "downloading_title": "Скачивание обновления {tag}...",
     "connecting": "Подключение...",
@@ -465,11 +471,11 @@
     "hide_window": "Скрыть в трей",
     "cancel_queue": "Отменить активную очередь",
     "open_folder": "Открыть папку сохранения",
-    "quit": "Выйти из GGU_VDOD",
-    "status_idle": "GGU_VDOD — Ожидание",
-    "status_downloading": "GGU_VDOD — Загрузка ({active})",
-    "status_error": "GGU_VDOD — Требуется внимание",
-    "hidden_title": "GGU_VDOD работает в фоне",
+    "quit": "Выйти из AMEBA Studio",
+    "status_idle": "AMEBA Studio — Ожидание",
+    "status_downloading": "AMEBA Studio — Загрузка ({active})",
+    "status_error": "AMEBA Studio — Требуется внимание",
+    "hidden_title": "AMEBA Studio работает в фоне",
     "hidden_body": "Свёрнуто в системный трей. Нажмите на значок трея, чтобы восстановить окно.",
     "completed_title": "Очередь загрузок завершена",
     "completed_body": "Успешно загружено элементов: {succeeded}.",
@@ -615,7 +621,9 @@
     "pill_label": "Приватный режим",
     "tooltip_off": "Приватный режим (Выкл) — Кэш включен",
     "tooltip_on": "Приватный режим (Вкл) — Кэш не сохраняется",
-    "status_indicator": "Приватный · Кэш не сохраняется"
+    "status_indicator": "Приватный · Кэш не сохраняется",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "Режим инкогнито — только RAM, кэш не сохраняется"
   },
   "images": {
     "url_card_title": "URL изображений и галерей",
@@ -642,10 +650,10 @@
     "exif_stripped": "EXIF удалён",
     "exif_kept": "EXIF сохранён",
     "engine_lbl": "Движок извлечения",
-    "engine_auto": "Авто (Уровень 1 -> 2 -> 3)",
-    "engine_gallery_dl": "Уровень 1: gallery-dl",
-    "engine_smart_scrape": "Уровень 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "Уровень 3: Миниатюры yt-dlp",
+    "engine_auto": "Авто (Рекомендуется)",
+    "engine_gallery_dl": "Экстрактор галерей",
+    "engine_smart_scrape": "Веб и CDN оригинал",
+    "engine_yt_dlp": "Обложки и миниатюры",
     "save_as_lbl": "Сохранить как",
     "save_original": "Оригинал (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "Источник: {value}",
     "zoom_exif": "Метаданные: {value}",
     "filtered_empty_title": "Нет изображений, подходящих под фильтр разрешения",
-    "filtered_empty_hint": "Снизьте минимальное разрешение или выберите Все"
+    "filtered_empty_hint": "Снизьте минимальное разрешение или выберите Все",
+    "loading_title": "Загрузка...",
+    "loading_hint": "Поиск изображений и медиафайлов...",
+    "scan_error_title": "Не удалось загрузить изображения",
+    "scan_error_generic": "Не удалось извлечь изображения по указанному URL.",
+    "tab_queue_base": "Очередь загрузки",
+    "tab_log_base": "Поток журнала"
   },
   "ameba_auth": {
     "welcome_title": "Добро пожаловать в AMEBA Studio",
@@ -725,7 +739,7 @@
     "resend_countdown": "Повторно ({seconds}s)",
     "resend_btn": "Отправить снова",
     "change_email_btn": "Изменить",
-    "guest_prompt": "Нужна только быстрая загрузка 720p? Продолжить без аккаунта",
+    "guest_prompt": "Продолжить как гость",
     "sign_in_pill": "Войти",
     "plan_free": "FREE",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "Войдите бесплатно, чтобы открыть",
     "gate_quota_title": "Дневной бесплатный лимит исчерпан",
     "gate_pro_title": "Функция плана Pro",
-    "pro_placeholder_msg": "Оплата Pro (Шаг 4) скоро появится: безлимитные квоты, до 8 потоков и редактор тем."
+    "pro_placeholder_msg": "Оплата Pro (Шаг 4) скоро появится: безлимитные квоты, до 8 потоков и редактор тем.",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

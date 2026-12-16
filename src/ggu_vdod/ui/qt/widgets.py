@@ -9,9 +9,9 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePo
 from shiboken6 import isValid as _is_qt_valid
 
 from ...core.formatting import format_rate
-from ...core.version import DEVELOPMENT_BUILD_LABEL
+from ...core.version import PACKAGE_VERSION, STATUS_BUILD_LABEL
 from ...services.i18n import i18n, t
-from .theme import app_font_tokens, get_mono_font_family
+from .theme import app_font_tokens, get_mono_font_family, normalize_theme, theme_palette_tokens
 
 logger = logging.getLogger(__name__)
 _detached_workers: list = []
@@ -129,11 +129,12 @@ class SmoothProgressBar(QProgressBar):
         self.setRange(0, 1000)
         self.setValue(0)
         self.setTextVisible(False)
-        self.setFixedSize(220, 8)
+        self.setMinimumWidth(240)
+        self.setFixedSize(240, 10)
         self.setStyleSheet(
-            "QProgressBar#statusProgress { min-height: 8px; max-height: 8px; "
-            "min-width: 220px; max-width: 220px; border-radius: 4px; }"
-            "QProgressBar#statusProgress::chunk { border-radius: 4px; }"
+            "QProgressBar#statusProgress { min-height: 10px; max-height: 10px; "
+            "min-width: 240px; max-width: 280px; border-radius: 5px; }"
+            "QProgressBar#statusProgress::chunk { border-radius: 5px; }"
         )
         self._target_pct: float = 0.0
         self._target_value: int = 0
@@ -212,9 +213,9 @@ class TransferStatusBar(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AppStatusBar")
-        self.setFixedHeight(38)
+        self.setFixedHeight(32)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 4, 16, 4)
+        layout.setContentsMargins(12, 2, 12, 2)
         layout.setSpacing(12)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -227,21 +228,39 @@ class TransferStatusBar(QFrame):
         self._ema_dl_bps = 0.0
         self._ema_ul_bps = 0.0
 
-        self.status_label = _ElidedStatusLabel(self)
-        self.status_label.setMinimumWidth(150)
+        status_group = QWidget(self)
+        status_group.setStyleSheet("background: transparent;")
+        sg_layout = QHBoxLayout(status_group)
+        sg_layout.setContentsMargins(0, 0, 0, 0)
+        sg_layout.setSpacing(6)
+        sg_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self.status_dot = QFrame(status_group)
+        self.status_dot.setObjectName("StatusReadyDot")
+        self.status_dot.setFixedSize(8, 8)
+        self._apply_status_dot_style(active_job=False)
+        sg_layout.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.status_label = _ElidedStatusLabel(status_group)
+        self.status_label.setMinimumWidth(90)
+        self.status_label.setMaximumWidth(340)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.status_label.setStyleSheet("background: transparent;")
-        layout.addWidget(self.status_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        sg_layout.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        layout.addWidget(status_group, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
 
         self._separator = QFrame(self)
         self._separator.setObjectName("statusSeparator")
         self._separator.setFrameShape(QFrame.Shape.VLine)
         self._separator.setFixedSize(1, 16)
         self._separator.setStyleSheet("background: rgba(128, 128, 128, 0.30); border: none;")
-        layout.addWidget(self._separator, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._separator.hide()
 
         self.download_rate_label = QLabel(self)
-        self.download_rate_label.setMinimumWidth(95)
-        self.download_rate_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.download_rate_label.setMinimumWidth(78)
+        self.download_rate_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.upload_rate_label = QLabel(self)
         self.upload_rate_label.setMinimumWidth(85)
@@ -264,25 +283,22 @@ class TransferStatusBar(QFrame):
         for widget in self._telemetry_labels:
             widget.setStyleSheet("background: transparent;")
             widget.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-            layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.download_rate_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        progress_group = QWidget(self)
-        progress_group.setStyleSheet("background: transparent;")
-        pg_layout = QHBoxLayout(progress_group)
-        pg_layout.setContentsMargins(0, 0, 0, 0)
-        pg_layout.setSpacing(6)
-        pg_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.progress = SmoothProgressBar(self)
+        layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.progress = SmoothProgressBar(progress_group)
-        pg_layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.pct_label = QLabel("0%", progress_group)
-        self.pct_label.setFixedWidth(42)
+        self.pct_label = QLabel("0%", self)
+        self.pct_label.setMinimumWidth(34)
         self.pct_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.pct_label.setStyleSheet("background: transparent;")
-        pg_layout.addWidget(self.pct_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.pct_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        layout.addWidget(progress_group, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._progress_group = self.progress
+
+        self.upload_rate_label.hide()
+        self.transferred_label.hide()
+        self.eta_label.hide()
 
         self.clipboard_indicator = QLabel(t("clipboard.indicator_badge", "Clipboard"), self)
         self.clipboard_indicator.setObjectName("ClipboardIndicator")
@@ -291,9 +307,9 @@ class TransferStatusBar(QFrame):
         self._clipboard_watcher_active = False
         layout.addWidget(self.clipboard_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.version_label = QLabel(DEVELOPMENT_BUILD_LABEL, self)
+        self.version_label = QLabel(STATUS_BUILD_LABEL, self)
         self.version_label.setObjectName("version")
-        self.version_label.setToolTip(f"GGU_VDOD Build Version: {DEVELOPMENT_BUILD_LABEL}")
+        self.version_label.setToolTip(f"AMEBA Studio v{PACKAGE_VERSION}")
         layout.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self._metric_labels = (self.status_label, *self._telemetry_labels)
@@ -326,6 +342,19 @@ class TransferStatusBar(QFrame):
             if _is_qt_valid(widget):
                 widget.setFont(mono)
 
+    def _apply_status_dot_style(self, *, active_job: bool) -> None:
+        if not hasattr(self, "status_dot") or not _is_qt_valid(self.status_dot):
+            return
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        raw = app.property("ggu_theme") if app is not None else None
+        tokens = theme_palette_tokens(normalize_theme(raw) if isinstance(raw, dict) else None)
+        dot_color = tokens["accent"] if active_job else tokens["success"]
+        self.status_dot.setStyleSheet(
+            f"QFrame#StatusReadyDot {{ background-color: {dot_color}; border-radius: 4px; border: none; }}"
+        )
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event is not None and event.type() in (
@@ -334,6 +363,8 @@ class TransferStatusBar(QFrame):
             QEvent.Type.FontChange,
         ):
             self._apply_metric_font()
+            active_job = not _is_idle_status(getattr(self, "_last_status", "Ready")) or getattr(self, "_last_pct", 0) > 0
+            self._apply_status_dot_style(active_job=active_job)
 
     def _disconnect_i18n(self, *_args):
         """Disconnect the global i18n signal when shutting down or destroyed."""
@@ -437,14 +468,19 @@ class TransferStatusBar(QFrame):
         ):
             self._disconnect_i18n()
             return
-        st = t("home.status_idle", "Ready") if self._last_status == "Ready" else str(self._last_status or "")
+        if self._last_status in ("Ready", "Status: Ready"):
+            st = f"Status: {t('home.status_idle', 'Ready')}"
+        else:
+            st = str(self._last_status or "")
         self.status_label.setText(st)
         self.download_rate_label.setText(f"↓ {self._last_dl}")
         self.upload_rate_label.setText(f"↑ {self._last_ul}")
         self.transferred_label.setText(str(self._last_transferred))
         self.eta_label.setText(f"{t('status.eta', 'ETA')}: {self._last_eta}")
         self.pct_label.setText(f"{self._last_pct}%")
-        self.version_label.setText(DEVELOPMENT_BUILD_LABEL)
+        self.version_label.setText(STATUS_BUILD_LABEL)
+        active_job = not _is_idle_status(self._last_status) or self._last_pct > 0
+        self._apply_status_dot_style(active_job=active_job)
         self._sync_clipboard_indicator()
 
     def set_clipboard_watcher_active(self, active: bool) -> None:

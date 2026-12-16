@@ -1,9 +1,11 @@
-﻿# GGU_VDOD Permanent Build Script
-# Always builds into standard 'dist/GGU_VDOD' folder
+﻿# AMEBA Studio (GGU_VDOD) Permanent Build Script
+# Drag-and-drop into PowerShell from any working directory to build the latest
+# code cleanly into 'dist\GGU_VDOD' (and build the Inno Setup installer if available).
 
-$RepoRoot = $PSScriptRoot
+$RepoRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $VenvPython = Join-Path $RepoRoot "venv\Scripts\python.exe"
 $VenvPyInstaller = Join-Path $RepoRoot "venv\Scripts\pyinstaller.exe"
+$RequirementsFile = Join-Path $RepoRoot "requirements.txt"
 $SpecFile = Join-Path $RepoRoot "GGU_VDOD.spec"
 $BuildDir = Join-Path $RepoRoot "build"
 $DistAppDir = Join-Path $RepoRoot "dist\GGU_VDOD"
@@ -29,22 +31,78 @@ function Complete-BuildScript {
     exit $Code
 }
 
+Write-Host "[INFO] Building AMEBA Studio from '$RepoRoot'..." -ForegroundColor Cyan
 Write-Host "[INFO] Terminating active GGU_VDOD / FFmpeg processes..." -ForegroundColor Cyan
-taskkill /F /IM GGU_VDOD.exe /T 2>$null
-taskkill /F /IM ffmpeg.exe /T 2>$null
-taskkill /F /IM ffprobe.exe /T 2>$null
+foreach ($procName in @("GGU_VDOD.exe", "ffmpeg.exe", "ffprobe.exe", "qjs.exe")) {
+    taskkill /F /IM $procName /T *> $null
+}
 Start-Sleep -Seconds 1
 
-# Clean temporary folders
-Write-Host "[INFO] Cleaning temporary build folders..." -ForegroundColor Cyan
+# Clean temporary and previous build output folders so stale artifacts never persist
+Write-Host "[INFO] Cleaning previous build and dist folders..." -ForegroundColor Cyan
 Get-ChildItem -Path $RepoRoot -Filter "dist_v*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -Path $RepoRoot -Filter "dist_old_*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir -ErrorAction SilentlyContinue }
+if (Test-Path $DistAppDir) {
+    Remove-Item -Recurse -Force $DistAppDir -ErrorAction SilentlyContinue
+    if (Test-Path $DistAppDir) {
+        Start-Sleep -Seconds 1
+        Remove-Item -Recurse -Force $DistAppDir -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $DistAppDir) {
+        Write-Host "[ERROR] Could not remove '$DistAppDir'. Close any running app or Explorer window inside it and retry." -ForegroundColor Red
+        Complete-BuildScript -Code 1
+    }
+}
 
-# Verify virtual environment and PyInstaller availability
+# Verify virtual environment, runtime dependencies, and PyInstaller availability
 if (-not (Test-Path $VenvPython)) {
     Write-Host "[ERROR] Virtual environment Python not found at '$VenvPython'. Create .\venv and install dependencies first." -ForegroundColor Red
     Complete-BuildScript -Code 1
+}
+
+Write-Host "[INFO] Verifying Python runtime dependencies..." -ForegroundColor Cyan
+$DepsCheckScript = @'
+import importlib
+required = (
+    "PySide6",
+    "yt_dlp",
+    "curl_cffi",
+    "qframelesswindow",
+    "PIL",
+    "bs4",
+    "gallery_dl",
+    "httpx",
+    "httpcore",
+    "h11",
+    "anyio",
+    "certifi",
+    "idna",
+    "dotenv",
+)
+missing = []
+for mod in required:
+    try:
+        importlib.import_module(mod)
+    except Exception:
+        missing.append(mod)
+if missing:
+    print("MISSING:" + ",".join(missing))
+    raise SystemExit(1)
+'@
+$DepsCheckScript | & $VenvPython -
+if ($LASTEXITCODE -ne 0) {
+    if (Test-Path $RequirementsFile) {
+        Write-Host "[INFO] Installing/updating dependencies from requirements.txt..." -ForegroundColor Yellow
+        & $VenvPython -m pip install -r $RequirementsFile
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] Failed to install dependencies from '$RequirementsFile' (exit code $LASTEXITCODE)." -ForegroundColor Red
+            Complete-BuildScript -Code $LASTEXITCODE
+        }
+    } else {
+        Write-Host "[ERROR] Missing runtime dependencies and '$RequirementsFile' was not found." -ForegroundColor Red
+        Complete-BuildScript -Code 1
+    }
 }
 
 $pyinstallerReady = $false
@@ -64,6 +122,26 @@ if (-not $pyinstallerReady) {
         Write-Host "[ERROR] Failed to install PyInstaller into '$VenvPython' (exit code $LASTEXITCODE)." -ForegroundColor Red
         Complete-BuildScript -Code $LASTEXITCODE
     }
+}
+
+# Preflight import check against src/ before launching PyInstaller
+Write-Host "[INFO] Verifying latest AMEBA Studio source modules..." -ForegroundColor Cyan
+$PreflightScript = @'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[1])))
+import ggu_vdod.app
+import ggu_vdod.auth.service
+import ggu_vdod.ui.qt.auth_gate_window
+import ggu_vdod.ui.qt.account_popover
+import ggu_vdod.ui.qt.images_widget
+import ggu_vdod.ui.qt.main_window
+'@
+$PreflightScript | & $VenvPython - $SrcDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] Source module import check failed (exit code $LASTEXITCODE)." -ForegroundColor Red
+    Complete-BuildScript -Code $LASTEXITCODE
 }
 
 # Generate a local, ignored module containing only the public Supabase URL and anon key.
@@ -98,7 +176,7 @@ module_path.write_text(
     encoding="utf-8",
 )
 '@
-& $VenvPython -c $BuildConfigScript $RepoRoot
+$BuildConfigScript | & $VenvPython - $RepoRoot
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERROR] Could not prepare the public AMEBA build configuration (exit code $LASTEXITCODE)." -ForegroundColor Red
     Complete-BuildScript -Code $LASTEXITCODE
@@ -140,10 +218,31 @@ if ($pyinstallerExit -eq 0) {
     if ($qjs_source) {
         Copy-Item $qjs_source -Destination (Join-Path $DestFfmpeg "qjs.exe") -Force
     }
-    Write-Host "[SUCCESS] Permanent build complete at '$DistExe'" -ForegroundColor Cyan
 
-    # Remove runtime-generated user data from the staging folder before packaging
+    # Remove any runtime-generated or local-only files from the staging folder before packaging
     Remove-Item -Recurse -Force $TempCookiesDir -ErrorAction SilentlyContinue
+    foreach ($staleFile in @(".env", "settings.json", "auth_session.dpapi", "auth_sessions.json", "auth_sessions.dat")) {
+        $stalePath = Join-Path $DistAppDir $staleFile
+        if (Test-Path $stalePath) {
+            Remove-Item -Force $stalePath -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Verify essential packaged outputs exist
+    $expectedOutputs = @(
+        $DistExe,
+        (Join-Path $DistAppDir "_internal\ggu_vdod\locales\en.json"),
+        (Join-Path $DistAppDir "_internal\assets\branding\icon.ico"),
+        (Join-Path $DistAppDir "_internal\assets\fonts\Inter.ttf")
+    )
+    $missingOutputs = $expectedOutputs | Where-Object { -not (Test-Path $_) }
+    if ($missingOutputs) {
+        Write-Host "[ERROR] Build completed but expected output files are missing:" -ForegroundColor Red
+        $missingOutputs | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+        Complete-BuildScript -Code 1
+    }
+
+    Write-Host "[SUCCESS] Permanent build complete at '$DistExe'" -ForegroundColor Cyan
 
     # Compile the Windows installer when Inno Setup is available
     $iscc = @(

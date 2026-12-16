@@ -6,10 +6,8 @@ import html as html_lib
 import importlib.util
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 
-from ggu_vdod.converter.handlers.base import BaseFormatHandler
+from ggu_vdod.converter.handlers.base import BaseFormatHandler, run_cancellable_cli
 from ggu_vdod.converter.models import ConversionContext, ConversionEdge
 
 
@@ -159,8 +157,8 @@ class PresentationHandler(BaseFormatHandler):
         if not soffice_exe:
             raise RuntimeError("LibreOffice (soffice) is not available")
         out_dir = ctx.dst_path.parent
-        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        proc = subprocess.Popen(
+        opts = ctx.options or {}
+        run_cancellable_cli(
             [
                 soffice_exe,
                 "--headless",
@@ -170,17 +168,12 @@ class PresentationHandler(BaseFormatHandler):
                 str(out_dir),
                 str(ctx.src_path),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
+            cancel_event=ctx.cancel_event,
+            timeout=180.0,
+            error_prefix="LibreOffice failed",
+            register_process=opts.get("_register_process"),
+            unregister_process=opts.get("_unregister_process"),
         )
-        stdout, stderr = proc.communicate(timeout=180.0)
-        if proc.returncode != 0:
-            detail = (stderr or stdout or f"exit code {proc.returncode}").strip()
-            raise RuntimeError(f"LibreOffice failed: {detail}")
         produced = out_dir / f"{ctx.src_path.stem}.pdf"
         if produced.is_file() and produced != ctx.dst_path:
             if ctx.dst_path.exists():

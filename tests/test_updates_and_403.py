@@ -390,10 +390,9 @@ class UpdateBannerTests(unittest.TestCase):
         self.assertIsNone(re.search(r"font-size:\s*\d+px", dark_qss))
         self.assertIn("10pt", dark_qss)
 
-        for preset_name, expected_bg, expected_fg in (
-            ("White", "#ffffff", "#0f0e0e"),
-            ("Light Grey", "#d6d6d7", "#17191c"),
-        ):
+        for preset_name in ("White", "Light Grey"):
+            expected_bg = THEME_PRESETS[preset_name]["panel_background"].lower()
+            expected_fg = THEME_PRESETS[preset_name]["text"].lower()
             apply_theme(self.app, THEME_PRESETS[preset_name], base_font_size=14)
             self.app.processEvents()
             light_qss = banner.styleSheet()

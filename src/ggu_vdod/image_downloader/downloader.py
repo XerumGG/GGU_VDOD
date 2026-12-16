@@ -534,9 +534,9 @@ class ImageDownloader:
                         tmp_dir = get_cache_policy().get_temp_dir("ggu_img_dl_")
                         tmp_dir.mkdir(parents=True, exist_ok=True)
                         tmp_src = tmp_dir / f"src_{uuid.uuid4().hex[:8]}.{inferred_ext}"
-                        os.replace(part_path, tmp_src)
-                        part_path = None
                         try:
+                            await asyncio.to_thread(shutil.move, str(part_path), str(tmp_src))
+                            part_path = None
                             await asyncio.to_thread(
                                 postprocess_image,
                                 tmp_src,

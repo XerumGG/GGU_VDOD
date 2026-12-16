@@ -41,15 +41,22 @@ def strip_svg_metadata(src_path: str | Path, dst_path: str | Path | None = None)
     tmp_dir = get_cache_policy().get_temp_dir("ggu_img_svg_")
     tmp_dir.mkdir(parents=True, exist_ok=True)
     tmp_file = tmp_dir / f"{dst.stem}_{uuid.uuid4().hex[:8]}.svg"
-    tmp_file.write_text(cleaned, encoding="utf-8")
-
     part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
-    shutil.copyfile(tmp_file, part_dst)
     try:
-        tmp_file.unlink(missing_ok=True)
-    except OSError:
-        pass
-    os.replace(part_dst, dst)
+        tmp_file.write_text(cleaned, encoding="utf-8")
+        shutil.copyfile(tmp_file, part_dst)
+        os.replace(part_dst, dst)
+        part_dst = None
+    finally:
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if part_dst is not None:
+            try:
+                part_dst.unlink(missing_ok=True)
+            except OSError:
+                pass
     return dst
 
 
@@ -115,82 +122,90 @@ def strip_image_metadata(
     temp_dir = get_cache_policy().get_temp_dir("ggu_img_exif_")
     temp_dir.mkdir(parents=True, exist_ok=True)
     staged_out = temp_dir / f"{dst.stem}_{uuid.uuid4().hex[:8]}.{dst_ext}"
-
-    with Image.open(src) as img:
-        is_animated = bool(getattr(img, "is_animated", False)) and getattr(img, "n_frames", 1) > 1
-        if is_animated and pil_fmt in {"GIF", "WEBP"}:
-            frames: list[Image.Image] = []
-            durations: list[int] = []
-            for frame in ImageSequence.Iterator(img):
-                clean_frame = ImageOps.exif_transpose(frame).copy()
-                clean_frame.info.clear()
-                frames.append(clean_frame)
-                durations.append(int(frame.info.get("duration", img.info.get("duration", 80)) or 80))
-            frames[0].save(
-                staged_out,
-                format=pil_fmt,
-                save_all=True,
-                append_images=frames[1:],
-                duration=durations,
-                loop=0,
-            )
-        else:
-            # Check orientation before transposing so `quality="keep"` can work on JPEG when unrotated
-            try:
-                orientation = int(img.getexif().get(0x0112, 1) or 1)
-            except Exception:
-                orientation = 1
-
-            if orientation != 1:
-                clean = ImageOps.exif_transpose(img)
-            else:
-                clean = img
-
-            if clean.mode == "P" and "transparency" in clean.info:
-                clean = clean.convert("RGBA")
-
-            icc_profile = clean.info.get("icc_profile")
-
-            # Strip all EXIF, GPS, XMP, and text chunks while keeping pixel data and ICC profile intact
-            clean.info.clear()
-
-            icc_kwargs = {"icc_profile": icc_profile} if isinstance(icc_profile, (bytes, bytearray)) and icc_profile else {}
-
-            if pil_fmt == "JPEG":
-                if clean.mode not in {"RGB", "L"}:
-                    if "A" in clean.getbands():
-                        rgba = clean.convert("RGBA")
-                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-                        bg.paste(rgba, mask=rgba.split()[3])
-                        clean = bg
-                    else:
-                        clean = clean.convert("RGB")
-                if src_ext in {"jpg", "jpeg"} and orientation == 1:
-                    try:
-                        clean.save(staged_out, format="JPEG", quality="keep", **icc_kwargs)
-                    except (ValueError, OSError):
-                        clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
-                else:
-                    clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
-            elif pil_fmt == "PNG":
-                clean.save(staged_out, format="PNG", optimize=True, **icc_kwargs)
-            elif pil_fmt == "WEBP":
-                clean.save(staged_out, format="WEBP", lossless=True, quality=100, **icc_kwargs)
-            elif pil_fmt in {"TIFF"}:
-                clean.save(staged_out, format="TIFF", compression="tiff_deflate", **icc_kwargs)
-            else:
-                try:
-                    clean.save(staged_out, format=pil_fmt, **icc_kwargs)
-                except TypeError:
-                    clean.save(staged_out, format=pil_fmt)
-
-    part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
-    shutil.copyfile(staged_out, part_dst)
+    part_dst: Path | None = None
     try:
-        staged_out.unlink(missing_ok=True)
-    except OSError:
-        pass
-    os.replace(part_dst, dst)
+        with Image.open(src) as img:
+            is_animated = bool(getattr(img, "is_animated", False)) and getattr(img, "n_frames", 1) > 1
+            if is_animated and pil_fmt in {"GIF", "WEBP"}:
+                frames: list[Image.Image] = []
+                durations: list[int] = []
+                for frame in ImageSequence.Iterator(img):
+                    clean_frame = ImageOps.exif_transpose(frame).copy()
+                    clean_frame.info.clear()
+                    frames.append(clean_frame)
+                    durations.append(int(frame.info.get("duration", img.info.get("duration", 80)) or 80))
+                frames[0].save(
+                    staged_out,
+                    format=pil_fmt,
+                    save_all=True,
+                    append_images=frames[1:],
+                    duration=durations,
+                    loop=0,
+                )
+            else:
+                # Check orientation before transposing so `quality="keep"` can work on JPEG when unrotated
+                try:
+                    orientation = int(img.getexif().get(0x0112, 1) or 1)
+                except Exception:
+                    orientation = 1
+
+                if orientation != 1:
+                    clean = ImageOps.exif_transpose(img)
+                else:
+                    clean = img
+
+                if clean.mode == "P" and "transparency" in clean.info:
+                    clean = clean.convert("RGBA")
+
+                icc_profile = clean.info.get("icc_profile")
+
+                # Strip all EXIF, GPS, XMP, and text chunks while keeping pixel data and ICC profile intact
+                clean.info.clear()
+
+                icc_kwargs = {"icc_profile": icc_profile} if isinstance(icc_profile, (bytes, bytearray)) and icc_profile else {}
+
+                if pil_fmt == "JPEG":
+                    if clean.mode not in {"RGB", "L"}:
+                        if "A" in clean.getbands():
+                            rgba = clean.convert("RGBA")
+                            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                            bg.paste(rgba, mask=rgba.split()[3])
+                            clean = bg
+                        else:
+                            clean = clean.convert("RGB")
+                    if src_ext in {"jpg", "jpeg"} and orientation == 1:
+                        try:
+                            clean.save(staged_out, format="JPEG", quality="keep", **icc_kwargs)
+                        except (ValueError, OSError):
+                            clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
+                    else:
+                        clean.save(staged_out, format="JPEG", quality=int(quality), optimize=True, **icc_kwargs)
+                elif pil_fmt == "PNG":
+                    clean.save(staged_out, format="PNG", optimize=True, **icc_kwargs)
+                elif pil_fmt == "WEBP":
+                    clean.save(staged_out, format="WEBP", lossless=True, quality=100, **icc_kwargs)
+                elif pil_fmt in {"TIFF"}:
+                    clean.save(staged_out, format="TIFF", compression="tiff_deflate", **icc_kwargs)
+                else:
+                    try:
+                        clean.save(staged_out, format=pil_fmt, **icc_kwargs)
+                    except TypeError:
+                        clean.save(staged_out, format=pil_fmt)
+
+        part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
+        shutil.copyfile(staged_out, part_dst)
+        os.replace(part_dst, dst)
+        part_dst = None
+    finally:
+        try:
+            staged_out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if part_dst is not None:
+            try:
+                part_dst.unlink(missing_ok=True)
+            except OSError:
+                pass
     return dst
 
 
@@ -249,28 +264,31 @@ def postprocess_image(
             cancel_event=cancel_event,
             options={"image_quality": int(quality)},
         )
-        handler.convert(ctx)
+        part_dst: Path | None = None
+        try:
+            handler.convert(ctx)
 
-        _check_cancelled(cancel_event)
-        if strip_exif:
-            try:
+            _check_cancelled(cancel_event)
+            if strip_exif:
                 strip_image_metadata(staged_converted, dst, quality=quality)
-            finally:
+                return dst
+
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
+            shutil.copyfile(staged_converted, part_dst)
+            os.replace(part_dst, dst)
+            part_dst = None
+            return dst
+        finally:
+            try:
+                staged_converted.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if part_dst is not None:
                 try:
-                    staged_converted.unlink(missing_ok=True)
+                    part_dst.unlink(missing_ok=True)
                 except OSError:
                     pass
-            return dst
-
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
-        shutil.copyfile(staged_converted, part_dst)
-        try:
-            staged_converted.unlink(missing_ok=True)
-        except OSError:
-            pass
-        os.replace(part_dst, dst)
-        return dst
 
     # Same format, strip_exif=True
     _check_cancelled(cancel_event)

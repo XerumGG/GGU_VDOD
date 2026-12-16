@@ -68,6 +68,8 @@ from ...core.ingest import extract_urls_from_text
 from ...services.i18n import t
 from .controls import AnimatedToggleSwitch
 from .icons import themed_icon
+from .queue_log_panel import QueueAndLogPanel
+from .widgets import detach_running_worker
 from .theme import (
     _blend_hex,
     _contrast_ratio,
@@ -88,11 +90,18 @@ _SAMPLE_IMAGE_URLS: tuple[str, ...] = (
 )
 
 _ENGINE_CHOICES: tuple[tuple[str, str, str], ...] = (
-    ("auto", "images.engine_auto", "Auto (Tier 1 -> 2 -> 3)"),
-    ("gallery_dl", "images.engine_gallery_dl", "Tier 1: gallery-dl"),
-    ("smart_scrape", "images.engine_smart_scrape", "Tier 2: Smart Scrape + CDN"),
-    ("yt_dlp", "images.engine_yt_dlp", "Tier 3: yt-dlp Thumbnails"),
+    ("auto", "images.engine_auto", "Auto (Recommended)"),
+    ("gallery_dl", "images.engine_gallery_dl", "Gallery Extractor"),
+    ("smart_scrape", "images.engine_smart_scrape", "Web & CDN Un-Resizer"),
+    ("yt_dlp", "images.engine_yt_dlp", "Cover & Thumbnails"),
 )
+
+_LEGACY_ENGINE_TEXTS: frozenset[str] = frozenset({
+    "Auto (Tier 1 -> 2 -> 3)",
+    "Tier 1: gallery-dl",
+    "Tier 2: Smart Scrape + CDN",
+    "Tier 3: yt-dlp Thumbnails",
+})
 
 _SAVE_AS_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("original", "images.save_original", "Original (Raw)"),
@@ -449,13 +458,22 @@ class _ThumbnailFetchRunnable(QRunnable):
                         raw_bytes = local_path.read_bytes()
             if self.cancel_event.is_set():
                 return
+            if not _is_qt_valid(self.signals):
+                return
             if raw_bytes:
                 self.signals.ready.emit(self.asset_id, self.thumb_url, bytes(raw_bytes))
             else:
                 self.signals.failed.emit(self.asset_id, "empty")
         except Exception as exc:
             try:
-                self.signals.failed.emit(self.asset_id, str(exc))
+                if _is_qt_valid(self.signals):
+                    self.signals.failed.emit(self.asset_id, str(exc))
+            except RuntimeError:
+                pass
+        finally:
+            try:
+                if _is_qt_valid(self.signals):
+                    self.signals.deleteLater()
             except RuntimeError:
                 pass
 
@@ -612,6 +630,7 @@ class _ImageZoomDialog(QDialog):
         self._options = options
         self._pool = thread_pool
         self._cancel_event = cancel_event
+        self._dialog_cancel_event = threading.Event()
 
         self.setWindowTitle(t("images.zoom_title", "Image Preview"))
         self.resize(760, 560)
@@ -725,11 +744,19 @@ class _ImageZoomDialog(QDialog):
                 full_url,
                 getattr(asset, "headers", None),
                 options,
-                cancel_event,
+                self._dialog_cancel_event,
                 parent=self,
             )
             runnable.signals.ready.connect(self._on_full_image_ready)
             self._pool.start(runnable)
+
+    def done(self, result: int) -> None:
+        self._dialog_cancel_event.set()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._dialog_cancel_event.set()
+        super().closeEvent(event)
 
     def _active_tokens(self):
         app = QApplication.instance()
@@ -1082,6 +1109,8 @@ class ImagesWorkspaceWidget(QWidget):
         self._pre_private_log_count: int = 0
         self._tier_badge_key: str = "idle"
         self._tier_badge_text: str = ""
+        self._is_scanning: bool = False
+        self._scan_error_reason: str = ""
         self._grid_columns: int = 4
 
         self._thumb_pool = QThreadPool(self)
@@ -1089,9 +1118,16 @@ class ImagesWorkspaceWidget(QWidget):
         self._thumb_cancel_event = threading.Event()
 
         self._scan_worker: _ImageScanWorker | None = None
+        self._active_scan_workers: set[_ImageScanWorker] = set()
         self._scan_cancel_event = threading.Event()
+        self._scan_generation: int = 0
+        self._scan_debounce_timer = QTimer(self)
+        self._scan_debounce_timer.setSingleShot(True)
+        self._scan_debounce_timer.setInterval(450)
+        self._scan_debounce_timer.timeout.connect(self._on_scan_debounce_timeout)
 
         self._download_worker: _ImageDownloadWorker | None = None
+        self._download_active: bool = False
         self._download_cancel_event = threading.Event()
         self._paused = False
 
@@ -1183,7 +1219,7 @@ class ImagesWorkspaceWidget(QWidget):
                     continue
                 status_item = self.queue_table.item(row_idx, 4)
                 role = str(status_item.data(Qt.ItemDataRole.UserRole) or "").strip().lower() if status_item else ""
-                if worker_active and role in ("downloading", "queued", "paused"):
+                if worker_active and role in ("downloading", "queued", "paused", "processing", "postprocessing"):
                     continue
                 self.queue_table.removeRow(row_idx)
                 self._queue_rows.pop(matched_key, None)
@@ -1196,8 +1232,12 @@ class ImagesWorkspaceWidget(QWidget):
             self._update_bottom_tab_counts()
 
         if self._pre_private_log_text is not None:
-            self.log_box.setPlainText(self._pre_private_log_text)
-            self._log_count = self._pre_private_log_count
+            if hasattr(self, "queue_log_panel"):
+                self.queue_log_panel.set_log_text(self._pre_private_log_text)
+                self._log_count = self.queue_log_panel.log_count()
+            else:
+                self.log_box.setPlainText(self._pre_private_log_text)
+                self._log_count = self._pre_private_log_count
             self._pre_private_log_text = None
             self._pre_private_log_count = 0
             self._update_bottom_tab_counts()
@@ -1213,87 +1253,85 @@ class ImagesWorkspaceWidget(QWidget):
     # --- UI Construction ---
 
     def _init_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(12)
-
-        top_bento = QHBoxLayout()
-        top_bento.setContentsMargins(0, 0, 0, 0)
-        top_bento.setSpacing(12)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(12)
 
         left_col = QVBoxLayout()
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(12)
         self.url_card = self._build_url_card()
         self.assets_card = self._build_assets_card()
+        self.bottom_dock = self._build_bottom_dock()
         left_col.addWidget(self.url_card, 0)
         left_col.addWidget(self.assets_card, 1)
+        left_col.addWidget(self.bottom_dock, 1)
 
         self.options_card = self._build_options_card()
-        top_bento.addLayout(left_col, 56)
-        top_bento.addWidget(self.options_card, 44)
-        root.addLayout(top_bento, 1)
-
-        self.bottom_dock = self._build_bottom_dock()
-        root.addWidget(self.bottom_dock, 0)
+        self.options_card.setFixedWidth(388)
+        outer.addLayout(left_col, 1)
+        outer.addWidget(self.options_card, 0)
 
     def _build_url_card(self) -> QFrame:
         card = QFrame(self)
         card.setObjectName("UrlInputCard")
         vbox = QVBoxLayout(card)
-        vbox.setContentsMargins(14, 12, 14, 12)
+        vbox.setContentsMargins(16, 14, 16, 14)
         vbox.setSpacing(8)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        title_col = QVBoxLayout()
-        title_col.setContentsMargins(0, 0, 0, 0)
-        title_col.setSpacing(2)
 
         self.url_title_lbl = QLabel(card)
         self.url_title_lbl.setObjectName("sectionTitle")
-        self.url_subtitle_lbl = QLabel(card)
-        self.url_subtitle_lbl.setObjectName("muted")
-        self.url_subtitle_lbl.setWordWrap(True)
-        title_col.addWidget(self.url_title_lbl)
-        title_col.addWidget(self.url_subtitle_lbl)
 
         self.paste_urls_btn = QPushButton(card)
         self.paste_urls_btn.setObjectName("ConverterCompactBtn")
+        self.paste_urls_btn.setAutoDefault(False)
+        self.paste_urls_btn.setDefault(False)
         self.paste_urls_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.paste_urls_btn.clicked.connect(self.paste_urls_from_clipboard)
 
-        self.load_sample_btn = QPushButton(card)
-        self.load_sample_btn.setObjectName("ConverterCompactBtn")
-        self.load_sample_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.load_sample_btn.clicked.connect(self.load_sample_urls)
-
-        self.scan_btn = QPushButton(card)
-        self.scan_btn.setObjectName("primary")
-        self.scan_btn.setFixedHeight(30)
-        self.scan_btn.setStyleSheet("QPushButton#primary { min-height: 18px; max-height: 20px; padding: 4px 12px; }")
-        self.scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.scan_btn.clicked.connect(self.scan_media)
-
         self.clear_urls_btn = QPushButton(card)
         self.clear_urls_btn.setObjectName("ConverterCompactBtn")
+        self.clear_urls_btn.setAutoDefault(False)
+        self.clear_urls_btn.setDefault(False)
         self.clear_urls_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_urls_btn.clicked.connect(self.clear_urls_and_assets)
 
-        hdr.addLayout(title_col, 1)
-        hdr.addWidget(self.paste_urls_btn, 0, Qt.AlignmentFlag.AlignTop)
-        hdr.addWidget(self.load_sample_btn, 0, Qt.AlignmentFlag.AlignTop)
-        hdr.addWidget(self.scan_btn, 0, Qt.AlignmentFlag.AlignTop)
-        hdr.addWidget(self.clear_urls_btn, 0, Qt.AlignmentFlag.AlignTop)
+        hdr.addWidget(self.url_title_lbl, 1)
+        hdr.addWidget(self.paste_urls_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(self.clear_urls_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         vbox.addLayout(hdr)
 
-        self.url_input = QPlainTextEdit(card)
+        class _UrlPlainTextEdit(QPlainTextEdit):
+            def keyPressEvent(self, event) -> None:
+                if event is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    super().keyPressEvent(event)
+                    event.accept()
+                    return
+                super().keyPressEvent(event)
+
+        self.url_input = _UrlPlainTextEdit(card)
         self.url_input.setObjectName("UrlInput")
-        self.url_input.setMinimumHeight(68)
-        self.url_input.setMaximumHeight(96)
+        self.url_input.setMinimumHeight(76)
+        self.url_input.setMaximumHeight(92)
         self.url_input.setTabChangesFocus(True)
+        self.url_input.installEventFilter(self)
+        self.url_input.textChanged.connect(self._on_url_text_changed)
         vbox.addWidget(self.url_input)
         return card
+
+    def eventFilter(self, watched, event):
+        if (
+            watched is getattr(self, "url_input", None)
+            and event is not None
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            event.accept()
+            return False
+        return super().eventFilter(watched, event)
 
     def _build_assets_card(self) -> QFrame:
         card = QFrame(self)
@@ -1356,8 +1394,8 @@ class ImagesWorkspaceWidget(QWidget):
         self.assets_empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.assets_empty_hint.setWordWrap(True)
         empty_lay.addWidget(self.assets_empty_icon, 0, Qt.AlignmentFlag.AlignCenter)
-        empty_lay.addWidget(self.assets_empty_title, 0, Qt.AlignmentFlag.AlignCenter)
-        empty_lay.addWidget(self.assets_empty_hint, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_lay.addWidget(self.assets_empty_title)
+        empty_lay.addWidget(self.assets_empty_hint)
         empty_lay.addStretch(1)
 
         self.assets_scroll = QScrollArea(self.assets_stack)
@@ -1383,11 +1421,11 @@ class ImagesWorkspaceWidget(QWidget):
     def _build_options_card(self) -> QFrame:
         card = QFrame(self)
         card.setObjectName("OptionsCard")
-        card.setMinimumWidth(340)
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card.setFixedWidth(388)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
-        vbox.setSpacing(8)
+        vbox.setSpacing(10)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
@@ -1416,18 +1454,20 @@ class ImagesWorkspaceWidget(QWidget):
             cb = QComboBox(card)
             cb.setMinimumWidth(0)
             cb.setFixedHeight(34)
-            cb.setStyleSheet("QComboBox { min-height: 20px; max-height: 22px; padding: 5px 28px 5px 10px; }")
+            cb.setStyleSheet("QComboBox { min-height: 20px; max-height: 22px; padding: 5px 24px 5px 10px; }")
             cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            cb.setMinimumContentsLength(8)
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            cb.setMinimumContentsLength(10)
+            if cb.view() is not None:
+                cb.view().setMinimumWidth(176)
             return cb
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(0, 11)
+        grid.setColumnStretch(1, 9)
 
         # Row 0: Full-width Extraction Engine
         self.engine_lbl = QLabel(card)
@@ -1472,24 +1512,43 @@ class ImagesWorkspaceWidget(QWidget):
             self.streams_combo.setCurrentIndex(idx_4)
         grid.addLayout(_field_block(self.streams_lbl, self.streams_combo), 2, 1)
 
-        # Row 3: Save To + Browse...
+        # Row 3: Save To full-width QLineEdit on own row + Browse... / Open Folder 50/50 underneath
         self.save_to_lbl = QLabel(card)
         self.save_to_lbl.setObjectName("muted")
-        save_row = QHBoxLayout()
-        save_row.setContentsMargins(0, 0, 0, 0)
-        save_row.setSpacing(8)
+        save_col = QVBoxLayout()
+        save_col.setContentsMargins(0, 0, 0, 0)
+        save_col.setSpacing(6)
         self.output_dir_edit = QLineEdit(card)
         self.output_dir_edit.setFixedHeight(34)
         default_img_dir = str(Path(get_default_output_dir()) / "Images")
         self.output_dir_edit.setText(default_img_dir)
+        save_col.addWidget(self.output_dir_edit)
+
+        save_btn_row = QHBoxLayout()
+        save_btn_row.setContentsMargins(0, 0, 0, 0)
+        save_btn_row.setSpacing(8)
         self.browse_dir_btn = QPushButton(card)
         self.browse_dir_btn.setFixedHeight(34)
+        self.browse_dir_btn.setAutoDefault(False)
+        self.browse_dir_btn.setDefault(False)
         self.browse_dir_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
+        self.browse_dir_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.browse_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.browse_dir_btn.clicked.connect(self._browse_output_dir)
-        save_row.addWidget(self.output_dir_edit, 1)
-        save_row.addWidget(self.browse_dir_btn, 0)
-        grid.addLayout(_field_block(self.save_to_lbl, save_row), 3, 0, 1, 2)
+
+        self.open_folder_btn = QPushButton(card)
+        self.open_folder_btn.setFixedHeight(34)
+        self.open_folder_btn.setAutoDefault(False)
+        self.open_folder_btn.setDefault(False)
+        self.open_folder_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
+        self.open_folder_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.open_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_folder_btn.clicked.connect(self._open_output_folder)
+
+        save_btn_row.addWidget(self.browse_dir_btn, 1)
+        save_btn_row.addWidget(self.open_folder_btn, 1)
+        save_col.addLayout(save_btn_row)
+        grid.addLayout(_field_block(self.save_to_lbl, save_col), 3, 0, 1, 2)
 
         # Row 4-5: Toggles
         def _toggle_row(title_lbl: QLabel, toggle: AnimatedToggleSwitch) -> QHBoxLayout:
@@ -1516,14 +1575,16 @@ class ImagesWorkspaceWidget(QWidget):
         vbox.addLayout(grid)
         vbox.addStretch(1)
 
-        # Action Footer
+        # Action Footer: [Primary Download] / [Pause | Cancel]
         footer_vbox = QVBoxLayout()
-        footer_vbox.setContentsMargins(0, 2, 0, 0)
+        footer_vbox.setContentsMargins(0, 4, 0, 0)
         footer_vbox.setSpacing(8)
 
         self.download_btn = QPushButton(card)
         self.download_btn.setObjectName("primary")
         self.download_btn.setFixedHeight(36)
+        self.download_btn.setAutoDefault(False)
+        self.download_btn.setDefault(False)
         self.download_btn.setStyleSheet("QPushButton#primary { min-height: 22px; max-height: 22px; padding: 6px 14px; }")
         self.download_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1536,6 +1597,8 @@ class ImagesWorkspaceWidget(QWidget):
 
         self.pause_btn = QPushButton(card)
         self.pause_btn.setFixedHeight(34)
+        self.pause_btn.setAutoDefault(False)
+        self.pause_btn.setDefault(False)
         self.pause_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
         self.pause_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.pause_btn.setEnabled(False)
@@ -1544,22 +1607,16 @@ class ImagesWorkspaceWidget(QWidget):
 
         self.cancel_btn = QPushButton(card)
         self.cancel_btn.setFixedHeight(34)
+        self.cancel_btn.setAutoDefault(False)
+        self.cancel_btn.setDefault(False)
         self.cancel_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
         self.cancel_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.clicked.connect(self._cancel_downloads)
 
-        self.open_folder_btn = QPushButton(card)
-        self.open_folder_btn.setFixedHeight(34)
-        self.open_folder_btn.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
-        self.open_folder_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.open_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_folder_btn.clicked.connect(self._open_output_folder)
-
         sec_row.addWidget(self.pause_btn, 1)
         sec_row.addWidget(self.cancel_btn, 1)
-        sec_row.addWidget(self.open_folder_btn, 1)
         footer_vbox.addLayout(sec_row)
         vbox.addLayout(footer_vbox)
         return card
@@ -1571,47 +1628,10 @@ class ImagesWorkspaceWidget(QWidget):
         dock.setMaximumHeight(240)
         vbox = QVBoxLayout(dock)
         vbox.setContentsMargins(14, 10, 14, 10)
-        vbox.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(8)
-
-        self.bottom_tab_bar = QFrame(dock)
-        self.bottom_tab_bar.setObjectName("DockTabBar")
-        self.bottom_tab_bar.setFixedHeight(32)
-        tab_row = QHBoxLayout(self.bottom_tab_bar)
-        tab_row.setContentsMargins(3, 3, 3, 3)
-        tab_row.setSpacing(4)
-
-        self.queue_tab_btn = QPushButton(self.bottom_tab_bar)
-        self.queue_tab_btn.setObjectName("pillTab")
-        self.queue_tab_btn.setCheckable(True)
-        self.queue_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.queue_tab_btn.clicked.connect(lambda: self._switch_bottom_tab(0))
-
-        self.log_tab_btn = QPushButton(self.bottom_tab_bar)
-        self.log_tab_btn.setObjectName("pillTab")
-        self.log_tab_btn.setCheckable(True)
-        self.log_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.log_tab_btn.clicked.connect(lambda: self._switch_bottom_tab(1))
-
-        tab_row.addWidget(self.queue_tab_btn)
-        tab_row.addWidget(self.log_tab_btn)
-
-        self.clear_queue_btn = QPushButton(dock)
-        self.clear_queue_btn.setObjectName("ConverterCompactBtn")
-        self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.clear_queue_btn.clicked.connect(self.clear_queue)
-
-        hdr.addWidget(self.bottom_tab_bar, 0)
-        hdr.addStretch(1)
-        hdr.addWidget(self.clear_queue_btn, 0)
-        vbox.addLayout(hdr)
-
-        self.bottom_stack = QStackedWidget(dock)
+        vbox.setSpacing(6)
 
         # Queue page with stacked empty overlay
-        queue_page = QWidget(self.bottom_stack)
+        queue_page = QWidget(dock)
         qp_stack = QStackedLayout(queue_page)
         qp_stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
         qp_stack.setContentsMargins(0, 0, 0, 0)
@@ -1651,6 +1671,7 @@ class ImagesWorkspaceWidget(QWidget):
         self.queue_empty_hint_lbl = QLabel(self.queue_empty_overlay)
         self.queue_empty_hint_lbl.setObjectName("muted")
         self.queue_empty_hint_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.queue_empty_hint_lbl.setWordWrap(True)
         eo_lay.addWidget(self.queue_empty_title_lbl)
         eo_lay.addWidget(self.queue_empty_hint_lbl)
         eo_lay.addStretch(1)
@@ -1659,15 +1680,31 @@ class ImagesWorkspaceWidget(QWidget):
         qp_stack.addWidget(self.queue_empty_overlay)
         self.queue_empty_overlay.raise_()
 
-        self.log_box = QPlainTextEdit(self.bottom_stack)
-        self.log_box.setObjectName("LogStream")
-        self.log_box.setReadOnly(True)
+        self.queue_log_panel = QueueAndLogPanel(
+            dock,
+            queue_widget=queue_page,
+            queue_label=t("images.tab_queue_base", "Download Queue"),
+            log_label=t("images.tab_log_base", "Log Stream"),
+            log_object_name="LogStream",
+        )
+        self.clear_queue_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.clear_queue_btn.setObjectName("ConverterCompactBtn")
+        self.clear_queue_btn.setAutoDefault(False)
+        self.clear_queue_btn.setDefault(False)
+        self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_queue_btn.clicked.connect(self.clear_queue)
+        self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
+        self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
 
-        self.bottom_stack.addWidget(queue_page)
-        self.bottom_stack.addWidget(self.log_box)
-        vbox.addWidget(self.bottom_stack, 1)
+        # Compatibility aliases for existing references/tests
+        self.bottom_tab_bar = self.queue_log_panel.tab_bar_frame
+        self.queue_tab_btn = self.queue_log_panel.queue_tab_btn
+        self.log_tab_btn = self.queue_log_panel.log_tab_btn
+        self.bottom_stack = self.queue_log_panel.content_stack
+        self.log_box = self.queue_log_panel.log_box
+        self.log_buffer = self.queue_log_panel.log_buffer
 
-        self._switch_bottom_tab(0)
+        vbox.addWidget(self.queue_log_panel, 1)
         return dock
 
     # --- Actions: URL Input, Sample, Scan, Selection ---
@@ -1694,10 +1731,28 @@ class ImagesWorkspaceWidget(QWidget):
 
     def clear_urls_and_assets(self) -> None:
         """Clear input URLs and discovered asset cards."""
-        self.url_input.clear()
+        self._scan_debounce_timer.stop()
+        self._scan_cancel_event.set()
+        self._scan_generation += 1
+        self._is_scanning = False
+        self._scan_error_reason = ""
+        with QSignalBlocker(self.url_input):
+            self.url_input.clear()
         self._clear_discovered_assets()
+        self._set_tier_badge("idle", t("images.tier_idle", "Idle"))
 
-    def _clear_discovered_assets(self) -> None:
+    def clear_workspace(self) -> None:
+        """Reset URLs, scan timers, discovered assets, queue, and log stream cleanly (Ctrl+N)."""
+        self.clear_urls_and_assets()
+        self.clear_queue()
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.clear_log()
+        else:
+            self.log_box.clear()
+            self._log_count = 0
+            self._update_bottom_tab_counts()
+
+    def _clear_discovered_assets(self, *, keep_scanning_state: bool = False) -> None:
         self._thumb_cancel_event.set()
         self._thumb_cancel_event = threading.Event()
         for card in list(self._asset_cards.values()):
@@ -1708,7 +1763,10 @@ class ImagesWorkspaceWidget(QWidget):
         self._ram_thumbnails.clear()
         self._private_asset_keys.clear()
         self._private_preview_keys.clear()
-        self._set_tier_badge("idle", "")
+        if not keep_scanning_state:
+            self._is_scanning = False
+            self._scan_error_reason = ""
+            self._set_tier_badge("idle", "")
         self._sync_assets_empty_state()
         self._update_selection_summary()
         self.discovered_count_changed.emit(0)
@@ -1788,6 +1846,26 @@ class ImagesWorkspaceWidget(QWidget):
         except Exception:
             pass
 
+    def _on_url_text_changed(self) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        self._scan_debounce_timer.stop()
+        self._scan_cancel_event.set()
+        self._scan_generation += 1
+
+        urls = _parse_input_urls(self.url_input.toPlainText())
+        if not urls:
+            self._clear_discovered_assets()
+            self._set_tier_badge("idle", t("images.tier_idle", "Idle"))
+            return
+        self._scan_debounce_timer.start(450)
+
+    def _on_scan_debounce_timeout(self) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        if _parse_input_urls(self.url_input.toPlainText()):
+            self.scan_media()
+
     def scan_media(self) -> None:
         """Parse URLs and run async 3-tier extraction."""
         urls = _parse_input_urls(self.url_input.toPlainText())
@@ -1804,27 +1882,34 @@ class ImagesWorkspaceWidget(QWidget):
                 return
         except Exception:
             pass
-        if self._scan_worker is not None and self._scan_worker.isRunning():
-            return
 
         self._scan_cancel_event.set()
         self._scan_cancel_event = threading.Event()
-        self._clear_discovered_assets()
-        self._set_tier_badge("scanning", t("images.tier_scanning", "Scanning..."))
-        self.scan_btn.setEnabled(False)
+        self._scan_generation += 1
+        scan_gen = self._scan_generation
+        self._scan_error_reason = ""
+        self._is_scanning = True
+        self._clear_discovered_assets(keep_scanning_state=True)
+        self._set_tier_badge("scanning", t("images.loading_title", "Loading..."))
+        self._sync_assets_empty_state()
 
         options = self._build_options_from_ui()
         worker = _ImageScanWorker(urls, options, self._scan_cancel_event, parent=self)
-        worker.assets_ready.connect(self._on_scan_ready)
+        self._active_scan_workers.add(worker)
+        worker.assets_ready.connect(lambda assets, tier_label, g=scan_gen: self._on_scan_ready(assets, tier_label, gen=g))
         worker.log_emitted.connect(self._append_log)
-        worker.failed.connect(self._on_scan_failed)
-        worker.finished.connect(self._on_scan_finished)
+        worker.failed.connect(lambda err, g=scan_gen: self._on_scan_failed(err, gen=g))
+        worker.finished.connect(lambda w=worker: self._on_scan_finished(w))
         self._scan_worker = worker
         worker.start()
 
-    def _on_scan_ready(self, assets: list[object], tier_label: str) -> None:
+    def _on_scan_ready(self, assets: list[object], tier_label: str, *, gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
+        if gen is not None and gen != self._scan_generation:
+            return
+        self._is_scanning = False
+        self._scan_error_reason = ""
         capped_assets = list(assets or [])
         try:
             from ...auth.service import get_auth_service
@@ -1837,15 +1922,25 @@ class ImagesWorkspaceWidget(QWidget):
         self.set_discovered_assets(capped_assets, tier_label=tier_label)
         self._append_log(f"[Images] Discovered {len(capped_assets)} asset(s) ({tier_label or 'ready'}).")
 
-    def _on_scan_failed(self, err: str) -> None:
+    def _on_scan_failed(self, err: str, *, gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
+        if gen is not None and gen != self._scan_generation:
+            return
+        self._is_scanning = False
+        reason = str(err or "").strip() or t("images.scan_error_generic", "Failed to extract images from the provided URL.")
+        self._scan_error_reason = reason
         self._set_tier_badge("error", t("images.tier_failed", "Scan failed"))
-        self._append_log(f"[Images][ERROR] Scan failed: {err}")
+        self._sync_assets_empty_state()
+        self._append_log(f"[Images][ERROR] Scan failed: {reason}")
 
-    def _on_scan_finished(self) -> None:
-        if _is_qt_valid(self):
-            self.scan_btn.setEnabled(True)
+    def _on_scan_finished(self, worker: _ImageScanWorker | None = None) -> None:
+        if worker is not None:
+            self._active_scan_workers.discard(worker)
+            if self._scan_worker is worker:
+                self._scan_worker = None
+            if _is_qt_valid(worker):
+                worker.deleteLater()
 
     def set_discovered_assets(self, assets: list[object], *, tier_label: str = "") -> None:
         """Populate the 4-column Discovered Assets grid and start async thumbnail previews."""
@@ -1890,7 +1985,7 @@ class ImagesWorkspaceWidget(QWidget):
         avail_w = max(self.assets_scroll.viewport().width(), self.assets_card.width() - 32)
         self._update_grid_columns_for_width(avail_w)
         self._apply_resolution_filter()
-        QTimer.singleShot(0, self._sync_grid_columns)
+        QTimer.singleShot(0, self, self._sync_grid_columns)
 
     def _on_thumbnail_ready(self, asset_key: str, _url: str, raw_bytes: bytes) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -2006,7 +2101,17 @@ class ImagesWorkspaceWidget(QWidget):
         self.assets_stack.setCurrentIndex(1 if has_visible else 0)
         self.select_all_btn.setEnabled(has_visible)
         self.select_none_btn.setEnabled(has_visible)
-        if not has_visible and self._assets:
+        if not has_visible and getattr(self, "_is_scanning", False):
+            self.assets_empty_title.setText(t("images.loading_title", "Loading..."))
+            self.assets_empty_hint.setText(
+                t("images.loading_hint", "Discovering images and media assets...")
+            )
+        elif not has_visible and getattr(self, "_scan_error_reason", ""):
+            self.assets_empty_title.setText(
+                t("images.scan_error_title", "Unable to load images")
+            )
+            self.assets_empty_hint.setText(self._scan_error_reason)
+        elif not has_visible and self._assets:
             self.assets_empty_title.setText(
                 t("images.filtered_empty_title", "No images match the resolution filter")
             )
@@ -2016,7 +2121,7 @@ class ImagesWorkspaceWidget(QWidget):
         else:
             self.assets_empty_title.setText(t("images.empty_assets_title", "No images discovered yet"))
             self.assets_empty_hint.setText(
-                t("images.empty_assets_hint", "Paste image or gallery URLs above, or click Load Sample, then Scan Media")
+                t("images.empty_assets_hint", "Paste image, gallery, or webpage URLs above to discover assets automatically.")
             )
 
     def _set_tier_badge(self, state: str, text: str) -> None:
@@ -2067,8 +2172,15 @@ class ImagesWorkspaceWidget(QWidget):
             )
         )
 
-        running = bool(self._download_worker is not None and self._download_worker.isRunning())
-        self.download_btn.setEnabled(sel_count > 0 and not running)
+        running = bool(
+            self._download_active
+            or (self._download_worker is not None and _is_qt_valid(self._download_worker) and self._download_worker.isRunning())
+        )
+        can_download = sel_count > 0 and not running
+        self.download_btn.setEnabled(can_download)
+        resolved, tokens = self._active_theme_and_tokens()
+        dl_icon_color = tokens["accent_fg"] if can_download else tokens["muted"]
+        self.download_btn.setIcon(themed_icon("download", theme=resolved, color=dl_icon_color, size=16))
         if sel_count == 1:
             self.download_btn.setText(t("images.download_btn_single", "Download 1 Selected Image"))
         else:
@@ -2151,7 +2263,9 @@ class ImagesWorkspaceWidget(QWidget):
         worker.log_emitted.connect(self._append_log)
         worker.batch_finished.connect(self._on_download_batch_finished)
         worker.failed.connect(self._on_download_failed)
+        worker.finished.connect(lambda w=worker: self._on_download_worker_finished(w))
         self._download_worker = worker
+        self._download_active = True
         worker.start()
         if svc is not None:
             svc.consume_quota("images", len(chosen))
@@ -2169,6 +2283,7 @@ class ImagesWorkspaceWidget(QWidget):
 
         idx_item = QTableWidgetItem(str(row_idx + 1))
         idx_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        idx_item.setData(Qt.ItemDataRole.UserRole, key)
         self.queue_table.setItem(row_idx, 0, idx_item)
 
         full_name = _asset_filename(asset)
@@ -2220,6 +2335,7 @@ class ImagesWorkspaceWidget(QWidget):
         mapping = {
             "queued": ("images.status_queued", "Queued"),
             "downloading": ("images.status_downloading", "Downloading"),
+            "processing": ("images.status_processing", "Processing"),
             "postprocessing": ("images.status_processing", "Processing"),
             "paused": ("images.status_paused", "Paused"),
             "completed": ("images.status_completed", "Completed"),
@@ -2262,7 +2378,7 @@ class ImagesWorkspaceWidget(QWidget):
             item.setForeground(QColor(tokens["danger"]))
         elif norm_status in ("cancelled", "paused", "skipped"):
             item.setForeground(QColor(tokens["warn"]))
-        elif norm_status in ("downloading", "postprocessing"):
+        elif norm_status in ("downloading", "processing", "postprocessing"):
             item.setForeground(QColor(tokens["info"]))
         else:
             item.setForeground(QColor(tokens["text"]))
@@ -2313,6 +2429,7 @@ class ImagesWorkspaceWidget(QWidget):
     def _on_download_batch_finished(self, results: list[object]) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
+        self._download_active = False
         self._paused = False
         self.pause_btn.setEnabled(False)
         self.pause_btn.setText(t("images.pause_btn", "Pause"))
@@ -2328,12 +2445,22 @@ class ImagesWorkspaceWidget(QWidget):
     def _on_download_failed(self, err: str) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
+        self._download_active = False
         self._paused = False
         self.pause_btn.setEnabled(False)
         self.pause_btn.setText(t("images.pause_btn", "Pause"))
         self.cancel_btn.setEnabled(False)
         self._update_selection_summary()
         self._append_log(f"[Images][ERROR] Download batch error: {err}")
+
+    def _on_download_worker_finished(self, worker: _ImageDownloadWorker) -> None:
+        if self._download_worker is worker:
+            self._download_worker = None
+            self._download_active = False
+        if _is_qt_valid(worker):
+            worker.deleteLater()
+        if not self._shutting_down and _is_qt_valid(self):
+            self._update_selection_summary()
 
     def _toggle_pause_resume(self) -> None:
         if self._download_worker is None or not self._download_worker.isRunning():
@@ -2359,7 +2486,7 @@ class ImagesWorkspaceWidget(QWidget):
             if worker_active and matched_key is not None:
                 status_item = self.queue_table.item(row_idx, 4)
                 role = str(status_item.data(Qt.ItemDataRole.UserRole) or "").strip().lower() if status_item else ""
-                if role in ("downloading", "queued", "paused", "postprocessing"):
+                if role in ("downloading", "queued", "paused", "processing", "postprocessing"):
                     continue
             self.queue_table.removeRow(row_idx)
             if matched_key is not None:
@@ -2376,8 +2503,12 @@ class ImagesWorkspaceWidget(QWidget):
         new_rows: dict[str, int] = {}
         for row_idx in range(self.queue_table.rowCount()):
             idx_item = self.queue_table.item(row_idx, 0)
+            stored_key = str(idx_item.data(Qt.ItemDataRole.UserRole) or "") if idx_item is not None else ""
             if idx_item is not None:
                 idx_item.setText(str(row_idx + 1))
+            if stored_key and stored_key in self._queue_assets and stored_key not in new_rows:
+                new_rows[stored_key] = row_idx
+                continue
             file_item = self.queue_table.item(row_idx, 1)
             full_name = str(file_item.data(Qt.ItemDataRole.UserRole) or "") if file_item else ""
             for key, asset in self._queue_assets.items():
@@ -2405,13 +2536,11 @@ class ImagesWorkspaceWidget(QWidget):
 
     def _switch_bottom_tab(self, index: int) -> None:
         idx = 1 if int(index) == 1 else 0
-        self.bottom_stack.setCurrentIndex(idx)
-        for tab_idx, btn in ((0, self.queue_tab_btn), (1, self.log_tab_btn)):
-            active = tab_idx == idx
-            btn.setChecked(active)
-            btn.setProperty("active", "true" if active else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.set_current_tab(idx)
+
+    def _on_panel_log_cleared(self) -> None:
+        self._log_count = 0
 
     def _update_queue_empty_state(self) -> None:
         empty = self.queue_table.rowCount() == 0
@@ -2420,18 +2549,20 @@ class ImagesWorkspaceWidget(QWidget):
 
     def _update_bottom_tab_counts(self) -> None:
         q_count = self.queue_table.rowCount()
-        self.queue_tab_btn.setText(
-            t("images.tab_queue", "Download Queue ({count})", count=q_count)
-        )
-        self.log_tab_btn.setText(
-            t("images.tab_log", "Log Stream ({count})", count=self._log_count)
-        )
+        if hasattr(self, "queue_log_panel"):
+            self._log_count = self.queue_log_panel.log_count()
+            self.queue_log_panel.set_queue_count(q_count)
+            self.queue_log_panel.set_log_count(self._log_count)
 
     def _append_log(self, message: str) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
-        self.log_box.appendPlainText(str(message))
-        self._log_count += 1
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.append_log(str(message))
+            self._log_count = self.queue_log_panel.log_count()
+        else:
+            self.log_box.appendPlainText(str(message))
+            self._log_count += 1
         self._update_bottom_tab_counts()
 
     # --- Resize, Theme & Localization ---
@@ -2465,10 +2596,10 @@ class ImagesWorkspaceWidget(QWidget):
             resolved, tokens = self._active_theme_and_tokens(theme)
 
             self.paste_urls_btn.setIcon(themed_icon("paste", theme=resolved, color=tokens["text"], size=13))
-            self.scan_btn.setIcon(themed_icon("zoom", theme=resolved, color=tokens["accent_fg"], size=14))
             self.clear_urls_btn.setIcon(themed_icon("trash", theme=resolved, color=tokens["text"], size=14))
             self.browse_dir_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=14))
-            self.download_btn.setIcon(themed_icon("download", theme=resolved, color=tokens["accent_fg"], size=16))
+            dl_icon_color = tokens["accent_fg"] if self.download_btn.isEnabled() else tokens["muted"]
+            self.download_btn.setIcon(themed_icon("download", theme=resolved, color=dl_icon_color, size=16))
             self.pause_btn.setIcon(themed_icon("pause", theme=resolved, color=tokens["text"], size=15))
             self.cancel_btn.setIcon(themed_icon("cancel", theme=resolved, color=tokens["text"], size=15))
             self.open_folder_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=15))
@@ -2491,6 +2622,8 @@ class ImagesWorkspaceWidget(QWidget):
                 if isinstance(reveal_btn, QPushButton):
                     reveal_btn.setIcon(themed_icon("external_link", theme=resolved, color=tokens["text"], size=13))
 
+            if hasattr(self, "queue_log_panel"):
+                self.queue_log_panel.refresh_theme(resolved)
             sync_widget_tree_palettes(self, resolved)
         finally:
             self._applying_theme = False
@@ -2500,12 +2633,7 @@ class ImagesWorkspaceWidget(QWidget):
         if not _is_qt_valid(self):
             return
         self.url_title_lbl.setText(t("images.url_card_title", "Image & Gallery URLs"))
-        self.url_subtitle_lbl.setText(
-            t("images.url_card_subtitle", "Direct RAW/image links, social carousels, portfolios, or any webpage")
-        )
         self.paste_urls_btn.setText(t("images.paste_btn", "Paste"))
-        self.load_sample_btn.setText(t("images.load_sample_btn", "Load Sample"))
-        self.scan_btn.setText(t("images.scan_btn", "Scan Media"))
         self.clear_urls_btn.setText(t("images.clear_btn", "Clear"))
         self.url_input.setPlaceholderText(
             t(
@@ -2524,7 +2652,10 @@ class ImagesWorkspaceWidget(QWidget):
         self.engine_lbl.setText(t("images.engine_lbl", "Extraction Engine"))
         for idx, (_key, loc_key, fallback) in enumerate(_ENGINE_CHOICES):
             if idx < self.engine_combo.count():
-                self.engine_combo.setItemText(idx, t(loc_key, fallback))
+                localized = t(loc_key, fallback)
+                if localized in _LEGACY_ENGINE_TEXTS:
+                    localized = fallback
+                self.engine_combo.setItemText(idx, localized)
 
         self.save_as_lbl.setText(t("images.save_as_lbl", "Save As"))
         for idx, (_key, loc_key, fallback) in enumerate(_SAVE_AS_CHOICES):
@@ -2581,11 +2712,18 @@ class ImagesWorkspaceWidget(QWidget):
 
         self._update_options_summary()
         self._update_selection_summary()
+        if hasattr(self, "queue_log_panel"):
+            q_lbl = t("images.tab_queue_base", "Download Queue")
+            l_lbl = t("images.tab_log_base", "Log Stream")
+            self.queue_log_panel.set_tab_labels(q_lbl, l_lbl)
+            self.queue_log_panel.retranslate_ui()
         self._update_bottom_tab_counts()
 
     def shutdown(self) -> None:
         """Stop scan/download/thumbnail pools cleanly on window close."""
         self._shutting_down = True
+        if hasattr(self, "_scan_debounce_timer") and _is_qt_valid(self._scan_debounce_timer):
+            self._scan_debounce_timer.stop()
         if getattr(self, "_cache_policy_connected", False) and self._cache_policy is not None:
             self._cache_policy_connected = False
             try:
@@ -2595,11 +2733,14 @@ class ImagesWorkspaceWidget(QWidget):
         self._thumb_cancel_event.set()
         self._scan_cancel_event.set()
         self._download_cancel_event.set()
-        if self._download_worker is not None and self._download_worker.isRunning():
+        if self._download_worker is not None and _is_qt_valid(self._download_worker) and self._download_worker.isRunning():
             self._download_worker.cancel()
-            self._download_worker.wait(2500)
-        if self._scan_worker is not None and self._scan_worker.isRunning():
-            self._scan_worker.wait(1500)
+            detach_running_worker(self._download_worker, grace_ms=2500)
+        for scan_w in tuple(self._active_scan_workers | ({self._scan_worker} if self._scan_worker is not None else set())):
+            if scan_w is not None and _is_qt_valid(scan_w) and scan_w.isRunning():
+                detach_running_worker(scan_w, grace_ms=1500)
+        self._active_scan_workers.clear()
+        self._scan_worker = None
         self._thumb_pool.waitForDone(1500)
         self._ram_thumbnails.clear()
         if self._is_private_mode():

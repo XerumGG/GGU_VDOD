@@ -43,16 +43,20 @@ def inspect_optional_capabilities(
     }
 
 
-def _run_subprocess(cmd: list[str], error_prefix: str) -> None:
+def _run_subprocess(cmd: list[str], error_prefix: str, timeout: float = 180.0) -> None:
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    res = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=creationflags,
-    )
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ConversionError(f"{error_prefix}: timed out after {int(timeout)}s") from exc
     if res.returncode != 0:
         detail = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
         raise ConversionError(f"{error_prefix}: {detail}")

@@ -6,7 +6,7 @@ import os
 import sys
 
 from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -93,7 +93,7 @@ class CustomTitleBar(TitleBarBase):
         self.logo_lbl.setStyleSheet("background: transparent; border: none;")
         layout.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.title_lbl = QLabel("GGU_VDOD", self)
+        self.title_lbl = QLabel("AMEBA Studio", self)
         title_font = QFont(self.title_lbl.font())
         title_font.setBold(True)
         self.title_lbl.setFont(title_font)
@@ -119,8 +119,20 @@ class CustomTitleBar(TitleBarBase):
 
         self.theme_combo = QComboBox(self)
         self.theme_combo.setObjectName("titleThemeCombo")
-        self.theme_combo.addItems([*THEME_PRESETS.keys(), "Custom"])
-        self.theme_combo.setMinimumWidth(116)
+        self.theme_combo.setIconSize(QSize(0, 0))
+        self.theme_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.theme_combo.setMinimumContentsLength(14)
+        for preset_label in (*THEME_PRESETS.keys(), "Custom"):
+            self.theme_combo.addItem(preset_label)
+        fm = QFontMetrics(self.theme_combo.font())
+        longest = max(
+            (fm.horizontalAdvance(self.theme_combo.itemText(i)) for i in range(self.theme_combo.count())),
+            default=110,
+        )
+        min_combo_w = max(164, longest + 44)
+        self.theme_combo.setMinimumWidth(min_combo_w)
+        if self.theme_combo.view() is not None:
+            self.theme_combo.view().setMinimumWidth(min_combo_w + 16)
         self.theme_combo.setFixedHeight(26)
         self.theme_combo.setToolTip("Switch UI theme preset")
         self.theme_combo.activated.connect(self._on_theme_combo_activated)
@@ -231,6 +243,7 @@ class CustomTitleBar(TitleBarBase):
             self.update_btn.setIcon(
                 themed_icon("update", theme=active_theme, color=tokens["text"], size=16)
             )
+            self._refresh_theme_combo_icons(active_theme)
 
             hover_bg = QColor(0, 0, 0, 20) if tokens["is_light"] else QColor(255, 255, 255, 22)
             pressed_bg = QColor(0, 0, 0, 38) if tokens["is_light"] else QColor(255, 255, 255, 38)
@@ -254,6 +267,23 @@ class CustomTitleBar(TitleBarBase):
             sync_widget_tree_palettes(self, active_theme)
         finally:
             self._applying_theme = False
+
+    def _refresh_theme_combo_icons(self, active_theme=None) -> None:
+        """Keep the titlebar theme dropdown clean text-only (no fruit/weather icons)."""
+        if not hasattr(self, "theme_combo"):
+            return
+        self.theme_combo.setIconSize(QSize(0, 0))
+        for idx in range(self.theme_combo.count()):
+            self.theme_combo.setItemIcon(idx, QIcon())
+        fm = QFontMetrics(self.theme_combo.font())
+        longest = max(
+            (fm.horizontalAdvance(self.theme_combo.itemText(i)) for i in range(self.theme_combo.count())),
+            default=110,
+        )
+        min_combo_w = max(164, longest + 44)
+        self.theme_combo.setMinimumWidth(min_combo_w)
+        if self.theme_combo.view() is not None:
+            self.theme_combo.view().setMinimumWidth(min_combo_w + 16)
 
 
 _USE_WIN32_FRAMELESS = sys.platform == "win32" and not _is_offscreen()

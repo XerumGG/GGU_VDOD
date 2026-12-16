@@ -22,7 +22,7 @@ class QtShellTests(unittest.TestCase):
         from ggu_vdod.config import manager
         from ggu_vdod.ui.qt.application import create_qt_application
         from ggu_vdod.ui.qt.main_window import QtMainWindow
-        from ggu_vdod.core.version import DEVELOPMENT_BUILD_LABEL
+        from ggu_vdod.core.version import STATUS_BUILD_LABEL
 
         application = create_qt_application([])
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
@@ -56,7 +56,7 @@ class QtShellTests(unittest.TestCase):
                         self.assertEqual(window.windowTitle(), "GGU_VDOD")
                         self.assertTrue(window.video_radio.isChecked())
                         self.assertEqual(window.output_format_combo.currentText(), "MP4")
-                        self.assertEqual(window.transfer_status.version_label.text(), DEVELOPMENT_BUILD_LABEL)
+                        self.assertEqual(window.transfer_status.version_label.text(), STATUS_BUILD_LABEL)
                         window.audio_radio.setChecked(True)
                         self.assertEqual(window.output_format_combo.currentText(), "MP3")
                     finally:

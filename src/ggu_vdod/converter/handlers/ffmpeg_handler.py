@@ -311,6 +311,9 @@ def _probe_codecs_and_duration(src_path: Path, ffmpeg_path: str = "") -> tuple[f
         return 0.0, "", ""
 
 
+_PROC_HOOKS_TLS = threading.local()
+
+
 def _terminate_process(proc: subprocess.Popen[str]) -> None:
     try:
         if proc.poll() is None:
@@ -345,6 +348,13 @@ def _run_ffmpeg_command(
         bufsize=1,
         creationflags=creationflags,
     )
+    reg_cb = getattr(_PROC_HOOKS_TLS, "register", None)
+    unreg_cb = getattr(_PROC_HOOKS_TLS, "unregister", None)
+    if callable(reg_cb):
+        try:
+            reg_cb(proc)
+        except Exception:
+            pass
 
     stderr_tail: deque[str] = deque(maxlen=25)
     line_queue: queue.Queue[str | None] = queue.Queue()
@@ -414,6 +424,17 @@ def _run_ffmpeg_command(
     finally:
         if proc.poll() is None:
             _terminate_process(proc)
+        if callable(unreg_cb):
+            try:
+                unreg_cb(proc)
+            except Exception:
+                pass
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if stream is not None and hasattr(stream, "close"):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def _cpu_video_encode_args(dst_ext: str, video_codec: str = "") -> list[str]:
@@ -648,6 +669,17 @@ class FFmpegHandler(BaseFormatHandler):
     def convert(self, ctx: ConversionContext) -> Path:
         check_cancelled(ctx)
         options = ctx.options or {}
+        prev_reg = getattr(_PROC_HOOKS_TLS, "register", None)
+        prev_unreg = getattr(_PROC_HOOKS_TLS, "unregister", None)
+        _PROC_HOOKS_TLS.register = options.get("_register_process")
+        _PROC_HOOKS_TLS.unregister = options.get("_unregister_process")
+        try:
+            return self._convert_impl(ctx, options)
+        finally:
+            _PROC_HOOKS_TLS.register = prev_reg
+            _PROC_HOOKS_TLS.unregister = prev_unreg
+
+    def _convert_impl(self, ctx: ConversionContext, options: dict[str, Any]) -> Path:
         custom_ffmpeg = str(options.get("ffmpeg_path") or "")
         ffmpeg_exe = _resolve_ffmpeg_exe(custom_ffmpeg)
 

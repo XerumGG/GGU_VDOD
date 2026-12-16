@@ -160,7 +160,7 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
             self.assertEqual(window.cancel_button.text(), "Cancel")
             self.assertEqual(window.preview_title_lbl.text(), "Video preview")
             self.assertIn(window.uninstall_act, window.help_menu.actions())
-            self.assertEqual(window.uninstall_act.text(), "Uninstall GGU_VDOD...")
+            self.assertEqual(window.uninstall_act.text(), "Uninstall AMEBA Studio...")
             self.assertEqual(window.update_btn.text(), "")
             self.assertEqual(window.update_btn.toolTip(), "Check for Updates")
             self.assertEqual(window.update_btn.accessibleName(), "Check for Updates")
@@ -264,7 +264,7 @@ class E2UiPolishAndPerfTests(unittest.TestCase):
             window._apply_ui_theme()
 
             # Light-theme title bar, uninstall action icon, & queue colors adapt instead of using hardcoded dark hexes
-            self.assertIn("#0f0e0e", window.title_bar.title_lbl.styleSheet().lower())
+            self.assertIn(THEME_PRESETS["White"]["text"], window.title_bar.title_lbl.styleSheet().lower())
             self.assertNotEqual(_icon_png(window.uninstall_act.icon()), dark_uninstall_bytes)
             window._queue_reset([("A", "https://example.com/a")])
             window._on_queue_item_finished("https://example.com/a", False, "video")

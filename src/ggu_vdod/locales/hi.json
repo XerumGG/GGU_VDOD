@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#139 विकास संस्करण : v0.4.8",
+    "dev_build": "#141 विकास संस्करण : v0.4.9",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -57,7 +57,7 @@
     "help_center": "सहायता केंद्र",
     "platforms": "समर्थित प्लेटफ़ॉर्म और एक्सट्रैक्टर...",
     "updates": "अपडेट और निर्भरता की जांच करें...",
-    "about_app": "GGU_VDOD के बारे में",
+    "about_app": "AMEBA Studio के बारे में",
     "minimize_to_tray": "सिस्टम ट्रे में छिपाएँ",
     "tray_mode_toggle": "बंद करने पर ट्रे में छोटा करें",
     "tray_notifications_toggle": "ट्रे पूर्ण होने की सूचनाएँ",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "साइडबार टॉगल करें",
     "open_advanced": "उन्नत विकल्प...",
     "focus_logs": "गतिविधि लॉग पर जाएं",
-    "uninstall_app": "GGU_VDOD अनइंस्टॉल करें...",
+    "uninstall_app": "AMEBA Studio अनइंस्टॉल करें...",
     "developer_mode": "डेवलपर मोड",
     "import_bookmarks": "ब्राउज़र बुकमार्क आयात करें (.html)...",
     "clipboard_watcher": "स्मार्ट क्लिपबोर्ड वॉचर",
@@ -138,7 +138,9 @@
     "single_video_desc": "पेस्ट किए गए URL में प्लेलिस्ट पैरामीटर अनदेखा करें",
     "cancel_btn": "रद्द करें",
     "open_folder_tooltip": "सेव फ़ोल्डर खोलें",
-    "converter": "कनवर्टर"
+    "converter": "कनवर्टर",
+    "copy_log_tooltip": "सभी दृश्यमान लॉग पंक्तियाँ क्लिपबोर्ड पर कॉपी करें।",
+    "workspace_cleared": "वर्कस्पेस साफ़ किया गया"
   },
   "preview": {
     "prev": "पिछला",
@@ -189,7 +191,8 @@
     "anonymous": "अनाम",
     "never": "कभी नहीं",
     "status_active": "सक्रिय",
-    "status_expired": "समाप्त"
+    "status_expired": "समाप्त",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "स्थानीय परीक्षण इनबॉक्स (Mailpit - परीक्षण वातावरण)",
@@ -220,8 +223,8 @@
     "codec_desc": "कस्टम बिटरेट लक्ष्यों (उदा. 8000k) के साथ H.264, H.265 आदि का उपयोग करके पुनः एन्कोड करें।",
     "res_desc": "आउटपुट वीडियो रिज़ॉल्यूशन (उदा. 1920x1080) और फ़्रेम दर (उदा. 60 FPS) बदलें।",
     "sample_desc": "ऑडियो फ़्रीक्वेंसी (उदा. 48000 Hz) और चैनल लेआउट (मोनो/स्टीरियो) बदलें।",
-    "center_title": "GGU_VDOD सहायता केंद्र और त्वरित मार्गदर्शिका",
-    "doc_header": "GGU_VDOD दस्तावेज़ीकरण और उपयोगकर्ता मार्गदर्शिका",
+    "center_title": "AMEBA Studio सहायता केंद्र और त्वरित मार्गदर्शिका",
+    "doc_header": "AMEBA Studio दस्तावेज़ीकरण और उपयोगकर्ता मार्गदर्शिका",
     "doc_subtitle": "खाता सत्र, स्थानीय Mailpit परीक्षण, मीडिया डाउनलोड और रूपांतरण विकल्पों के लिए संदर्भ मार्गदर्शिका।",
     "tab_account": "खाता सत्र और स्थानीय इनबॉक्स",
     "tab_download": "मीडिया डाउनलोड करना",
@@ -362,7 +365,7 @@
     "engine_pandoc": "Pandoc को प्राथमिकता",
     "save_dest": "सहेजने का स्थान",
     "dest_source": "स्रोत फ़ाइल के समान फ़ोल्डर",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "कस्टम फ़ोल्डर चुनें...",
     "convert_btn_single": "1 फ़ाइल को .{ext} में बदलें",
     "convert_btn_plural": "{count} फ़ाइलों को .{ext} में बदलें",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · सॉफ़्टवेयर",
     "device_auto_fmt": "{short_tag} (ऑटो)",
     "route_step_single_hw": "{steps} चरण · {engines} ({device})",
-    "route_step_plural_hw": "{steps} चरण · {engines} ({device})"
+    "route_step_plural_hw": "{steps} चरण · {engines} ({device})",
+    "tab_queue_base": "कन्वर्ज़न कतार",
+    "tab_log_base": "इंजन लॉग"
   },
   "history": {
     "title": "लोकल डाउनलोड इतिहास",
@@ -438,12 +443,13 @@
     "hide_details": "तकनीकी विवरण छिपाएं",
     "copy_details": "विवरण कॉपी करें",
     "copied": "कॉपी हो गया!",
-    "refresh": "रीफ़्रेश करें"
+    "refresh": "रीफ़्रेश करें",
+    "fallback_cpu_x264": "CPU (libx264) पर स्विच करें"
   },
   "updater": {
     "available_title": "अपडेट उपलब्ध है",
     "available_tag": "अपडेट उपलब्ध है: {tag}",
-    "available_msg": "GGU_VDOD का नया संस्करण उपलब्ध है। क्या आप इसे अभी डाउनलोड और इंस्टॉल करना चाहते हैं?",
+    "available_msg": "AMEBA Studio का नया संस्करण उपलब्ध है। क्या आप इसे अभी डाउनलोड और इंस्टॉल करना चाहते हैं?",
     "waiting": "प्रतीक्षा हो रही है...",
     "downloading_title": "अपडेट {tag} डाउनलोड हो रहा है...",
     "connecting": "कनेक्ट हो रहा है...",
@@ -465,11 +471,11 @@
     "hide_window": "ट्रे में छिपाएँ",
     "cancel_queue": "सक्रिय कतार रद्द करें",
     "open_folder": "सेव फ़ोल्डर खोलें",
-    "quit": "GGU_VDOD बंद करें",
-    "status_idle": "GGU_VDOD — निष्क्रिय",
-    "status_downloading": "GGU_VDOD — डाउनलोड हो रहा है ({active})",
-    "status_error": "GGU_VDOD — ध्यान आवश्यक",
-    "hidden_title": "GGU_VDOD पृष्ठभूमि में चल रहा है",
+    "quit": "AMEBA Studio बंद करें",
+    "status_idle": "AMEBA Studio — निष्क्रिय",
+    "status_downloading": "AMEBA Studio — डाउनलोड हो रहा है ({active})",
+    "status_error": "AMEBA Studio — ध्यान आवश्यक",
+    "hidden_title": "AMEBA Studio पृष्ठभूमि में चल रहा है",
     "hidden_body": "सिस्टम ट्रे में छोटा किया गया। पुनर्स्थापित करने के लिए ट्रे आइकन पर क्लिक करें।",
     "completed_title": "डाउनलोड कतार पूर्ण हुई",
     "completed_body": "{succeeded} आइटम सफलतापूर्वक डाउनलोड हुए।",
@@ -615,7 +621,9 @@
     "pill_label": "प्राइवेट मोड",
     "tooltip_off": "प्राइवेट मोड (बंद) — कैश सक्षम",
     "tooltip_on": "प्राइवेट मोड (चालू) — कोई कैश सहेजा नहीं गया",
-    "status_indicator": "प्राइवेट · कोई कैश सहेजा नहीं गया"
+    "status_indicator": "प्राइवेट · कोई कैश सहेजा नहीं गया",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "इन्कॉग्निटो मोड — केवल RAM, कोई कैश सहेजा नहीं गया"
   },
   "images": {
     "url_card_title": "छवि और गैलरी URL",
@@ -642,10 +650,10 @@
     "exif_stripped": "EXIF हटाया गया",
     "exif_kept": "EXIF सुरक्षित",
     "engine_lbl": "निष्कर्षण इंजन",
-    "engine_auto": "स्वतः (स्तर 1 -> 2 -> 3)",
-    "engine_gallery_dl": "स्तर 1: gallery-dl",
-    "engine_smart_scrape": "स्तर 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "स्तर 3: yt-dlp थंबनेल",
+    "engine_auto": "ऑटो (अनुशंसित)",
+    "engine_gallery_dl": "गैलरी एक्सट्रैक्टर",
+    "engine_smart_scrape": "वेब व CDN अन-रीसाइज़र",
+    "engine_yt_dlp": "कवर और थंबनेल",
     "save_as_lbl": "इस रूप में सहेजें",
     "save_original": "मूल (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "स्रोत: {value}",
     "zoom_exif": "मेटाडेटा: {value}",
     "filtered_empty_title": "रिज़ॉल्यूशन फ़िल्टर से कोई छवि मेल नहीं खाती",
-    "filtered_empty_hint": "सभी छवियां देखने के लिए न्यूनतम रिज़ॉल्यूशन फ़िल्टर कम करें या सभी चुनें"
+    "filtered_empty_hint": "सभी छवियां देखने के लिए न्यूनतम रिज़ॉल्यूशन फ़िल्टर कम करें या सभी चुनें",
+    "loading_title": "लोड हो रहा है...",
+    "loading_hint": "चित्र और मीडिया संसाधन खोजे जा रहे हैं...",
+    "scan_error_title": "चित्र लोड करने में असमर्थ",
+    "scan_error_generic": "दिए गए URL से चित्र निकालने में विफल।",
+    "tab_queue_base": "डाउनलोड कतार",
+    "tab_log_base": "लॉग स्ट्रीम"
   },
   "ameba_auth": {
     "welcome_title": "AMEBA Studio में आपका स्वागत है",
@@ -725,7 +739,7 @@
     "resend_countdown": "पुनः भेजें ({seconds}s)",
     "resend_btn": "कोड पुनः भेजें",
     "change_email_btn": "बदलें",
-    "guest_prompt": "केवल त्वरित 720p डाउनलोड चाहिए? बिना खाते के जारी रखें",
+    "guest_prompt": "अतिथि के रूप में जारी रखें",
     "sign_in_pill": "साइन इन",
     "plan_free": "FREE",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "अनलॉक करने के लिए मुफ़्त साइन इन करें",
     "gate_quota_title": "मुफ़्त दैनिक कोटा समाप्त हो गया",
     "gate_pro_title": "Pro प्लान सुविधा",
-    "pro_placeholder_msg": "Pro चेकआउट (चरण 4) जल्द ही उपलब्ध होगा: असीमित कोटा, 8 समवर्ती वर्कर और कस्टम थीम संपादक।"
+    "pro_placeholder_msg": "Pro चेकआउट (चरण 4) जल्द ही उपलब्ध होगा: असीमित कोटा, 8 समवर्ती वर्कर और कस्टम थीम संपादक।",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

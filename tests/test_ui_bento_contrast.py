@@ -243,21 +243,21 @@ def test_bento_resize_1280x720_to_1920x1080_and_drawer_bottom_fit(qt_app, isolat
             url_card = win.url_card
             preview_card = win.preview_card
             options_card = win.options_card
-            dock = win.dock_stack.parentWidget()
+            dock = win.queue_log_panel.parentWidget()
 
             assert url_card.x() == preview_card.x()
             assert url_card.y() == options_card.y()
-            assert preview_card.geometry().bottom() == options_card.geometry().bottom()
+            assert dock.geometry().bottom() == options_card.geometry().bottom()
             assert dock.x() == url_card.x()
-            assert dock.geometry().right() == options_card.geometry().right()
+            assert dock.width() == url_card.width()
 
             pw, ph = win.preview_image.width(), win.preview_image.height()
             assert abs((pw / ph) - (16 / 9)) < 0.02
             if width >= 1600:
-                assert (pw, ph) == (300, 169)
+                assert (pw, ph) == (264, 148)
                 assert pw * ph > prev_preview_area
             else:
-                assert (pw, ph) == (280, 158)
+                assert (pw, ph) == (240, 135)
             prev_preview_area = max(prev_preview_area, pw * ph)
 
             # Zero clipped controls inside Bento cards

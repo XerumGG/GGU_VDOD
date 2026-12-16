@@ -41,6 +41,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QBoxLayout,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -50,12 +51,10 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -89,6 +88,7 @@ from ...converter.worker import (
 from ...services.i18n import t
 from .bubble_progress_banner import BubbleProgressBanner
 from .icons import themed_icon
+from .queue_log_panel import QueueAndLogPanel
 from .theme import (
     app_font_tokens,
     get_mono_font_family,
@@ -168,39 +168,60 @@ class _ConverterDropZone(QFrame):
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(64)
+        self._compact = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 10, 14, 10)
         outer.setSpacing(4)
         outer.addStretch(1)
 
-        center_col = QVBoxLayout()
-        center_col.setContentsMargins(0, 0, 0, 0)
-        center_col.setSpacing(3)
-        center_col.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._content_host = QWidget(self)
+        self._content_host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._content_host.setStyleSheet("background: transparent;")
 
-        self.icon_label = QLabel(self)
+        self.icon_label = QLabel(self._content_host)
         self.icon_label.setFixedSize(24, 24)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.icon_label.setStyleSheet("background: transparent;")
 
-        self.title_label = QLabel(self)
+        self.title_label = QLabel(self._content_host)
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.title_label.setStyleSheet("background: transparent; font-weight: 600;")
 
-        self.sub_label = QLabel(self)
+        self.sub_label = QLabel(self._content_host)
         self.sub_label.setObjectName("muted")
         self.sub_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.sub_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
-        center_col.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignCenter)
-        center_col.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignCenter)
-        center_col.addWidget(self.sub_label, 0, Qt.AlignmentFlag.AlignCenter)
+        self._content_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self._content_host)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.setSpacing(3)
+        self._content_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._content_layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignCenter)
+        self._content_layout.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignCenter)
+        self._content_layout.addWidget(self.sub_label, 0, Qt.AlignmentFlag.AlignCenter)
 
-        outer.addLayout(center_col)
+        outer.addWidget(self._content_host, 0, Qt.AlignmentFlag.AlignCenter)
         outer.addStretch(1)
+
+    def set_compact(self, compact: bool) -> None:
+        compact_flag = bool(compact)
+        if self._compact == compact_flag:
+            return
+        self._compact = compact_flag
+        outer = self.layout()
+        if compact_flag:
+            if outer is not None:
+                outer.setContentsMargins(12, 6, 12, 6)
+            self._content_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._content_layout.setSpacing(8)
+        else:
+            if outer is not None:
+                outer.setContentsMargins(14, 10, 14, 10)
+            self._content_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._content_layout.setSpacing(3)
 
     def _set_drag_active(self, active: bool) -> None:
         val = "true" if active else "false"
@@ -327,9 +348,13 @@ class _StagedFileRow(QFrame):
         self.name_label.setText(
             fm.elidedText(self._full_name, Qt.TextElideMode.ElideMiddle, avail_w)
         )
-        meta_parts = [self.probe.size_text]
-        if self.probe.summary:
-            meta_parts.append(self.probe.summary)
+        summary = str(self.probe.summary or "").strip()
+        size_txt = str(self.probe.size_text or "").strip()
+        meta_parts: list[str] = []
+        if size_txt and size_txt not in summary:
+            meta_parts.append(size_txt)
+        if summary:
+            meta_parts.append(summary)
         meta_text = " · ".join(p for p in meta_parts if p)
         mfm = QFontMetrics(self.meta_label.font())
         self.meta_label.setText(
@@ -367,6 +392,7 @@ class _QuickPreviewVisual(QFrame):
         self._bars: list[float] = []
         self._snippet = ""
         self._category = ""
+        self._font_path: Path | None = None
         self._theme = None
 
     def set_idle(self, theme=None) -> None:
@@ -375,6 +401,7 @@ class _QuickPreviewVisual(QFrame):
         self._bars = []
         self._snippet = ""
         self._category = ""
+        self._font_path = None
         self._theme = theme
         self.update()
 
@@ -384,6 +411,7 @@ class _QuickPreviewVisual(QFrame):
         self._bars = list(result.waveform_bars)
         self._snippet = result.text_snippet or ""
         self._category = result.probe.category if result.probe else ""
+        self._font_path = result.path if self._kind == "font" else None
         self._theme = theme
         self.update()
 
@@ -446,6 +474,41 @@ class _QuickPreviewVisual(QFrame):
                 painter.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), 1.5, 1.5)
             painter.end()
             return
+
+        if self._kind == "font" and self._font_path is not None and self._font_path.is_file():
+            font_id = -1
+            try:
+                font_id = QFontDatabase.addApplicationFont(str(self._font_path))
+                families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+                family = families[0] if families else ""
+                if family:
+                    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                    painter.setPen(QColor(tokens["text"]))
+                    f_lg = QFont(family, 18)
+                    painter.setFont(f_lg)
+                    painter.drawText(
+                        QRectF(14, 14, max(20, w - 28), 38),
+                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                        "Aa Bb Cc 0123456789",
+                    )
+                    f_md = QFont(family, 11)
+                    painter.setFont(f_md)
+                    painter.setPen(QColor(tokens["muted"]))
+                    painter.drawText(
+                        QRectF(14, 56, max(20, w - 28), max(20, h - 68)),
+                        int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                        "The quick brown fox jumps over the lazy dog.",
+                    )
+                    painter.end()
+                    return
+            except Exception:
+                pass
+            finally:
+                if font_id >= 0:
+                    try:
+                        QFontDatabase.removeApplicationFont(font_id)
+                    except Exception:
+                        pass
 
         if self._snippet:
             lines = [ln.rstrip() for ln in self._snippet.splitlines() if ln.strip()][:18]
@@ -798,28 +861,8 @@ class _EnhancedPreviewRunnable(QRunnable):
         return "generic", ""
 
     def _preview_font(self) -> tuple[str, QImage | None, str]:
-        try:
-            font_id = QFontDatabase.addApplicationFont(str(self.path))
-            if font_id >= 0:
-                families = QFontDatabase.applicationFontFamilies(font_id)
-                family = families[0] if families else ""
-                if family:
-                    img = QImage(self.max_size[0], self.max_size[1], QImage.Format.Format_ARGB32)
-                    img.fill(Qt.GlobalColor.transparent)
-                    p = QPainter(img)
-                    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-                    p.setPen(QColor("#e2e8f0"))
-                    f_lg = QFont(family, 22)
-                    p.setFont(f_lg)
-                    p.drawText(QRectF(18, 24, self.max_size[0] - 36, 52), Qt.AlignmentFlag.AlignLeft, "Aa Bb Cc 0123456789")
-                    f_md = QFont(family, 13)
-                    p.setFont(f_md)
-                    p.drawText(QRectF(18, 86, self.max_size[0] - 36, 90), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, "The quick brown fox jumps over the lazy dog.")
-                    p.end()
-                    QFontDatabase.removeApplicationFont(font_id)
-                    return "image", img, f"Font family: {family}"
-        except Exception:
-            pass
+        if self.path.is_file():
+            return "font", None, f"Font file: {self.path.name}"
         return "generic", None, ""
 
     def _preview_3d(self, ext: str) -> tuple[str, str]:
@@ -901,15 +944,29 @@ class _EnhancedPreviewRunnable(QRunnable):
 
     def _emit_ready(self, result: QuickPreviewResult) -> None:
         try:
-            self.signals.ready.emit(result)
+            if _is_qt_valid(self.signals):
+                self.signals.ready.emit(result)
         except RuntimeError:
             pass
+        finally:
+            try:
+                if _is_qt_valid(self.signals):
+                    self.signals.deleteLater()
+            except RuntimeError:
+                pass
 
     def _emit_failed(self, err: str) -> None:
         try:
-            self.signals.failed.emit(str(self.path), err)
+            if _is_qt_valid(self.signals):
+                self.signals.failed.emit(str(self.path), err)
         except RuntimeError:
             pass
+        finally:
+            try:
+                if _is_qt_valid(self.signals):
+                    self.signals.deleteLater()
+            except RuntimeError:
+                pass
 
 
 class ConverterWorkspaceWidget(QWidget):
@@ -1127,8 +1184,12 @@ class ConverterWorkspaceWidget(QWidget):
             self._private_job_ids.clear()
 
         if self._pre_private_log_text is not None:
-            self.log_box.setPlainText(self._pre_private_log_text)
-            self._log_count = self._pre_private_log_count
+            if hasattr(self, "queue_log_panel"):
+                self.queue_log_panel.set_log_text(self._pre_private_log_text)
+                self._log_count = self.queue_log_panel.log_count()
+            else:
+                self.log_box.setPlainText(self._pre_private_log_text)
+                self._log_count = self._pre_private_log_count
             self._pre_private_log_text = None
             self._pre_private_log_count = 0
             self._update_bottom_tab_counts()
@@ -1155,7 +1216,7 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _init_ui(self) -> None:
         self._main_grid = QGridLayout(self)
-        self._main_grid.setContentsMargins(16, 12, 16, 12)
+        self._main_grid.setContentsMargins(12, 12, 12, 12)
         self._main_grid.setHorizontalSpacing(12)
         self._main_grid.setVerticalSpacing(12)
         self._main_grid.setRowStretch(0, 1)
@@ -1197,11 +1258,6 @@ class ConverterWorkspaceWidget(QWidget):
         self.input_title_lbl = QLabel(card)
         self.input_title_lbl.setObjectName("sectionTitle")
 
-        self.add_sample_btn = QPushButton(card)
-        self.add_sample_btn.setObjectName("ConverterCompactBtn")
-        self.add_sample_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.add_sample_btn.clicked.connect(self.stage_sample_file)
-
         self.add_files_btn = QPushButton(card)
         self.add_files_btn.setObjectName("ConverterCompactBtn")
         self.add_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1213,7 +1269,6 @@ class ConverterWorkspaceWidget(QWidget):
         self.clear_files_btn.clicked.connect(self.clear_staged_files)
 
         hdr.addWidget(self.input_title_lbl, 1)
-        hdr.addWidget(self.add_sample_btn, 0)
         hdr.addWidget(self.add_files_btn, 0)
         hdr.addWidget(self.clear_files_btn, 0)
         layout.addLayout(hdr)
@@ -1436,52 +1491,9 @@ class ConverterWorkspaceWidget(QWidget):
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(8)
-
-        self.bottom_tab_bar = QFrame(card)
-        self.bottom_tab_bar.setObjectName("DockTabBar")
-        tab_row = QHBoxLayout(self.bottom_tab_bar)
-        tab_row.setContentsMargins(3, 3, 3, 3)
-        tab_row.setSpacing(4)
-
-        self.queue_tab_btn = QPushButton(self.bottom_tab_bar)
-        self.queue_tab_btn.setObjectName("pillTab")
-        self.queue_tab_btn.setCheckable(True)
-        self.queue_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.queue_tab_btn.clicked.connect(lambda: self._switch_bottom_tab(0))
-
-        self.log_tab_btn = QPushButton(self.bottom_tab_bar)
-        self.log_tab_btn.setObjectName("pillTab")
-        self.log_tab_btn.setCheckable(True)
-        self.log_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.log_tab_btn.clicked.connect(lambda: self._switch_bottom_tab(1))
-
-        tab_row.addWidget(self.queue_tab_btn)
-        tab_row.addWidget(self.log_tab_btn)
-
-        self.open_output_btn = QPushButton(card)
-        self.open_output_btn.setObjectName("ConverterCompactBtn")
-        self.open_output_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_output_btn.clicked.connect(self._open_output_folder)
-
-        self.clear_queue_btn = QPushButton(card)
-        self.clear_queue_btn.setObjectName("ConverterCompactBtn")
-        self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.clear_queue_btn.clicked.connect(self.clear_queue)
-
-        bar.addWidget(self.bottom_tab_bar, 0)
-        bar.addStretch(1)
-        bar.addWidget(self.open_output_btn, 0)
-        bar.addWidget(self.clear_queue_btn, 0)
-        layout.addLayout(bar)
-
-        self.bottom_stack = QStackedWidget(card)
-
-        queue_page = QWidget(self.bottom_stack)
+        queue_page = QWidget(card)
         qp_layout = QVBoxLayout(queue_page)
         qp_layout.setContentsMargins(0, 0, 0, 0)
         qp_layout.setSpacing(0)
@@ -1509,15 +1521,41 @@ class ConverterWorkspaceWidget(QWidget):
 
         qp_layout.addWidget(self.queue_table, 1)
 
-        self.log_box = QPlainTextEdit(self.bottom_stack)
-        self.log_box.setObjectName("ConverterLogBox")
-        self.log_box.setReadOnly(True)
+        self.queue_log_panel = QueueAndLogPanel(
+            card,
+            queue_widget=queue_page,
+            queue_label=t("converter.tab_queue_base", "Conversion Queue"),
+            log_label=t("converter.tab_log_base", "Engine Log"),
+            log_object_name="ConverterLogBox",
+        )
 
-        self.bottom_stack.addWidget(queue_page)
-        self.bottom_stack.addWidget(self.log_box)
-        layout.addWidget(self.bottom_stack, 1)
+        self.open_output_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.open_output_btn.setObjectName("ConverterCompactBtn")
+        self.open_output_btn.setAutoDefault(False)
+        self.open_output_btn.setDefault(False)
+        self.open_output_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_output_btn.clicked.connect(self._open_output_folder)
 
-        self._switch_bottom_tab(0)
+        self.clear_queue_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.clear_queue_btn.setObjectName("ConverterCompactBtn")
+        self.clear_queue_btn.setAutoDefault(False)
+        self.clear_queue_btn.setDefault(False)
+        self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_queue_btn.clicked.connect(self.clear_queue)
+
+        self.queue_log_panel.add_queue_toolbar_widget(self.open_output_btn)
+        self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
+        self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
+
+        # Compatibility aliases
+        self.bottom_tab_bar = self.queue_log_panel.tab_bar_frame
+        self.queue_tab_btn = self.queue_log_panel.queue_tab_btn
+        self.log_tab_btn = self.queue_log_panel.log_tab_btn
+        self.bottom_stack = self.queue_log_panel.content_stack
+        self.log_box = self.queue_log_panel.log_box
+        self.log_buffer = self.queue_log_panel.log_buffer
+
+        layout.addWidget(self.queue_log_panel, 1)
         return card
 
     # --- Progressive Slide-Reveal Geometry & Animation ---
@@ -1831,13 +1869,11 @@ class ConverterWorkspaceWidget(QWidget):
 
     def _switch_bottom_tab(self, index: int) -> None:
         idx = 1 if int(index) == 1 else 0
-        self.bottom_stack.setCurrentIndex(idx)
-        for tab_idx, btn in ((0, self.queue_tab_btn), (1, self.log_tab_btn)):
-            active = tab_idx == idx
-            btn.setChecked(active)
-            btn.setProperty("active", "true" if active else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.set_current_tab(idx)
+
+    def _on_panel_log_cleared(self) -> None:
+        self._log_count = 0
 
     def _on_category_clicked(self, category: str) -> None:
         try:
@@ -2134,9 +2170,11 @@ class ConverterWorkspaceWidget(QWidget):
             input_layout.setStretchFactor(self.drop_zone, 0 if has_files else 1)
             input_layout.setStretchFactor(self.staged_scroll, 1 if has_files else 0)
         if has_files:
-            self.drop_zone.setMinimumHeight(60)
-            self.drop_zone.setMaximumHeight(74)
+            self.drop_zone.set_compact(True)
+            self.drop_zone.setMinimumHeight(56)
+            self.drop_zone.setMaximumHeight(68)
         else:
+            self.drop_zone.set_compact(False)
             self.drop_zone.setMinimumHeight(100)
             self.drop_zone.setMaximumHeight(16777215)
 
@@ -2672,6 +2710,20 @@ class ConverterWorkspaceWidget(QWidget):
             self._jobs_by_id = new_jobs
         self._update_bottom_tab_counts()
 
+    def clear_workspace(self) -> None:
+        """Reset staged files, quick preview, queue, and engine log cleanly (Ctrl+N)."""
+        self._preview_cancel_event.set()
+        self._preview_cancel_event = threading.Event()
+        self.clear_staged_files()
+        self.clear_queue()
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.clear_log()
+        else:
+            self.log_box.clear()
+            self._log_count = 0
+            self._update_bottom_tab_counts()
+        self.route_banner.set_state("idle")
+
     def _open_output_folder(self) -> None:
         mode = self._current_dest_mode()
         if mode == "custom" and self._custom_output_dir and self._custom_output_dir.exists():
@@ -2689,18 +2741,20 @@ class ConverterWorkspaceWidget(QWidget):
     def _append_log(self, msg: str) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
-        self.log_box.appendPlainText(str(msg))
-        self._log_count += 1
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.append_log(str(msg))
+            self._log_count = self.queue_log_panel.log_count()
+        else:
+            self.log_box.appendPlainText(str(msg))
+            self._log_count += 1
         self._update_bottom_tab_counts()
 
     def _update_bottom_tab_counts(self) -> None:
         q_count = self.queue_table.rowCount()
-        self.queue_tab_btn.setText(
-            t("converter.tab_queue", "Conversion Queue ({count})", count=q_count)
-        )
-        self.log_tab_btn.setText(
-            t("converter.tab_log", "Engine Log ({count})", count=self._log_count)
-        )
+        if hasattr(self, "queue_log_panel"):
+            self._log_count = self.queue_log_panel.log_count()
+            self.queue_log_panel.set_queue_count(q_count)
+            self.queue_log_panel.set_log_count(self._log_count)
 
     # --- Theme & Localization ---
 
@@ -2762,6 +2816,8 @@ class ConverterWorkspaceWidget(QWidget):
 
             self.route_banner.refresh_theme(resolved)
             self.qp_visual.refresh_theme(resolved)
+            if hasattr(self, "queue_log_panel"):
+                self.queue_log_panel.refresh_theme(resolved)
             sync_widget_tree_palettes(self, resolved)
         finally:
             self._applying_theme = False
@@ -2800,7 +2856,6 @@ class ConverterWorkspaceWidget(QWidget):
         if not _is_qt_valid(self):
             return
         self.input_title_lbl.setText(t("converter.input_title", "Input Files"))
-        self.add_sample_btn.setText(t("converter.add_sample", "+ Sample"))
         self.add_files_btn.setText(t("converter.add_files", "+ Add"))
         self.clear_files_btn.setText(t("converter.clear_short", "Clear"))
         self.drop_zone.title_label.setText(
@@ -2841,6 +2896,11 @@ class ConverterWorkspaceWidget(QWidget):
             if isinstance(reveal_btn, QPushButton):
                 reveal_btn.setText(t("converter.reveal", "Reveal"))
 
+        if hasattr(self, "queue_log_panel"):
+            q_lbl = t("converter.tab_queue_base", "Conversion Queue")
+            l_lbl = t("converter.tab_log_base", "Engine Log")
+            self.queue_log_panel.set_tab_labels(q_lbl, l_lbl)
+            self.queue_log_panel.retranslate_ui()
         self._update_bottom_tab_counts()
         self.route_banner.retranslate_ui()
         self._refresh_target_grid()

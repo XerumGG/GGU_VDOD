@@ -245,12 +245,20 @@ class ConversionPipeline:
                     else sandbox_dir / f"step_{idx + 1}.{edge.dst.lower()}"
                 )
 
-                def _step_progress(frac: float, detail: str = "") -> None:
+                def _step_progress(
+                    frac: float,
+                    detail: str = "",
+                    _idx: int = idx,
+                    _edge: Any = edge,
+                ) -> None:
                     if progress_cb is None:
                         return
-                    clamped = max(0.0, min(1.0, float(frac)))
-                    overall = ((idx + clamped) / total_steps) * 100.0
-                    label = detail or f"{edge.handler_id}: {edge.src} -> {edge.dst}"
+                    raw_val = float(frac)
+                    if raw_val > 1.0:
+                        raw_val /= 100.0
+                    clamped = max(0.0, min(1.0, raw_val))
+                    overall = ((_idx + clamped) / total_steps) * 100.0
+                    label = detail or f"{_edge.handler_id}: {_edge.src} -> {_edge.dst}"
                     progress_cb(overall, label)
 
                 if progress_cb is not None:
@@ -285,22 +293,32 @@ class ConversionPipeline:
                 if progress_cb is not None:
                     _step_progress(1.0, f"{edge.handler_id}: {edge.src} -> {edge.dst}")
 
-            if os_samefile_safe(src, dst):
-                raise ConversionError(f"Refusing to overwrite source file: {dst}")
+            # Preserve handler-repacked archive extension (e.g. multi-table SQLite -> CSV ZIP)
+            final_dst = dst
+            if (
+                current_input.suffix
+                and dst.suffix
+                and current_input.suffix.lower() != dst.suffix.lower()
+                and current_input.suffix.lower() == ".zip"
+            ):
+                final_dst = dst.with_suffix(".zip")
 
-            if dst.exists():
-                dst.unlink()
+            if os_samefile_safe(src, final_dst):
+                raise ConversionError(f"Refusing to overwrite source file: {final_dst}")
+
+            if final_dst.exists():
+                final_dst.unlink()
             try:
-                shutil.move(str(current_input), str(dst))
+                shutil.move(str(current_input), str(final_dst))
             except OSError:
-                shutil.copy2(current_input, dst)
+                shutil.copy2(current_input, final_dst)
 
-            if not dst.is_file():
-                raise ConversionError(f"Failed to materialize output file: {dst}")
+            if not final_dst.is_file():
+                raise ConversionError(f"Failed to materialize output file: {final_dst}")
 
             if log_cb is not None:
-                log_cb(f"[Done] Saved {dst}")
-            return dst
+                log_cb(f"[Done] Saved {final_dst}")
+            return final_dst
         finally:
             try:
                 tmp_ctx.cleanup()

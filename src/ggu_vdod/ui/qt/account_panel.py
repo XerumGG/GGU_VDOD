@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ...auth.manager import AuthManager
@@ -224,48 +224,39 @@ class AccountSessionWidget(QWidget):
             status_item.setBackground(bg)
 
     def _init_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(12)
 
         from ...services.i18n import i18n, t
 
-        # Header row: icon + title + subtitle on left, primary + Add Session... on right
-        header_row = QHBoxLayout()
-        header_row.setSpacing(12)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(12)
 
-        header_left = QVBoxLayout()
-        header_left.setSpacing(4)
-
-        title_row = QHBoxLayout()
-        title_row.setSpacing(8)
-        self.header_icon_lbl = QLabel(self)
-        title_row.addWidget(self.header_icon_lbl)
-        self.title_label = QLabel(t("auth.title", "Active Domain Sessions & Security Controls"), self)
+        # Top Card: Sessions Header
+        header_card = QFrame(self)
+        header_card.setObjectName("panel")
+        hc_lay = QHBoxLayout(header_card)
+        hc_lay.setContentsMargins(16, 14, 16, 14)
+        hc_lay.setSpacing(10)
+        self.header_icon_lbl = QLabel(header_card)
+        hc_lay.addWidget(self.header_icon_lbl)
+        self.title_label = QLabel(t("auth.title", "Active Domain Sessions"), header_card)
         self.title_label.setObjectName("sectionTitle")
-        title_row.addWidget(self.title_label, 1)
-        header_left.addLayout(title_row)
-
-        self.sub_label = QLabel(t("auth.subtitle", "Credentials are encrypted with Windows DPAPI / Windows Credential Manager. Plaintext passwords are never stored."), self)
+        self.title_label.setWordWrap(True)
+        hc_lay.addWidget(self.title_label, 1)
+        self.sub_label = QLabel(t("auth.subtitle", ""), header_card)
         self.sub_label.setObjectName("muted")
-        self.sub_label.setWordWrap(True)
-        header_left.addWidget(self.sub_label)
+        self.sub_label.hide()
+        left_col.addWidget(header_card, 0)
 
-        header_row.addLayout(header_left, 1)
-
-        self.add_btn = QPushButton(t("auth.add_btn", "Add Session..."), self)
-        self.add_btn.setObjectName("primary")
-        self.add_btn.clicked.connect(self._add_session)
-        header_row.addWidget(self.add_btn, 0, Qt.AlignmentFlag.AlignTop)
-
-        layout.addLayout(header_row)
-
-        # Flat card wrapping 5-column table + footer action bar
+        # Bottom Card: 5-column table
         self.table_card = QFrame(self)
         self.table_card.setObjectName("panel")
         card_layout = QVBoxLayout(self.table_card)
-        card_layout.setContentsMargins(16, 16, 16, 16)
-        card_layout.setSpacing(12)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(10)
 
         self.table = QTableWidget(self.table_card)
         self.table.setColumnCount(5)
@@ -292,28 +283,47 @@ class AccountSessionWidget(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         card_layout.addWidget(self.table, 1)
+        left_col.addWidget(self.table_card, 1)
 
-        # Footer Action Toolbar
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        # Right Inspector Column (388px): Session Actions
+        self.options_card = QFrame(self)
+        self.options_card.setObjectName("OptionsCard")
+        self.options_card.setFixedWidth(388)
+        self.options_card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        insp = QVBoxLayout(self.options_card)
+        insp.setContentsMargins(16, 14, 16, 14)
+        insp.setSpacing(10)
 
-        self.forget_btn = QPushButton(t("auth.forget_btn", "Forget Selected"), self.table_card)
+        self._actions_title_lbl = QLabel(t("auth.actions_title", "Session Actions"), self.options_card)
+        self._actions_title_lbl.setObjectName("sectionTitle")
+        insp.addWidget(self._actions_title_lbl)
+
+        self.forget_btn = QPushButton(t("auth.forget_btn", "Forget Selected"), self.options_card)
+        self.forget_btn.setFixedHeight(36)
         self.forget_btn.clicked.connect(self._forget_selected)
+        insp.addWidget(self.forget_btn)
 
-        self.purge_btn = QPushButton(t("auth.purge_btn", "Purge Expired"), self.table_card)
+        self.purge_btn = QPushButton(t("auth.purge_btn", "Purge Expired"), self.options_card)
+        self.purge_btn.setFixedHeight(36)
         self.purge_btn.clicked.connect(self._purge_expired)
+        insp.addWidget(self.purge_btn)
 
-        self.clear_btn = QPushButton(t("auth.clear_btn", "Clear All Sessions"), self.table_card)
+        insp.addStretch(1)
+
+        self.add_btn = QPushButton(t("auth.add_btn", "Add Session..."), self.options_card)
+        self.add_btn.setObjectName("primary")
+        self.add_btn.setFixedHeight(36)
+        self.add_btn.clicked.connect(self._add_session)
+        insp.addWidget(self.add_btn)
+
+        self.clear_btn = QPushButton(t("auth.clear_btn", "Clear All Sessions"), self.options_card)
         self.clear_btn.setObjectName("danger")
+        self.clear_btn.setFixedHeight(36)
         self.clear_btn.clicked.connect(self._clear_all)
+        insp.addWidget(self.clear_btn)
 
-        toolbar.addWidget(self.forget_btn)
-        toolbar.addWidget(self.purge_btn)
-        toolbar.addStretch(1)
-        toolbar.addWidget(self.clear_btn)
-
-        card_layout.addLayout(toolbar)
-        layout.addWidget(self.table_card, 1)
+        outer.addLayout(left_col, 1)
+        outer.addWidget(self.options_card, 0)
 
         self._apply_theme_styles()
         i18n.language_changed.connect(self._retranslate_ui)

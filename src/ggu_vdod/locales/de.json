@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - Medien-Downloader & Konverter",
-    "dev_build": "#139 Entwicklungs-Build : v0.4.8",
+    "title": "AMEBA Studio - Medien-Downloader & Konverter",
+    "dev_build": "#141 Entwicklungs-Build : v0.4.9",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -53,7 +53,7 @@
     "help_center": "Hilfe-Center",
     "platforms": "Unterstützte Plattformen...",
     "updates": "Nach Updates suchen...",
-    "about_app": "Über GGU_VDOD",
+    "about_app": "Über AMEBA Studio",
     "import_file": "Linkliste aus Datei importieren...",
     "import_clip": "Links aus Zwischenablage importieren",
     "export_failed": "Fehlgeschlagene Links exportieren...",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "Seitenleiste umschalten",
     "open_advanced": "Erweiterte Optionen...",
     "focus_logs": "Aktivitätsprotokoll fokussieren",
-    "uninstall_app": "GGU_VDOD deinstallieren...",
+    "uninstall_app": "AMEBA Studio deinstallieren...",
     "developer_mode": "Entwicklermodus",
     "import_bookmarks": "Browser-Lesezeichen importieren (.html)...",
     "clipboard_watcher": "Smarte Zwischenablage-Überwachung",
@@ -138,7 +138,9 @@
     "single_video_desc": "Playlist-Parameter in eingefügten URLs ignorieren",
     "cancel_btn": "Abbrechen",
     "open_folder_tooltip": "Zielordner öffnen",
-    "converter": "Konverter"
+    "converter": "Konverter",
+    "copy_log_tooltip": "Alle sichtbaren Logzeilen in die Zwischenablage kopieren.",
+    "workspace_cleared": "Arbeitsbereich geleert"
   },
   "preview": {
     "prev": "Zurück",
@@ -189,7 +191,8 @@
     "anonymous": "Anonym",
     "never": "Nie",
     "status_active": "Aktiv",
-    "status_expired": "Abgelaufen"
+    "status_expired": "Abgelaufen",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "Lokaler Test-Posteingang (Mailpit - Testumgebung)",
@@ -220,8 +223,8 @@
     "codec_desc": "Video neu kodieren (H.264, H.265 etc.).",
     "res_desc": "Ausgabeauflösung und Bildrate anpassen.",
     "sample_desc": "Audiofrequenz und Kanäle anpassen.",
-    "center_title": "GGU_VDOD Hilfe-Center & Anleitung",
-    "doc_header": "GGU_VDOD Dokumentation & Benutzerhandbuch",
+    "center_title": "AMEBA Studio Hilfe-Center & Anleitung",
+    "doc_header": "AMEBA Studio Dokumentation & Benutzerhandbuch",
     "doc_subtitle": "Anleitung für Sitzungen, Tests, Downloads und Konvertierung.",
     "tab_account": "Konten & Test-Posteingang",
     "tab_download": "Medien herunterladen",
@@ -362,7 +365,7 @@
     "engine_pandoc": "Pandoc bevorzugen",
     "save_dest": "Speicherziel",
     "dest_source": "Gleicher Ordner wie Quelle",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "Benutzerdefinierten Ordner wählen...",
     "convert_btn_single": "1 Datei nach .{ext} konvertieren",
     "convert_btn_plural": "{count} Dateien nach .{ext} konvertieren",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · Software",
     "device_auto_fmt": "{short_tag} (Auto)",
     "route_step_single_hw": "{steps} Schritt · {engines} ({device})",
-    "route_step_plural_hw": "{steps} Schritte · {engines} ({device})"
+    "route_step_plural_hw": "{steps} Schritte · {engines} ({device})",
+    "tab_queue_base": "Konvertierungswarteschlange",
+    "tab_log_base": "Engine-Log"
   },
   "history": {
     "title": "Lokaler Download-Verlauf",
@@ -438,12 +443,13 @@
     "hide_details": "Technische Details ausblenden",
     "copy_details": "Details kopieren",
     "copied": "Kopiert!",
-    "refresh": "Aktualisieren"
+    "refresh": "Aktualisieren",
+    "fallback_cpu_x264": "Auf CPU (libx264) wechseln"
   },
   "updater": {
     "available_title": "Update verfügbar",
     "available_tag": "Update verfügbar: {tag}",
-    "available_msg": "Eine neuere Version von GGU_VDOD ist verfügbar. Jetzt herunterladen und installieren?",
+    "available_msg": "Eine neuere Version von AMEBA Studio ist verfügbar. Jetzt herunterladen und installieren?",
     "waiting": "Warten...",
     "downloading_title": "Update {tag} wird heruntergeladen...",
     "connecting": "Verbindung wird hergestellt...",
@@ -465,11 +471,11 @@
     "hide_window": "In den Tray ausblenden",
     "cancel_queue": "Aktive Warteschlange abbrechen",
     "open_folder": "Speicherordner öffnen",
-    "quit": "GGU_VDOD beenden",
-    "status_idle": "GGU_VDOD — Leerlauf",
-    "status_downloading": "GGU_VDOD — Lädt herunter ({active})",
-    "status_error": "GGU_VDOD — Aufmerksamkeit erforderlich",
-    "hidden_title": "GGU_VDOD läuft im Hintergrund",
+    "quit": "AMEBA Studio beenden",
+    "status_idle": "AMEBA Studio — Leerlauf",
+    "status_downloading": "AMEBA Studio — Lädt herunter ({active})",
+    "status_error": "AMEBA Studio — Aufmerksamkeit erforderlich",
+    "hidden_title": "AMEBA Studio läuft im Hintergrund",
     "hidden_body": "In den Systemtray minimiert. Klicken Sie auf das Tray-Symbol zum Wiederherstellen.",
     "completed_title": "Download-Warteschlange abgeschlossen",
     "completed_body": "{succeeded} Element(e) erfolgreich heruntergeladen.",
@@ -612,10 +618,12 @@
     "execute_now": "Jetzt ausführen"
   },
   "private_mode": {
-    "pill_label": "Privater Modus",
-    "tooltip_off": "Privater Modus (Aus) — Cache aktiviert",
-    "tooltip_on": "Privater Modus (Ein) — Kein Cache gespeichert",
-    "status_indicator": "Privat · Kein Cache gespeichert"
+    "pill_label": "Incognito-Modus",
+    "tooltip_off": "Incognito-Modus (Aus) — Cache aktiviert",
+    "tooltip_on": "Incognito-Modus (Ein) — Kein Cache gespeichert",
+    "status_indicator": "Privat · Kein Cache gespeichert",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "Incognito-Modus — nur RAM, kein Cache gespeichert"
   },
   "images": {
     "url_card_title": "Bild- & Galerie-URLs",
@@ -642,10 +650,10 @@
     "exif_stripped": "EXIF entfernt",
     "exif_kept": "EXIF erhalten",
     "engine_lbl": "Extraktions-Engine",
-    "engine_auto": "Auto (Stufe 1 -> 2 -> 3)",
-    "engine_gallery_dl": "Stufe 1: gallery-dl",
-    "engine_smart_scrape": "Stufe 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "Stufe 3: yt-dlp-Vorschaubilder",
+    "engine_auto": "Auto (Empfohlen)",
+    "engine_gallery_dl": "Galerie-Extraktor",
+    "engine_smart_scrape": "Web- & CDN-Skalierer",
+    "engine_yt_dlp": "Cover & Vorschaubilder",
     "save_as_lbl": "Speichern als",
     "save_original": "Original (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "Quelle: {value}",
     "zoom_exif": "Metadaten: {value}",
     "filtered_empty_title": "Keine Bilder entsprechen dem Auflösungsfilter",
-    "filtered_empty_hint": "Mindestauflösung senken oder Alle wählen, um alle Bilder anzuzeigen"
+    "filtered_empty_hint": "Mindestauflösung senken oder Alle wählen, um alle Bilder anzuzeigen",
+    "loading_title": "Wird geladen...",
+    "loading_hint": "Bilder und Medien werden gesucht...",
+    "scan_error_title": "Bilder konnten nicht geladen werden",
+    "scan_error_generic": "Bilder konnten nicht von der angegebenen URL extrahiert werden.",
+    "tab_queue_base": "Download-Warteschlange",
+    "tab_log_base": "Log-Stream"
   },
   "ameba_auth": {
     "welcome_title": "Willkommen bei AMEBA Studio",
@@ -725,7 +739,7 @@
     "resend_countdown": "Erneut senden ({seconds}s)",
     "resend_btn": "Code erneut senden",
     "change_email_btn": "Ändern",
-    "guest_prompt": "Nur ein schneller 720p-Download? Ohne Konto fortfahren",
+    "guest_prompt": "Als Gast fortfahren",
     "sign_in_pill": "Anmelden",
     "plan_free": "FREE",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "Kostenlos anmelden zum Freischalten",
     "gate_quota_title": "Tageskontingent erreicht",
     "gate_pro_title": "Pro-Funktion",
-    "pro_placeholder_msg": "Pro-Checkout (Schritt 4) folgt in Kürze: unbegrenzte Kontingente, 8 parallele Worker und Theme-Editor."
+    "pro_placeholder_msg": "Pro-Checkout (Schritt 4) folgt in Kürze: unbegrenzte Kontingente, 8 parallele Worker und Theme-Editor.",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

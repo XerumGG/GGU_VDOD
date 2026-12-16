@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, Q
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
+    QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -209,12 +209,10 @@ class MailpitTestInboxWidget(QWidget):
 
         from ...services.i18n import i18n, t
 
-        # Header Row: icon + title + inline status pill + subtitle left; action buttons right
-        header_row = QHBoxLayout()
-        header_row.setSpacing(12)
-
-        header_left = QVBoxLayout()
-        header_left.setSpacing(4)
+        # Header block: Row 1 = icon + title + status pill; Row 2 = subtitle + right-aligned action buttons
+        header_col = QVBoxLayout()
+        header_col.setContentsMargins(0, 0, 0, 0)
+        header_col.setSpacing(8)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
@@ -228,7 +226,10 @@ class MailpitTestInboxWidget(QWidget):
         self._update_status_label()
         title_row.addWidget(self.status_label)
         title_row.addStretch(1)
-        header_left.addLayout(title_row)
+        header_col.addLayout(title_row)
+
+        sub_and_actions = QHBoxLayout()
+        sub_and_actions.setSpacing(12)
 
         self.sub_label = QLabel(
             t("mailpit.subtitle", "Captures local test verification emails for user-owned staging sites (localhost, *.local, *.test). Never used for external public sites."),
@@ -236,29 +237,32 @@ class MailpitTestInboxWidget(QWidget):
         )
         self.sub_label.setObjectName("muted")
         self.sub_label.setWordWrap(True)
-        header_left.addWidget(self.sub_label)
-        header_row.addLayout(header_left, 1)
+        sub_and_actions.addWidget(self.sub_label, 1)
 
         # Right-aligned header actions
         header_actions = QHBoxLayout()
         header_actions.setSpacing(8)
 
         self.refresh_btn = QPushButton(t("mailpit.refresh_btn", "Refresh Inbox"), self)
+        self.refresh_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.refresh_btn.clicked.connect(self.trigger_poll)
 
         self.open_webui_btn = QPushButton(t("mailpit.open_webui_btn", "Open Mailpit Web UI (127.0.0.1:8025)"), self)
+        self.open_webui_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.open_webui_btn.setToolTip(f"Open Mailpit web dashboard ({self.client.base_url}) in your default web browser.")
         self.open_webui_btn.clicked.connect(self._open_webui)
 
         self.clear_btn = QPushButton(t("mailpit.clear_btn", "Clear Test Mailbox"), self)
         self.clear_btn.setObjectName("danger")
+        self.clear_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.clear_btn.clicked.connect(self._clear_mailbox)
 
         header_actions.addWidget(self.refresh_btn)
         header_actions.addWidget(self.open_webui_btn)
         header_actions.addWidget(self.clear_btn)
-        header_row.addLayout(header_actions)
-        layout.addLayout(header_row)
+        sub_and_actions.addLayout(header_actions)
+        header_col.addLayout(sub_and_actions)
+        layout.addLayout(header_col)
 
         # Horizontal 7:5 Splitter (Left: Message Table Card, Right: Email Content & Verification Links Card)
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -397,6 +401,7 @@ class MailpitTestInboxWidget(QWidget):
         worker.finished.connect(
             lambda t=worker: self._clear_worker_ref("_active_poll_thread", t)
         )
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _selected_message_id(self) -> str | None:
@@ -484,6 +489,7 @@ class MailpitTestInboxWidget(QWidget):
         self._active_detail_thread = worker
         worker.detail_ready.connect(self._on_message_detail)
         worker.finished.connect(self._on_detail_thread_finished)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_detail_thread_finished(self):
@@ -582,6 +588,7 @@ class MailpitTestInboxWidget(QWidget):
         worker.finished.connect(
             lambda t=worker: self._clear_worker_ref("_active_clear_thread", t)
         )
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_clear_completed(self, _ok: bool):

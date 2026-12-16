@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#139 إصدار التطوير : v0.4.8",
+    "title": "AMEBA Studio - برنامج تنزيل وتحويل الوسائط",
+    "dev_build": "#141 إصدار التطوير : v0.4.9",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -53,7 +53,7 @@
     "help_center": "مركز المساعدة",
     "platforms": "المنصات المدعومة...",
     "updates": "التحقق من التحديثات...",
-    "about_app": "حول GGU_VDOD",
+    "about_app": "حول AMEBA Studio",
     "import_file": "استيراد قائمة الروابط من ملف...",
     "import_clip": "استيراد الروابط من الحافظة",
     "export_failed": "تصدير الروابط الفاشلة...",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "إظهار/إخفاء الشريط الجانبي",
     "open_advanced": "خيارات متقدمة...",
     "focus_logs": "الانتقال إلى سجل العمليات",
-    "uninstall_app": "إلغاء تثبيت GGU_VDOD...",
+    "uninstall_app": "إلغاء تثبيت AMEBA Studio...",
     "developer_mode": "وضع المطور",
     "import_bookmarks": "استيراد إشارات المتصفح (.html)...",
     "clipboard_watcher": "مراقب الحافظة الذكي",
@@ -138,7 +138,9 @@
     "single_video_desc": "تجاهل معاملات قائمة التشغيل في الروابط الملصقة",
     "cancel_btn": "إلغاء",
     "open_folder_tooltip": "فتح مجلد الحفظ",
-    "converter": "المحول"
+    "converter": "المحول",
+    "copy_log_tooltip": "نسخ جميع أسطر السجل المرئية إلى الحافظة.",
+    "workspace_cleared": "تم مسح مساحة العمل"
   },
   "preview": {
     "prev": "السابق",
@@ -189,7 +191,8 @@
     "anonymous": "مجهول",
     "never": "أبدًا",
     "status_active": "نشط",
-    "status_expired": "منتهي الصلاحية"
+    "status_expired": "منتهي الصلاحية",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "البريد المحلي للاختبار (Mailpit)",
@@ -220,8 +223,8 @@
     "codec_desc": "إعادة ترميز الفيديو والصوت.",
     "res_desc": "تغيير الدقة ومعدل الإطارات.",
     "sample_desc": "تعديل تردد الصوت والقنوات.",
-    "center_title": "مركز المساعدة والدليل لـ GGU_VDOD",
-    "doc_header": "وثائق ودليل المستخدم لـ GGU_VDOD",
+    "center_title": "مركز المساعدة والدليل لـ AMEBA Studio",
+    "doc_header": "وثائق ودليل المستخدم لـ AMEBA Studio",
     "doc_subtitle": "دليل مرجعي للجلسات والاختبارات والتنزيل.",
     "tab_account": "الجلسات والبريد المحلي",
     "tab_download": "تنزيل الوسائط",
@@ -362,7 +365,7 @@
     "engine_pandoc": "تفضيل Pandoc",
     "save_dest": "وجهة الحفظ",
     "dest_source": "نفس مجلد الملف الأصلي",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "اختيار مجلد مخصص...",
     "convert_btn_single": "تحويل ملف واحد إلى .{ext}",
     "convert_btn_plural": "تحويل {count} ملفات إلى .{ext}",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · برمجي",
     "device_auto_fmt": "{short_tag} (تلقائي)",
     "route_step_single_hw": "خطوة واحدة ({steps}) · {engines} ({device})",
-    "route_step_plural_hw": "{steps} خطوات · {engines} ({device})"
+    "route_step_plural_hw": "{steps} خطوات · {engines} ({device})",
+    "tab_queue_base": "قائمة التحويل",
+    "tab_log_base": "سجل المحرك"
   },
   "history": {
     "title": "سجل التنزيلات المحلي",
@@ -438,12 +443,13 @@
     "hide_details": "إخفاء التفاصيل التقنية",
     "copy_details": "نسخ التفاصيل",
     "copied": "تم النسخ!",
-    "refresh": "تحديث"
+    "refresh": "تحديث",
+    "fallback_cpu_x264": "التبديل إلى المعالج (libx264)"
   },
   "updater": {
     "available_title": "يتوفر تحديث",
     "available_tag": "يتوفر تحديث: {tag}",
-    "available_msg": "يتوفر إصدار أحدث من GGU_VDOD. هل تريد تنزيله وتثبيته الآن؟",
+    "available_msg": "يتوفر إصدار أحدث من AMEBA Studio. هل تريد تنزيله وتثبيته الآن؟",
     "waiting": "في الانتظار...",
     "downloading_title": "جارٍ تنزيل التحديث {tag}...",
     "connecting": "جارٍ الاتصال...",
@@ -465,11 +471,11 @@
     "hide_window": "إخفاء إلى علبة النظام",
     "cancel_queue": "إلغاء قائمة الانتظار النشطة",
     "open_folder": "فتح مجلد الحفظ",
-    "quit": "إنهاء GGU_VDOD",
-    "status_idle": "GGU_VDOD — خامل",
-    "status_downloading": "GGU_VDOD — جارٍ التنزيل ({active})",
-    "status_error": "GGU_VDOD — يتطلب الانتباه",
-    "hidden_title": "GGU_VDOD يعمل في الخلفية",
+    "quit": "إنهاء AMEBA Studio",
+    "status_idle": "AMEBA Studio — خامل",
+    "status_downloading": "AMEBA Studio — جارٍ التنزيل ({active})",
+    "status_error": "AMEBA Studio — يتطلب الانتباه",
+    "hidden_title": "AMEBA Studio يعمل في الخلفية",
     "hidden_body": "تم التصغير إلى علبة النظام. انقر على أيقونة العلبة للاستعادة.",
     "completed_title": "اكتملت قائمة انتظار التنزيل",
     "completed_body": "تم تنزيل {succeeded} عنصر بنجاح.",
@@ -615,7 +621,9 @@
     "pill_label": "الوضع الخاص",
     "tooltip_off": "الوضع الخاص (متوقف) — التخزين المؤقت مفعل",
     "tooltip_on": "الوضع الخاص (مفعل) — لا يتم حفظ أي ذاكرة مؤقتة",
-    "status_indicator": "خاص · لا يتم حفظ أي ذاكرة مؤقتة"
+    "status_indicator": "خاص · لا يتم حفظ أي ذاكرة مؤقتة",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "وضع التصفح المتخفي — في الذاكرة فقط، لا يتم حفظ ذاكرة مؤقتة"
   },
   "images": {
     "url_card_title": "روابط الصور والمعارض",
@@ -642,10 +650,10 @@
     "exif_stripped": "تمت إزالة EXIF",
     "exif_kept": "الاحتفاظ بـ EXIF",
     "engine_lbl": "محرك الاستخراج",
-    "engine_auto": "تلقائي (المستوى 1 -> 2 -> 3)",
-    "engine_gallery_dl": "المستوى 1: gallery-dl",
-    "engine_smart_scrape": "المستوى 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "المستوى 3: صور yt-dlp المصغرة",
+    "engine_auto": "تلقائي (موصى به)",
+    "engine_gallery_dl": "مستخرج المعارض",
+    "engine_smart_scrape": "مُحسِّن الويب وCDN",
+    "engine_yt_dlp": "الأغلفة والصور المصغرة",
     "save_as_lbl": "حفظ باسم",
     "save_original": "الأصلي (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "المصدر: {value}",
     "zoom_exif": "البيانات الوصفية: {value}",
     "filtered_empty_title": "لا توجد صور تطابق مرشح الدقة",
-    "filtered_empty_hint": "اختر دقة أقل أو الكل لعرض جميع الصور المكتشفة"
+    "filtered_empty_hint": "اختر دقة أقل أو الكل لعرض جميع الصور المكتشفة",
+    "loading_title": "جارٍ التحميل...",
+    "loading_hint": "جارٍ اكتشاف الصور وأصول الوسائط...",
+    "scan_error_title": "تعذر تحميل الصور",
+    "scan_error_generic": "فشل استخراج الصور من الرابط المحدد.",
+    "tab_queue_base": "قائمة التنزيل",
+    "tab_log_base": "سجل العمليات"
   },
   "ameba_auth": {
     "welcome_title": "مرحبًا بك في AMEBA Studio",
@@ -725,7 +739,7 @@
     "resend_countdown": "إعادة الإرسال ({seconds}s)",
     "resend_btn": "إعادة إرسال الرمز",
     "change_email_btn": "تغيير",
-    "guest_prompt": "تريد تنزيل 720p سريع فقط؟ المتابعة بدون حساب",
+    "guest_prompt": "المتابعة كضيف",
     "sign_in_pill": "تسجيل الدخول",
     "plan_free": "مجاني",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "سجّل الدخول مجانًا للفتح",
     "gate_quota_title": "تم الوصول إلى الحد اليومي المجاني",
     "gate_pro_title": "ميزة خطة Pro",
-    "pro_placeholder_msg": "الدفع لخطة Pro (الخطوة 4) قادم قريبًا: حصص غير محدودة و8 مهام متزامنة ومحرر السمات المخصص."
+    "pro_placeholder_msg": "الدفع لخطة Pro (الخطوة 4) قادم قريبًا: حصص غير محدودة و8 مهام متزامنة ومحرر السمات المخصص.",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

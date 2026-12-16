@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from PySide6.QtCore import (
@@ -109,6 +110,8 @@ class AnimatedToggleSwitch(QAbstractButton):
         self.setCheckable(True)
         self.setText(text)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self._offset = 0.0
         self._anim = QPropertyAnimation(self, b"_thumb_offset", self)
@@ -187,6 +190,12 @@ class AnimatedToggleSwitch(QAbstractButton):
         painter.setBrush(fill_color)
         painter.drawRoundedRect(track_rect, radius, radius)
 
+        if self.hasFocus() and enabled:
+            focus_pen = QPen(QColor(tokens["accent"]), 1.5)
+            painter.setPen(focus_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(track_rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
         thumb_d = 13.0
         min_x = 3.0
         max_x = self._TRACK_W - 3.0 - thumb_d
@@ -231,6 +240,7 @@ class NavigationRail(QFrame):
 
     page_selected = Signal(int)
     advanced_requested = Signal()
+    account_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -248,6 +258,9 @@ class NavigationRail(QFrame):
         self._image_engine_gallery_dl = False
         self._image_engine_http2 = True
         self._image_engine_status_text = ""
+        self._account_label = ""
+        self._account_tier = "anonymous"
+        self._account_tooltip = ""
         self._applying_theme = False
         self._i18n_connected = False
 
@@ -382,38 +395,19 @@ class NavigationRail(QFrame):
         root.addWidget(self._footer_sep)
         root.addSpacing(2)
 
-        # Advanced drawer trigger button + override count badge
+        # Settings (Advanced) drawer trigger button + override count badge
         self.advanced_btn, adv_inner = self._make_nav_button(None)
+        self.advanced_btn.setObjectName("SidebarSettingsBtn")
         self.advanced_badge = self._make_badge_pill()
         adv_inner.addWidget(self.advanced_badge)
         self.advanced_btn.clicked.connect(self.advanced_requested.emit)
         root.addWidget(self.advanced_btn)
 
-        # FFmpeg compact status row
-        self.ffmpeg_row_widget = QWidget(self)
-        self.ffmpeg_row_widget.setStyleSheet("background: transparent;")
-        ff_row = QHBoxLayout(self.ffmpeg_row_widget)
-        ff_row.setContentsMargins(10, 4, 8, 2)
-        ff_row.setSpacing(8)
-        self.ffmpeg_dot = self._make_dot()
-        self.ffmpeg_label = QLabel(self.ffmpeg_row_widget)
-        self.ffmpeg_label.setObjectName("muted")
-        ff_row.addWidget(self.ffmpeg_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        ff_row.addWidget(self.ffmpeg_label, 1, Qt.AlignmentFlag.AlignVCenter)
-        root.addWidget(self.ffmpeg_row_widget)
-
-        # Image engine compact status row
-        self.image_engine_row_widget = QWidget(self)
-        self.image_engine_row_widget.setStyleSheet("background: transparent;")
-        img_row = QHBoxLayout(self.image_engine_row_widget)
-        img_row.setContentsMargins(8, 2, 4, 2)
-        img_row.setSpacing(6)
-        self.image_engine_dot = self._make_dot()
-        self.image_engine_label = QLabel(self.image_engine_row_widget)
-        self.image_engine_label.setObjectName("muted")
-        img_row.addWidget(self.image_engine_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        img_row.addWidget(self.image_engine_label, 1, Qt.AlignmentFlag.AlignVCenter)
-        root.addWidget(self.image_engine_row_widget)
+        # Account / Profile avatar button directly below Settings at the very bottom
+        self.account_btn, _acc_inner = self._make_nav_button(None)
+        self.account_btn.setObjectName("SidebarAccountBtn")
+        self.account_btn.clicked.connect(self.account_requested.emit)
+        root.addWidget(self.account_btn)
 
         self._nav_buttons = (
             self.downloader_btn,
@@ -476,8 +470,6 @@ class NavigationRail(QFrame):
 
         self.workspace_header.setVisible(not compact)
         self._sync_developer_visibility()
-        self.ffmpeg_label.setVisible(not compact)
-        self.image_engine_label.setVisible(not compact)
         self._apply_button_labels()
         self._update_badges()
         self.refresh_theme()
@@ -491,7 +483,7 @@ class NavigationRail(QFrame):
         self._update_badges()
 
     def _sync_developer_visibility(self) -> None:
-        show_dev = bool(getattr(self, "_developer_mode", False))
+        show_dev = os.environ.get("AMEBA_DEV_UI", "").strip() == "1"
         if hasattr(self, "developer_header"):
             self.developer_header.setVisible(show_dev and not self._compact)
         if hasattr(self, "inbox_btn"):
@@ -523,23 +515,13 @@ class NavigationRail(QFrame):
 
     def set_ffmpeg_ready(self, ready: bool) -> None:
         self._ffmpeg_ready = bool(ready)
-        self._apply_ffmpeg_text()
-        self.refresh_theme()
 
     def _detect_default_image_engines(self) -> None:
-        try:
-            from ...image_downloader import detect_image_engines
-
-            engines = detect_image_engines()
-            if isinstance(engines, dict):
-                self._image_engine_gallery_dl = bool(engines.get("gallery_dl", False))
-                self._image_engine_http2 = bool(engines.get("httpx", False) or engines.get("curl_cffi", True))
-        except Exception:
-            self._image_engine_gallery_dl = False
-            self._image_engine_http2 = True
+        self._image_engine_gallery_dl = False
+        self._image_engine_http2 = True
 
     def set_image_engine_status(self, status_or_engines=None, http2: bool = True) -> None:
-        """Update the footer image-engine readiness indicator from a dict, string, or bool."""
+        """Retain state for backwards compatibility; sidebar footer status rows are removed in v3.2."""
         if isinstance(status_or_engines, dict):
             self._image_engine_gallery_dl = bool(status_or_engines.get("gallery_dl", False))
             self._image_engine_http2 = bool(
@@ -552,7 +534,13 @@ class NavigationRail(QFrame):
             self._image_engine_gallery_dl = bool(status_or_engines)
             self._image_engine_http2 = bool(http2)
             self._image_engine_status_text = ""
-        self._apply_image_engine_text()
+
+    def set_account_status(self, label: str, *, tier: str = "anonymous", tooltip: str = "") -> None:
+        """Update bottom-left Account / Profile button label, tier icon, and tooltip."""
+        self._account_label = str(label or "").strip()
+        self._account_tier = str(tier or "anonymous").strip().lower()
+        self._account_tooltip = str(tooltip or "").strip()
+        self._apply_button_labels()
         self.refresh_theme()
 
     def _update_badges(self) -> None:
@@ -572,7 +560,8 @@ class NavigationRail(QFrame):
         self.advanced_badge.setText(str(self._advanced_override_count))
         self.advanced_badge.setVisible(not compact and self._advanced_override_count > 0)
 
-        self.mailpit_dot.setVisible(self._developer_mode and not compact)
+        show_dev = os.environ.get("AMEBA_DEV_UI", "").strip() == "1"
+        self.mailpit_dot.setVisible(show_dev and not compact)
 
     def _apply_button_labels(self) -> None:
         dl_text = t("nav.downloader", "Downloader")
@@ -581,6 +570,7 @@ class NavigationRail(QFrame):
         conv_text = t("nav.converter", "Converter")
         inbox_text = t("nav.test_inbox", "Test Inbox")
         adv_text = t("nav.advanced_options", "Advanced")
+        acc_text = self._account_label or t("ameba_auth.sign_in_pill", "Sign In")
 
         pairs = (
             (self.downloader_btn, dl_text),
@@ -593,33 +583,9 @@ class NavigationRail(QFrame):
         for btn, label in pairs:
             btn.setToolTip(label)
             btn.setText("" if self._compact else f"  {label}")
-
-    def _apply_ffmpeg_text(self) -> None:
-        label = (
-            t("nav.ffmpeg_ready", "FFmpeg ready")
-            if self._ffmpeg_ready
-            else t("nav.ffmpeg_missing", "FFmpeg missing")
-        )
-        self.ffmpeg_label.setText(label)
-        self.ffmpeg_row_widget.setToolTip(label)
-
-    def _apply_image_engine_text(self) -> None:
-        if self._image_engine_status_text:
-            label = self._image_engine_status_text
-        elif self._image_engine_gallery_dl:
-            label = (
-                t("nav.image_engine_gallery_dl", "gallery-dl + HTTP/2 ready")
-                if self._image_engine_http2
-                else t("nav.image_engine_gallery_dl_basic", "gallery-dl ready")
-            )
-        else:
-            label = (
-                t("nav.image_engine_smart", "Smart Scrape + HTTP/2 ready")
-                if self._image_engine_http2
-                else t("nav.image_engine_smart_basic", "Smart Scrape ready")
-            )
-        self.image_engine_label.setText(label)
-        self.image_engine_row_widget.setToolTip(label)
+        if hasattr(self, "account_btn"):
+            self.account_btn.setToolTip(self._account_tooltip or acc_text)
+            self.account_btn.setText("" if self._compact else f"  {acc_text}")
 
     def retranslate_ui(self) -> None:
         if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "workspace_header", None)):
@@ -629,8 +595,6 @@ class NavigationRail(QFrame):
         self.developer_header.setText(t("nav.developer_section", "DEVELOPER"))
         self.collapse_btn.setToolTip(t("menu.toggle_sidebar", "Toggle sidebar"))
         self._apply_button_labels()
-        self._apply_ffmpeg_text()
-        self._apply_image_engine_text()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -675,20 +639,6 @@ class NavigationRail(QFrame):
             mailpit_color = tokens["success"] if self._mailpit_online else tokens["subtle"]
             self.mailpit_dot.setStyleSheet(f"background: {mailpit_color}; border-radius: 4px; border: none;")
 
-            ffmpeg_color = tokens["success"] if self._ffmpeg_ready else tokens["warn"]
-            self.ffmpeg_dot.setStyleSheet(f"background: {ffmpeg_color}; border-radius: 4px; border: none;")
-
-            img_engine_color = (
-                tokens["success"]
-                if (self._image_engine_http2 or self._image_engine_gallery_dl)
-                else tokens["warn"]
-            )
-            self.image_engine_dot.setStyleSheet(f"background: {img_engine_color}; border-radius: 4px; border: none;")
-            footer_pt = max(7, font_tokens["pt_sm"] - 1)
-            self.image_engine_label.setStyleSheet(
-                f"color: {tokens['muted']}; font-size: {footer_pt}pt; background: transparent;"
-            )
-
             self._footer_sep.setStyleSheet(f"background: {tokens['border']}; border: none;")
             self.collapse_btn.setIcon(_sidebar_toggle_icon(tokens["muted"], self._compact, size=16))
 
@@ -701,6 +651,10 @@ class NavigationRail(QFrame):
                 (self.advanced_btn, "settings"),
             ):
                 btn.setIcon(themed_icon(icon_name, theme=active_theme, color=tokens["text"], size=18))
+            if hasattr(self, "account_btn"):
+                acc_icon = "pro_star" if self._account_tier == "pro" else "account_badge"
+                acc_color = tokens["accent"] if self._account_tier == "pro" else tokens["text"]
+                self.account_btn.setIcon(themed_icon(acc_icon, theme=active_theme, color=acc_color, size=18))
         finally:
             self._applying_theme = False
 

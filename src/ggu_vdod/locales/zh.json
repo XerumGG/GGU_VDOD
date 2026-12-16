@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - 媒体下载与转换器",
-    "dev_build": "#139 开发版本 : v0.4.8",
+    "title": "AMEBA Studio - 媒体下载与转换器",
+    "dev_build": "#141 开发版本 : v0.4.9",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -53,7 +53,7 @@
     "help_center": "帮助中心",
     "platforms": "支持的平台与解析器...",
     "updates": "检查更新与依赖项...",
-    "about_app": "关于 GGU_VDOD",
+    "about_app": "关于 AMEBA Studio",
     "import_file": "从文件导入链接列表...",
     "import_clip": "从剪贴板导入链接",
     "export_failed": "导出失败的链接...",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "切换侧边栏",
     "open_advanced": "高级选项...",
     "focus_logs": "聚焦活动日志",
-    "uninstall_app": "卸载 GGU_VDOD...",
+    "uninstall_app": "卸载 AMEBA Studio...",
     "developer_mode": "开发者模式",
     "import_bookmarks": "导入浏览器书签 (.html)...",
     "clipboard_watcher": "智能剪贴板监控",
@@ -138,7 +138,9 @@
     "single_video_desc": "忽略粘贴链接中的播放列表参数",
     "cancel_btn": "取消",
     "open_folder_tooltip": "打开保存文件夹",
-    "converter": "格式转换"
+    "converter": "格式转换",
+    "copy_log_tooltip": "将所有可见日志行复制到剪贴板。",
+    "workspace_cleared": "工作区已清空"
   },
   "preview": {
     "prev": "上一个",
@@ -189,7 +191,8 @@
     "anonymous": "匿名",
     "never": "永不",
     "status_active": "有效",
-    "status_expired": "已过期"
+    "status_expired": "已过期",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "本地测试收件箱 (Mailpit - 仅限测试环境)",
@@ -220,8 +223,8 @@
     "codec_desc": "重新编码视频 (H.264, H.265 等) 并设置目标码率。",
     "res_desc": "覆盖输出视频分辨率和帧率 (如 60 FPS)。",
     "sample_desc": "调整音频采样率和声道设置。",
-    "center_title": "GGU_VDOD 帮助中心与指南",
-    "doc_header": "GGU_VDOD 文档与用户指南",
+    "center_title": "AMEBA Studio 帮助中心与指南",
+    "doc_header": "AMEBA Studio 文档与用户指南",
     "doc_subtitle": "账户会话、本地测试和下载转换参考指南。",
     "tab_account": "账户会话与本地收件箱",
     "tab_download": "下载媒体",
@@ -362,7 +365,7 @@
     "engine_pandoc": "优先使用 Pandoc",
     "save_dest": "保存位置",
     "dest_source": "与源文件同一文件夹",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "选择自定义文件夹...",
     "convert_btn_single": "将 1 个文件转换为 .{ext}",
     "convert_btn_plural": "将 {count} 个文件转换为 .{ext}",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · 软件",
     "device_auto_fmt": "{short_tag} (自动)",
     "route_step_single_hw": "{steps} 步 · {engines} ({device})",
-    "route_step_plural_hw": "{steps} 步 · {engines} ({device})"
+    "route_step_plural_hw": "{steps} 步 · {engines} ({device})",
+    "tab_queue_base": "转换队列",
+    "tab_log_base": "引擎日志"
   },
   "history": {
     "title": "本地下载历史记录",
@@ -438,12 +443,13 @@
     "hide_details": "隐藏技术详情",
     "copy_details": "复制详情",
     "copied": "已复制！",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "fallback_cpu_x264": "切换至 CPU (libx264)"
   },
   "updater": {
     "available_title": "有可用更新",
     "available_tag": "有可用更新：{tag}",
-    "available_msg": "有新版本的 GGU_VDOD 可用。是否立即下载并安装？",
+    "available_msg": "有新版本的 AMEBA Studio 可用。是否立即下载并安装？",
     "waiting": "等待中...",
     "downloading_title": "正在下载更新 {tag}...",
     "connecting": "正在连接...",
@@ -465,11 +471,11 @@
     "hide_window": "隐藏到托盘",
     "cancel_queue": "取消活动队列",
     "open_folder": "打开保存文件夹",
-    "quit": "退出 GGU_VDOD",
-    "status_idle": "GGU_VDOD — 空闲",
-    "status_downloading": "GGU_VDOD — 正在下载 ({active})",
-    "status_error": "GGU_VDOD — 需要注意",
-    "hidden_title": "GGU_VDOD 正在后台运行",
+    "quit": "退出 AMEBA Studio",
+    "status_idle": "AMEBA Studio — 空闲",
+    "status_downloading": "AMEBA Studio — 正在下载 ({active})",
+    "status_error": "AMEBA Studio — 需要注意",
+    "hidden_title": "AMEBA Studio 正在后台运行",
     "hidden_body": "已最小化到系统托盘。点击托盘图标以恢复窗口。",
     "completed_title": "下载队列已完成",
     "completed_body": "已成功下载 {succeeded} 个项目。",
@@ -615,7 +621,9 @@
     "pill_label": "隐私模式",
     "tooltip_off": "隐私模式（关闭）— 已启用缓存",
     "tooltip_on": "隐私模式（开启）— 不保存缓存",
-    "status_indicator": "隐私 · 不保存缓存"
+    "status_indicator": "隐私 · 不保存缓存",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "无痕模式 — 仅限内存，不保存缓存"
   },
   "images": {
     "url_card_title": "图片与图库链接",
@@ -642,10 +650,10 @@
     "exif_stripped": "已清除 EXIF",
     "exif_kept": "保留 EXIF",
     "engine_lbl": "提取引擎",
-    "engine_auto": "自动 (层级 1 -> 2 -> 3)",
-    "engine_gallery_dl": "层级 1: gallery-dl",
-    "engine_smart_scrape": "层级 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "层级 3: yt-dlp 缩略图",
+    "engine_auto": "自动（推荐）",
+    "engine_gallery_dl": "图库提取器",
+    "engine_smart_scrape": "网页与 CDN 原图还原",
+    "engine_yt_dlp": "封面与缩略图",
     "save_as_lbl": "保存格式",
     "save_original": "原图 (Raw)",
     "save_png": "PNG",
@@ -704,7 +712,13 @@
     "zoom_tier": "来源: {value}",
     "zoom_exif": "元数据: {value}",
     "filtered_empty_title": "没有符合分辨率过滤条件的图片",
-    "filtered_empty_hint": "降低最小分辨率过滤或选择全部以查看所有图片"
+    "filtered_empty_hint": "降低最小分辨率过滤或选择全部以查看所有图片",
+    "loading_title": "正在加载...",
+    "loading_hint": "正在发现图片和媒体资源...",
+    "scan_error_title": "无法加载图片",
+    "scan_error_generic": "无法从提供的 URL 提取图片。",
+    "tab_queue_base": "下载队列",
+    "tab_log_base": "日志流"
   },
   "ameba_auth": {
     "welcome_title": "欢迎使用 AMEBA Studio",
@@ -725,7 +739,7 @@
     "resend_countdown": "重新发送 ({seconds}s)",
     "resend_btn": "重新发送验证码",
     "change_email_btn": "更换",
-    "guest_prompt": "只想快速下载 720p 视频？免登录继续使用",
+    "guest_prompt": "以访客身份继续",
     "sign_in_pill": "登录",
     "plan_free": "免费版",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "免费登录即可解锁",
     "gate_quota_title": "今日免费配额已用完",
     "gate_pro_title": "Pro 专属功能",
-    "pro_placeholder_msg": "Pro 支付网关（第 4 步）即将上线。升级 Pro 将解锁无限配额、8 并发任务与自定义主题编辑器。"
+    "pro_placeholder_msg": "Pro 支付网关（第 4 步）即将上线。升级 Pro 将解锁无限配额、8 并发任务与自定义主题编辑器。",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

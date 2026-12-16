@@ -1,4 +1,4 @@
-"""Shared Qt theme, bundled font loading, and typography policy for GGU_VDOD.
+"""Shared Qt theme, bundled font loading, and typography policy for AMEBA Studio.
 
 The theme system is intentionally semantic: widgets consume roles such as
 bg/sidebar_bg/panel_bg/surface_2/text/accent instead of hard-coded colors.
@@ -7,6 +7,7 @@ the user switches themes.
 """
 
 from copy import deepcopy
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -25,158 +26,170 @@ from ...config.paths import get_app_dir
 # text instead of pure white.
 
 DEFAULT_THEME = {
-    "window_background": "#000000",
-    "panel_background": "#000000",
-    "input_background": "#08030356",
-    "log_background": "#0f1116",
-    "text": "#ffffff",
-    "muted_text": "#939597",
-    "border": "#303540",
-    "accent": "#676767",
-    "accent_hover": "#2b2a2aff",
+    "window_background": "#0d0f14",
+    "panel_background": "#13161d",
+    "input_background": "#0e1016",
+    "log_background": "#0b0d11",
+    "text": "#eceef2",
+    "muted_text": "#9aa1b2",
+    "border": "#212530",
+    "accent": "#6670b8",
+    "accent_hover": "#747fc9",
     "accent_text": "#ffffff",
-    "success": "#70d6a0",
-    "warning": "#efc77c",
-    "media_background": "#101014",
+    "success": "#4ade80",
+    "warning": "#facc15",
+    "media_background": "#1a1e27",
 }
 
 THEME_PRESETS = {
-    # Balanced everyday dark theme.  This is the recommended default.
+    # Balanced everyday dark theme with 4-step surface elevation.
     "Dark": DEFAULT_THEME,
-    # Clean light theme.  Slightly warm neutrals prevent the starkness of
-    # pure white while retaining strong text contrast.
+    # Clean light theme.
     "White": {
         **DEFAULT_THEME,
         "window_background": "#ffffff",
-        "panel_background": "#ffffff",
-        "input_background": "#eff5f5",
-        "log_background": "#f5f5f699",
-        "text": "#0F0E0E",
-        "muted_text": "#333334",
-        "border": "#abafb7",
-        "accent": "#565758",
-        "accent_hover": "#2a2a2b",
+        "panel_background": "#f8f9fc",
+        "input_background": "#ffffff",
+        "log_background": "#f6f7fa",
+        "text": "#111318",
+        "muted_text": "#4b5563",
+        "border": "#e2e6ee",
+        "accent": "#4f5bd5",
+        "accent_hover": "#434ec4",
         "accent_text": "#ffffff",
-        "success": "#1D2A24",
+        "success": "#166534",
         "warning": "#9a6d00",
-        "media_background": "#AEAEB0",
+        "media_background": "#edf0f5",
     },
-    # Low-saturation dark grey for long sessions / reduced visual fatigue.
+    # Low-saturation slate grey for long sessions / reduced visual fatigue.
     "Grey": {
         **DEFAULT_THEME,
-        "window_background": "#191a1d",
-        "panel_background": "#191a1d",
-        "input_background": "#282a2e",
-        "log_background": "#151619",
-        "text": "#c2c4cd",
-        "muted_text": "#96989e",
-        "border": "#36383d",
-        "accent": "#a7a9ad",
-        "accent_hover": "#e3e6eb",
-        "accent_text": "#17181b",
+        "window_background": "#242830",
+        "panel_background": "#2b303a",
+        "input_background": "#22262e",
+        "log_background": "#1f2228",
+        "text": "#f1f3f5",
+        "muted_text": "#b4bcc8",
+        "border": "#3b414e",
+        "accent": "#7480c4",
+        "accent_hover": "#838fd4",
+        "accent_text": "#ffffff",
         "success": "#56ce8c",
         "warning": "#efc77c",
+        "media_background": "#343a46",
     },
-    # Softer light-grey theme with stronger surface separation and readability.
+    # Softer light-grey theme with clean surface separation and readability.
     "Light Grey": {
         **DEFAULT_THEME,
-        "window_background": "#d6d6d7",
-        "panel_background": "#d6d6d7",
-        "input_background": "#e2e6eb",
-        "log_background": "#e8ebef",
-        "text": "#17191c",
-        "muted_text": "#4f565f",
-        "border": "#aeb5bd",
-        "accent": "#4b5563",
-        "accent_hover": "#303844",
+        "window_background": "#eef0f4",
+        "panel_background": "#f6f7f9",
+        "input_background": "#ffffff",
+        "log_background": "#e8ebf0",
+        "text": "#171a21",
+        "muted_text": "#4a5262",
+        "border": "#d4d9e2",
+        "accent": "#525fa8",
+        "accent_hover": "#445096",
         "accent_text": "#ffffff",
         "success": "#1b5e3a",
         "warning": "#8a5a00",
+        "media_background": "#dfe3ea",
     },
     "Orange": {
         **DEFAULT_THEME,
-        "accent": "#f2a35a",
-        "accent_hover": "#dc8740",
-        "accent_text": "#21170e",
+        "window_background": "#17120e",
+        "panel_background": "#1f1813",
+        "input_background": "#14100d",
+        "log_background": "#140f0c",
+        "text": "#eceef2",
+        "muted_text": "#b0a39a",
+        "border": "#322821",
+        "accent": "#ea7a32",
+        "accent_hover": "#f58a42",
+        "accent_text": "#120c08",
+        "success": "#56ce8c",
+        "warning": "#f5b951",
+        "media_background": "#2a211a",
     },
     "Yellow": {
         **DEFAULT_THEME,
-        "window_background": "#171717",
-        "panel_background": "#1e1e1e",
-        "input_background": "#282820",
-        "log_background": "#121212",
+        "window_background": "#18160d",
+        "panel_background": "#211f13",
+        "input_background": "#14130c",
+        "log_background": "#14130b",
         "text": "#f2f2ee",
         "muted_text": "#b8b8a8",
-        "border": "#4a4938",
-        "accent": "#f6c945",
-        "accent_hover": "#d9aa24",
-        "accent_text": "#17130a",
+        "border": "#353222",
+        "accent": "#e0b83a",
+        "accent_hover": "#ecc64d",
+        "accent_text": "#141208",
         "success": "#72d39a",
         "warning": "#f0b429",
-        "media_background": "#1a1a17",
+        "media_background": "#2c2919",
     },
     "Midnight Blue": {
         **DEFAULT_THEME,
-        "window_background": "#020B1C",
-        "panel_background": "#020B1C",
-        "input_background": "#202c43",
-        "log_background": "#0c1220",
+        "window_background": "#0b1224",
+        "panel_background": "#111a31",
+        "input_background": "#0a1020",
+        "log_background": "#090e1c",
         "text": "#e7edf8",
         "muted_text": "#9ba8bc",
-        "border": "#34425a",
-        "accent": "#79a8ff",
-        "accent_hover": "#456bb3",
-        "accent_text": "#0d1628",
+        "border": "#212d4a",
+        "accent": "#4c82f7",
+        "accent_hover": "#6293ff",
+        "accent_text": "#ffffff",
         "success": "#6ce8a8",
         "warning": "#8f81e8",
+        "media_background": "#182442",
     },
     "Soft Rose": {
         **DEFAULT_THEME,
-        "window_background": "#271D22",
-        "panel_background": "#271D22",
-        "input_background": "#513944",
-        "log_background": "#301824",
+        "window_background": "#1c1216",
+        "panel_background": "#24171d",
+        "input_background": "#170e12",
+        "log_background": "#180f13",
         "text": "#f0e7ea",
         "muted_text": "#b39da4",
-        "border": "#46343b",
-        "accent": "#e7a0b5",
-        "accent_hover": "#dc5983",
-        "accent_text": "#26151c",
+        "border": "#39272f",
+        "accent": "#e06d8c",
+        "accent_hover": "#ee7f9d",
+        "accent_text": "#ffffff",
         "success": "#80e5a8",
         "warning": "#f79efa",
-        "media_background": "#301128",
+        "media_background": "#301f27",
     },
     "Purple": {
         **DEFAULT_THEME,
-        "window_background": "#1d1928",
-        "panel_background": "#1d1928",
-        "input_background": "#272033",
-        "log_background": "#1c1129",
+        "window_background": "#140f21",
+        "panel_background": "#1b152c",
+        "input_background": "#100c1a",
+        "log_background": "#110d1b",
         "text": "#eeeaf7",
         "muted_text": "#9288ab",
-        "border": "#393047",
-        "accent": "#b79cff",
-        "accent_hover": "#765bc1",
-        "accent_text": "#17111f",
+        "border": "#2d2545",
+        "accent": "#9568f0",
+        "accent_hover": "#a77df8",
+        "accent_text": "#ffffff",
         "success": "#7ee8a7",
         "warning": "#be90f3",
-        "media_background": "#210a2b",
+        "media_background": "#251d3b",
     },
     "Natural Green": {
         **DEFAULT_THEME,
-        "window_background": "#101613",
-        "panel_background": "#101613",
-        "input_background": "#1d2720",
-        "log_background": "#04130a",
+        "window_background": "#0f1913",
+        "panel_background": "#15221a",
+        "input_background": "#0c1510",
+        "log_background": "#0c140f",
         "text": "#dcefe2",
         "muted_text": "#91ab98",
-        "border": "#30483a",
-        "accent": "#5bd48a",
-        "accent_hover": "#2c814e",
-        "accent_text": "#0c1a11",
+        "border": "#24372b",
+        "accent": "#3eb478",
+        "accent_hover": "#4cc788",
+        "accent_text": "#06140c",
         "success": "#7ee8a7",
         "warning": "#d8c17b",
-        "media_background": "#0a1a0d",
+        "media_background": "#1d2e23",
     },
 }
 
@@ -382,9 +395,122 @@ def _rgba_string(hex_color: str, alpha: float) -> str:
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
 
 
-def theme_palette_tokens(theme=None):
-    """Return normalized theme colors plus derived surface, status, and uppercase tokens."""
-    colors = normalize_theme(theme)
+def _shift_incognito_color(
+    hex_color: str,
+    *,
+    desat_factor: float = 0.55,
+    darken_target: str = "#07080c",
+    darken_weight: float = 0.34,
+) -> str:
+    """Desaturate and deepen *hex_color* toward *darken_target* for Incognito mode."""
+    c = QColor(hex_color)
+    h, s, lightness, a = c.getHslF()
+    if h >= 0.0:
+        c.setHslF(h, max(0.0, min(1.0, s * desat_factor)), lightness, a)
+    desat_hex = c.name(QColor.NameFormat.HexRgb).lower()
+    return _blend_hex(desat_hex, darken_target, darken_weight)
+
+
+def build_incognito_theme(base_theme=None) -> dict[str, str]:
+    """Derive a deeper, slightly desaturated Incognito theme from *base_theme*.
+
+    Shifts ``bg_shell`` (``log_background``), ``bg_canvas`` (``window_background``),
+    ``bg_card`` (``panel_background``), ``bg_input`` (``input_background``), and
+    ``media_background`` darker and slightly desaturated while muting ``accent``
+    and preserving readable contrast. Restoring the original theme when Incognito
+    turns off simply re-applies the caller's saved *base_theme*.
+    """
+    base = normalize_theme(base_theme)
+    bg_q = QColor(base["window_background"])
+    is_light = bg_q.lightness() > 128
+
+    # Derive a stealthy cool-charcoal anchor tinted slightly by the base accent hue
+    muted_accent = _shift_incognito_color(
+        base["accent"],
+        desat_factor=0.58,
+        darken_target="#12141c",
+        darken_weight=0.24 if not is_light else 0.32,
+    )
+    anchor = "#050608"
+
+    if is_light:
+        # Light themes transition into a cohesive dark stealth palette preserving hue DNA
+        bg_shell = _blend_hex("#090b0f", muted_accent, 0.05)
+        bg_input = _blend_hex("#0d1016", muted_accent, 0.06)
+        bg_canvas = _blend_hex("#10131a", muted_accent, 0.06)
+        bg_card = _blend_hex("#161a23", muted_accent, 0.07)
+        media_bg = _blend_hex("#1c212c", muted_accent, 0.08)
+        border = _blend_hex("#252b38", muted_accent, 0.10)
+        text = "#e4e7ee"
+        muted_text = "#8f98aa"
+    else:
+        bg_shell = _shift_incognito_color(
+            base["log_background"], desat_factor=0.50, darken_target=anchor, darken_weight=0.40
+        )
+        bg_input = _shift_incognito_color(
+            base["input_background"], desat_factor=0.50, darken_target=anchor, darken_weight=0.36
+        )
+        bg_canvas = _shift_incognito_color(
+            base["window_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.34
+        )
+        bg_card = _shift_incognito_color(
+            base["panel_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.28
+        )
+        media_bg = _shift_incognito_color(
+            base["media_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.26
+        )
+        border = _shift_incognito_color(
+            base["border"], desat_factor=0.50, darken_target=anchor, darken_weight=0.22
+        )
+        text = _blend_hex(base["text"], "#e6e9f0", 0.25)
+        if _contrast_ratio(QColor(text), QColor(bg_card)) < 7.0:
+            text = "#e6e9f0"
+        muted_text = _shift_incognito_color(
+            base["muted_text"], desat_factor=0.55, darken_target="#8892a6", darken_weight=0.30
+        )
+        if _contrast_ratio(QColor(muted_text), QColor(bg_card)) < 3.8:
+            muted_text = _blend_hex(muted_text, text, 0.35)
+
+    accent_hover = _blend_hex(muted_accent, "#ffffff", 0.10)
+    accent_text = (
+        "#0e1116"
+        if _contrast_ratio(QColor("#0e1116"), QColor(muted_accent))
+        >= _contrast_ratio(QColor("#ffffff"), QColor(muted_accent))
+        else "#ffffff"
+    )
+    success = _shift_incognito_color(
+        base["success"], desat_factor=0.65, darken_target="#1a2e24", darken_weight=0.14
+    )
+    warning = _shift_incognito_color(
+        base["warning"], desat_factor=0.65, darken_target="#2b2416", darken_weight=0.14
+    )
+    if _contrast_ratio(QColor(success), QColor(bg_card)) < 4.5:
+        success = "#56b881"
+    if _contrast_ratio(QColor(warning), QColor(bg_card)) < 4.5:
+        warning = "#d9b45b"
+
+    return {
+        "window_background": bg_canvas,
+        "panel_background": bg_card,
+        "input_background": bg_input,
+        "log_background": bg_shell,
+        "text": text,
+        "muted_text": muted_text,
+        "border": border,
+        "accent": muted_accent,
+        "accent_hover": accent_hover,
+        "accent_text": accent_text,
+        "success": success,
+        "warning": warning,
+        "media_background": media_bg,
+    }
+
+
+@lru_cache(maxsize=64)
+def _compute_theme_palette_tokens_cached(
+    color_items: tuple[tuple[str, str], ...],
+) -> dict:
+    colors = dict(color_items)
     bg = colors["window_background"]
     panel_bg = colors["panel_background"]
     surface_2 = colors["input_background"]
@@ -402,7 +528,10 @@ def theme_palette_tokens(theme=None):
     accent_qcolor = QColor(accent)
     is_light = bg_qcolor.lightness() > 128
 
-    if bg != panel_bg:
+    bg_shell = colors.get("log_background", bg)
+    if bg_shell != bg:
+        sidebar_bg = bg_shell
+    elif bg != panel_bg:
         sidebar_bg = _blend_hex(bg, panel_bg, 0.5)
     else:
         sidebar_bg = _blend_hex(bg, "#000000" if is_light else "#ffffff", 0.04)
@@ -457,6 +586,11 @@ def theme_palette_tokens(theme=None):
         "info_hover_bg": "rgba(13, 71, 161, 0.12)" if is_light else "rgba(108, 180, 255, 0.18)",
         "link": "#0d47a1" if is_light else info,
         "bg": bg,
+        "bg_shell": sidebar_bg,
+        "bg_canvas": bg,
+        "bg_card": panel_bg,
+        "bg_elevated": colors["media_background"],
+        "bg_input": surface_2,
         "sidebar_bg": sidebar_bg,
         "panel_bg": panel_bg,
         "surface_2": surface_2,
@@ -514,6 +648,13 @@ def theme_palette_tokens(theme=None):
         }
     )
     return tokens
+
+
+def theme_palette_tokens(theme=None):
+    """Return normalized theme colors plus derived surface, status, and uppercase tokens."""
+    colors = normalize_theme(theme)
+    key = tuple((k, colors[k]) for k, _label in THEME_COLOR_FIELDS)
+    return dict(_compute_theme_palette_tokens_cached(key))
 
 
 def app_font_tokens(application=None):
@@ -577,14 +718,83 @@ def _build_theme_palette(tokens, *, base_color=None, window_color=None) -> QPale
     return palette
 
 
+def sync_native_dialog_titlebar(widget, theme_data=None) -> None:
+    """Apply active theme caption/border/dark-mode colors to native Windows QDialog titlebars."""
+    if sys.platform != "win32" or widget is None:
+        return
+    try:
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        app = QApplication.instance()
+        if app is not None and app.platformName().strip().lower() == "offscreen":
+            return
+        if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+            return
+        if not isinstance(widget, QDialog) or not widget.isWindow():
+            return
+        hwnd = int(widget.winId() or 0)
+        if not hwnd:
+            return
+
+        resolved = theme_data
+        if not isinstance(resolved, dict) and app is not None:
+            raw_prop = app.property("ggu_theme")
+            if isinstance(raw_prop, dict):
+                resolved = raw_prop
+        tokens = theme_palette_tokens(resolved)
+
+        import ctypes
+        from ctypes import wintypes
+
+        dwmapi = ctypes.WinDLL("dwmapi")
+
+        def _colorref(hex_str: str) -> int:
+            c = QColor(hex_str)
+            return (c.blue() << 16) | (c.green() << 8) | c.red()
+
+        use_dark = wintypes.BOOL(0 if tokens["is_light"] else 1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 1903+)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(use_dark), ctypes.sizeof(use_dark))
+
+        caption_ref = wintypes.DWORD(_colorref(tokens["bg_card"]))
+        text_ref = wintypes.DWORD(_colorref(tokens["text"]))
+        border_ref = wintypes.DWORD(_colorref(tokens["border_strong"]))
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_ref), ctypes.sizeof(caption_ref))
+        dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_ref), ctypes.sizeof(text_ref))
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_ref), ctypes.sizeof(border_ref))
+    except Exception:
+        pass
+
+
+_APPLYING_THEME_DEPTH = 0
+_THEME_APPLY_GENERATION = 0
+
+
+def _theme_palette_signature(tokens: dict) -> str:
+    return (
+        f"{_THEME_APPLY_GENERATION}|{tokens['bg']}|{tokens['panel_bg']}|{tokens['surface_2']}|"
+        f"{tokens['text']}|{tokens['muted']}|{tokens['border']}|{tokens['accent']}"
+    )
+
+
+def _set_palette_if_needed(widget, palette: QPalette, sig: str) -> None:
+    if widget is None:
+        return
+    if widget.property("_ggu_palette_sig") == sig:
+        return
+    widget.setProperty("_ggu_palette_sig", sig)
+    widget.setPalette(palette)
+
+
 def sync_widget_tree_palettes(root, theme_data=None) -> None:
     """Propagate active theme palettes to hidden/popup widgets (combos, views, menus)."""
-    if root is None:
+    if root is None or _APPLYING_THEME_DEPTH > 0:
         return
 
     from PySide6.QtWidgets import (
         QApplication,
         QComboBox,
+        QDialog,
         QListView,
         QListWidget,
         QMenu,
@@ -600,6 +810,9 @@ def sync_widget_tree_palettes(root, theme_data=None) -> None:
             resolved = raw_prop
 
     tokens = theme_palette_tokens(resolved)
+    sig = _theme_palette_signature(tokens)
+    control_sig = f"c:{sig}"
+    popup_sig = f"p:{sig}"
     control_palette = _build_theme_palette(tokens)
     popup_palette = _build_theme_palette(
         tokens,
@@ -618,44 +831,46 @@ def sync_widget_tree_palettes(root, theme_data=None) -> None:
     candidates = [root, *root.findChildren(QWidget)]
     synced_popup_views: set[int] = set()
 
+    if isinstance(root, QDialog):
+        _set_palette_if_needed(root, popup_palette, popup_sig)
+        sync_native_dialog_titlebar(root, tokens)
+
     for widget in candidates:
         meta = widget.metaObject()
         class_name = meta.className() if meta is not None else ""
         if class_name == "QComboBoxPrivateContainer":
-            widget.setPalette(popup_palette)
+            _set_palette_if_needed(widget, popup_palette, popup_sig)
 
         if isinstance(widget, QComboBox):
-            widget.setPalette(control_palette)
+            _set_palette_if_needed(widget, control_palette, control_sig)
             line_edit = widget.lineEdit()
             if line_edit is not None:
-                line_edit.setPalette(control_palette)
+                _set_palette_if_needed(line_edit, control_palette, control_sig)
             view = widget.view()
             if view is not None:
-                view.setPalette(popup_palette)
+                _set_palette_if_needed(view, popup_palette, popup_sig)
                 synced_popup_views.add(id(view))
                 viewport = view.viewport()
                 if viewport is not None:
-                    viewport.setPalette(popup_palette)
+                    _set_palette_if_needed(viewport, popup_palette, popup_sig)
                     synced_popup_views.add(id(viewport))
                 container = view.parentWidget()
                 if container is not None and container is not widget:
-                    container.setPalette(popup_palette)
+                    _set_palette_if_needed(container, popup_palette, popup_sig)
         elif isinstance(widget, QMenu):
-            widget.setPalette(popup_palette)
+            _set_palette_if_needed(widget, popup_palette, popup_sig)
         elif isinstance(widget, QMenuBar):
-            widget.setPalette(control_palette)
+            _set_palette_if_needed(widget, control_palette, control_sig)
         elif isinstance(widget, (QListView, QListWidget)) and id(widget) not in synced_popup_views:
             parent = widget.parentWidget()
             parent_cls = parent.metaObject().className() if parent is not None and parent.metaObject() is not None else ""
-            target_pal = (
-                popup_palette
-                if isinstance(parent, QComboBox) or parent_cls == "QComboBoxPrivateContainer"
-                else control_palette
-            )
-            widget.setPalette(target_pal)
+            use_popup = isinstance(parent, QComboBox) or parent_cls == "QComboBoxPrivateContainer"
+            target_pal = popup_palette if use_popup else control_palette
+            target_sig = popup_sig if use_popup else control_sig
+            _set_palette_if_needed(widget, target_pal, target_sig)
             viewport = widget.viewport()
             if viewport is not None:
-                viewport.setPalette(target_pal)
+                _set_palette_if_needed(viewport, target_pal, target_sig)
 
 
 class _ThemePopupSyncFilter(QObject):
@@ -666,34 +881,36 @@ class _ThemePopupSyncFilter(QObject):
         self._syncing = False
 
     def eventFilter(self, watched, event):
-        if self._syncing or event is None:
-            return super().eventFilter(watched, event)
+        if self._syncing or _APPLYING_THEME_DEPTH > 0 or event is None:
+            return False
 
         etype = event.type()
-        if etype in (QEvent.Type.Show, QEvent.Type.Polish, QEvent.Type.MouseButtonPress):
-            from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QMenu
+        if etype not in (QEvent.Type.Show, QEvent.Type.Polish, QEvent.Type.MouseButtonPress):
+            return False
 
-            cls_name = watched.metaObject().className() if hasattr(watched, "metaObject") and watched.metaObject() else ""
-            should_sync = False
-            if etype == QEvent.Type.MouseButtonPress:
-                should_sync = isinstance(watched, QComboBox)
-            elif isinstance(watched, (QComboBox, QMenu, QDialog)) or cls_name == "QComboBoxPrivateContainer":
-                should_sync = True
-            elif isinstance(watched, QAbstractItemView):
-                win = watched.window()
-                win_cls = win.metaObject().className() if win is not None and win.metaObject() is not None else ""
-                should_sync = win_cls == "QComboBoxPrivateContainer"
+        from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QMenu
 
-            if should_sync:
-                app = QApplication.instance()
-                theme_data = app.property("ggu_theme") if app is not None else None
-                self._syncing = True
-                try:
-                    sync_widget_tree_palettes(watched, theme_data)
-                finally:
-                    self._syncing = False
+        cls_name = watched.metaObject().className() if hasattr(watched, "metaObject") and watched.metaObject() else ""
+        should_sync = False
+        if etype == QEvent.Type.MouseButtonPress:
+            should_sync = isinstance(watched, QComboBox)
+        elif isinstance(watched, (QComboBox, QMenu, QDialog)) or cls_name == "QComboBoxPrivateContainer":
+            should_sync = True
+        elif isinstance(watched, QAbstractItemView):
+            win = watched.window()
+            win_cls = win.metaObject().className() if win is not None and win.metaObject() is not None else ""
+            should_sync = win_cls == "QComboBoxPrivateContainer"
 
-        return super().eventFilter(watched, event)
+        if should_sync:
+            app = QApplication.instance()
+            theme_data = app.property("ggu_theme") if app is not None else None
+            self._syncing = True
+            try:
+                sync_widget_tree_palettes(watched, theme_data)
+            finally:
+                self._syncing = False
+
+        return False
 
 
 def _ensure_popup_sync_filter(application) -> None:
@@ -747,33 +964,39 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     transcode_fg = tokens["transcode_fg"]
     route_fill = tokens["route_fill"]
 
+    global _APPLYING_THEME_DEPTH, _THEME_APPLY_GENERATION
     palette = _build_theme_palette(tokens)
-    application.setPalette(palette)
-    application.setProperty("ggu_theme", deepcopy(colors))
-    _ensure_popup_sync_filter(application)
+    _THEME_APPLY_GENERATION += 1
+    _APPLYING_THEME_DEPTH += 1
+    try:
+        application.setPalette(palette)
+        application.setProperty("ggu_theme", deepcopy(colors))
+        _ensure_popup_sync_filter(application)
 
-    fz = _font_size(base_font_size)
-    fz_sm = max(MIN_FONT_SIZE, fz - 1)
-    fz_md = min(MAX_FONT_SIZE + 2, fz + 2)
-    fz_lg = min(MAX_FONT_SIZE + 4, fz + 6)
+        fz = _font_size(base_font_size)
+        fz_sm = max(MIN_FONT_SIZE, fz - 1)
+        fz_md = min(MAX_FONT_SIZE + 2, fz + 2)
+        fz_lg = min(MAX_FONT_SIZE + 4, fz + 6)
 
-    font = application.font()
-    ui_family = get_ui_font_family(font.family())
-    mono_family = get_mono_font_family()
-    font.setFamily(ui_family)
-    font.setPointSize(fz)
-    application.setFont(font)
+        font = application.font()
+        ui_family = get_ui_font_family(font.family())
+        mono_family = get_mono_font_family()
+        font.setFamily(ui_family)
+        font.setPointSize(fz)
+        application.setFont(font)
 
-    from .icons import themed_svg_qss_path
+        from .icons import themed_svg_qss_path
 
-    chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
-    down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
-    checkbox_check_url = themed_svg_qss_path("checkbox_check", theme=colors, color=accent_fg)
-    checkbox_check_image_rule = f"image: url({checkbox_check_url});" if checkbox_check_url else ""
-    checkbox_disabled_url = themed_svg_qss_path("checkbox_check", theme=colors, color=muted)
-    checkbox_disabled_image_rule = f"image: url({checkbox_disabled_url});" if checkbox_disabled_url else ""
+        chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
+        down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
+        chevron_down_disabled_url = themed_svg_qss_path("chevron_down", theme=colors, color=muted)
+        down_arrow_disabled_rule = f"image: url({chevron_down_disabled_url});" if chevron_down_disabled_url else ""
+        checkbox_check_url = themed_svg_qss_path("checkbox_check", theme=colors, color=accent_fg)
+        checkbox_check_image_rule = f"image: url({checkbox_check_url});" if checkbox_check_url else ""
+        checkbox_disabled_url = themed_svg_qss_path("checkbox_check", theme=colors, color=muted)
+        checkbox_disabled_image_rule = f"image: url({checkbox_disabled_url});" if checkbox_disabled_url else ""
 
-    application.setStyleSheet(
+        application.setStyleSheet(
         f"""
         QMainWindow, QWidget {{
             background: {bg};
@@ -794,7 +1017,23 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QFrame#LowerDock {{
             background: {panel_bg};
             border: 1px solid {border};
-            border-radius: 12px;
+            border-radius: 10px;
+        }}
+
+        QDialog {{
+            background-color: {panel_bg};
+            color: {text};
+        }}
+
+        QDialog#UpgradeOrSignInDialog {{
+            background: {panel_bg};
+            border: 1px solid {border_strong};
+            border-radius: 14px;
+        }}
+
+        QFrame#QueueLogDivider {{
+            background: {border};
+            border: none;
         }}
 
         QFrame#UrlInputCard[dragActive="true"] {{
@@ -968,6 +1207,16 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border-color: {accent};
         }}
 
+        QLineEdit:disabled, QPlainTextEdit:disabled, QTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+            background-color: {bg};
+            color: {muted};
+            border-color: {border};
+        }}
+
+        QComboBox::down-arrow:disabled {{
+            {down_arrow_disabled_rule}
+        }}
+
         QLabel#previewImage {{
             background: {media};
             border: 1px solid {border};
@@ -1097,13 +1346,13 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QFrame#LowerDock QComboBox#AfterQueueCombo {{
             min-height: 18px;
-            padding: 4px 28px 4px 10px;
+            padding: 2px 18px 2px 6px;
         }}
 
         QFrame#LowerDock QComboBox#AfterQueueCombo::drop-down {{
             subcontrol-origin: padding;
             subcontrol-position: center right;
-            width: 26px;
+            width: 18px;
             border: none;
             background: transparent;
             margin: 0px;
@@ -1111,8 +1360,8 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QFrame#LowerDock QComboBox#AfterQueueCombo::down-arrow {{
             {down_arrow_image_rule}
-            width: 12px;
-            height: 12px;
+            width: 10px;
+            height: 10px;
             margin: 0px;
         }}
 
@@ -1173,6 +1422,12 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             background: {accent_hover};
             border-color: {accent_hover};
             color: {accent_fg};
+        }}
+
+        QPushButton#primary:disabled, QToolButton#primary:disabled {{
+            background: {surface_2};
+            color: {muted};
+            border-color: {border};
         }}
 
         QPushButton#QueueRetryBtn[hasFailed="true"] {{
@@ -1429,6 +1684,32 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             {checkbox_disabled_image_rule}
         }}
 
+        QRadioButton::indicator {{
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+        }}
+
+        QRadioButton::indicator:unchecked {{
+            border: 1.5px solid {border_strong};
+            background-color: {surface_2};
+        }}
+
+        QRadioButton::indicator:unchecked:hover {{
+            border: 1.5px solid {accent};
+            background-color: {surface_hover};
+        }}
+
+        QRadioButton::indicator:checked {{
+            border: 4.5px solid {accent};
+            background-color: {accent_fg};
+        }}
+
+        QRadioButton::indicator:disabled {{
+            border: 1.5px solid {border};
+            background-color: {bg};
+        }}
+
         QTabWidget::pane {{
             border: 1px solid {border};
             border-radius: 8px;
@@ -1474,6 +1755,13 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
 
         QTableWidget::item:hover {{
             background: {surface_hover};
+        }}
+
+        QTableWidget QTableCornerButton::section {{
+            background: {panel_bg};
+            border: none;
+            border-bottom: 1px solid {border};
+            border-right: 1px solid {border};
         }}
 
         QHeaderView::section {{
@@ -1954,7 +2242,9 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             font-size: {fz_sm}pt;
         }}
         """
-    )
+        )
+    finally:
+        _APPLYING_THEME_DEPTH = max(0, _APPLYING_THEME_DEPTH - 1)
 
     for top_widget in application.topLevelWidgets():
         sync_widget_tree_palettes(top_widget, colors)

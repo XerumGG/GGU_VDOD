@@ -16,9 +16,11 @@ import sys
 import threading
 from typing import Any, Callable, Sequence
 from urllib.parse import urljoin, urlsplit
+import urllib.error
 import urllib.request
 import uuid
 
+from ..auth.sanitizer import sanitize_log_text
 from ..core.cache_policy import get_cache_policy
 from .cdn_unresizer import (
     _DEFAULT_USER_AGENT,
@@ -92,6 +94,114 @@ _SPRITE_HINTS: tuple[str, ...] = (
     "favicon",
     "transparent",
 )
+_ARTSTATION_ARTWORK_RE = re.compile(
+    r"^https?://(?:(?:www\.)?artstation\.com/artwork|[A-Za-z0-9_-]+\.artstation\.com/projects)/([A-Za-z0-9_-]+)(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+_HTTP_STATUS_PHRASE_RE = re.compile(r"\b(401|403|404|410|429|451|500|502|503|504)\b")
+
+_SCAN_ERROR_TLS = threading.local()
+
+
+class ImageExtractionError(RuntimeError):
+    """Raised when image scanning fails due to an HTTP, site, or network error."""
+
+    def __init__(self, message: str, *, status_code: int | None = None, url: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.url = url
+
+
+def _push_scan_error_collector() -> list[tuple[int, str]]:
+    stack = getattr(_SCAN_ERROR_TLS, "stack", None)
+    if stack is None:
+        stack = []
+        _SCAN_ERROR_TLS.stack = stack
+    bucket: list[tuple[int, str]] = []
+    stack.append(bucket)
+    return bucket
+
+
+def _pop_scan_error_collector() -> None:
+    stack = getattr(_SCAN_ERROR_TLS, "stack", None)
+    if stack:
+        stack.pop()
+
+
+def _record_scan_error(message: str, *, priority: int = 10) -> None:
+    cleaned = sanitize_log_text(str(message or "")).strip()
+    if not cleaned:
+        return
+    stack = getattr(_SCAN_ERROR_TLS, "stack", None)
+    if stack:
+        stack[-1].append((priority, cleaned))
+
+
+def _default_referer(url: str) -> str:
+    try:
+        parts = urlsplit(str(url or "").strip())
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}/"
+    except ValueError:
+        pass
+    return str(url or "").strip()
+
+
+def _build_browser_headers(
+    url: str,
+    options: ImageDownloadOptions,
+    *,
+    accept: str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+    referer: str = "",
+    is_json: bool = False,
+) -> dict[str, str]:
+    """Construct realistic browser request headers for smart-scrape and API requests."""
+    headers: dict[str, str] = {
+        "User-Agent": options.user_agent or _DEFAULT_USER_AGENT,
+        "Accept": accept,
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": referer or _default_referer(url),
+        "Sec-Fetch-Dest": "empty" if is_json else "document",
+        "Sec-Fetch-Mode": "cors" if is_json else "navigate",
+        "Sec-Fetch-Site": "same-origin" if is_json else "none",
+    }
+    if not is_json:
+        headers["Upgrade-Insecure-Requests"] = "1"
+    if options.headers:
+        headers.update({str(k): str(v) for k, v in options.headers.items() if k and v is not None})
+    return headers
+
+
+def _format_http_exception(exc: Exception, url: str = "") -> str:
+    """Extract a concise, human-readable HTTP/site error reason from an exception."""
+    resp = getattr(exc, "response", None)
+    if resp is not None and getattr(resp, "status_code", None) is not None:
+        code = int(resp.status_code)
+        reason = str(getattr(resp, "reason_phrase", "") or getattr(resp, "reason", "") or "").strip()
+        if not reason:
+            reason = {
+                401: "Unauthorized",
+                403: "Forbidden",
+                404: "Not Found",
+                410: "Gone",
+                429: "Too Many Requests",
+                451: "Unavailable For Legal Reasons",
+                500: "Internal Server Error",
+                502: "Bad Gateway",
+                503: "Service Unavailable",
+                504: "Gateway Timeout",
+            }.get(code, "HTTP Error")
+        hdrs = getattr(resp, "headers", None) or {}
+        server_hdr = str(hdrs.get("server") or hdrs.get("Server") or "").lower()
+        cf_ray = hdrs.get("cf-ray") or hdrs.get("CF-Ray")
+        if code == 403 and ("cloudflare" in server_hdr or cf_ray):
+            return f"{code} {reason} (Cloudflare anti-bot challenge)"
+        return f"{code} {reason}"
+    if isinstance(exc, urllib.error.HTTPError):
+        reason = str(getattr(exc, "reason", "") or "HTTP Error").strip()
+        return f"{exc.code} {reason}"
+    msg = sanitize_log_text(str(exc) or type(exc).__name__).strip()
+    return msg or type(exc).__name__
 
 
 def _has_module(name: str) -> bool:
@@ -103,7 +213,9 @@ def _has_module(name: str) -> bool:
 
 def detect_image_engines() -> dict[str, bool]:
     """Detect available image extraction, transport, and processing backends."""
-    has_gdl = _has_module("gallery_dl") or bool(shutil.which("gallery-dl"))
+    has_gdl = bool(shutil.which("gallery-dl")) or (
+        not getattr(sys, "frozen", False) and _has_module("gallery_dl")
+    )
     return {
         "gallery_dl": has_gdl,
         "httpx": _has_module("httpx"),
@@ -451,31 +563,54 @@ def parse_html_images(
     return assets
 
 
+def _extract_status_code_from_exc(exc: Exception) -> int | None:
+    resp = getattr(exc, "response", None)
+    if resp is not None and getattr(resp, "status_code", None) is not None:
+        return int(resp.status_code)
+    if isinstance(exc, urllib.error.HTTPError):
+        return int(exc.code)
+    return None
+
+
 def _fetch_html_sync(url: str, options: ImageDownloadOptions) -> tuple[str, str, str]:
     """Fetch *url* returning ``(final_url, content_type, text_or_empty)``."""
-    headers = {
-        "User-Agent": options.user_agent or _DEFAULT_USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
-    }
-    headers.update(options.headers)
+    headers = _build_browser_headers(url, options)
+    last_exc: Exception | None = None
+    tried_modern_client = False
 
     if _has_module("httpx"):
         import httpx
 
-        with httpx.Client(
-            http2=_has_module("h2"),
-            follow_redirects=True,
-            timeout=options.timeout_seconds,
-            verify=options.verify_ssl,
-            headers=headers,
-        ) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            ctype = str(resp.headers.get("content-type") or "").lower()
-            text = resp.text if "image/" not in ctype else ""
-            return str(resp.url), ctype, text
+        tried_modern_client = True
+        try:
+            with httpx.Client(
+                http2=_has_module("h2"),
+                follow_redirects=True,
+                timeout=options.timeout_seconds,
+                verify=options.verify_ssl,
+                headers=headers,
+            ) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+                ctype = str(resp.headers.get("content-type") or "").lower()
+                text = resp.text if "image/" not in ctype else ""
+                return str(resp.url), ctype, text
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            # Retry anti-bot / Cloudflare blocks with curl_cffi Chrome TLS impersonation if available.
+            if exc.response.status_code not in (403, 429, 503) or not _has_module("curl_cffi"):
+                raise ImageExtractionError(
+                    _format_http_exception(exc, url),
+                    status_code=exc.response.status_code,
+                    url=url,
+                ) from exc
+        except Exception as exc:
+            last_exc = exc
+            if not _has_module("curl_cffi"):
+                raise ImageExtractionError(_format_http_exception(exc, url), url=url) from exc
 
     if _has_module("curl_cffi"):
+        tried_modern_client = True
         try:
             from curl_cffi import requests as cf_requests
 
@@ -492,18 +627,243 @@ def _fetch_html_sync(url: str, options: ImageDownloadOptions) -> tuple[str, str,
             text = resp.text if "image/" not in ctype else ""
             return str(getattr(resp, "url", url) or url), ctype, text
         except Exception as exc:
-            logger.debug("curl_cffi HTML fetch fallback for %s: %s", url, exc)
+            logger.debug("curl_cffi HTML fetch failed for %s: %s", url, exc)
+            last_exc = exc
+            raise ImageExtractionError(
+                _format_http_exception(exc, url),
+                status_code=_extract_status_code_from_exc(exc),
+                url=url,
+            ) from exc
+
+    if tried_modern_client and last_exc is not None:
+        raise ImageExtractionError(
+            _format_http_exception(last_exc, url),
+            status_code=_extract_status_code_from_exc(last_exc),
+            url=url,
+        ) from last_exc
 
     ctx = None if options.verify_ssl else ssl._create_unverified_context()
     req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=options.timeout_seconds, context=ctx) as resp:
-        ctype = str(resp.headers.get("Content-Type") or "").lower()
-        final_url = str(resp.geturl() or url)
-        if "image/" in ctype:
-            return final_url, ctype, ""
-        charset = resp.headers.get_content_charset() or "utf-8"
-        raw = resp.read(4 * 1024 * 1024)
-        return final_url, ctype, raw.decode(charset, errors="replace")
+    try:
+        with urllib.request.urlopen(req, timeout=options.timeout_seconds, context=ctx) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            final_url = str(resp.geturl() or url)
+            if "image/" in ctype:
+                return final_url, ctype, ""
+            charset = resp.headers.get_content_charset() or "utf-8"
+            raw = resp.read(4 * 1024 * 1024)
+            return final_url, ctype, raw.decode(charset, errors="replace")
+    except Exception as exc:
+        raise ImageExtractionError(
+            _format_http_exception(exc, url),
+            status_code=_extract_status_code_from_exc(exc),
+            url=url,
+        ) from exc
+
+
+def _fetch_json_sync(url: str, options: ImageDownloadOptions, *, referer: str = "") -> Any:
+    """Fetch a JSON endpoint with realistic browser headers and TLS impersonation fallback."""
+    headers = _build_browser_headers(
+        url,
+        options,
+        accept="application/json,text/plain,*/*",
+        referer=referer,
+        is_json=True,
+    )
+    last_exc: Exception | None = None
+
+    if _has_module("curl_cffi"):
+        try:
+            from curl_cffi import requests as cf_requests
+
+            resp = cf_requests.get(
+                url,
+                headers=headers,
+                timeout=options.timeout_seconds,
+                allow_redirects=True,
+                verify=options.verify_ssl,
+                impersonate="chrome",
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            last_exc = exc
+            status = _extract_status_code_from_exc(exc)
+            if status in (401, 403, 404, 410, 429):
+                raise ImageExtractionError(
+                    _format_http_exception(exc, url),
+                    status_code=status,
+                    url=url,
+                ) from exc
+
+    if _has_module("httpx"):
+        import httpx
+
+        try:
+            with httpx.Client(
+                http2=_has_module("h2"),
+                follow_redirects=True,
+                timeout=options.timeout_seconds,
+                verify=options.verify_ssl,
+                headers=headers,
+            ) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+                return resp.json()
+        except Exception as exc:
+            last_exc = exc
+            raise ImageExtractionError(
+                _format_http_exception(exc, url),
+                status_code=_extract_status_code_from_exc(exc),
+                url=url,
+            ) from exc
+
+    if last_exc is not None:
+        raise ImageExtractionError(
+            _format_http_exception(last_exc, url),
+            status_code=_extract_status_code_from_exc(last_exc),
+            url=url,
+        ) from last_exc
+
+    ctx = None if options.verify_ssl else ssl._create_unverified_context()
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=options.timeout_seconds, context=ctx) as resp:
+            charset = resp.headers.get_content_charset() or "utf-8"
+            raw = resp.read(4 * 1024 * 1024)
+            return json.loads(raw.decode(charset, errors="replace"))
+    except Exception as exc:
+        raise ImageExtractionError(
+            _format_http_exception(exc, url),
+            status_code=_extract_status_code_from_exc(exc),
+            url=url,
+        ) from exc
+
+
+def _extract_artstation_artwork(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Resolve ArtStation artwork URLs via ``https://www.artstation.com/projects/<hash>.json``."""
+    m = _ARTSTATION_ARTWORK_RE.match(str(url or "").strip())
+    if not m:
+        return []
+    _check_cancelled(cancel_event)
+
+    artwork_hash = m.group(1)
+    api_url = f"https://www.artstation.com/projects/{artwork_hash}.json"
+    _emit_log(log_cb, f"[artstation] Resolving artwork {artwork_hash} via {api_url}")
+    try:
+        payload = _fetch_json_sync(
+            api_url,
+            options,
+            referer=f"https://www.artstation.com/artwork/{artwork_hash}",
+        )
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        reason = _format_http_exception(exc, api_url)
+        _emit_log(log_cb, f"[artstation] Failed resolving {artwork_hash}: {reason}")
+        _record_scan_error(reason, priority=100)
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+
+    raw_title = str(payload.get("title") or "").strip()
+    gallery_name = sanitize_filename(raw_title, fallback="") if raw_title else ""
+    user_meta = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+    artist_name = str(user_meta.get("full_name") or user_meta.get("username") or "").strip()
+    permalink = str(payload.get("permalink") or url).strip() or url
+    cover_url = str(payload.get("cover_url") or "").strip()
+
+    assets: list[ImageAsset] = []
+    seen_urls: set[str] = set()
+
+    for item in payload.get("assets") or []:
+        _check_cancelled(cancel_event)
+        if not isinstance(item, dict):
+            continue
+        asset_type = str(item.get("asset_type") or "image").strip().lower()
+        has_image = bool(item.get("has_image", True))
+        raw_img = str(item.get("image_url") or "").strip()
+        if not raw_img or (asset_type not in {"", "image", "cover"} and not has_image):
+            continue
+        if not _is_valid_http_image_candidate(raw_img):
+            continue
+
+        upgraded = upgrade_cdn_url(raw_img) if options.upgrade_cdn_urls else raw_img
+        ext = extract_ext_from_url(upgraded) or extract_ext_from_url(raw_img) or "jpg"
+        if not options.include_raw and ext in RAW_IMAGE_EXTENSIONS:
+            continue
+        if upgraded in seen_urls:
+            continue
+        seen_urls.add(upgraded)
+
+        thumb_url = str(
+            item.get("thumbnail_url")
+            or item.get("smaller_square_image_url")
+            or ""
+        ).strip()
+        if not thumb_url and raw_img != upgraded:
+            thumb_url = raw_img
+
+        item_title = str(item.get("title") or item.get("title_formatted") or raw_title).strip()
+        assets.append(
+            ImageAsset(
+                url=upgraded,
+                original_url=raw_img,
+                source_url=permalink,
+                title=item_title,
+                ext=ext,
+                width=_parse_int_dim(item.get("width")),
+                height=_parse_int_dim(item.get("height")),
+                thumbnail_url=thumb_url,
+                domain=extract_domain(upgraded) or "artstation.com",
+                gallery_name=gallery_name,
+                engine="artstation",
+                tier=2,
+                headers={"Referer": "https://www.artstation.com/"},
+                metadata={
+                    "discovery": "artstation-json",
+                    "artwork_hash": artwork_hash,
+                    "asset_id": item.get("id"),
+                    "asset_type": asset_type,
+                    "artist": artist_name,
+                },
+            )
+        )
+        if len(assets) >= options.max_assets_per_url:
+            break
+
+    if not assets and cover_url and _is_valid_http_image_candidate(cover_url):
+        upgraded_cover = upgrade_cdn_url(cover_url) if options.upgrade_cdn_urls else cover_url
+        ext = extract_ext_from_url(upgraded_cover) or extract_ext_from_url(cover_url) or "jpg"
+        if options.include_raw or ext not in RAW_IMAGE_EXTENSIONS:
+            assets.append(
+                ImageAsset(
+                    url=upgraded_cover,
+                    original_url=cover_url,
+                    source_url=permalink,
+                    title=raw_title,
+                    ext=ext,
+                    thumbnail_url=cover_url if cover_url != upgraded_cover else "",
+                    domain=extract_domain(upgraded_cover) or "artstation.com",
+                    gallery_name=gallery_name,
+                    engine="artstation",
+                    tier=2,
+                    headers={"Referer": "https://www.artstation.com/"},
+                    metadata={
+                        "discovery": "artstation-cover",
+                        "artwork_hash": artwork_hash,
+                        "artist": artist_name,
+                    },
+                )
+            )
+
+    return assets
 
 
 def _extract_tier1_gallery_dl(
@@ -516,7 +876,7 @@ def _extract_tier1_gallery_dl(
     gdl_bin = shutil.which("gallery-dl")
     if gdl_bin:
         cmd = [gdl_bin]
-    elif _has_module("gallery_dl"):
+    elif not getattr(sys, "frozen", False) and _has_module("gallery_dl"):
         cmd = [sys.executable, "-m", "gallery_dl"]
     else:
         return []
@@ -549,6 +909,13 @@ def _extract_tier1_gallery_dl(
         env["GALLERYDL_CACHE"] = ""
         env["XDG_CACHE_HOME"] = temp_home
 
+    import time as _time
+
+    max_wait = max(30.0, float(getattr(options, "timeout_seconds", 20.0) or 20.0) * 3.0)
+    deadline = _time.monotonic() + max_wait
+    proc: subprocess.Popen[str] | None = None
+    stdout = ""
+    stderr = ""
     try:
         proc = subprocess.Popen(
             cmd,
@@ -564,6 +931,16 @@ def _extract_tier1_gallery_dl(
         try:
             while proc.poll() is None:
                 _check_cancelled(cancel_event)
+                if _time.monotonic() >= deadline:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    _emit_log(log_cb, f"[gallery-dl] Timed out after {int(max_wait)}s for {url}")
+                    _record_scan_error("gallery-dl scan timed out", priority=45)
+                    return []
                 try:
                     stdout, stderr = proc.communicate(timeout=0.25)
                     break
@@ -571,18 +948,52 @@ def _extract_tier1_gallery_dl(
                     continue
             else:
                 stdout, stderr = proc.communicate()
-        except InterruptedError:
-            proc.terminate()
-            try:
-                proc.wait(timeout=1.5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        except BaseException:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
             raise
     finally:
+        if proc is not None:
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                if stream is not None and hasattr(stream, "close"):
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         _cleanup_staged_cookiefile(staged_cookie, delete_cookie)
 
     if proc.returncode != 0 and not (stdout or "").strip():
-        _emit_log(log_cb, f"[gallery-dl] No results ({(stderr or '').strip()[:160]})")
+        err_text = sanitize_log_text((stderr or "").strip())
+        _emit_log(log_cb, f"[gallery-dl] No results ({err_text[:160]})")
+        if err_text:
+            status_match = _HTTP_STATUS_PHRASE_RE.search(err_text)
+            if status_match:
+                code = status_match.group(1)
+                reason_map = {
+                    "401": "401 Unauthorized",
+                    "403": "403 Forbidden",
+                    "404": "404 Not Found",
+                    "410": "410 Gone",
+                    "429": "429 Too Many Requests",
+                    "451": "451 Unavailable For Legal Reasons",
+                    "500": "500 Internal Server Error",
+                    "502": "502 Bad Gateway",
+                    "503": "503 Service Unavailable",
+                    "504": "504 Gateway Timeout",
+                }
+                _record_scan_error(f"{reason_map.get(code, code)} (gallery-dl)", priority=70)
+            else:
+                first_line = next((ln.strip() for ln in err_text.splitlines() if ln.strip()), "")
+                if first_line:
+                    _record_scan_error(first_line[:240], priority=40)
         return []
 
     raw_text = (stdout or "").strip()
@@ -670,8 +1081,13 @@ def _extract_tier2_smart_scrape(
     cancel_event: threading.Event | None,
     log_cb: Callable[[str], None] | None,
 ) -> list[ImageAsset]:
-    """Tier 2 extraction: direct image/RAW links or Smart HTML Scrape + CDN unresize."""
+    """Tier 2 extraction: ArtStation artwork API, direct image/RAW links, or Smart HTML Scrape + CDN unresize."""
     _check_cancelled(cancel_event)
+    if _ARTSTATION_ARTWORK_RE.match(str(url or "").strip()):
+        art_assets = _extract_artstation_artwork(url, options, cancel_event, log_cb)
+        if art_assets:
+            return art_assets
+
     direct_ext = extract_ext_from_url(url)
     if direct_ext in IMAGE_EXTENSIONS:
         if not options.include_raw and direct_ext in RAW_IMAGE_EXTENSIONS:
@@ -713,8 +1129,12 @@ def _extract_tier2_smart_scrape(
     _emit_log(log_cb, f"[smart-scrape] Fetching {url}")
     try:
         final_url, ctype, html_text = _fetch_html_sync(url, options)
+    except InterruptedError:
+        raise
     except Exception as exc:
-        _emit_log(log_cb, f"[smart-scrape] Fetch failed for {url}: {exc}")
+        reason = _format_http_exception(exc, url)
+        _emit_log(log_cb, f"[smart-scrape] Fetch failed for {url}: {reason}")
+        _record_scan_error(reason, priority=90)
         return []
 
     _check_cancelled(cancel_event)
@@ -834,8 +1254,13 @@ def _extract_tier3_ytdlp(
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
+    except InterruptedError:
+        raise
     except Exception as exc:
-        _emit_log(log_cb, f"[yt-dlp] Fallback failed for {url}: {exc}")
+        reason = sanitize_log_text(str(exc) or type(exc).__name__).strip()
+        _emit_log(log_cb, f"[yt-dlp] Fallback failed for {url}: {reason}")
+        prio = 10 if "unsupported url" in reason.lower() else 50
+        _record_scan_error(reason, priority=prio)
         return []
     finally:
         _cleanup_staged_cookiefile(staged_cookie, delete_cookie)
@@ -932,34 +1357,48 @@ def extract_images(
     engines = detect_image_engines()
     all_assets: list[ImageAsset] = []
     seen_global: set[str] = set()
+    scan_errors = _push_scan_error_collector()
 
-    for target_url in cleaned_urls:
-        _check_cancelled(cancel_event)
-        found: list[ImageAsset] = []
+    try:
+        for target_url in cleaned_urls:
+            _check_cancelled(cancel_event)
+            found: list[ImageAsset] = []
 
-        if engine_mode in {"gallery-dl", "gallery_dl"}:
-            if engines["gallery_dl"]:
-                found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
-        elif engine_mode in {"smart-scrape", "smart_scrape", "scrape", "html"}:
-            found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
-        elif engine_mode in {"yt-dlp", "yt_dlp", "ytdlp"}:
-            if engines["yt_dlp"]:
-                found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
-        else:
-            # Auto 3-Tier Cascade
-            direct_ext = extract_ext_from_url(target_url)
-            if direct_ext in IMAGE_EXTENSIONS:
+            if engine_mode in {"gallery-dl", "gallery_dl"}:
+                if engines["gallery_dl"]:
+                    found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
+            elif engine_mode in {"smart-scrape", "smart_scrape", "scrape", "html"}:
                 found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
-            if not found and engines["gallery_dl"]:
-                found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
-            if not found:
-                found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
-            if not found and engines["yt_dlp"]:
-                found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
+            elif engine_mode in {"yt-dlp", "yt_dlp", "ytdlp"}:
+                if engines["yt_dlp"]:
+                    found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
+            else:
+                # Auto 3-Tier Cascade (with dedicated ArtStation JSON fast-path)
+                is_artstation_artwork = bool(_ARTSTATION_ARTWORK_RE.match(target_url))
+                if is_artstation_artwork:
+                    found = _extract_artstation_artwork(target_url, opts, cancel_event, log_cb)
+                direct_ext = extract_ext_from_url(target_url)
+                if not found and direct_ext in IMAGE_EXTENSIONS:
+                    found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
+                if not found and engines["gallery_dl"]:
+                    found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
+                if not found and not is_artstation_artwork:
+                    found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
+                if not found and engines["yt_dlp"]:
+                    found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
 
-        for asset in found:
-            if asset.url not in seen_global:
-                seen_global.add(asset.url)
-                all_assets.append(asset)
+            for asset in found:
+                if asset.url not in seen_global:
+                    seen_global.add(asset.url)
+                    all_assets.append(asset)
+    finally:
+        _pop_scan_error_collector()
+
+    if not all_assets and scan_errors:
+        scan_errors.sort(key=lambda item: item[0], reverse=True)
+        best_reason = scan_errors[0][1]
+        status_m = _HTTP_STATUS_PHRASE_RE.search(best_reason)
+        status_code = int(status_m.group(1)) if status_m else None
+        raise ImageExtractionError(best_reason, status_code=status_code, url=cleaned_urls[0])
 
     return all_assets

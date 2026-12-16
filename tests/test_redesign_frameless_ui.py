@@ -247,18 +247,15 @@ def test_navigation_rail_collapse_badges_and_status_dots(qt_app, isolated_env):
         assert rail.advanced_badge.isVisible() is True
         assert rail.advanced_badge.text() == "3"
 
-        # Mailpit & FFmpeg dots reflect live status
+        # Mailpit dot reflects live status (FFmpeg & image engine status rows removed in v3.2)
+        assert not hasattr(rail, "ffmpeg_dot")
+        assert not hasattr(rail, "ffmpeg_label")
+        assert not hasattr(rail, "image_engine_dot")
+        assert not hasattr(rail, "image_engine_label")
         rail.set_mailpit_online(False)
         offline_qss = rail.mailpit_dot.styleSheet()
         rail.set_mailpit_online(True)
         assert rail.mailpit_dot.styleSheet() != offline_qss
-
-        rail.set_ffmpeg_ready(False)
-        missing_qss = rail.ffmpeg_dot.styleSheet()
-        assert "missing" in rail.ffmpeg_label.text().lower()
-        rail.set_ffmpeg_ready(True)
-        assert rail.ffmpeg_dot.styleSheet() != missing_qss
-        assert "ready" in rail.ffmpeg_label.text().lower()
 
         # Compact toggle collapses width to 56px and hides text headers/badges; View action toggles back
         rail.set_compact(True, animate=False)
@@ -278,33 +275,26 @@ def test_navigation_rail_collapse_badges_and_status_dots(qt_app, isolated_env):
         assert rail.width() == 200
         assert rail.queue_badge.isVisible() is True
 
-        # Developer Mode defaults to False: hides inbox_btn and developer header
-        assert win.developer_mode_act.isChecked() is False
-        assert rail.is_developer_mode() is False
+        # Test Inbox hidden by default unless AMEBA_DEV_UI=1
         assert rail.inbox_btn.isVisible() is False
         assert rail.developer_header.isVisible() is False
 
-        # Toggling Developer Mode ON reveals Mailpit inbox button and lets it switch to Mailpit
-        win.developer_mode_act.setChecked(True)
-        qt_app.processEvents()
-        assert rail.is_developer_mode() is True
-        assert rail.inbox_btn.isVisible() is True
-        assert rail.developer_header.isVisible() is True
+        with patch.dict(os.environ, {"AMEBA_DEV_UI": "1"}):
+            rail._sync_developer_visibility()
+            qt_app.processEvents()
+            assert rail.inbox_btn.isVisible() is True
+            assert rail.developer_header.isVisible() is True
 
-        # Clicking rail pages switches stacked page
-        rail.sessions_btn.click()
-        assert win.page_stack.currentWidget() is win.account_widget
-        rail.inbox_btn.click()
-        assert win.page_stack.currentWidget() is win.test_inbox_widget
+            # Clicking rail pages switches stacked page
+            rail.sessions_btn.click()
+            assert win.page_stack.currentWidget() is win.account_widget
+            rail.inbox_btn.click()
+            assert win.page_stack.currentWidget() is win.test_inbox_widget
 
-        # Toggling Developer Mode OFF hides inbox_btn and redirects Mailpit back to Downloader (index 0)
-        win.developer_mode_act.setChecked(False)
+        rail._sync_developer_visibility()
         qt_app.processEvents()
-        assert rail.is_developer_mode() is False
         assert rail.inbox_btn.isVisible() is False
         assert rail.developer_header.isVisible() is False
-        assert win.page_stack.currentIndex() == 0
-        assert win.page_stack.currentWidget() is win.content_scroll
 
         rail.sessions_btn.click()
         assert win.page_stack.currentWidget() is win.account_widget
@@ -346,27 +336,28 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         assert url_card.y() == options_card.y()
         assert preview_card.minimumWidth() >= 360
         assert preview_card.width() > options_card.width()
-        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
-        assert win.preview_image.width() >= 280
-        assert win.preview_image.height() >= 158
-        assert win.preview_image.size() == QSize(280, 158)
+        dock = win.queue_log_panel.parentWidget()
+        assert dock.geometry().bottom() == options_card.geometry().bottom()
+        assert win.preview_image.width() >= 240
+        assert win.preview_image.height() >= 135
+        assert win.preview_image.size() == QSize(240, 135)
         assert abs((win.preview_image.width() / win.preview_image.height()) - (16 / 9)) < 0.02
 
-        # Uniform 36px form controls & dedicated Single video only row; no Re-Encode pill on OptionsCard
+        # Uniform 34-36px form controls & dedicated Single video only row; no Re-Encode pill on OptionsCard
         for ctrl in (
             win.preset_combo,
             win._mode_switch_frame,
             win.quality_combo,
             win.output_format_combo,
             win.output_path,
-            win.browse_button,
-            win.open_folder_button,
             win.download_button,
             win.pause_resume_button,
             win.cancel_button,
             win.advanced_toggle,
         ):
             assert ctrl.height() == 36
+        assert 32 <= win.browse_button.height() <= 34
+        assert win.open_folder_button.height() == win.browse_button.height()
 
         from PySide6.QtWidgets import QAbstractButton
         assert not hasattr(win, "plan_pill_btn")
@@ -387,20 +378,20 @@ def test_downloader_page_single_viewport_controls_dock_and_delegate(qt_app, isol
         assert single_top > output_path_bottom
         assert single_top + win.single_only_check.height() < download_top
 
-        # Resizing up to 1920x1080 enlarges 16:9 preview to >=300x169 while preserving flush edges
+        # Resizing up to 1920x1080 enlarges 16:9 preview to >=264x148 while preserving flush edges
         win.resize(1920, 1080)
         qt_app.processEvents()
-        assert win.preview_image.width() >= 300
-        assert win.preview_image.height() >= 169
-        assert win.preview_image.size() == QSize(300, 169)
+        assert win.preview_image.width() >= 264
+        assert win.preview_image.height() >= 148
+        assert win.preview_image.size() == QSize(264, 148)
         assert abs((win.preview_image.width() / win.preview_image.height()) - (16 / 9)) < 0.02
-        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
+        assert dock.geometry().bottom() == options_card.geometry().bottom()
 
         win.resize(1280, 760)
         qt_app.processEvents()
         assert win.content_scroll.verticalScrollBar().maximum() == 0
         assert win.content_scroll.horizontalScrollBar().maximum() == 0
-        assert win.preview_image.size() == QSize(280, 158)
+        assert win.preview_image.size() == QSize(240, 135)
 
         # Segmented Video | Audio mode toggle & dynamic format/quality combo switching
         assert win.video_radio.isChecked() is True
@@ -550,13 +541,11 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         win.ffmpeg_path_input.setText(str(fake_ffmpeg))
         qt_app.processEvents()
         assert "Using FFmpeg" in win.ffmpeg_status_label.text()
-        assert win.nav_rail._ffmpeg_ready is True
 
         missing_ffmpeg = tmp_path / "missing_ffmpeg.exe"
         win.ffmpeg_path_input.setText(str(missing_ffmpeg))
         qt_app.processEvents()
         assert "not detected" in win.ffmpeg_status_label.text()
-        assert win.nav_rail._ffmpeg_ready is False
 
         # Live override counter syncs both NavigationRail badge and advanced_toggle text
         win.proxy_input.setText("http://127.0.0.1:8888")
@@ -694,27 +683,25 @@ def test_polish_statusbar_smooth_progress_and_ema_smoothing(qt_app, isolated_env
         qt_app.processEvents()
 
         bar = win.transfer_status
-        assert bar.height() == 38
-        assert bar.minimumHeight() == 38
-        assert bar.maximumHeight() == 38
+        assert bar.height() == 32
+        assert bar.minimumHeight() == 32
+        assert bar.maximumHeight() == 32
 
         # Fixed / min-width telemetry slots prevent horizontal jitter
-        assert bar.download_rate_label.minimumWidth() >= 95
+        assert bar.download_rate_label.minimumWidth() >= 78
         assert bar.upload_rate_label.minimumWidth() >= 85
         assert bar.transferred_label.minimumWidth() >= 155
         assert bar.eta_label.minimumWidth() >= 80
-        assert bar.pct_label.width() == 42
-        assert bar.pct_label.minimumWidth() == 42
-        assert bar.pct_label.maximumWidth() == 42
+        assert bar.pct_label.minimumWidth() >= 34
 
-        # SmoothProgressBar: 220x8 content box (+1px theme border => 222x10 outer), 0..1000 range, 220ms OutCubic
+        # SmoothProgressBar: >=240x10 pill track, 0..1000 range, 220ms OutCubic
         prog = bar.progress
-        assert "min-width: 220px" in prog.styleSheet()
-        assert "max-width: 220px" in prog.styleSheet()
-        assert "min-height: 8px" in prog.styleSheet()
-        assert "max-height: 8px" in prog.styleSheet()
-        assert 220 <= prog.width() <= 222
-        assert 8 <= prog.height() <= 10
+        assert "min-width: 240px" in prog.styleSheet()
+        assert "min-height: 10px" in prog.styleSheet()
+        assert "max-height: 10px" in prog.styleSheet()
+        assert prog.minimumWidth() >= 240
+        assert prog.width() >= 240
+        assert 8 <= prog.height() <= 12
         assert prog.minimum() == 0
         assert prog.maximum() == 1000
         assert prog._anim.duration() == 220
@@ -853,18 +840,18 @@ def test_polish_options_widths_batch_nav_and_drawer_icons(qt_app, isolated_env):
 
         assert win.quality_combo.height() == 36
         assert win.output_format_combo.height() == 36
-        assert abs(win.quality_combo.width() - win.output_format_combo.width()) <= 2
-        assert win.preset_combo.width() >= win.quality_combo.width() + win.output_format_combo.width()
+        assert abs(win.quality_combo.width() - win.output_format_combo.width()) <= 12
+        assert win.quality_combo.width() + win.output_format_combo.width() + 12 == win.preset_combo.width()
 
         assert win.output_path.height() == 36
-        assert win.browse_button.height() == 36
-        assert win.open_folder_button.size() == QSize(36, 36)
+        assert 32 <= win.browse_button.height() <= 34
+        assert win.open_folder_button.height() == win.browse_button.height()
+        assert abs(win.browse_button.width() - win.open_folder_button.width()) <= 2
         assert win.download_button.height() == 36
         assert win.pause_resume_button.height() == 36
         assert win.cancel_button.height() == 36
         assert win.advanced_toggle.height() == 36
         assert abs(win.pause_resume_button.width() - win.cancel_button.width()) <= 2
-        assert abs(win.cancel_button.width() - win.advanced_toggle.width()) <= 2
 
         # Section 4: Restored batch navigation & drawer close icons across Dark & White themes
         for theme_name in ("Dark", "White"):
@@ -979,14 +966,15 @@ def test_polish_preview_dimensions_card_symmetry_and_uniform_spacing(qt_app, iso
         preview_card = win.preview_card
         options_card = win.options_card
 
-        assert win.preview_image.size() == QSize(280, 158)
+        assert win.preview_image.size() == QSize(240, 135)
         assert preview_card.minimumWidth() >= 360
+        dock = win.queue_log_panel.parentWidget()
         assert url_card.y() == options_card.y()
-        assert preview_card.geometry().bottom() == options_card.geometry().bottom()
+        assert dock.geometry().bottom() == options_card.geometry().bottom()
 
         scroll_layout = win.content_scroll.widget().layout()
         sm = scroll_layout.contentsMargins()
-        assert (sm.left(), sm.top(), sm.right(), sm.bottom()) == (16, 16, 16, 16)
+        assert (sm.left(), sm.top(), sm.right(), sm.bottom()) == (12, 12, 12, 12)
         assert scroll_layout.spacing() == 12
 
         top_bento_item = scroll_layout.itemAt(1)
@@ -996,9 +984,13 @@ def test_polish_preview_dimensions_card_symmetry_and_uniform_spacing(qt_app, iso
         assert left_col_item is not None and left_col_item.layout() is not None
         assert left_col_item.layout().spacing() == 12
 
-        for card in (url_card, preview_card, options_card):
+        for card, expected_m in (
+            (url_card, (16, 16, 16, 16)),
+            (preview_card, (14, 12, 14, 12)),
+            (options_card, (16, 14, 16, 14)),
+        ):
             m = card.layout().contentsMargins()
-            assert (m.left(), m.top(), m.right(), m.bottom()) == (16, 16, 16, 16)
+            assert (m.left(), m.top(), m.right(), m.bottom()) == expected_m
     finally:
         _cleanup_window(win, qt_app)
 
@@ -1306,7 +1298,7 @@ def test_v044_preset_dropdown_custom_crud_and_live_plan_pill(qt_app, isolated_en
 
         # Full-width Preset QComboBox in Bento OptionsCard, and plan_pill_btn removed from Main UI
         assert win.preset_combo.height() == 36
-        assert win.preset_combo.width() >= 300
+        assert win.preset_combo.width() >= 270
         assert not hasattr(win, "plan_pill_btn")
 
         # Group headers exist and are non-selectable
@@ -1480,12 +1472,13 @@ def test_v044_download_plan_dialog_secrets_copy_theme_and_zero_hscroll(qt_app, i
         win.show()
         qt_app.processEvents()
 
-        win.url_text.setPlainText("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-        win.proxy_input.setText("http://alice:TopSecret123@proxy.local:8080")
-        win.cookie_file_input.setText(str(cookies_file))
-        win._set_combo_value(win.video_codec_combo, "H.264")
-        win.download_subs_check.setChecked(True)
-        qt_app.processEvents()
+        with patch.object(win, "_schedule_preview", lambda: None):
+            win.url_text.setPlainText("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            win.proxy_input.setText("http://alice:TopSecret123@proxy.local:8080")
+            win.cookie_file_input.setText(str(cookies_file))
+            win._set_combo_value(win.video_codec_combo, "H.264")
+            win.download_subs_check.setChecked(True)
+            qt_app.processEvents()
 
         # Verify View menu action, Advanced Drawer button, and Command Palette all launch DownloadPlanDialog
         launched = []

@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -10,14 +11,30 @@ import sys
 import time
 import urllib.parse
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
-    QStyle, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
+    QStyle, QStyleOptionViewItem, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -46,7 +63,6 @@ from ...core.constants import (
     ZOOM_STEP_PERCENT, clamp_scroll_speed, clamp_zoom_percent,
 )
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
-from ...core.log_buffer import LogBuffer, matches_filter_mode
 from ...core.plan_preview import build_download_plan
 from ...core.playlist_filter import normalize_shorts_filter
 from ...core.power_actions import (
@@ -75,12 +91,13 @@ from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
 from .account_panel import AccountSessionWidget
 from .account_popover import AccountPopover, UpgradeOrSignInDialog
-from ...auth.models import AccountTier, GateDecision, GateReason
+from ...auth.models import AccountTier, GateDecision
 from ...auth.service import get_auth_service
 from .clipboard_watcher import SmartClipboardWatcher
 from .command_palette import CommandPalette
 from .converter_widget import ConverterWorkspaceWidget
 from .images_widget import ImagesWorkspaceWidget
+from .queue_log_panel import QueueAndLogPanel
 from .controls import (
     AdvancedOptionsDrawer,
     AnimatedToggleSwitch,
@@ -103,8 +120,8 @@ from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
 from ...services.power import SleepInhibitor
 from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import (
-    BASE_FONT_SIZE, THEME_PRESETS, _blend_hex, _contrast_ratio, apply_theme, normalize_theme,
-    sync_widget_tree_palettes, theme_name, theme_palette_tokens,
+    BASE_FONT_SIZE, THEME_PRESETS, _blend_hex, _contrast_ratio, apply_theme, build_incognito_theme,
+    normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
@@ -132,10 +149,10 @@ _SPONSORBLOCK_CATEGORY_SPECS = (
     ("filler", "advanced.sb_cat_filler", "Filler"),
 )
 
-COMPACT_PREVIEW_WIDTH = 280
-COMPACT_PREVIEW_HEIGHT = 158
-LARGE_PREVIEW_WIDTH = 300
-LARGE_PREVIEW_HEIGHT = 169
+COMPACT_PREVIEW_WIDTH = 240
+COMPACT_PREVIEW_HEIGHT = 135
+LARGE_PREVIEW_WIDTH = 264
+LARGE_PREVIEW_HEIGHT = 148
 
 
 def _strip_trailing_colon(text: str) -> str:
@@ -649,30 +666,128 @@ class RestartCleanupWorker(QThread):
 
 
 class _QualityBadgeDelegate(QStyledItemDelegate):
-    """Draw right-aligned account/lock badge icons inside the Video Quality dropdown."""
+    """Draw ONE right-aligned badge icon inside the Video Quality dropdown with 32px right padding."""
 
     BADGE_ROLE = Qt.ItemDataRole.UserRole + 71
 
+    def sizeHint(self, option, index) -> QSize:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.icon = QIcon()
+        hint = super().sizeHint(opt, index)
+        return QSize(hint.width() + 36, max(hint.height(), 28))
+
     def paint(self, painter: QPainter, option, index) -> None:
-        super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.icon = QIcon()
+        opt.decorationSize = QSize(0, 0)
+
         badge_name = str(index.data(self.BADGE_ROLE) or "").strip()
-        if not badge_name:
-            return
-        app = QApplication.instance()
-        raw_theme = app.property("ggu_theme") if app is not None else None
-        resolved = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
-        tokens = theme_palette_tokens(resolved)
-        color = tokens["warn"] if badge_name == "lock_badge" else tokens["muted"]
-        icon = themed_icon(badge_name, theme=resolved, color=color, size=14)
-        pm = icon.pixmap(14, 14)
-        if pm.isNull():
-            return
-        rect: QRect = option.rect
-        x = rect.right() - 22
-        y = rect.top() + max(0, (rect.height() - 14) // 2)
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+
         painter.save()
-        painter.drawPixmap(x, y, 14, 14, pm)
+        # Draw row background & selection highlight across the full rect
+        saved_text = opt.text
+        opt.text = ""
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+        # Draw text with 32px right padding reserved for the badge
+        text_rect = option.rect.adjusted(10, 0, -32, 0)
+        palette = opt.palette
+        is_selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        fg_role = QPalette.ColorRole.HighlightedText if is_selected else QPalette.ColorRole.Text
+        painter.setFont(opt.font)
+        fm = painter.fontMetrics()
+        elided = fm.elidedText(saved_text, Qt.TextElideMode.ElideRight, max(0, text_rect.width()))
+        style.drawItemText(
+            painter,
+            text_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            palette,
+            bool(opt.state & QStyle.StateFlag.State_Enabled),
+            elided,
+            fg_role,
+        )
+
+        if badge_name:
+            app = QApplication.instance()
+            raw_theme = app.property("ggu_theme") if app is not None else None
+            resolved = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
+            tokens = theme_palette_tokens(resolved)
+            color = tokens["warn"] if badge_name == "lock_badge" else tokens["muted"]
+            icon = themed_icon(badge_name, theme=resolved, color=color, size=14)
+            pm = icon.pixmap(14, 14)
+            if not pm.isNull():
+                rect: QRect = option.rect
+                x = rect.right() - 22
+                y = rect.top() + max(0, (rect.height() - 14) // 2)
+                painter.drawPixmap(x, y, 14, 14, pm)
         painter.restore()
+
+
+class RadialThemeTransitionOverlay(QWidget):
+    """60fps radial-out theme reveal overlay using QVariantAnimation + OddEvenFill."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        before_pixmap: QPixmap,
+        origin: QPoint | None = None,
+        *,
+        duration_ms: int = 340,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("RadialThemeTransitionOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setGeometry(parent.rect())
+        self._before_pixmap = before_pixmap
+        w = max(1, parent.width())
+        h = max(1, parent.height())
+        self._origin = origin if origin is not None else QPoint(w // 2, h // 2)
+        self._radius = 0.0
+        max_r = max(
+            math.hypot(self._origin.x(), self._origin.y()),
+            math.hypot(w - self._origin.x(), self._origin.y()),
+            math.hypot(self._origin.x(), h - self._origin.y()),
+            math.hypot(w - self._origin.x(), h - self._origin.y()),
+            math.hypot(w / 2.0, h / 2.0),
+        )
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(float(max_r))
+        self._anim.setDuration(max(1, int(duration_ms)))
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_value_changed)
+        self._anim.finished.connect(self._on_finished)
+        self.show()
+        self.raise_()
+        self._anim.start()
+
+    def _on_value_changed(self, val) -> None:
+        try:
+            self._radius = float(val)
+        except (TypeError, ValueError):
+            self._radius = 0.0
+        self.update()
+
+    def _on_finished(self) -> None:
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, event) -> None:
+        if self._before_pixmap.isNull():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.OddEvenFill)
+        path.addRect(QRectF(self.rect()))
+        path.addEllipse(QPointF(self._origin), self._radius, self._radius)
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, self._before_pixmap)
+        painter.end()
 
 
 class QtMainWindow(FramelessMainWindow):
@@ -689,8 +804,11 @@ class QtMainWindow(FramelessMainWindow):
         else:
             self._config = dict(settings)
         self._persist_settings = persist_settings
+        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
+        self._cache_policy_connected = False
+        self._private_mode_active = self._is_private_mode()
         self._archive_db_path = self._resolve_archive_db_path()
-        self.archive_db = ArchiveDB(self._archive_db_path)
+        self.archive_db = None if self._private_mode_active else ArchiveDB(self._archive_db_path)
         self._pending_restore_jobs = []
         self._preview_token = 0
         self._preview_workers = set()
@@ -781,9 +899,6 @@ class QtMainWindow(FramelessMainWindow):
         self.update_btn.setToolTip(t("home.update_btn", "Check for Updates"))
         self.update_btn.clicked.connect(self._check_for_updates_clicked)
 
-        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
-        self._cache_policy_connected = False
-        self._private_mode_active = self._is_private_mode()
         self._private_preview_urls: set[str] = set()
         self._current_preview_is_private = False
         self._private_queue_urls: set[str] = set()
@@ -792,6 +907,9 @@ class QtMainWindow(FramelessMainWindow):
         self._auth_signals_connected = False
         self._account_popover = None
         self._last_allowed_quality = "720p"
+        self._background_tasks_paused = False
+        self._deferred_update_check = False
+        self._theme_transition_overlay = None
         self._build_account_header_pill()
         self._build_private_mode_header_button()
 
@@ -809,6 +927,7 @@ class QtMainWindow(FramelessMainWindow):
         self._restore_settings()
         self._connect_ui()
         self._apply_preferences()
+        self.center_on_screen()
         self._check_unfinished_queue_on_startup()
         if self._cache_policy is not None and hasattr(self._cache_policy, "mode_changed"):
             try:
@@ -845,30 +964,24 @@ class QtMainWindow(FramelessMainWindow):
         self._sync_auth_ui()
 
     def _build_account_header_pill(self) -> None:
-        tb = getattr(self, "title_bar", None)
-        if tb is None:
-            return
-        btn = QToolButton(tb)
-        btn.setObjectName("AccountPillBtn")
-        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        btn.setIconSize(QSize(14, 14))
-        btn.setFixedHeight(26)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setText(t("ameba_auth.sign_in_pill", "Sign In"))
-        btn.clicked.connect(self._toggle_account_popover)
-        self.account_pill_btn = btn
+        # Top-right titlebar Account pill is removed in v3.2; Account lives at bottom-left sidebar.
+        self.account_pill_btn = None
 
-        layout = getattr(tb, "hBoxLayout", None) or tb.layout()
-        if layout is not None:
-            idx = layout.indexOf(tb.theme_combo)
-            if idx >= 0:
-                layout.insertWidget(idx, btn, 0, Qt.AlignmentFlag.AlignVCenter)
-            else:
-                layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+    def _on_sidebar_account_clicked(self) -> None:
+        svc = getattr(self, "_auth_service", None)
+        if svc is not None and svc.tier in (AccountTier.FREE, AccountTier.PRO):
+            self._toggle_account_popover()
+            return
+        self.show_auth_overlay(auth_service=svc)
 
     def _toggle_account_popover(self) -> None:
-        btn = getattr(self, "account_pill_btn", None)
-        if btn is None:
+        anchor_btn = None
+        rail = getattr(self, "nav_rail", None)
+        if rail is not None and hasattr(rail, "account_btn"):
+            anchor_btn = rail.account_btn
+        if anchor_btn is None:
+            anchor_btn = getattr(self, "account_pill_btn", None)
+        if anchor_btn is None:
             return
         if self._account_popover is None:
             pop = AccountPopover(self._auth_service, self)
@@ -879,9 +992,17 @@ class QtMainWindow(FramelessMainWindow):
             self._account_popover.hide()
             return
         self._account_popover.refresh_from_service()
-        anchor = btn.mapToGlobal(QPoint(0, btn.height() + 4))
-        x = max(0, anchor.x() + btn.width() - self._account_popover.width())
-        self._account_popover.move(x, anchor.y())
+        self._account_popover.adjustSize()
+        # Open upward-right from bottom-left sidebar Account avatar button
+        top_right_global = anchor_btn.mapToGlobal(QPoint(anchor_btn.width() + 8, anchor_btn.height()))
+        x = max(0, top_right_global.x())
+        y = max(8, top_right_global.y() - self._account_popover.height())
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = min(x, max(avail.left(), avail.right() - self._account_popover.width() - 8))
+            y = max(avail.top() + 8, min(y, avail.bottom() - self._account_popover.height() - 8))
+        self._account_popover.move(x, y)
         self._account_popover.show()
 
     def _request_sign_in_gate(self) -> None:
@@ -905,21 +1026,26 @@ class QtMainWindow(FramelessMainWindow):
             return
         tier = svc.tier
         profile = svc.profile
-        btn = getattr(self, "account_pill_btn", None)
-        if btn is not None:
-            if tier == AccountTier.PRO:
-                raw_name = profile.display_name if profile else "AMEBA"
-                short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
-                btn.setText(f"{short_name} · {t('ameba_auth.plan_pro', 'PRO')}")
-                btn.setToolTip(f"{raw_name} ({t('ameba_auth.plan_pro', 'PRO')})")
-            elif tier == AccountTier.FREE:
-                raw_name = profile.display_name if profile else "AMEBA"
-                short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
-                btn.setText(f"{short_name} · {t('ameba_auth.plan_free', 'FREE')}")
-                btn.setToolTip(f"{raw_name} ({t('ameba_auth.plan_free', 'FREE')})")
-            else:
-                btn.setText(t("ameba_auth.sign_in_pill", "Sign In"))
-                btn.setToolTip(t("ameba_auth.sign_in_free_btn", "Sign In / Create Free Account"))
+        if tier == AccountTier.PRO:
+            raw_name = profile.display_name if profile else "AMEBA"
+            short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
+            nav_label = f"{short_name} · {t('ameba_auth.plan_pro', 'PRO')}"
+            nav_tip = f"{raw_name} ({t('ameba_auth.plan_pro', 'PRO')})"
+            tier_key = "pro"
+        elif tier == AccountTier.FREE:
+            raw_name = profile.display_name if profile else "AMEBA"
+            short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
+            nav_label = f"{short_name} · {t('ameba_auth.plan_free', 'FREE')}"
+            nav_tip = f"{raw_name} ({t('ameba_auth.plan_free', 'FREE')})"
+            tier_key = "free"
+        else:
+            nav_label = t("ameba_auth.sign_in_pill", "Sign In")
+            nav_tip = t("ameba_auth.sign_in_free_btn", "Sign In / Create Free Account")
+            tier_key = "anonymous"
+
+        rail = getattr(self, "nav_rail", None)
+        if rail is not None and hasattr(rail, "set_account_status"):
+            rail.set_account_status(nav_label, tier=tier_key, tooltip=nav_tip)
         self._refresh_account_pill_theme(theme)
         self._sync_quality_combo_badges(theme)
         pop = getattr(self, "_account_popover", None)
@@ -931,48 +1057,16 @@ class QtMainWindow(FramelessMainWindow):
             self.images_widget.sync_auth_tier()
 
     def _refresh_account_pill_theme(self, theme=None) -> None:
-        btn = getattr(self, "account_pill_btn", None)
-        if btn is None:
-            return
-        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
-        tokens = theme_palette_tokens(resolved)
-        svc = getattr(self, "_auth_service", None)
-        tier = svc.tier if svc is not None else AccountTier.ANONYMOUS
-
-        if tier == AccountTier.PRO:
-            bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.22)
-            hover_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.30)
-            border_col = tokens["accent"]
-            fg = tokens["text"]
-            icon_name = "pro_star"
-            icon_fg = tokens["accent"] if _contrast_ratio(QColor(bg), QColor(tokens["accent"])) >= 3.0 else fg
-        else:
-            bg = tokens["surface_2"]
-            hover_bg = tokens["surface_hover"]
-            border_col = tokens["border"]
-            fg = tokens["text"]
-            icon_name = "account_badge"
-            icon_fg = tokens["text"]
-
-        btn.setIcon(themed_icon(icon_name, theme=resolved, color=icon_fg, size=14))
-        btn.setStyleSheet(
-            f"QToolButton#AccountPillBtn {{"
-            f" background: {bg}; color: {fg};"
-            f" border: 1.5px solid {border_col}; border-radius: 13px;"
-            f" padding: 2px 8px; min-height: 20px; font-weight: 600;"
-            f"}}"
-            f"QToolButton#AccountPillBtn:hover {{"
-            f" background: {hover_bg}; border-color: {tokens['border_strong']}; color: {tokens['text']};"
-            f"}}"
-        )
+        rail = getattr(self, "nav_rail", None)
+        if rail is not None:
+            resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+            rail.refresh_theme(resolved)
 
     def _sync_quality_combo_badges(self, theme=None) -> None:
         combo = getattr(self, "quality_combo", None)
         if combo is None:
             return
         is_video = getattr(self, "video_radio", None) is None or self.video_radio.isChecked()
-        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
-        tokens = theme_palette_tokens(resolved)
         svc = getattr(self, "_auth_service", None)
         ent = svc.entitlements if svc is not None else None
         tier = svc.tier if svc is not None else AccountTier.ANONYMOUS
@@ -992,11 +1086,11 @@ class QtMainWindow(FramelessMainWindow):
                         badge_icon_name = "lock_badge"
 
             combo.setItemData(idx, badge_icon_name, _QualityBadgeDelegate.BADGE_ROLE)
-            if badge_icon_name:
-                color = tokens["warn"] if badge_icon_name == "lock_badge" else tokens["muted"]
-                combo.setItemIcon(idx, themed_icon(badge_icon_name, theme=resolved, color=color, size=14))
-            else:
-                combo.setItemIcon(idx, QIcon())
+            # Clear left Qt.DecorationRole icon so only ONE right-aligned badge renders in _QualityBadgeDelegate
+            combo.setItemIcon(idx, QIcon())
+
+        if combo.view() is not None:
+            combo.view().setMinimumWidth(max(combo.width(), 220))
 
         # If Anonymous user starts with a >720p quality saved from before, default safely to 720p.
         if is_video and tier == AccountTier.ANONYMOUS and ent is not None:
@@ -1060,11 +1154,13 @@ class QtMainWindow(FramelessMainWindow):
         btn = QToolButton(tb)
         btn.setObjectName("PrivateModePillBtn")
         btn.setCheckable(True)
-        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        btn.setIconSize(QSize(14, 14))
-        btn.setFixedHeight(26)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedSize(32, 28)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setText(t("private_mode.pill_label", "Private Mode"))
+        btn.setText("")
+        btn.setAccessibleName(t("private_mode.pill_label", "Incognito"))
+        btn.setToolTip(t("private_mode.tooltip", "Incognito mode — RAM-only, no cache saved"))
         btn.toggled.connect(self._on_private_mode_toggled)
         self.private_mode_btn = btn
 
@@ -1098,6 +1194,30 @@ class QtMainWindow(FramelessMainWindow):
             if self._cache_mode_cls is not None and isinstance(mode, self._cache_mode_cls)
             else str(mode).strip().lower().endswith("private")
         )
+        changed = is_private != self._private_mode_active
+        prev_overlay = getattr(self, "_theme_transition_overlay", None)
+        if prev_overlay is not None and _is_qt_valid(prev_overlay):
+            try:
+                prev_overlay._anim.stop()
+            except Exception:
+                pass
+            prev_overlay.hide()
+            prev_overlay.deleteLater()
+            self._theme_transition_overlay = None
+
+        before_pixmap = QPixmap()
+        origin = None
+        if changed and self.isVisible():
+            try:
+                before_pixmap = self.grab()
+            except Exception:
+                before_pixmap = QPixmap()
+            btn = getattr(self, "private_mode_btn", None)
+            if btn is not None and btn.isVisible():
+                origin = btn.mapTo(self, btn.rect().center())
+            else:
+                origin = self.rect().center()
+
         if is_private and not self._private_mode_active:
             self._private_mode_active = True
             self._pre_private_log_entries = (
@@ -1108,8 +1228,17 @@ class QtMainWindow(FramelessMainWindow):
             self._private_queue_urls.clear()
         elif not is_private and self._private_mode_active:
             self._private_mode_active = False
+            if self.archive_db is None:
+                self.archive_db = ArchiveDB(self._archive_db_path)
             self._clear_private_session_ui_state()
+
         self._sync_private_mode_ui()
+        if changed:
+            self._apply_ui_theme()
+            if not before_pixmap.isNull():
+                self._theme_transition_overlay = RadialThemeTransitionOverlay(
+                    self, before_pixmap, origin, duration_ms=340
+                )
 
     def _clear_private_session_ui_state(self) -> None:
         """Clear Private-session RAM previews, logs, and non-active queue entries without touching outputs."""
@@ -1168,29 +1297,18 @@ class QtMainWindow(FramelessMainWindow):
         if btn is not None:
             with QSignalBlocker(btn):
                 btn.setChecked(is_private)
-            btn.setText(t("private_mode.pill_label", "Private Mode"))
+            btn.setText("")
             btn.setToolTip(
-                t("private_mode.tooltip_on", "Private Mode (On) — No cache saved")
-                if is_private
-                else t("private_mode.tooltip_off", "Private Mode (Off) — Cache enabled")
+                t("private_mode.tooltip", "Incognito mode — RAM-only, no cache saved")
             )
-
-        ind = getattr(self, "private_mode_indicator", None)
-        if ind is not None:
-            ind.setText(t("private_mode.status_indicator", "Private · No cache saved"))
-            ind.setToolTip(
-                t("private_mode.tooltip_on", "Private Mode (On) — No cache saved")
-                if is_private
-                else ""
-            )
-            ind.setVisible(is_private)
 
         self._refresh_private_mode_theme(theme)
 
     def _refresh_private_mode_theme(self, theme=None) -> None:
-        resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
-        tokens = theme_palette_tokens(resolved)
+        base_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
         is_private = self._is_private_mode()
+        resolved = build_incognito_theme(base_theme) if is_private and theme is None else base_theme
+        tokens = theme_palette_tokens(resolved)
 
         btn = getattr(self, "private_mode_btn", None)
         if btn is not None:
@@ -1207,7 +1325,6 @@ class QtMainWindow(FramelessMainWindow):
                     if _contrast_ratio(QColor(bg), QColor(tokens["accent"])) >= 3.0
                     else fg
                 )
-                font_weight = "600"
             else:
                 bg = tokens["surface_2"]
                 hover_bg = tokens["surface_hover"]
@@ -1217,37 +1334,58 @@ class QtMainWindow(FramelessMainWindow):
                 if _contrast_ratio(QColor(bg), QColor(fg)) < 4.5:
                     fg = tokens["text"]
                 icon_fg = fg
-                font_weight = "500"
 
-            btn.setIcon(themed_icon("private_mode", theme=resolved, color=icon_fg, size=14))
+            btn.setIcon(themed_icon("incognito", theme=resolved, color=icon_fg, size=16))
+            btn.setFixedSize(32, 28)
             btn.setStyleSheet(
                 f"QToolButton#PrivateModePillBtn {{"
                 f" background: {bg}; color: {fg};"
-                f" border: 1.5px solid {border_col}; border-radius: 13px;"
-                f" padding: 2px 10px; min-height: 20px; font-weight: {font_weight};"
+                f" border: 1px solid {border_col}; border-radius: 7px;"
+                f" padding: 0px; min-width: 30px; max-width: 30px; min-height: 26px; max-height: 26px;"
                 f"}}"
                 f"QToolButton#PrivateModePillBtn:hover {{"
                 f" background: {hover_bg}; border-color: {border_hover}; color: {tokens['text']};"
                 f"}}"
             )
 
-        ind = getattr(self, "private_mode_indicator", None)
-        if ind is not None:
-            from .theme import app_font_tokens
-            ind_font = QFont(ind.font())
-            ind_font.setPointSize(app_font_tokens()["pt_sm"])
-            ind.setFont(ind_font)
-            ind_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.16)
-            ind_fg = tokens["text"]
-            if _contrast_ratio(QColor(ind_bg), QColor(ind_fg)) < 4.5:
-                ind_fg = "#17191c" if tokens["is_light"] else "#f4f7fb"
-            ind.setStyleSheet(
-                f"QLabel#PrivateModeIndicator {{"
-                f" background: {ind_bg}; color: {ind_fg};"
-                f" border: 1px solid {tokens['accent']}; border-radius: 6px;"
-                f" padding: 1px 7px; font-weight: 600;"
-                f"}}"
-            )
+    def center_on_screen(self) -> None:
+        """Clamp window dimensions to 88% of screen availableGeometry and strictly center."""
+        app = QApplication.instance()
+        screen = self.screen() or (app.primaryScreen() if app is not None else None)
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            return
+        w = min(max(self.width(), 1280), int(avail.width() * 0.88))
+        h = min(max(self.height(), 780), int(avail.height() * 0.88))
+        if w > 0 and h > 0:
+            self.resize(w, h)
+        frame = self.frameGeometry()
+        frame.moveCenter(avail.center())
+        self.move(frame.topLeft())
+
+    def _pause_background_watchers(self) -> None:
+        self._background_tasks_paused = True
+        watcher = getattr(self, "clipboard_watcher", None)
+        if watcher is not None:
+            watcher.set_enabled(False)
+        sched = getattr(self, "_scheduled_update_timer", None)
+        if sched is not None and sched.isActive():
+            sched.stop()
+            self._deferred_update_check = True
+
+    def _resume_background_watchers(self) -> None:
+        self._background_tasks_paused = False
+        watcher_enabled = self._is_clipboard_watcher_enabled()
+        watcher = getattr(self, "clipboard_watcher", None)
+        if watcher is not None:
+            watcher.set_enabled(watcher_enabled)
+        if getattr(self, "_deferred_update_check", False):
+            self._deferred_update_check = False
+            sched = getattr(self, "_scheduled_update_timer", None)
+            if sched is not None and not sched.isActive():
+                sched.start(2000)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1257,6 +1395,74 @@ class QtMainWindow(FramelessMainWindow):
             drawer.sync_geometry()
         if getattr(self, "_inline_toast", None) is not None and self._inline_toast.isVisible():
             self._position_inline_toast()
+        overlay = getattr(self, "_auth_blur_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.setGeometry(self.rect())
+        trans = getattr(self, "_theme_transition_overlay", None)
+        if trans is not None and trans.isVisible():
+            trans.setGeometry(self.rect())
+
+    def show_auth_overlay(self, auth_service=None) -> None:
+        """Present AuthGateWindow centered over a full-window 28px blur (including titlebar) + dark scrim."""
+        from PySide6.QtWidgets import QGraphicsBlurEffect, QVBoxLayout as _QVBoxLayout
+        from .auth_gate_window import AuthGateWindow
+
+        self.dismiss_auth_overlay(resume_tasks=False)
+        self._pause_background_watchers()
+
+        central = self.centralWidget()
+        if central is not None:
+            blur = QGraphicsBlurEffect(central)
+            blur.setBlurRadius(28)
+            central.setGraphicsEffect(blur)
+        tb = getattr(self, "title_bar", None)
+        if tb is not None:
+            tb_blur = QGraphicsBlurEffect(tb)
+            tb_blur.setBlurRadius(28)
+            tb.setGraphicsEffect(tb_blur)
+
+        overlay = QWidget(self)
+        overlay.setObjectName("AuthBlurOverlay")
+        overlay.setGeometry(self.rect())
+        overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        overlay.setStyleSheet("QWidget#AuthBlurOverlay { background-color: rgba(0, 0, 0, 0.42); }")
+        lay = _QVBoxLayout(overlay)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        gate = AuthGateWindow(auth_service=auth_service, parent=overlay, embedded_overlay=True)
+        gate.authenticated.connect(self._on_overlay_authenticated)
+        gate.close_btn.clicked.connect(lambda _checked=False: self.dismiss_auth_overlay())
+        lay.addWidget(gate, 0, Qt.AlignmentFlag.AlignCenter)
+
+        self._auth_blur_overlay = overlay
+        self._auth_overlay_gate = gate
+        overlay.show()
+        overlay.raise_()
+
+    def _on_overlay_authenticated(self, _state=None) -> None:
+        self.dismiss_auth_overlay(resume_tasks=True)
+        self.center_on_screen()
+        self._sync_auth_ui()
+
+    def dismiss_auth_overlay(self, *, resume_tasks: bool = True) -> None:
+        """Clear the full-window blur effect and remove the auth overlay."""
+        central = self.centralWidget()
+        if central is not None:
+            central.setGraphicsEffect(None)
+        tb = getattr(self, "title_bar", None)
+        if tb is not None:
+            tb.setGraphicsEffect(None)
+        overlay = getattr(self, "_auth_blur_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+            overlay.deleteLater()
+        self._auth_blur_overlay = None
+        self._auth_overlay_gate = None
+        if resume_tasks:
+            self._resume_background_watchers()
+        if hasattr(self, "refresh_account_pill"):
+            self.refresh_account_pill()
 
     def _build_menu(self):
         menubar = self.title_bar.menu_bar
@@ -1495,18 +1701,20 @@ class QtMainWindow(FramelessMainWindow):
         self.updates_act.triggered.connect(self._show_updates_dialog)
         self.help_menu.addAction(self.updates_act)
 
-        self.about_act = QAction(t("menu.about_app", "About GGU_VDOD"), self)
+        self.about_act = QAction(t("menu.about_app", "About AMEBA Studio"), self)
         self.about_act.triggered.connect(self._show_about_dialog)
         self.help_menu.addAction(self.about_act)
 
         self.help_menu.addSeparator()
-        self.uninstall_act = QAction(t("menu.uninstall_app", "Uninstall GGU_VDOD..."), self)
-        self.uninstall_act.setToolTip("Remove GGU_VDOD from this computer. Optionally wipe settings, sessions, and history.")
+        self.uninstall_act = QAction(t("menu.uninstall_app", "Uninstall AMEBA Studio..."), self)
+        self.uninstall_act.setToolTip("Remove AMEBA Studio from this computer. Optionally wipe settings, sessions, and history.")
         self.uninstall_act.triggered.connect(self._run_uninstall_flow)
         self.help_menu.addAction(self.uninstall_act)
 
     def _build_content(self):
         root = QWidget(self)
+        root.setObjectName("RootShell")
+        self._root_shell = root
         main_vbox = QVBoxLayout(root)
         main_vbox.setContentsMargins(0, 0, 0, 0)
         main_vbox.setSpacing(0)
@@ -1526,6 +1734,7 @@ class QtMainWindow(FramelessMainWindow):
         self.nav_rail = NavigationRail(self)
         self.nav_rail.page_selected.connect(self.set_active_page)
         self.nav_rail.advanced_requested.connect(lambda: self._open_advanced_drawer())
+        self.nav_rail.account_requested.connect(self._on_sidebar_account_clicked)
         workspace_row.addWidget(self.nav_rail, 0)
 
         self.page_stack = QStackedWidget(self)
@@ -1540,7 +1749,7 @@ class QtMainWindow(FramelessMainWindow):
 
         scroll_content = QWidget()
         layout = QVBoxLayout(scroll_content)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
         self.queue_restore_banner = QueueRestoreBanner(self)
@@ -1558,14 +1767,14 @@ class QtMainWindow(FramelessMainWindow):
         self.url_card = self._build_url_input_card()
         self.preview_card = self._build_preview_card()
         left_col.addWidget(self.url_card, 0)
-        left_col.addWidget(self.preview_card, 1)
+        left_col.addWidget(self.preview_card, 0)
+        left_col.addWidget(self._build_lower_dock(), 1)
 
         self.options_card = self._build_options_card()
-        top_bento_row.addLayout(left_col, 56)
-        top_bento_row.addWidget(self.options_card, 44)
-        layout.addLayout(top_bento_row, 0)
-
-        layout.addWidget(self._build_lower_dock(), 1)
+        self.options_card.setFixedWidth(388)
+        top_bento_row.addLayout(left_col, 1)
+        top_bento_row.addWidget(self.options_card, 0)
+        layout.addLayout(top_bento_row, 1)
         self.content_scroll.setWidget(scroll_content)
 
         # Stacked pages + compatibility tab adapter
@@ -1594,23 +1803,8 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self.account_widget, "table"):
             self.nav_rail.set_session_count(self.account_widget.table.rowCount())
 
-        # Slim 28px Status Bar
+        # 32px Status Bar
         self.transfer_status = TransferStatusBar(self)
-        self.transfer_status.status_label.setMinimumWidth(80)
-        self.private_mode_indicator = QLabel(
-            t("private_mode.status_indicator", "Private · No cache saved"),
-            self.transfer_status,
-        )
-        self.private_mode_indicator.setObjectName("PrivateModeIndicator")
-        self.private_mode_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.private_mode_indicator.setVisible(self._is_private_mode())
-        ts_layout = self.transfer_status.layout()
-        if ts_layout is not None:
-            clip_idx = ts_layout.indexOf(self.transfer_status.clipboard_indicator)
-            if clip_idx >= 0:
-                ts_layout.insertWidget(clip_idx, self.private_mode_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
-            else:
-                ts_layout.addWidget(self.private_mode_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
         main_vbox.addWidget(self.transfer_status)
 
         self.setCentralWidget(root)
@@ -1647,8 +1841,8 @@ class QtMainWindow(FramelessMainWindow):
         self.subtitle_lbl = QLabel(t("home.url_subtitle", "One URL per line — videos, audio, or playlists"))
         self.subtitle_lbl.setObjectName("muted")
         self.subtitle_lbl.setWordWrap(True)
+        self.subtitle_lbl.hide()
         title_col.addWidget(self.url_card_title_lbl)
-        title_col.addWidget(self.subtitle_lbl)
 
         self.paste_urls_btn = QPushButton(t("home.paste_btn", "Paste"))
         self.paste_urls_btn.setFixedHeight(32)
@@ -1675,7 +1869,7 @@ class QtMainWindow(FramelessMainWindow):
             self.url_text.viewport().setAcceptDrops(True)
             self.url_text.viewport().installEventFilter(self)
         self.url_text.setPlaceholderText(t("home.url_placeholder", "https://www.youtube.com/watch?v=..."))
-        self.url_text.setFixedHeight(66)
+        self.url_text.setFixedHeight(72)
         self.url_text.setToolTip("Paste or drop video/audio URLs or bookmark/playlist files here.")
         vbox.addWidget(self.url_text)
         return card
@@ -1684,10 +1878,10 @@ class QtMainWindow(FramelessMainWindow):
         card = QFrame()
         card.setObjectName("PreviewCard")
         card.setMinimumWidth(360)
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         vbox = QVBoxLayout(card)
-        vbox.setContentsMargins(16, 16, 16, 16)
-        vbox.setSpacing(12)
+        vbox.setContentsMargins(14, 12, 14, 12)
+        vbox.setSpacing(8)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
@@ -1795,10 +1989,10 @@ class QtMainWindow(FramelessMainWindow):
     def _build_options_card(self) -> QFrame:
         card = QFrame()
         card.setObjectName("OptionsCard")
-        card.setMinimumWidth(340)
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card.setFixedWidth(388)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         vbox = QVBoxLayout(card)
-        vbox.setContentsMargins(16, 16, 16, 16)
+        vbox.setContentsMargins(16, 14, 16, 14)
         vbox.setSpacing(8)
 
         # Header: Download & Output + muted active summary
@@ -1806,12 +2000,14 @@ class QtMainWindow(FramelessMainWindow):
         hdr.setSpacing(8)
         self.options_title_lbl = QLabel(t("home.options_title", "Download & Output"))
         self.options_title_lbl.setObjectName("sectionTitle")
+        self.options_title_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.options_summary_lbl = QLabel("Best available · MP4")
         self.options_summary_lbl.setObjectName("muted")
         self.options_summary_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        hdr.addWidget(self.options_title_lbl)
+        self.options_summary_lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        hdr.addWidget(self.options_title_lbl, 0)
         hdr.addStretch(1)
-        hdr.addWidget(self.options_summary_lbl)
+        hdr.addWidget(self.options_summary_lbl, 0)
         vbox.addLayout(hdr)
 
         def _field_block(label_widget: QLabel, control_or_layout) -> QVBoxLayout:
@@ -1839,12 +2035,13 @@ class QtMainWindow(FramelessMainWindow):
         self.preset_combo.setObjectName("PresetCombo")
         self.preset_combo.setMinimumWidth(0)
         self.preset_combo.setFixedHeight(36)
-        self.preset_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.preset_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 26px 6px 10px; }")
         self.preset_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow)
+        self.preset_combo.setMinimumContentsLength(14)
         self.preset_combo.setMaxVisibleItems(18)
         if self.preset_combo.view() is not None:
-            self.preset_combo.view().setMinimumWidth(240)
+            self.preset_combo.view().setMinimumWidth(260)
         self.preset_combo.setToolTip(
             t("presets.combo_tooltip", "Apply a Smart or Creator preset, or manage custom profiles.")
         )
@@ -1892,11 +2089,15 @@ class QtMainWindow(FramelessMainWindow):
         self.quality_combo.addItems(VIDEO_QUALITIES)
         self._quality_badge_delegate = _QualityBadgeDelegate(self.quality_combo)
         self.quality_combo.setItemDelegate(self._quality_badge_delegate)
+        self.quality_combo.setIconSize(QSize(0, 0))
         self.quality_combo.setMinimumWidth(0)
         self.quality_combo.setFixedHeight(36)
-        self.quality_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.quality_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 26px 6px 10px; }")
         self.quality_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.quality_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.quality_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow)
+        self.quality_combo.setMinimumContentsLength(12)
+        if self.quality_combo.view() is not None:
+            self.quality_combo.view().setMinimumWidth(220)
         self.quality_combo.setToolTip("Select desired video resolution (e.g. 2160p 4K, 1080p, 720p, 480p) or audio bitrate.")
         grid.addLayout(_field_block(self.quality_lbl_widget, self.quality_combo), 2, 0)
 
@@ -1906,38 +2107,46 @@ class QtMainWindow(FramelessMainWindow):
         self.output_format_combo.addItems(VIDEO_OUTPUT_FORMATS)
         self.output_format_combo.setMinimumWidth(0)
         self.output_format_combo.setFixedHeight(36)
-        self.output_format_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 30px 6px 10px; }")
+        self.output_format_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 26px 6px 10px; }")
         self.output_format_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.output_format_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.output_format_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow)
+        self.output_format_combo.setMinimumContentsLength(8)
+        if self.output_format_combo.view() is not None:
+            self.output_format_combo.view().setMinimumWidth(160)
         self.output_format_combo.setToolTip("Select output container format (MP4, MKV, MP3, WAV, etc.).")
         grid.addLayout(_field_block(self.save_as_lbl_widget, self.output_format_combo), 2, 1)
 
-        # Row 3: Save to + Browse + 36x36 Open Folder icon button (36px)
+        # Row 3: Full-width Save to QLineEdit on own row + Browse... / Open Folder 50/50 underneath
         self.save_to_lbl_widget = QLabel(_strip_trailing_colon(t("home.save_to_lbl", "Save to")))
         self.save_to_lbl_widget.setObjectName("muted")
-        save_row = QHBoxLayout()
-        save_row.setContentsMargins(0, 0, 0, 0)
-        save_row.setSpacing(8)
+        save_col = QVBoxLayout()
+        save_col.setContentsMargins(0, 0, 0, 0)
+        save_col.setSpacing(6)
         self.output_path = QLineEdit()
         self.output_path.setFixedHeight(36)
         self.output_path.setPlaceholderText("Save folder")
         self.output_path.setToolTip("Destination folder where downloaded media files will be saved.")
+        save_col.addWidget(self.output_path)
+
+        save_btn_row = QHBoxLayout()
+        save_btn_row.setContentsMargins(0, 0, 0, 0)
+        save_btn_row.setSpacing(8)
         self.browse_button = QPushButton(t("settings.browse", "Browse…"))
-        self.browse_button.setFixedHeight(36)
-        self.browse_button.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 6px 12px; }")
+        self.browse_button.setFixedHeight(34)
+        self.browse_button.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
+        self.browse_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.browse_button.setToolTip("Browse and select a destination folder on your computer.")
-        self.open_folder_button = QPushButton("")
-        self.open_folder_button.setFixedSize(36, 36)
-        self.open_folder_button.setIconSize(QSize(18, 18))
-        self.open_folder_button.setStyleSheet(
-            "QPushButton { padding: 0px; min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px; }"
-        )
+        self.open_folder_button = QPushButton(t("home.open_folder_btn", "Open Folder"))
+        self.open_folder_button.setFixedHeight(34)
+        self.open_folder_button.setIconSize(QSize(16, 16))
+        self.open_folder_button.setStyleSheet("QPushButton { min-height: 20px; max-height: 22px; padding: 5px 12px; }")
+        self.open_folder_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.open_folder_button.setToolTip(t("home.open_folder_tooltip", "Open Save Folder"))
         self.open_folder_button.setAccessibleName(t("home.open_folder_tooltip", "Open Save Folder"))
-        save_row.addWidget(self.output_path, 1)
-        save_row.addWidget(self.browse_button, 0)
-        save_row.addWidget(self.open_folder_button, 0)
-        grid.addLayout(_field_block(self.save_to_lbl_widget, save_row), 3, 0, 1, 2)
+        save_btn_row.addWidget(self.browse_button, 1)
+        save_btn_row.addWidget(self.open_folder_button, 1)
+        save_col.addLayout(save_btn_row)
+        grid.addLayout(_field_block(self.save_to_lbl_widget, save_col), 3, 0, 1, 2)
 
         # Row 4: Dedicated Single video only row
         single_row = QHBoxLayout()
@@ -1964,9 +2173,9 @@ class QtMainWindow(FramelessMainWindow):
         grid.addLayout(single_row, 4, 0, 1, 2)
 
         vbox.addLayout(grid)
-        vbox.addStretch(1)
+        vbox.addSpacing(10)
 
-        # Bottom Action Footer
+        # Bottom Action Footer (anchored tightly beneath controls, eliminating mid-panel void)
         footer_vbox = QVBoxLayout()
         footer_vbox.setContentsMargins(0, 2, 0, 0)
         footer_vbox.setSpacing(8)
@@ -2011,156 +2220,22 @@ class QtMainWindow(FramelessMainWindow):
         self.advanced_toggle.setText(t("home.advanced_btn", "Advanced"))
         self.advanced_toggle.setToolTip(t("home.advanced_options", "Advanced download & conversion options"))
         self.advanced_toggle.toggled.connect(self._on_advanced_toggle_changed)
+        self.advanced_toggle.hide()
 
         sec_row.addWidget(self.pause_resume_button, 1)
         sec_row.addWidget(self.cancel_button, 1)
-        sec_row.addWidget(self.advanced_toggle, 1)
         footer_vbox.addLayout(sec_row)
         vbox.addLayout(footer_vbox)
+        vbox.addStretch(1)
         return card
 
     def _build_lower_dock(self) -> QFrame:
         dock = QFrame()
         dock.setObjectName("LowerDock")
-        dock.setMinimumHeight(112)
+        dock.setMinimumHeight(140)
         vbox = QVBoxLayout(dock)
-        vbox.setContentsMargins(16, 12, 16, 12)
-        vbox.setSpacing(8)
-
-        # Header with pill tabs & contextual right actions
-        hdr = QHBoxLayout()
-        hdr.setSpacing(10)
-
-        self._dock_tab_bar = QFrame()
-        self._dock_tab_bar.setObjectName("DockTabBar")
-        self._dock_tab_bar.setFixedHeight(34)
-        tab_row = QHBoxLayout(self._dock_tab_bar)
-        tab_row.setContentsMargins(3, 3, 3, 3)
-        tab_row.setSpacing(3)
-
-        self.dock_tab_queue = QPushButton(f"{t('home.queue_title', 'Download Queue')} (0)")
-        self.dock_tab_queue.setObjectName("pillTab")
-        self.dock_tab_queue.setCheckable(True)
-        self.dock_tab_queue.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-        self.dock_tab_queue.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dock_tab_queue.clicked.connect(lambda: self._set_dock_tab(0))
-
-        self.dock_tab_logs = QPushButton(f"{t('home.log_title', 'Log Stream')} (0)")
-        self.dock_tab_logs.setObjectName("pillTab")
-        self.dock_tab_logs.setCheckable(True)
-        self.dock_tab_logs.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-        self.dock_tab_logs.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dock_tab_logs.clicked.connect(lambda: self._set_dock_tab(1))
-
-        tab_row.addWidget(self.dock_tab_queue)
-        tab_row.addWidget(self.dock_tab_logs)
-        hdr.addWidget(self._dock_tab_bar)
-        hdr.addStretch(1)
-
-        # Contextual right action bars
-        self.dock_actions_stack = QStackedWidget()
-        self.dock_actions_stack.setFixedHeight(34)
-        self.dock_actions_stack.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-
-        self.dock_actions_queue = QWidget()
-        q_act_row = QHBoxLayout(self.dock_actions_queue)
-        q_act_row.setContentsMargins(0, 0, 0, 0)
-        q_act_row.setSpacing(8)
-        self.post_queue_lbl = QLabel(_strip_trailing_colon(t("queue.after_queue_lbl", "After queue")))
-        self.post_queue_lbl.setObjectName("muted")
-        self.post_queue_action_combo = QComboBox()
-        self.post_queue_action_combo.setObjectName("AfterQueueCombo")
-        self.post_queue_action_combo.setMinimumWidth(115)
-        self.post_queue_action_combo.setMaximumWidth(155)
-        self.post_queue_action_combo.setFixedHeight(34)
-        self.post_queue_action_combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.post_queue_action_combo.addItem(t("queue.after_none", "Do nothing"), "none")
-        self.post_queue_action_combo.addItem(t("queue.after_open_folder", "Open folder"), "open_folder")
-        self.post_queue_action_combo.addItem(t("queue.after_sleep", "Sleep PC"), "sleep")
-        self.post_queue_action_combo.addItem(t("queue.after_hibernate", "Hibernate PC"), "hibernate")
-        self.post_queue_action_combo.addItem(t("queue.after_shutdown", "Shut down PC"), "shutdown")
-        self.post_queue_action_combo.setToolTip(
-            t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
-        )
-        self.queue_recovery_btn = QPushButton(t("home.queue_recovery_btn", "Recovery Report"))
-        self.queue_recovery_btn.setFixedHeight(34)
-        self.queue_recovery_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
-        self.queue_recovery_btn.setEnabled(False)
-        self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
-        self.queue_recovery_btn.clicked.connect(self._show_batch_recovery_dialog)
-        self.queue_retry_btn = QPushButton(t("home.queue_retry_btn", "Retry Failed"))
-        self.queue_retry_btn.setObjectName("QueueRetryBtn")
-        self.queue_retry_btn.setProperty("hasFailed", "false")
-        self.queue_retry_btn.setFixedHeight(34)
-        self.queue_retry_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
-        self.queue_retry_btn.setEnabled(False)
-        self.queue_retry_btn.setToolTip("Re-queue every failed item from the last run.")
-        self.queue_retry_btn.clicked.connect(self._retry_failed_from_queue)
-        self.queue_clear_btn = QPushButton(t("home.queue_clear_btn", "Clear Queue"))
-        self.queue_clear_btn.setFixedHeight(34)
-        self.queue_clear_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
-        self.queue_clear_btn.setEnabled(False)
-        self.queue_clear_btn.clicked.connect(self._clear_queue_view)
-        q_act_row.addWidget(self.post_queue_lbl)
-        q_act_row.addWidget(self.post_queue_action_combo)
-        q_act_row.addWidget(self.queue_recovery_btn)
-        q_act_row.addWidget(self.queue_retry_btn)
-        q_act_row.addWidget(self.queue_clear_btn)
-
-        self.dock_actions_logs = QWidget()
-        l_act_row = QHBoxLayout(self.dock_actions_logs)
-        l_act_row.setContentsMargins(0, 0, 0, 0)
-        l_act_row.setSpacing(6)
-
-        self._active_log_filter = "all"
-        self.log_buffer = LogBuffer(maxlen=2000)
-        self._log_filter_frame = QFrame()
-        self._log_filter_frame.setObjectName("DockTabBar")
-        self._log_filter_frame.setFixedHeight(34)
-        lf_row = QHBoxLayout(self._log_filter_frame)
-        lf_row.setContentsMargins(2, 2, 2, 2)
-        lf_row.setSpacing(2)
-        self._log_filter_group = QButtonGroup(self)
-        self._log_filter_group.setExclusive(True)
-        self.log_filter_all_btn = QPushButton(t("home.log_filter_all", "All"))
-        self.log_filter_simple_btn = QPushButton(t("home.log_filter_simple", "Simple"))
-        self.log_filter_details_btn = QPushButton(t("home.log_filter_details", "Details"))
-        self.log_filter_errors_btn = QPushButton(t("home.log_filter_errors", "Errors"))
-        self._log_filter_buttons = (
-            ("all", self.log_filter_all_btn),
-            ("simple", self.log_filter_simple_btn),
-            ("details", self.log_filter_details_btn),
-            ("errors", self.log_filter_errors_btn),
-        )
-        for mode_key, btn in self._log_filter_buttons:
-            btn.setObjectName("pillTab")
-            btn.setCheckable(True)
-            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, m=mode_key: self._set_log_filter(m))
-            self._log_filter_group.addButton(btn)
-            lf_row.addWidget(btn)
-        self.log_filter_all_btn.setChecked(True)
-        self.log_filter_all_btn.setProperty("active", "true")
-        l_act_row.addWidget(self._log_filter_frame)
-        l_act_row.addSpacing(4)
-
-        self.copy_log_btn = QPushButton(t("home.copy_log", "Copy Log"))
-        self.copy_log_btn.setFixedHeight(34)
-        self.copy_log_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
-        self.copy_log_btn.setToolTip("Copy all log lines to the clipboard.")
-        self.copy_log_btn.clicked.connect(self._copy_log_text)
-        self.clear_log_btn = QPushButton(t("home.clear_log", "Clear Log"))
-        self.clear_log_btn.setFixedHeight(34)
-        self.clear_log_btn.setStyleSheet("QPushButton { min-height: 22px; max-height: 22px; padding: 5px 12px; }")
-        self.clear_log_btn.clicked.connect(lambda: self.log_box.clear())
-        l_act_row.addWidget(self.copy_log_btn)
-        l_act_row.addWidget(self.clear_log_btn)
-
-        self.dock_actions_stack.addWidget(self.dock_actions_queue)
-        self.dock_actions_stack.addWidget(self.dock_actions_logs)
-        hdr.addWidget(self.dock_actions_stack)
-        vbox.addLayout(hdr)
+        vbox.setContentsMargins(8, 8, 8, 8)
+        vbox.setSpacing(6)
 
         # Recovery banner
         self.recovery_banner = QFrame()
@@ -2186,9 +2261,6 @@ class QtMainWindow(FramelessMainWindow):
         rec_row.addWidget(self.recovery_dismiss_btn)
         self.recovery_banner.hide()
         vbox.addWidget(self.recovery_banner)
-
-        # Stacked dock views: Queue table (with empty overlay) & Log Stream
-        self.dock_stack = QStackedWidget()
 
         queue_container = QWidget()
         queue_grid = QGridLayout(queue_container)
@@ -2259,38 +2331,102 @@ class QtMainWindow(FramelessMainWindow):
         empty_vbox.addWidget(self.queue_empty_hint_lbl)
         queue_grid.addWidget(self.queue_empty_overlay, 0, 0, Qt.AlignmentFlag.AlignCenter)
 
-        window_ref = self
+        self.queue_log_panel = QueueAndLogPanel(
+            dock,
+            queue_widget=queue_container,
+            queue_label=t("home.queue_title", "Download Queue"),
+            log_label=t("home.log_title", "Log Stream"),
+            log_object_name="logBox",
+            on_copy_log=lambda _txt: self._copy_log_text(),
+        )
 
-        class _CompactLogBox(QPlainTextEdit):
-            def sizeHint(self) -> QSize:
-                hint = super().sizeHint()
-                return QSize(hint.width(), 56)
+        # Downloader Queue toolbar: After queue combo + Recovery Report + Retry Failed + Clear Queue
+        self.post_queue_lbl = QLabel(_strip_trailing_colon(t("queue.after_queue_lbl", "After queue")))
+        self.post_queue_lbl.setObjectName("muted")
+        self.post_queue_lbl.hide()
+        self.post_queue_action_combo = QComboBox(self.queue_log_panel.queue_toolbar_page)
+        self.post_queue_action_combo.setObjectName("AfterQueueCombo")
+        self.post_queue_action_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.post_queue_action_combo.setMinimumContentsLength(10)
+        self.post_queue_action_combo.setMinimumWidth(98)
+        self.post_queue_action_combo.setMaximumWidth(106)
+        self.post_queue_action_combo.setFixedHeight(28)
+        self.post_queue_action_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.post_queue_action_combo.setStyleSheet(
+            "QComboBox#AfterQueueCombo { min-height: 18px; max-height: 20px; padding: 2px 13px 2px 5px; font-size: 8pt; }"
+            "QComboBox#AfterQueueCombo::drop-down { width: 13px; border: none; background: transparent; }"
+            "QComboBox#AfterQueueCombo::down-arrow { width: 9px; height: 9px; margin: 0px; }"
+        )
+        self.post_queue_action_combo.addItem(t("queue.after_none", "Do nothing"), "none")
+        self.post_queue_action_combo.addItem(t("queue.after_open_folder", "Open folder"), "open_folder")
+        self.post_queue_action_combo.addItem(t("queue.after_sleep", "Sleep PC"), "sleep")
+        self.post_queue_action_combo.addItem(t("queue.after_hibernate", "Hibernate PC"), "hibernate")
+        self.post_queue_action_combo.addItem(t("queue.after_shutdown", "Shut down PC"), "shutdown")
+        if self.post_queue_action_combo.view() is not None:
+            self.post_queue_action_combo.view().setMinimumWidth(148)
+        self.post_queue_action_combo.setToolTip(
+            t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
+        )
 
-            def minimumSizeHint(self) -> QSize:
-                hint = super().minimumSizeHint()
-                return QSize(hint.width(), 40)
+        btn_compact_qss = "QPushButton { min-height: 18px; max-height: 20px; padding: 2px 4px; font-size: 8pt; min-width: 0px; }"
+        self.queue_recovery_btn = QPushButton(t("home.queue_recovery_btn", "Recovery Report"))
+        self.queue_recovery_btn.setFixedHeight(28)
+        self.queue_recovery_btn.setIconSize(QSize(11, 11))
+        self.queue_recovery_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.queue_recovery_btn.setStyleSheet(btn_compact_qss)
+        self.queue_recovery_btn.setEnabled(False)
+        self.queue_recovery_btn.setToolTip("View structured error codes, reasons, and recommended actions for failed downloads.")
+        self.queue_recovery_btn.clicked.connect(self._show_batch_recovery_dialog)
 
-            def appendPlainText(self, text: str) -> None:  # noqa: N802
-                window_ref._append_buffered_log(text)
+        self.queue_retry_btn = QPushButton(t("home.queue_retry_btn", "Retry Failed"))
+        self.queue_retry_btn.setObjectName("QueueRetryBtn")
+        self.queue_retry_btn.setProperty("hasFailed", "false")
+        self.queue_retry_btn.setFixedHeight(28)
+        self.queue_retry_btn.setIconSize(QSize(11, 11))
+        self.queue_retry_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.queue_retry_btn.setStyleSheet(btn_compact_qss)
+        self.queue_retry_btn.setEnabled(False)
+        self.queue_retry_btn.setToolTip("Re-queue every failed item from the last run.")
+        self.queue_retry_btn.clicked.connect(self._retry_failed_from_queue)
 
-            def append_raw_line(self, text: str) -> None:
-                QPlainTextEdit.appendPlainText(self, text)
+        self.queue_clear_btn = QPushButton(t("home.queue_clear_btn", "Clear Queue"))
+        self.queue_clear_btn.setFixedHeight(28)
+        self.queue_clear_btn.setIconSize(QSize(11, 11))
+        self.queue_clear_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.queue_clear_btn.setStyleSheet(btn_compact_qss)
+        self.queue_clear_btn.setEnabled(False)
+        self.queue_clear_btn.clicked.connect(self._clear_queue_view)
 
-            def set_raw_text(self, text: str) -> None:
-                QPlainTextEdit.setPlainText(self, text)
+        self.queue_log_panel.queue_toolbar_layout.setSpacing(2)
+        self.queue_log_panel.add_queue_toolbar_widget(self.post_queue_action_combo)
+        self.queue_log_panel.add_queue_toolbar_widget(self.queue_recovery_btn)
+        self.queue_log_panel.add_queue_toolbar_widget(self.queue_retry_btn)
+        self.queue_log_panel.add_queue_toolbar_widget(self.queue_clear_btn)
 
-            def clear(self) -> None:
-                window_ref._clear_buffered_log()
+        # Compatibility aliases for existing references & tests
+        self._dock_tab_bar = self.queue_log_panel.tab_bar_frame
+        self.dock_tab_queue = self.queue_log_panel.queue_tab_btn
+        self.dock_tab_logs = self.queue_log_panel.log_tab_btn
+        self.dock_actions_stack = self.queue_log_panel.toolbar_stack
+        self.dock_actions_queue = self.queue_log_panel.queue_toolbar_page
+        self.dock_actions_logs = self.queue_log_panel.log_toolbar_page
+        self.dock_stack = self.queue_log_panel.content_stack
+        self.log_box = self.queue_log_panel.log_box
+        self.log_buffer = self.queue_log_panel.log_buffer
+        self._log_filter_frame = self.queue_log_panel.log_filter_frame
+        self._log_filter_group = self.queue_log_panel.log_filter_group
+        self.log_filter_all_btn = self.queue_log_panel.log_filter_all_btn
+        self.log_filter_simple_btn = self.queue_log_panel.log_filter_simple_btn
+        self.log_filter_details_btn = self.queue_log_panel.log_filter_details_btn
+        self.log_filter_errors_btn = self.queue_log_panel.log_filter_errors_btn
+        self.copy_log_btn = self.queue_log_panel.copy_log_btn
+        self.clear_log_btn = self.queue_log_panel.clear_log_btn
+        self._active_log_filter = self.queue_log_panel.active_log_filter()
+        self.queue_log_panel.log_filter_changed.connect(
+            lambda mode: setattr(self, "_active_log_filter", mode)
+        )
 
-        self.log_box = _CompactLogBox()
-        self.log_box.setObjectName("logBox")
-        self.log_box.setReadOnly(True)
-        self.log_box.setMaximumBlockCount(2000)
-
-        self.dock_stack.addWidget(queue_container)
-        self.dock_stack.addWidget(self.log_box)
-        vbox.addWidget(self.dock_stack, 1)
-
+        vbox.addWidget(self.queue_log_panel, 1)
         self._set_dock_tab(0)
         return dock
 
@@ -3008,7 +3144,9 @@ class QtMainWindow(FramelessMainWindow):
         watcher_auto = bool(self._config.get("clipboard_auto_start", False))
         if hasattr(self, "clipboard_watcher"):
             self.clipboard_watcher.set_auto_start(watcher_auto)
-            self.clipboard_watcher.set_enabled(watcher_enabled)
+            self.clipboard_watcher.set_enabled(
+                False if getattr(self, "_background_tasks_paused", False) else watcher_enabled
+            )
         if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "set_clipboard_watcher_active"):
             self.transfer_status.set_clipboard_watcher_active(watcher_enabled)
 
@@ -3043,7 +3181,10 @@ class QtMainWindow(FramelessMainWindow):
             self._config["last_update_check"] = now
             if self._persist_settings and self._should_persist_history():
                 settings_manager.replace(self._config)
-            self._scheduled_update_timer.start(2000)
+            if getattr(self, "_background_tasks_paused", False):
+                self._deferred_update_check = True
+            else:
+                self._scheduled_update_timer.start(2000)
 
     def _run_scheduled_update_check(self):
         existing = getattr(self, "_scheduled_update_worker", None)
@@ -3451,7 +3592,14 @@ class QtMainWindow(FramelessMainWindow):
         if not cleaned:
             return
         self._append_urls_to_box([cleaned], log_prefix="Clipboard")
-        self.set_active_page(0)
+        # Never switch active tab away from Images while user is on Images tab
+        on_images_tab = (
+            hasattr(self, "page_stack")
+            and hasattr(self, "images_widget")
+            and self.page_stack.currentWidget() is self.images_widget
+        )
+        if not on_images_tab:
+            self.set_active_page(0)
         if not self._is_downloading():
             self._start_download()
 
@@ -3467,6 +3615,8 @@ class QtMainWindow(FramelessMainWindow):
             cb.setEnabled(enabled)
 
     def _is_developer_mode_enabled(self) -> bool:
+        if os.environ.get("AMEBA_DEV_UI", "").strip() == "1":
+            return True
         if hasattr(self, "developer_mode_act"):
             return bool(self.developer_mode_act.isChecked())
         return bool(self._config.get("developer_mode", False))
@@ -3546,92 +3696,41 @@ class QtMainWindow(FramelessMainWindow):
 
     def _set_dock_tab(self, index: int):
         idx = 1 if int(index) == 1 else 0
-        if hasattr(self, "dock_stack"):
-            self.dock_stack.setCurrentIndex(idx)
-        if hasattr(self, "dock_actions_stack"):
-            self.dock_actions_stack.setCurrentIndex(idx)
-        for tab_idx, btn in enumerate((getattr(self, "dock_tab_queue", None), getattr(self, "dock_tab_logs", None))):
-            if btn is None:
-                continue
-            active = tab_idx == idx
-            with QSignalBlocker(btn):
-                btn.setChecked(active)
-            btn.setProperty("active", "true" if active else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.set_current_tab(idx)
 
     def _update_dock_counts(self):
-        q_count = self.queue_table.rowCount() if hasattr(self, "queue_table") else 0
-        if hasattr(self, "log_buffer"):
-            l_count = len(self.log_buffer)
-        elif hasattr(self, "log_box"):
-            has_text = bool(self.log_box.toPlainText().strip())
-            l_count = self.log_box.document().blockCount() if has_text else 0
-        else:
-            l_count = 0
-        if hasattr(self, "dock_tab_queue"):
-            self.dock_tab_queue.setText(f"{t('home.queue_title', 'Download Queue')} ({q_count})")
-        if hasattr(self, "dock_tab_logs"):
-            self.dock_tab_logs.setText(f"{t('home.log_title', 'Log Stream')} ({l_count})")
-        if hasattr(self, "queue_empty_overlay"):
-            self.queue_empty_overlay.setVisible(q_count == 0)
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.set_queue_count(q_count)
+        if getattr(self, "_updating_dock_counts", False):
+            return
+        self._updating_dock_counts = True
+        try:
+            q_count = self.queue_table.rowCount() if hasattr(self, "queue_table") else 0
+            if hasattr(self, "queue_log_panel"):
+                l_count = len(self.queue_log_panel.log_buffer)
+                self.queue_log_panel.set_queue_count(q_count)
+                if self.queue_log_panel.log_count() != l_count:
+                    self.queue_log_panel.set_log_count(l_count)
+            if hasattr(self, "queue_empty_overlay"):
+                self.queue_empty_overlay.setVisible(q_count == 0)
+            if hasattr(self, "nav_rail"):
+                self.nav_rail.set_queue_count(q_count)
+        finally:
+            self._updating_dock_counts = False
 
     def _set_log_filter(self, mode: str):
-        normalized = str(mode or "all").strip().lower()
-        if normalized not in ("all", "simple", "details", "errors"):
-            normalized = "all"
-        self._active_log_filter = normalized
-        for key, btn in getattr(self, "_log_filter_buttons", ()):
-            active = key == normalized
-            with QSignalBlocker(btn):
-                btn.setChecked(active)
-            btn.setProperty("active", "true" if active else "false")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        if hasattr(self, "log_box") and hasattr(self, "log_buffer"):
-            vbar = self.log_box.verticalScrollBar()
-            at_bottom = vbar.value() >= vbar.maximum() - 4
-            prev_val = vbar.value()
-            rendered = self.log_buffer.render(normalized)
-            if hasattr(self.log_box, "set_raw_text"):
-                self.log_box.set_raw_text(rendered)
-            else:
-                QPlainTextEdit.setPlainText(self.log_box, rendered)
-            if at_bottom:
-                vbar.setValue(vbar.maximum())
-            else:
-                vbar.setValue(min(prev_val, vbar.maximum()))
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.set_log_filter(mode)
+            self._active_log_filter = self.queue_log_panel.active_log_filter()
         self._update_dock_counts()
 
     def _append_buffered_log(self, text: str):
-        if not hasattr(self, "log_box"):
-            return
-        if not hasattr(self, "log_buffer"):
-            QPlainTextEdit.appendPlainText(self.log_box, text)
-            self._update_dock_counts()
-            return
-        vbar = self.log_box.verticalScrollBar()
-        at_bottom = vbar.value() >= vbar.maximum() - 4
-        entries = self.log_buffer.append(text)
-        active_mode = getattr(self, "_active_log_filter", "all")
-        visible_lines = [entry.text for entry in entries if matches_filter_mode(entry, active_mode)]
-        if visible_lines:
-            chunk = "\n".join(visible_lines)
-            if hasattr(self.log_box, "append_raw_line"):
-                self.log_box.append_raw_line(chunk)
-            else:
-                QPlainTextEdit.appendPlainText(self.log_box, chunk)
-            if at_bottom:
-                vbar.setValue(vbar.maximum())
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.append_log(text)
         self._update_dock_counts()
 
     def _clear_buffered_log(self):
-        if hasattr(self, "log_buffer"):
-            self.log_buffer.clear()
-        if hasattr(self, "log_box"):
-            QPlainTextEdit.clear(self.log_box)
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.clear_log()
         self._update_dock_counts()
 
     def _show_inline_toast(self, message: str, duration_ms: int = 3500):
@@ -4630,7 +4729,12 @@ class QtMainWindow(FramelessMainWindow):
 
     def _refresh_themed_icons(self, theme=None):
         """Refresh window, button, tab, radio, and menu icons for the active theme."""
-        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        base_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        resolved_theme = (
+            build_incognito_theme(base_theme)
+            if (theme is None and self._is_private_mode())
+            else base_theme
+        )
         tokens = theme_palette_tokens(resolved_theme)
 
         win_icon = app_window_icon(resolved_theme)
@@ -4648,21 +4752,21 @@ class QtMainWindow(FramelessMainWindow):
             self.advanced_drawer.refresh_theme(resolved_theme)
         if hasattr(self, "queue_restore_banner"):
             self.queue_restore_banner.refresh_theme(resolved_theme)
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.refresh_theme(resolved_theme)
         if hasattr(self, "converter_widget"):
             self.converter_widget.refresh_theme(resolved_theme)
         if hasattr(self, "images_widget"):
             self.images_widget.refresh_theme(resolved_theme)
-        self._refresh_account_pill_theme(resolved_theme)
         self._refresh_private_mode_theme(resolved_theme)
         self._sync_quality_combo_badges(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
         )
-        for frame_name in ("_mode_switch_frame", "_dock_tab_bar"):
-            frame = getattr(self, frame_name, None)
-            if frame is not None:
-                frame.setStyleSheet(f"QFrame#{frame.objectName()} {{ {seg_qss} }}")
+        mode_frame = getattr(self, "_mode_switch_frame", None)
+        if mode_frame is not None:
+            mode_frame.setStyleSheet(f"QFrame#{mode_frame.objectName()} {{ {seg_qss} }}")
 
         retry_has_failed = (
             hasattr(self, "queue_retry_btn")
@@ -4695,7 +4799,12 @@ class QtMainWindow(FramelessMainWindow):
         for attr_name, icon_name, icon_color in button_specs:
             widget = getattr(self, attr_name, None)
             if widget is not None:
-                icon_size = 15 if attr_name == "advanced_toggle" else 18
+                if attr_name in ("queue_clear_btn", "queue_recovery_btn", "queue_retry_btn"):
+                    icon_size = 13
+                elif attr_name == "advanced_toggle":
+                    icon_size = 15
+                else:
+                    icon_size = 18
                 widget.setIcon(themed_icon(icon_name, theme=resolved_theme, color=icon_color, size=icon_size))
 
         self._update_batch_nav_icons(resolved_theme)
@@ -4767,12 +4876,13 @@ class QtMainWindow(FramelessMainWindow):
         scaled_size = self._scaled_font_size()
         font = QFont(self.font_family, scaled_size)
         app.setFont(font)
-        theme = normalize_theme(self._config.get("theme_colors"))
+        base_theme = normalize_theme(self._config.get("theme_colors"))
+        theme = build_incognito_theme(base_theme) if self._is_private_mode() else base_theme
         apply_theme(app, theme, base_font_size=scaled_size)
         self.setFont(app.font())
         self._refresh_themed_icons(theme)
         if hasattr(self, "title_bar"):
-            self.title_bar.set_current_theme_name(theme_name(theme))
+            self.title_bar.set_current_theme_name(theme_name(base_theme))
         if getattr(self, "_showing_preview_placeholder", False) and hasattr(self, "preview_image"):
             target = self._target_preview_size()
             self.preview_image.setFixedSize(target)
@@ -4909,9 +5019,55 @@ class QtMainWindow(FramelessMainWindow):
             widget.selectAll()
 
     def _new_link_list(self):
-        self.url_text.clear()
-        self.url_text.setFocus()
-        self.log_box.appendPlainText("[INFO] New link list ready.")
+        current = self.page_stack.currentWidget() if hasattr(self, "page_stack") else None
+        if current is getattr(self, "images_widget", None):
+            self.images_widget.clear_workspace()
+        elif current is getattr(self, "converter_widget", None):
+            self.converter_widget.clear_workspace()
+        else:
+            if hasattr(self, "_preview_timer"):
+                self._preview_timer.stop()
+            self._preview_token += 1
+            self._pending_preview_url = ""
+            self._batch_urls = []
+            self._batch_previews = {}
+            self._current_batch_idx = 0
+            if hasattr(self, "url_text"):
+                with QSignalBlocker(self.url_text):
+                    self.url_text.clear()
+                self.url_text.setFocus()
+            self._update_batch_navigation()
+            self._clear_preview()
+            self._failed_this_run = []
+            self._failed_by_url = {}
+            self._pending_error_alerts.clear()
+            self._suppressed_error_alerts = 0
+            self._error_overflow_notified = False
+            if hasattr(self, "recovery_banner"):
+                self.recovery_banner.hide()
+            if hasattr(self, "queue_recovery_btn"):
+                self.queue_recovery_btn.setEnabled(False)
+            self._clear_queue_view()
+            self._clear_buffered_log()
+
+        if hasattr(self, "transfer_status"):
+            cleared_msg = t("home.workspace_cleared", "Workspace cleared")
+            if not self._is_downloading():
+                self.transfer_status.set_transfer_state(cleared_msg, progress=0)
+            else:
+                self.transfer_status._last_status = cleared_msg
+                self.transfer_status.status_label.setText(cleared_msg)
+            QTimer.singleShot(2500, self, self._restore_ready_after_workspace_clear)
+
+    def _restore_ready_after_workspace_clear(self) -> None:
+        from shiboken6 import isValid as _is_qt_valid
+
+        if not _is_qt_valid(self) or not hasattr(self, "transfer_status") or not _is_qt_valid(self.transfer_status) or self._is_downloading():
+            return
+        cleared_msg = t("home.workspace_cleared", "Workspace cleared")
+        if self.transfer_status.status_label.text() == cleared_msg:
+            self.transfer_status._last_status = "Ready"
+            self.transfer_status._update_text()
 
     def _change_zoom(self, delta):
         self._apply_zoom(self.zoom_percent + delta)
@@ -5495,7 +5651,7 @@ class QtMainWindow(FramelessMainWindow):
             self._download_worker = worker
             worker.finished.connect(lambda w=worker: self._clear_download_worker(w))
             worker.finished.connect(worker.deleteLater)
-            worker.log_emitted.connect(self.log_box.appendPlainText)
+            worker.log_emitted.connect(self._on_worker_log_emitted)
             worker.progress_updated.connect(self._on_queue_progress)
             if hasattr(worker, "aggregate_progress_updated"):
                 worker.aggregate_progress_updated.connect(self._on_aggregate_progress)
@@ -5526,6 +5682,18 @@ class QtMainWindow(FramelessMainWindow):
             err_details = classify_error(err)
             dlg = ErrorAlertDialog(err_details, self)
             dlg.exec()
+
+    def _on_worker_log_emitted(self, message: str) -> None:
+        text = str(message or "")
+        is_cancelled = bool(
+            getattr(self, "_last_run_cancelled", False)
+            or (self._download_worker is not None and getattr(self._download_worker, "cancelled", False))
+        )
+        if is_cancelled and (
+            "ERR_CORRUPT_STREAM" in text or "Media Stream Integrity Failed" in text
+        ):
+            return
+        self.log_box.appendPlainText(text)
 
     def _clear_download_worker(self, worker):
         """Clear ``_download_worker`` when the matching worker finishes."""
@@ -5684,7 +5852,7 @@ class QtMainWindow(FramelessMainWindow):
         resolved_theme = normalize_theme(self._config.get("theme_colors"))
         tokens = theme_palette_tokens(resolved_theme)
         icon_color = tokens["warn_fg"] if has_failed else tokens["text"]
-        btn.setIcon(themed_icon("history", theme=resolved_theme, color=icon_color, size=18))
+        btn.setIcon(themed_icon("history", theme=resolved_theme, color=icon_color, size=13))
 
     # ---- Download queue panel -------------------------------------------------
 
@@ -5825,7 +5993,9 @@ class QtMainWindow(FramelessMainWindow):
             logger.warning("Failed to batch-record queued history entries: %s", exc)
 
     def _queue_status_color(self, role: str) -> str:
-        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        base_theme = normalize_theme(self._config.get("theme_colors"))
+        resolved = build_incognito_theme(base_theme) if self._is_private_mode() else base_theme
+        tokens = theme_palette_tokens(resolved)
         if role == "downloading":
             return tokens["info"]
         if role == "completed":
@@ -6687,7 +6857,7 @@ class QtMainWindow(FramelessMainWindow):
 
         tray_menu.addSeparator()
 
-        self._tray_quit_act = QAction(t("tray.quit", "Quit GGU_VDOD"), self)
+        self._tray_quit_act = QAction(t("tray.quit", "Quit AMEBA Studio"), self)
         self._tray_quit_act.triggered.connect(lambda _checked=False: self.force_close())
         tray_menu.addAction(self._tray_quit_act)
 
@@ -6728,13 +6898,13 @@ class QtMainWindow(FramelessMainWindow):
         if self._tray_state == "downloading":
             tip = t(
                 "tray.status_downloading",
-                "GGU_VDOD — Downloading ({active})",
+                "AMEBA Studio — Downloading ({active})",
                 active=self._active_queue_count(),
             )
         elif self._tray_state == "error":
-            tip = t("tray.status_error", "GGU_VDOD — Attention needed")
+            tip = t("tray.status_error", "AMEBA Studio — Attention needed")
         else:
-            tip = t("tray.status_idle", "GGU_VDOD — Idle")
+            tip = t("tray.status_idle", "AMEBA Studio — Idle")
         tray_icon.setToolTip(tip)
 
     def _set_tray_state(self, state: str):
@@ -6806,7 +6976,7 @@ class QtMainWindow(FramelessMainWindow):
         ):
             self._tray_hint_shown = True
             self._show_tray_message(
-                t("tray.hidden_title", "GGU_VDOD Running in Background"),
+                t("tray.hidden_title", "AMEBA Studio Running in Background"),
                 t("tray.hidden_body", "Minimized to the system tray. Click the tray icon to restore."),
                 QSystemTrayIcon.MessageIcon.Information,
             )
@@ -7137,6 +7307,12 @@ class QtMainWindow(FramelessMainWindow):
 
     def _queue_error_alert(self, url, error_message):
         """Always record every failure and show classified alerts up to the modal cap."""
+        is_cancelled = bool(
+            getattr(self, "_last_run_cancelled", False)
+            or (self._download_worker is not None and getattr(self._download_worker, "cancelled", False))
+        )
+        if is_cancelled:
+            return
         from ...services.errors import classify_error
 
         details = classify_error(error_message, context=url)
@@ -7231,7 +7407,7 @@ class QtMainWindow(FramelessMainWindow):
     def _on_error_alert_closed(self, result):
         self._active_error_alert = None
         self._handle_error_alert_action(result, source="download")
-        QTimer.singleShot(0, self._show_next_error_alert)
+        QTimer.singleShot(0, self, self._show_next_error_alert)
 
     def _on_item_finished(self, url, succeeded, format_type, result=None):
         fingerprint = ""
@@ -7306,7 +7482,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "images_widget", "transfer_status"):
+        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "images_widget", "transfer_status", "_account_popover"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
@@ -7673,7 +7849,7 @@ class QtMainWindow(FramelessMainWindow):
             logger.debug("os.startfile failed for %s (%s); falling back to Popen", path, start_err)
             import subprocess
             try:
-                subprocess.Popen([path], shell=True)
+                subprocess.Popen([path], close_fds=True)
             except Exception as err:
                 QMessageBox.critical(
                     self,
@@ -7739,11 +7915,11 @@ class QtMainWindow(FramelessMainWindow):
         from ...services.updates import find_installed_uninstaller
         uninstaller = find_installed_uninstaller()
         box = QMessageBox(self)
-        box.setWindowTitle("Uninstall GGU_VDOD")
+        box.setWindowTitle("Uninstall AMEBA Studio")
         box.setIcon(QMessageBox.Icon.Question)
         wipe = False
         if uninstaller:
-            box.setText("Remove GGU_VDOD from this computer?")
+            box.setText("Remove AMEBA Studio from this computer?")
             wipe_btn = box.addButton("Uninstall + wipe settings/sessions", QMessageBox.ButtonRole.DestructiveRole)
             keep_btn = box.addButton("Uninstall app only", QMessageBox.ButtonRole.AcceptRole)
             cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
@@ -7820,7 +7996,8 @@ class QtMainWindow(FramelessMainWindow):
     def _on_restart_cleanup_finished(self):
         self._restart_worker = None
         from PySide6.QtCore import QProcess
-        QProcess.startDetached(sys.executable, sys.argv)
+        restart_args = list(sys.argv[1:]) if getattr(sys, "frozen", False) else list(sys.argv)
+        QProcess.startDetached(sys.executable, restart_args)
         QApplication.quit()
 
     def _change_language(self, code: str):
@@ -7932,9 +8109,9 @@ class QtMainWindow(FramelessMainWindow):
                 _escape_qt_amp(t("menu.updates", "Check for updates & dependencies..."))
             )
         if hasattr(self, "about_act"):
-            self.about_act.setText(t("menu.about_app", "About GGU_VDOD"))
+            self.about_act.setText(t("menu.about_app", "About AMEBA Studio"))
         if hasattr(self, "uninstall_act"):
-            self.uninstall_act.setText(t("menu.uninstall_app", "Uninstall GGU_VDOD..."))
+            self.uninstall_act.setText(t("menu.uninstall_app", "Uninstall AMEBA Studio..."))
         if hasattr(self, "update_btn"):
             self.update_btn.setText("")
             tip = (
@@ -8211,21 +8388,15 @@ class QtMainWindow(FramelessMainWindow):
                 t("queue.after_queue_tooltip", "Action to run automatically after all queued downloads finish.")
             )
         if hasattr(self, "open_folder_button"):
-            self.open_folder_button.setText("")
+            self.open_folder_button.setText(t("home.open_folder_btn", "Open Folder"))
             self.open_folder_button.setToolTip(t("home.open_folder_tooltip", "Open Save Folder"))
             self.open_folder_button.setAccessibleName(t("home.open_folder_tooltip", "Open Save Folder"))
-        if hasattr(self, "copy_log_btn"):
-            self.copy_log_btn.setText(t("home.copy_log", "Copy Log"))
-        if hasattr(self, "clear_log_btn"):
-            self.clear_log_btn.setText(t("home.clear_log", "Clear Log"))
-        if hasattr(self, "log_filter_all_btn"):
-            self.log_filter_all_btn.setText(t("home.log_filter_all", "All"))
-        if hasattr(self, "log_filter_simple_btn"):
-            self.log_filter_simple_btn.setText(t("home.log_filter_simple", "Simple"))
-        if hasattr(self, "log_filter_details_btn"):
-            self.log_filter_details_btn.setText(t("home.log_filter_details", "Details"))
-        if hasattr(self, "log_filter_errors_btn"):
-            self.log_filter_errors_btn.setText(t("home.log_filter_errors", "Errors"))
+        if hasattr(self, "queue_log_panel"):
+            self.queue_log_panel.set_tab_labels(
+                t("home.queue_title", "Download Queue"),
+                t("home.log_title", "Log Stream"),
+            )
+            self.queue_log_panel.retranslate_ui()
         if hasattr(self, "queue_recovery_btn"):
             self.queue_recovery_btn.setText(t("home.queue_recovery_btn", "Recovery Report"))
         if hasattr(self, "queue_retry_btn"):
@@ -8277,7 +8448,7 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "_tray_open_folder_act"):
             self._tray_open_folder_act.setText(t("tray.open_folder", "Open Save Folder"))
         if hasattr(self, "_tray_quit_act"):
-            self._tray_quit_act.setText(t("tray.quit", "Quit GGU_VDOD"))
+            self._tray_quit_act.setText(t("tray.quit", "Quit AMEBA Studio"))
         self._sync_tray_menu_state()
         self._refresh_tray_appearance()
         self._sync_auth_ui()

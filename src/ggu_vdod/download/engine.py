@@ -1050,6 +1050,7 @@ class DownloadEngine:
         self._progress = progress or (lambda data: None)
         self._error = error or (lambda url, message: None)
         self._cancel = cancel or (lambda: False)
+        self._cancel_event = threading.Event()
         self._on_item_started_cb = on_item_started
         self._on_item_finished_cb = on_item_finished
         self._archive_db: ArchiveDB | None = archive_db
@@ -1178,6 +1179,9 @@ class DownloadEngine:
     @contextlib.contextmanager
     def _open_archive_db(self):
         """Yield an ArchiveDB instance, closing it on exit only if opened internally."""
+        if get_cache_policy().is_private():
+            yield None
+            return
         if self._archive_db is not None:
             yield self._archive_db
             return
@@ -1256,8 +1260,14 @@ class DownloadEngine:
             max(abrs, default=0),
         )
 
+    def cancel(self) -> None:
+        """Request cooperative cancellation of active and queued downloads."""
+        self._cancel_event.set()
+        with self._queue_lock:
+            self._queue_cond.notify_all()
+
     def cancelled(self) -> bool:
-        return bool(self._cancel())
+        return bool(self._cancel_event.is_set() or self._cancel())
 
     def _sleep(self, seconds: float) -> bool:
         """Sleep in short increments so cancellation or pause interrupts backoff promptly.
@@ -1327,6 +1337,8 @@ class DownloadEngine:
 
     def _verify_integrity(self, final_file, ffmpeg_path: str = ""):
         """Fail broken or placeholder outputs instead of reporting false success."""
+        if self.cancelled():
+            raise DownloadCancelled("Download cancelled by user")
         if not final_file or not os.path.isfile(final_file):
             raise ValueError("media integrity check failed: output file was not created")
         size = os.path.getsize(final_file)
@@ -1337,6 +1349,8 @@ class DownloadEngine:
         ffprobe_exe = self._resolve_ffprobe_path(ffmpeg_path)
         if ffprobe_exe:
             res = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe, timeout=20)
+            if self.cancelled():
+                raise DownloadCancelled("Download cancelled by user")
             if not isinstance(res, dict) or not res.get("success"):
                 err_detail = res.get("error") if isinstance(res, dict) else "ffprobe failed"
                 raise ValueError(f"media integrity check failed: {err_detail or 'ffprobe failed'}")
@@ -1855,7 +1869,7 @@ class DownloadEngine:
                     final_snapshot = list(queue_jobs)
                 if unfinished:
                     self._emit_queue_snapshot(final_snapshot, db=active_db)
-                elif queue_jobs and get_cache_policy().should_persist_history():
+                elif active_db is not None and queue_jobs and get_cache_policy().should_persist_history():
                     try:
                         active_db.clear_queue_snapshot()
                     except Exception as exc:
@@ -1999,6 +2013,11 @@ class DownloadEngine:
                 self._log(f"[INFO] Paused: {url} ({job.progress:.1f}%)")
                 return "paused"
             except Exception as error:
+                if self.cancelled():
+                    job.mark_cancelled()
+                    self.last_result = {}
+                    self._log("[INFO] Item cancelled.")
+                    return "cancelled"
                 last_error = error
                 if (
                     not cookie_fallback_used
@@ -2067,6 +2086,12 @@ class DownloadEngine:
                     attempt += 1
                     continue
                 break
+
+        if self.cancelled():
+            job.mark_cancelled()
+            self.last_result = {}
+            self._log("[INFO] Item cancelled.")
+            return "cancelled"
 
         err_msg = str(last_error) if last_error is not None else "Download failed"
         err_details = classify_error(last_error if last_error is not None else err_msg, context=url)
@@ -2525,7 +2550,7 @@ class DownloadEngine:
                                     is_audio=is_audio,
                                 )
                                 media_key = build_media_key(ext_name, vid_id, url)
-                                existing = active_db.lookup(media_key)
+                                existing = active_db.lookup(media_key) if active_db is not None else None
                                 prepared_name = ydl.prepare_filename(pre_info)
                                 target_path: Path | None = None
                                 if prepared_name:
@@ -2605,6 +2630,8 @@ class DownloadEngine:
                         if pause_event is not None and pause_event.is_set():
                             raise _JobPaused("Download paused by user")
                         info = ydl.extract_info(url, download=True)
+                        if self.cancelled():
+                            raise DownloadCancelled("Download cancelled by user")
 
                 protected_paths: list[str] = []
                 job_stems: set[str] = set()
@@ -2701,6 +2728,8 @@ class DownloadEngine:
                     except (ValueError, TypeError):
                         clean_video_sidecars(output_dir, started_at, target_ext)
 
+                if self.cancelled():
+                    raise DownloadCancelled("Download cancelled by user")
                 self._verify_integrity(final_file, ffmpeg_path=user_ffmpeg)
 
                 resolved_title = str(info.get("title") or "").strip() if isinstance(info, dict) else ""
@@ -2715,7 +2744,7 @@ class DownloadEngine:
                         filesize_bytes = int(os.path.getsize(final_file))
                     except OSError:
                         filesize_bytes = 0
-                if policy.should_persist_history():
+                if active_db is not None and policy.should_persist_history():
                     try:
                         active_db.record_download(
                             ArchivedRecord(

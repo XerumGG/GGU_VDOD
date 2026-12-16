@@ -845,12 +845,20 @@ class ConversionGraph:
                     else tmp_dir / f"step_{idx + 1}.{edge.dst_ext.lower()}"
                 )
 
-                def _step_progress(frac: float, detail: str = "") -> None:
+                def _step_progress(
+                    frac: float,
+                    detail: str = "",
+                    _idx: int = idx,
+                    _edge: ConversionEdge = edge,
+                ) -> None:
                     if progress_cb is None:
                         return
-                    clamped = max(0.0, min(1.0, float(frac)))
-                    overall = ((idx + clamped) / total_steps) * 100.0
-                    label = detail or f"{edge.engine}: {edge.src_ext} -> {edge.dst_ext}"
+                    raw_val = float(frac)
+                    if raw_val > 1.0:
+                        raw_val /= 100.0
+                    clamped = max(0.0, min(1.0, raw_val))
+                    overall = ((_idx + clamped) / total_steps) * 100.0
+                    label = detail or f"{_edge.engine}: {_edge.src_ext} -> {_edge.dst_ext}"
                     progress_cb(overall, label)
 
                 if progress_cb is not None:

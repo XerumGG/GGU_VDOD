@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -32,6 +32,7 @@ from .theme import (
     sync_widget_tree_palettes,
     theme_palette_tokens,
 )
+from .widgets import detach_running_worker
 
 logger = logging.getLogger(__name__)
 
@@ -129,34 +130,53 @@ class UpgradeOrSignInDialog(QDialog):
         hdr.addWidget(self.title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(hdr)
 
-        self.body_lbl = QLabel(self._decision.message or title_text, self)
+        _PRO_COPY = t(
+            "ameba_auth.pro_placeholder_msg",
+            "Upgrade to Pro for unlimited rolling quotas, 4K–8K capture, 8 concurrent workers, and the Custom Theme Editor.",
+        )
+        if self._decision.reason == GateReason.PRO_REQUIRED:
+            body_text = self._decision.message or _PRO_COPY
+            if "Step 4 Payment Gateway" in body_text:
+                body_text = _PRO_COPY
+        else:
+            body_text = self._decision.message or title_text
+
+        self.body_lbl = QLabel(body_text, self)
         self.body_lbl.setWordWrap(True)
         self.body_lbl.setObjectName("muted")
         root.addWidget(self.body_lbl)
 
         self.detail_box = QFrame(self)
         self.detail_box.setObjectName("GateDetailBox")
-        db_layout = QVBoxLayout(self.detail_box)
+        db_layout = QHBoxLayout(self.detail_box)
         db_layout.setContentsMargins(12, 10, 12, 10)
-        db_layout.setSpacing(4)
+        db_layout.setSpacing(8)
 
         if self._decision.reason == GateReason.QUOTA_EXHAUSTED:
             countdown = format_reset_countdown(self._decision.resets_at)
-            info_text = t("ameba_auth.quota_resets_in", "Resets in {time}", time=countdown)
-        elif self._decision.reason == GateReason.PRO_REQUIRED:
-            info_text = t(
-                "ameba_auth.pro_placeholder_msg",
-                "Pro Checkout (Step 4 Payment Gateway) is coming soon. Your Pro upgrade will unlock unlimited quotas, 8 concurrent workers, and the Custom Theme Editor.",
-            )
-        else:
+            key_lbl = QLabel(t("ameba_auth.quota_resets_label", "Resets in"), self.detail_box)
+            key_lbl.setObjectName("muted")
+            self.detail_lbl = QLabel(countdown, self.detail_box)
+            self.detail_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            db_layout.addWidget(key_lbl, 0)
+            db_layout.addStretch(1)
+            db_layout.addWidget(self.detail_lbl, 0)
+            self._detail_key_lbl = key_lbl
+            root.addWidget(self.detail_box)
+        elif self._decision.reason == GateReason.ACCOUNT_REQUIRED:
             info_text = (
                 "Free Account unlocks 1080p–8K video, Raw Images (EXIF + SHA-256), "
                 "14-Category GPU Converter, SponsorBlock, Trimming, Creator Presets, and 10/30/15 daily quotas."
             )
-        self.detail_lbl = QLabel(info_text, self.detail_box)
-        self.detail_lbl.setWordWrap(True)
-        db_layout.addWidget(self.detail_lbl)
-        root.addWidget(self.detail_box)
+            self.detail_lbl = QLabel(info_text, self.detail_box)
+            self.detail_lbl.setWordWrap(True)
+            db_layout.addWidget(self.detail_lbl, 1)
+            self._detail_key_lbl = None
+            root.addWidget(self.detail_box)
+        else:
+            self.detail_lbl = QLabel("", self.detail_box)
+            self._detail_key_lbl = None
+            self.detail_box.hide()
 
         self.pro_notice_lbl = QLabel("", self)
         self.pro_notice_lbl.setWordWrap(True)
@@ -201,8 +221,8 @@ class UpgradeOrSignInDialog(QDialog):
     def _on_upgrade_clicked(self) -> None:
         self.pro_notice_lbl.setText(
             t(
-                "ameba_auth.pro_placeholder_msg",
-                "Pro Checkout (Step 4 Payment Gateway) is coming soon. Your Pro upgrade will unlock unlimited quotas, 8 concurrent workers, and the Custom Theme Editor.",
+                "ameba_auth.pro_coming_soon_notice",
+                "Pro Checkout is coming soon — thank you for supporting AMEBA Studio.",
             )
         )
         self.pro_notice_lbl.show()
@@ -231,6 +251,13 @@ class UpgradeOrSignInDialog(QDialog):
             self.icon_lbl.setPixmap(pm)
             self.setWindowIcon(themed_icon(icon_name, theme=resolved, color=icon_color, size=20))
 
+            self.setStyleSheet(
+                f"QDialog#UpgradeOrSignInDialog {{"
+                f"  background-color: {tokens['bg_card']};"
+                f"  border: 1px solid {tokens['border_strong']};"
+                f"  border-radius: 14px;"
+                f"}}"
+            )
             self.title_lbl.setStyleSheet(
                 f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']};"
             )
@@ -239,16 +266,43 @@ class UpgradeOrSignInDialog(QDialog):
             )
             self.detail_box.setStyleSheet(
                 f"QFrame#GateDetailBox {{"
-                f"  background-color: {tokens['surface_2']};"
+                f"  background-color: {tokens['bg_input']};"
                 f"  border: 1px solid {tokens['border']};"
                 f"  border-radius: 8px;"
                 f"}}"
             )
+            if getattr(self, "_detail_key_lbl", None) is not None:
+                self._detail_key_lbl.setStyleSheet(
+                    f"font-size: {ft['pt_sm']}pt; color: {tokens['muted']}; background: transparent;"
+                )
             self.detail_lbl.setStyleSheet(
-                f"font-size: {ft['pt_sm']}pt; color: {tokens['text']}; background: transparent;"
+                f"font-size: {ft['pt_sm']}pt; font-weight: 600; color: {tokens['text']}; background: transparent;"
             )
             self.pro_notice_lbl.setStyleSheet(
                 f"font-size: {ft['pt_sm']}pt; color: {tokens['success']};"
+            )
+            self.close_btn.setStyleSheet(
+                f"QPushButton {{"
+                f"  background-color: {tokens['bg_input']};"
+                f"  color: {tokens['text']};"
+                f"  border: 1px solid {tokens['border']};"
+                f"  border-radius: 7px;"
+                f"  padding: 7px 14px;"
+                f"}}"
+                f"QPushButton:hover {{ background-color: {tokens['surface_hover']}; border-color: {tokens['border_strong']}; }}"
+            )
+            disabled_bg = _blend_hex(tokens["bg_card"], tokens["border"], 0.65)
+            self.primary_btn.setStyleSheet(
+                f"QPushButton#primary {{"
+                f"  background-color: {tokens['accent']};"
+                f"  color: {tokens['accent_fg']};"
+                f"  border: none;"
+                f"  border-radius: 7px;"
+                f"  padding: 7px 16px;"
+                f"  font-weight: 600;"
+                f"}}"
+                f"QPushButton#primary:hover {{ background-color: {tokens['accent_hover']}; }}"
+                f"QPushButton#primary:disabled {{ background-color: {disabled_bg}; color: {tokens['muted']}; }}"
             )
             sync_widget_tree_palettes(self, resolved)
         finally:
@@ -498,6 +552,27 @@ class AccountPopover(QFrame):
         self.apply_theme()
         self.adjustSize()
 
+    def show_anchored_above(self, anchor: QWidget | None, margin: int = 8) -> None:
+        """Show the popover anchored upward-right from *anchor*, clamped inside the active screen."""
+        self.refresh_from_service()
+        self.adjustSize()
+        if anchor is None:
+            self.show()
+            return
+        top_left = anchor.mapToGlobal(QPoint(0, 0))
+        pop_w = self.width() or 320
+        pop_h = self.height() or self.sizeHint().height() or 340
+        target_x = top_left.x() + anchor.width() + margin
+        target_y = top_left.y() + anchor.height() - pop_h
+        screen = anchor.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_x = max(avail.left() + 8, min(target_x, avail.right() - pop_w - 8))
+            target_y = max(avail.top() + 8, min(target_y, avail.bottom() - pop_h - 8))
+        self.move(target_x, target_y)
+        self.show()
+        self.raise_()
+
     def _trigger_refresh(self) -> None:
         if self._refresh_worker is not None and self._refresh_worker.isRunning():
             return
@@ -506,6 +581,7 @@ class AccountPopover(QFrame):
         worker.completed.connect(self._on_refresh_done)
         worker.failed.connect(self._on_refresh_failed)
         worker.finished.connect(self._on_refresh_finished)
+        worker.finished.connect(worker.deleteLater)
         self._refresh_worker = worker
         worker.start()
 
@@ -536,6 +612,7 @@ class AccountPopover(QFrame):
         worker.saved.connect(self._on_name_saved)
         worker.failed.connect(self._on_refresh_failed)
         worker.finished.connect(self._on_name_save_finished)
+        worker.finished.connect(worker.deleteLater)
         self._save_name_worker = worker
         worker.start()
 
@@ -562,7 +639,7 @@ class AccountPopover(QFrame):
                 badge="pro",
                 message=t(
                     "ameba_auth.pro_placeholder_msg",
-                    "Pro Checkout (Step 4 Payment Gateway) is coming soon. Your Pro upgrade will unlock unlimited quotas, 8 concurrent workers, and the Custom Theme Editor.",
+                    "Upgrade to Pro for unlimited rolling quotas, 4K–8K capture, 8 concurrent workers, and the Custom Theme Editor.",
                 ),
             ),
             self.parentWidget(),
@@ -580,7 +657,7 @@ class AccountPopover(QFrame):
                     badge="pro",
                     message=t(
                         "ameba_auth.pro_placeholder_msg",
-                        "Pro Checkout (Step 4 Payment Gateway) is coming soon. Your Pro upgrade will unlock unlimited quotas, 8 concurrent workers, and the Custom Theme Editor.",
+                        "Upgrade to Pro for unlimited rolling quotas, 4K–8K capture, 8 concurrent workers, and the Custom Theme Editor.",
                     ),
                 ),
                 self.parentWidget(),
@@ -634,14 +711,14 @@ class AccountPopover(QFrame):
 
             self.setStyleSheet(
                 f"QFrame#AccountPopover {{"
-                f"  background-color: {tokens['panel_bg']};"
+                f"  background-color: {tokens['bg_card']};"
                 f"  border: 1px solid {tokens['border_strong']};"
-                f"  border-radius: 10px;"
+                f"  border-radius: 12px;"
                 f"}}"
             )
             self.quotas_box.setStyleSheet(
                 f"QFrame#PopoverQuotasBox {{"
-                f"  background-color: {tokens['surface_2']};"
+                f"  background-color: {tokens['bg_input']};"
                 f"  border: 1px solid {tokens['border']};"
                 f"  border-radius: 8px;"
                 f"}}"
@@ -690,10 +767,15 @@ class AccountPopover(QFrame):
         ):
             self.apply_theme()
 
+    def shutdown(self) -> None:
+        for attr in ("_refresh_worker", "_save_name_worker"):
+            worker = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if worker is not None:
+                detach_running_worker(worker, grace_ms=500)
+
     def closeEvent(self, event) -> None:
-        for worker in (self._refresh_worker, self._save_name_worker):
-            if worker is not None and worker.isRunning():
-                worker.wait(500)
+        self.shutdown()
         super().closeEvent(event)
 
 

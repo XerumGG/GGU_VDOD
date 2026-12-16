@@ -6,9 +6,11 @@ import logging
 import threading
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -34,6 +36,7 @@ from .theme import (
     sync_widget_tree_palettes,
     theme_palette_tokens,
 )
+from .widgets import detach_running_worker
 
 logger = logging.getLogger(__name__)
 
@@ -143,9 +146,12 @@ class AuthGateWindow(QWidget):
         self,
         auth_service: AuthService | None = None,
         parent: QWidget | None = None,
+        *,
+        embedded_overlay: bool = False,
     ) -> None:
         super().__init__(parent)
         self._auth_service = auth_service or get_auth_service()
+        self._embedded_overlay = bool(embedded_overlay and parent is not None)
         self._drag_offset: QPoint | None = None
         self._oauth_cancel_event: threading.Event | None = None
         self._oauth_worker: _OAuthPkceWorker | None = None
@@ -162,32 +168,56 @@ class AuthGateWindow(QWidget):
 
         self.setObjectName("AuthGateWindow")
         self.setWindowTitle("AMEBA Studio — Sign In")
-        self.setWindowFlags(
-            Qt.WindowType.Window
-            | Qt.WindowType.FramelessWindowHint
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedSize(430, 540)
+        if not self._embedded_overlay:
+            self.setWindowFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.FramelessWindowHint
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setFixedSize(430, 540)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+            self.setFixedSize(484, 580)
 
         self._build_ui()
         self.apply_theme()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        if self._embedded_overlay:
+            outer.setContentsMargins(32, 24, 32, 24)
+        else:
+            outer.setContentsMargins(5, 4, 5, 4)
         outer.setSpacing(0)
 
         self._card = QFrame(self)
         self._card.setObjectName("AuthGateCard")
-        outer.addWidget(self._card)
+        self._card.setFixedWidth(420)
+        self._card_shadow = QGraphicsDropShadowEffect(self._card)
+        self._card_shadow.setBlurRadius(48)
+        self._card_shadow.setOffset(0, 12)
+        self._card_shadow.setColor(QColor(0, 0, 0, 115))
+        self._card.setGraphicsEffect(self._card_shadow)
+        outer.addWidget(self._card, 0, Qt.AlignmentFlag.AlignCenter)
 
         root = QVBoxLayout(self._card)
-        root.setContentsMargins(20, 12, 20, 14)
+        root.setContentsMargins(32, 28, 32, 28)
         root.setSpacing(6)
 
-        # Top frameless drag bar + close button
+        # Header row: balanced spacer + centered logo + top-right close button
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
+        top_spacer = QWidget(self._card)
+        top_spacer.setFixedSize(26, 26)
+        top_spacer.setStyleSheet("background: transparent;")
+        top_bar.addWidget(top_spacer, 0, Qt.AlignmentFlag.AlignTop)
+        top_bar.addStretch(1)
+
+        self.logo_lbl = QLabel(self._card)
+        self.logo_lbl.setFixedSize(36, 36)
+        self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top_bar.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+
         top_bar.addStretch(1)
         self.close_btn = QToolButton(self._card)
         self.close_btn.setObjectName("AuthGateCloseBtn")
@@ -198,14 +228,8 @@ class AuthGateWindow(QWidget):
         self.close_btn.setToolTip(t("dialogs.close", "Close"))
         self.close_btn.setAccessibleName(t("dialogs.close", "Close"))
         self.close_btn.clicked.connect(self.close)
-        top_bar.addWidget(self.close_btn)
+        top_bar.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(top_bar)
-
-        # Brand header
-        self.logo_lbl = QLabel(self._card)
-        self.logo_lbl.setFixedSize(40, 40)
-        self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        root.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.title_lbl = QLabel(
             t("ameba_auth.welcome_title", "Welcome to AMEBA Studio"),
@@ -218,7 +242,7 @@ class AuthGateWindow(QWidget):
         self.subtitle_lbl = QLabel(
             t(
                 "ameba_auth.welcome_subtitle",
-                "Sign in to unlock 1080p–8K downloads, GPU conversion, and cloud sync.",
+                "Unlock 1080p–8K capture and GPU conversion.",
             ),
             self._card,
         )
@@ -226,16 +250,17 @@ class AuthGateWindow(QWidget):
         self.subtitle_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.subtitle_lbl.setWordWrap(True)
         root.addWidget(self.subtitle_lbl)
-        root.addSpacing(2)
+        root.addSpacing(4)
 
-        # OAuth stack: Page 0 = 3 OAuth buttons; Page 1 = inline non-blocking waiting + Cancel
+        # OAuth stack: Page 0 = 3 sleek 42px OAuth buttons; Page 1 = inline waiting + Cancel
         self.oauth_stack = QStackedWidget(self._card)
         self.oauth_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.oauth_stack.setMinimumHeight(146)
 
         oauth_buttons_page = QWidget(self.oauth_stack)
         oauth_col = QVBoxLayout(oauth_buttons_page)
         oauth_col.setContentsMargins(0, 0, 0, 0)
-        oauth_col.setSpacing(6)
+        oauth_col.setSpacing(10)
 
         self.google_btn = QPushButton(
             t("ameba_auth.continue_google", "Continue with Google"),
@@ -255,7 +280,7 @@ class AuthGateWindow(QWidget):
             (self.discord_btn, "discord"),
         ):
             btn.setObjectName(f"OAuthBtn_{provider}")
-            btn.setFixedHeight(34)
+            btn.setFixedHeight(42)
             btn.setIconSize(QSize(20, 20))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, p=provider: self._start_oauth(p))
@@ -263,21 +288,27 @@ class AuthGateWindow(QWidget):
 
         oauth_waiting_page = QWidget(self.oauth_stack)
         wait_col = QVBoxLayout(oauth_waiting_page)
-        wait_col.setContentsMargins(12, 12, 12, 12)
-        wait_col.setSpacing(10)
+        wait_col.setContentsMargins(0, 4, 0, 4)
+        wait_col.setSpacing(6)
         wait_col.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.waiting_frame = QFrame(oauth_waiting_page)
         self.waiting_frame.setObjectName("AuthWaitingFrame")
         wf_layout = QVBoxLayout(self.waiting_frame)
-        wf_layout.setContentsMargins(16, 18, 16, 18)
-        wf_layout.setSpacing(10)
+        wf_layout.setContentsMargins(14, 12, 14, 12)
+        wf_layout.setSpacing(8)
+        self.waiting_spinner_lbl = QLabel(self.waiting_frame)
+        self.waiting_spinner_lbl.setFixedSize(22, 22)
+        self.waiting_spinner_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        wf_layout.addWidget(self.waiting_spinner_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+
         self.waiting_lbl = QLabel(
             t("ameba_auth.waiting_browser", "Waiting for browser sign-in..."),
             self.waiting_frame,
         )
         self.waiting_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.waiting_lbl.setWordWrap(True)
+        self.waiting_lbl.setMinimumHeight(34)
         wf_layout.addWidget(self.waiting_lbl)
 
         self.cancel_oauth_btn = QPushButton(
@@ -319,10 +350,10 @@ class AuthGateWindow(QWidget):
         email_page = QWidget(self.email_stack)
         email_col = QVBoxLayout(email_page)
         email_col.setContentsMargins(0, 0, 0, 0)
-        email_col.setSpacing(6)
+        email_col.setSpacing(10)
         self.email_input = QLineEdit(email_page)
         self.email_input.setObjectName("AuthEmailInput")
-        self.email_input.setFixedHeight(34)
+        self.email_input.setFixedHeight(42)
         self.email_input.setPlaceholderText(
             t("ameba_auth.email_placeholder", "you@example.com")
         )
@@ -334,7 +365,7 @@ class AuthGateWindow(QWidget):
             email_page,
         )
         self.send_code_btn.setObjectName("primary")
-        self.send_code_btn.setFixedHeight(34)
+        self.send_code_btn.setFixedHeight(42)
         self.send_code_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_code_btn.clicked.connect(self._send_otp_clicked)
         email_col.addWidget(self.send_code_btn)
@@ -342,7 +373,7 @@ class AuthGateWindow(QWidget):
         otp_page = QWidget(self.email_stack)
         otp_col = QVBoxLayout(otp_page)
         otp_col.setContentsMargins(0, 0, 0, 0)
-        otp_col.setSpacing(5)
+        otp_col.setSpacing(4)
         self.otp_hint_lbl = QLabel("", otp_page)
         self.otp_hint_lbl.setObjectName("muted")
         self.otp_hint_lbl.setWordWrap(True)
@@ -350,7 +381,7 @@ class AuthGateWindow(QWidget):
 
         self.otp_input = QLineEdit(otp_page)
         self.otp_input.setObjectName("AuthOtpInput")
-        self.otp_input.setFixedHeight(34)
+        self.otp_input.setFixedHeight(36)
         self.otp_input.setMaxLength(12)
         self.otp_input.setPlaceholderText(t("ameba_auth.otp_placeholder", "123456"))
         self.otp_input.returnPressed.connect(self._verify_otp_clicked)
@@ -361,7 +392,7 @@ class AuthGateWindow(QWidget):
             otp_page,
         )
         self.verify_btn.setObjectName("primary")
-        self.verify_btn.setFixedHeight(34)
+        self.verify_btn.setFixedHeight(36)
         self.verify_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.verify_btn.clicked.connect(self._verify_otp_clicked)
         otp_col.addWidget(self.verify_btn)
@@ -371,7 +402,7 @@ class AuthGateWindow(QWidget):
         otp_actions.setSpacing(8)
         self.resend_btn = QPushButton(t("ameba_auth.resend_btn", "Resend Code"), otp_page)
         self.resend_btn.setObjectName("AuthOtpActionBtn")
-        self.resend_btn.setFixedHeight(28)
+        self.resend_btn.setFixedHeight(26)
         self.resend_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.resend_btn.clicked.connect(self._resend_otp_clicked)
 
@@ -380,7 +411,7 @@ class AuthGateWindow(QWidget):
             otp_page,
         )
         self.change_email_btn.setObjectName("AuthOtpActionBtn")
-        self.change_email_btn.setFixedHeight(28)
+        self.change_email_btn.setFixedHeight(26)
         self.change_email_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.change_email_btn.clicked.connect(self._switch_to_email_page)
         otp_actions.addWidget(self.resend_btn, 1)
@@ -401,12 +432,9 @@ class AuthGateWindow(QWidget):
 
         root.addStretch(1)
 
-        # Guest footer link
+        # Guest footer ghost button
         self.guest_btn = QPushButton(
-            t(
-                "ameba_auth.guest_prompt",
-                "Just want a quick 720p download? Continue without an account",
-            ),
+            t("ameba_auth.guest_prompt", "Continue as Guest"),
             self._card,
         )
         self.guest_btn.setObjectName("AuthGuestBtn")
@@ -417,6 +445,8 @@ class AuthGateWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self._embedded_overlay:
+            return
         screen = QApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
@@ -456,7 +486,7 @@ class AuthGateWindow(QWidget):
             if not win_icon.isNull():
                 self.setWindowIcon(win_icon)
 
-            logo_pm = app_logo_pixmap(40, theme=resolved, dpr=dpr)
+            logo_pm = app_logo_pixmap(36, theme=resolved, dpr=dpr)
             if not logo_pm.isNull():
                 self.logo_lbl.setPixmap(logo_pm)
 
@@ -464,22 +494,45 @@ class AuthGateWindow(QWidget):
             self.google_btn.setIcon(themed_icon("oauth_google", theme=resolved, color=tokens["text"], size=20))
             self.github_btn.setIcon(themed_icon("oauth_github", theme=resolved, color=tokens["text"], size=20))
             self.discord_btn.setIcon(themed_icon("oauth_discord", theme=resolved, color=tokens["text"], size=20))
+            if hasattr(self, "waiting_spinner_lbl"):
+                self.waiting_spinner_lbl.setPixmap(
+                    themed_icon("spinner_scan", theme=resolved, color=tokens["accent"], size=20).pixmap(20, 20)
+                )
 
-            card_bg = tokens["panel_bg"]
-            input_bg = tokens["surface_2"]
-            hover_bg = _blend_hex(input_bg, tokens["text"], 0.08)
+            is_light = bool(tokens["is_light"])
+            card_bg = (
+                _blend_hex(tokens["bg_card"], "#ffffff", 0.03)
+                if not is_light
+                else tokens["bg_card"]
+            )
+            inner_border = (
+                "rgba(255, 255, 255, 0.10)"
+                if not is_light
+                else "rgba(15, 23, 42, 0.10)"
+            )
+            input_bg = tokens["bg_input"]
+            soft_fill = _blend_hex(card_bg, tokens["text"], 0.05 if not is_light else 0.04)
+            hover_bg = _blend_hex(card_bg, tokens["text"], 0.10 if not is_light else 0.08)
+
+            if hasattr(self, "_card_shadow"):
+                self._card_shadow.setBlurRadius(48)
+                self._card_shadow.setColor(QColor(0, 0, 0, 55 if is_light else 125))
 
             self._card.setStyleSheet(
                 f"QFrame#AuthGateCard {{"
                 f"  background-color: {card_bg};"
-                f"  border: 1px solid {tokens['border']};"
-                f"  border-radius: 12px;"
+                f"  border: 1px solid {inner_border};"
+                f"  border-radius: 20px;"
+                f"}}"
+                f"QFrame#AuthGateCard QStackedWidget,"
+                f"QFrame#AuthGateCard QStackedWidget > QWidget {{"
+                f"  background: transparent;"
                 f"}}"
             )
             self.close_btn.setStyleSheet(
                 f"QToolButton#AuthGateCloseBtn {{"
                 f"  padding: 0px; min-width: 26px; min-height: 26px;"
-                f"  border: none; border-radius: 6px; background: transparent;"
+                f"  border: none; border-radius: 8px; background: transparent;"
                 f"}}"
                 f"QToolButton#AuthGateCloseBtn:hover {{ background-color: {hover_bg}; }}"
             )
@@ -497,10 +550,10 @@ class AuthGateWindow(QWidget):
 
             oauth_btn_qss = (
                 f"QPushButton {{"
-                f"  background-color: {input_bg}; color: {tokens['text']};"
-                f"  border: 1px solid {tokens['border']}; border-radius: 8px;"
+                f"  background-color: {soft_fill}; color: {tokens['text']};"
+                f"  border: 1px solid {inner_border}; border-radius: 10px;"
                 f"  font-size: {ft['pt_md']}pt; font-weight: 600;"
-                f"  min-height: 20px; padding: 4px 12px;"
+                f"  min-height: 24px; padding: 6px 14px;"
                 f"}}"
                 f"QPushButton:hover {{ background-color: {hover_bg}; border-color: {tokens['border_strong']}; }}"
             )
@@ -510,8 +563,8 @@ class AuthGateWindow(QWidget):
             input_qss = (
                 f"QLineEdit {{"
                 f"  background-color: {input_bg}; color: {tokens['text']};"
-                f"  border: 1px solid {tokens['border']}; border-radius: 8px;"
-                f"  padding: 4px 10px; min-height: 20px;"
+                f"  border: 1px solid {tokens['border']}; border-radius: 10px;"
+                f"  padding: 6px 12px; min-height: 24px;"
                 f"}}"
                 f"QLineEdit:focus {{ border-color: {tokens['accent']}; }}"
             )
@@ -521,8 +574,8 @@ class AuthGateWindow(QWidget):
             primary_btn_qss = (
                 f"QPushButton#primary {{"
                 f"  background-color: {tokens['accent']}; color: {tokens['accent_fg']};"
-                f"  border: 1px solid {tokens['accent']}; border-radius: 8px;"
-                f"  font-weight: 600; min-height: 20px; padding: 4px 12px;"
+                f"  border: 1px solid {tokens['accent']}; border-radius: 10px;"
+                f"  font-weight: 600; min-height: 24px; padding: 6px 14px;"
                 f"}}"
                 f"QPushButton#primary:hover {{"
                 f"  background-color: {tokens['accent_hover']}; border-color: {tokens['accent_hover']};"
@@ -533,8 +586,8 @@ class AuthGateWindow(QWidget):
 
             otp_action_qss = (
                 f"QPushButton {{"
-                f"  background-color: {input_bg}; color: {tokens['text']};"
-                f"  border: 1px solid {tokens['border']}; border-radius: 6px;"
+                f"  background-color: {soft_fill}; color: {tokens['text']};"
+                f"  border: 1px solid {tokens['border']}; border-radius: 8px;"
                 f"  font-size: {ft['pt_sm']}pt; min-height: 18px; padding: 2px 10px;"
                 f"}}"
                 f"QPushButton:hover {{ background-color: {hover_bg}; border-color: {tokens['border_strong']}; }}"
@@ -545,7 +598,7 @@ class AuthGateWindow(QWidget):
 
             self.waiting_frame.setStyleSheet(
                 f"QFrame#AuthWaitingFrame {{"
-                f"  background-color: {input_bg}; border: 1px solid {tokens['border']}; border-radius: 8px;"
+                f"  background-color: {soft_fill}; border: 1px solid {tokens['border']}; border-radius: 12px;"
                 f"}}"
             )
             self.waiting_lbl.setStyleSheet(
@@ -557,14 +610,13 @@ class AuthGateWindow(QWidget):
                 f"  background: transparent; padding: 1px 4px;"
                 f"}}"
             )
-            guest_pt = max(8, ft["pt_sm"] - 1)
             self.guest_btn.setStyleSheet(
                 f"QPushButton#AuthGuestBtn {{"
-                f"  font-size: {guest_pt}pt; color: {tokens['muted']};"
-                f"  background: transparent; border: none; text-decoration: underline;"
-                f"  min-height: 18px; padding: 2px 4px;"
+                f"  font-size: {ft['pt_sm']}pt; color: {tokens['muted']};"
+                f"  background: transparent; border: none; border-radius: 8px;"
+                f"  min-height: 20px; padding: 4px 14px; font-weight: 500;"
                 f"}}"
-                f"QPushButton#AuthGuestBtn:hover {{ color: {tokens['text']}; }}"
+                f"QPushButton#AuthGuestBtn:hover {{ color: {tokens['text']}; background-color: {soft_fill}; }}"
             )
             sync_widget_tree_palettes(self, resolved)
         finally:
@@ -607,6 +659,7 @@ class AuthGateWindow(QWidget):
         worker.cancelled.connect(self._on_oauth_cancelled)
         worker.failed.connect(self._on_oauth_failed)
         worker.finished.connect(self._on_oauth_finished)
+        worker.finished.connect(worker.deleteLater)
         self._oauth_worker = worker
         worker.start()
 
@@ -645,6 +698,7 @@ class AuthGateWindow(QWidget):
         worker.sent.connect(self._on_otp_sent)
         worker.failed.connect(self._on_otp_send_failed)
         worker.finished.connect(self._on_otp_send_finished)
+        worker.finished.connect(worker.deleteLater)
         self._otp_send_worker = worker
         worker.start()
 
@@ -724,6 +778,7 @@ class AuthGateWindow(QWidget):
         worker.verified.connect(self._on_auth_succeeded)
         worker.failed.connect(self._on_otp_verify_failed)
         worker.finished.connect(self._on_otp_verify_finished)
+        worker.finished.connect(worker.deleteLater)
         self._otp_verify_worker = worker
         worker.start()
 
@@ -748,13 +803,19 @@ class AuthGateWindow(QWidget):
         self._resend_timer.stop()
         self.authenticated.emit(state)
 
-    def closeEvent(self, event) -> None:
-        self._resend_timer.stop()
+    def shutdown(self) -> None:
+        if _is_qt_valid(getattr(self, "_resend_timer", None)):
+            self._resend_timer.stop()
         if self._oauth_cancel_event is not None:
             self._oauth_cancel_event.set()
-        for worker in (self._oauth_worker, self._otp_send_worker, self._otp_verify_worker):
-            if worker is not None and worker.isRunning():
-                worker.wait(500)
+        for attr in ("_oauth_worker", "_otp_send_worker", "_otp_verify_worker"):
+            worker = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if worker is not None:
+                detach_running_worker(worker, grace_ms=500)
+
+    def closeEvent(self, event) -> None:
+        self.shutdown()
         super().closeEvent(event)
 
 

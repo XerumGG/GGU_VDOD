@@ -46,10 +46,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--private",
+        "--incognito",
         dest="private",
         action="store_true",
         default=False,
-        help="Launch in Private Mode (ephemeral RAM/temp-only cache; no disk cache, logs, or history persisted).",
+        help="Launch in Incognito (ephemeral RAM/temp-only cache; no disk cache, logs, or history persisted).",
     )
     parser.add_argument(
         "urls",

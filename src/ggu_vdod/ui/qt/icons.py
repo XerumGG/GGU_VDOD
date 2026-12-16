@@ -111,6 +111,119 @@ _BUILTIN_SVG_TEMPLATES: dict[str, str] = {
         '<circle cx="14.5" cy="12.5" r="1"/>'
         "</svg>"
     ),
+    "svg/icons/incognito.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/>'
+        '<circle cx="8" cy="16" r="2.5"/><circle cx="16" cy="16" r="2.5"/>'
+        '<path d="M10.5 16h3"/>'
+        "</svg>"
+    ),
+    "svg/icons/ameba_logo.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3" y="3" width="18" height="18" rx="4"/>'
+        '<path d="M9.5 8l6.5 4-6.5 4V8z"/>'
+        "</svg>"
+    ),
+    "svg/icons/spinner_scan.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round">'
+        '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_moon.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#9CA3AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_sun.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#F59E0B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="4"/>'
+        '<path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_cloud.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_mist.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#CBD5E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M4 14h16"/><path d="M6 18h12"/><path d="M8 10a4 4 0 0 1 7.46-2A3 3 0 0 1 18 11"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_orange.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<circle cx="12" cy="13.5" r="7.5" fill="#F97316"/>'
+        '<path d="M12 6c1.2-2.4 3.4-3.2 5-2.6-.6 2-2.2 3-5 2.6z" fill="#22C55E"/>'
+        '<circle cx="9.2" cy="11.5" r="1.2" fill="#FDBA74" opacity="0.6"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_banana.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<path d="M4.5 17.5c4.2 3.8 12.2 1.6 14.8-5.8 1-2.9.5-5.8-.6-7.4-.5 3.7-2.9 7.3-6.8 9.4-2.6 1.4-5.2 1.8-7.4 3.8z" fill="#FACC15"/>'
+        '<path d="M18.6 4.3l1.3-1.3" stroke="#A16207" stroke-width="2" stroke-linecap="round"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_blueberry.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<circle cx="9.8" cy="14.2" r="5.6" fill="#3B82F6"/>'
+        '<circle cx="15.8" cy="12" r="4.6" fill="#2563EB"/>'
+        '<path d="M8.8 8.6l1-2 1.6 1.6" stroke="#1E3A8A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<circle cx="8" cy="12.5" r="1" fill="#93C5FD" opacity="0.65"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_strawberry.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<path d="M12 20.5c-4.6-2-7.2-6.6-6.2-10.7C6.6 6.7 9.4 6.2 12 7.2c2.6-1 5.4-.5 6.2 2.6 1 4.1-1.6 8.7-6.2 10.7z" fill="#F472B6"/>'
+        '<path d="M9.5 6.4L12 3.8l2.5 2.6" stroke="#22C55E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<circle cx="10" cy="11.5" r="0.7" fill="#FDE047"/><circle cx="14" cy="11.5" r="0.7" fill="#FDE047"/><circle cx="12" cy="15" r="0.7" fill="#FDE047"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_grape.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<circle cx="9" cy="11" r="2.7" fill="#A855F7"/><circle cx="15" cy="11" r="2.7" fill="#A855F7"/>'
+        '<circle cx="12" cy="14" r="2.7" fill="#9333EA"/><circle cx="9.4" cy="17.2" r="2.4" fill="#9333EA"/>'
+        '<circle cx="14.6" cy="17.2" r="2.4" fill="#7E22CE"/><circle cx="12" cy="19.6" r="2.1" fill="#6B21A8"/>'
+        '<path d="M12 8.2V4.5m0 0l2.6-1" stroke="#22C55E" stroke-width="1.8" stroke-linecap="round"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_apple.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
+        '<path d="M12 7.6c-3.9-1-7.2 1.8-7.2 6.1 0 4.1 2.6 7.1 5.1 7.1 1 0 1.5-.5 2.1-.5s1.1.5 2.1.5c2.5 0 5.1-3 5.1-7.1 0-4.3-3.3-7.1-7.2-6.1z" fill="#4ADE80"/>'
+        '<path d="M12 7.6c0-2 1.3-3.6 3.2-4.1" stroke="#15803D" stroke-width="1.8" stroke-linecap="round"/>'
+        '<circle cx="9.2" cy="11.6" r="1.1" fill="#BBF7D0" opacity="0.65"/>'
+        "</svg>"
+    ),
+    "svg/icons/theme_custom.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#22D3EE" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<circle cx="9" cy="10" r="1.1" fill="#F472B6" stroke="none"/>'
+        '<circle cx="14" cy="9" r="1.1" fill="#FACC15" stroke="none"/>'
+        '<circle cx="15" cy="14" r="1.1" fill="#4ADE80" stroke="none"/>'
+        '<circle cx="9.5" cy="14.8" r="1.1" fill="#A855F7" stroke="none"/>'
+        "</svg>"
+    ),
+}
+
+THEME_ICON_KEYS: dict[str, str] = {
+    "Dark": "theme_moon",
+    "White": "theme_sun",
+    "Grey": "theme_cloud",
+    "Light Grey": "theme_mist",
+    "Orange": "theme_orange",
+    "Yellow": "theme_banana",
+    "Midnight Blue": "theme_blueberry",
+    "Soft Rose": "theme_strawberry",
+    "Purple": "theme_grape",
+    "Natural Green": "theme_apple",
+    "Custom": "theme_custom",
 }
 
 
@@ -459,7 +572,15 @@ def themed_icon(
 
     icon = QIcon()
     for dpr in (1.0, 2.0):
-        pm = render_svg_pixmap(rel_path, size, size, theme=theme, color=color, dpr=dpr)
+        pm = render_svg_pixmap(
+            rel_path,
+            size,
+            size,
+            theme=theme,
+            color=color,
+            light_taskbar=False,
+            dpr=dpr,
+        )
         if not pm.isNull():
             icon.addPixmap(pm)
     return icon
@@ -568,6 +689,7 @@ def tray_status_icon(
 
 
 __all__ = [
+    "THEME_ICON_KEYS",
     "app_logo_pixmap",
     "app_window_icon",
     "clear_icon_caches",

@@ -378,7 +378,7 @@ class UpdateBanner(QFrame):
         tag = release.get("tag_name", "unknown")
         self.title_label.setText(t("updater.available_tag", f"Update available: {tag}", tag=tag))
         self.status_label.setText(
-            t("updater.available_msg", "A newer version of GGU_VDOD is available. Download and install it now?")
+            t("updater.available_msg", "A newer version of AMEBA Studio is available. Download and install it now?")
         )
         self.status_label.show()
         self.progress_bar.hide()
@@ -474,7 +474,7 @@ class UpdateBanner(QFrame):
             tag = self.release_info.get("tag_name", "unknown")
             self.title_label.setText(t("updater.available_tag", f"Update available: {tag}", tag=tag))
             self.status_label.setText(
-                t("updater.available_msg", "A newer version of GGU_VDOD is available. Download and install it now?")
+                t("updater.available_msg", "A newer version of AMEBA Studio is available. Download and install it now?")
             )
             self.primary_btn.setText(t("updater.download_btn", "Download Now"))
             self.secondary_btn.setText(t("updater.dismiss_btn", "Dismiss"))

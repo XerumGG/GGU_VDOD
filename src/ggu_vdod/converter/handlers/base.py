@@ -10,7 +10,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Any, Iterable
+import time
+from typing import Any, Callable, Iterable
 
 from ..models import (
     ConversionContext,
@@ -34,6 +35,7 @@ __all__ = [
     "registry_exts",
     "registry_formats",
     "report_progress",
+    "run_cancellable_cli",
     "run_subprocess",
     "which_binary",
 ]
@@ -168,6 +170,97 @@ def run_subprocess(
         detail = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
         raise RuntimeError(f"{error_prefix}: {detail}")
     return res
+
+
+def _reap_process(proc: subprocess.Popen[Any]) -> None:
+    """Terminate/kill a running subprocess and close its pipes safely."""
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    pass
+    except Exception:
+        pass
+    for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if stream is not None and hasattr(stream, "close"):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def run_cancellable_cli(
+    cmd: list[str],
+    *,
+    cancel_event: Any = None,
+    timeout: float = 120.0,
+    error_prefix: str = "Command failed",
+    register_process: Callable[[Any], None] | None = None,
+    unregister_process: Callable[[Any], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a CLI subprocess with cancel polling, bounded timeout, and zombie/pipe cleanup."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Conversion cancelled")
+
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=creationflags,
+    )
+    if callable(register_process):
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    stdout = ""
+    stderr = ""
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _reap_process(proc)
+                raise RuntimeError("Conversion cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _reap_process(proc)
+                raise RuntimeError(f"{error_prefix} (timed out after {int(timeout)}s): {' '.join(cmd)}")
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except BaseException:
+        _reap_process(proc)
+        raise
+    finally:
+        if callable(unregister_process):
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if stream is not None and hasattr(stream, "close"):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    if proc.returncode != 0:
+        detail = (stderr or stdout or f"exit code {proc.returncode}").strip()
+        raise RuntimeError(f"{error_prefix}: {detail}")
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 class BaseFormatHandler(ABC):

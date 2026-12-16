@@ -851,7 +851,8 @@ def test_images_ui_smoke_dark_and_white(qt_app, isolated_cache_env, tmp_path, th
         rail_layout = rail.layout()
         assert rail_layout.indexOf(rail.downloader_btn) < rail_layout.indexOf(rail.images_btn)
         assert rail_layout.indexOf(rail.images_btn) < rail_layout.indexOf(rail.sessions_btn)
-        assert rail.image_engine_label.text().strip() != ""
+        assert not hasattr(rail, "image_engine_label")
+        assert not hasattr(rail, "ffmpeg_dot")
 
         rail.images_btn.click()
         qt_app.processEvents()
@@ -861,8 +862,10 @@ def test_images_ui_smoke_dark_and_white(qt_app, isolated_cache_env, tmp_path, th
         iw = win.images_widget
         iw.output_dir_edit.setText(str(save_dir))
 
-        # 2. Load Sample
-        iw.load_sample_btn.click()
+        # 2. Zero Load Sample / Scan Media buttons; entering URL triggers debounced auto-scan
+        assert not hasattr(iw, "load_sample_btn")
+        assert not hasattr(iw, "scan_btn")
+        iw.url_input.setPlainText("https://upload.wikimedia.org/wiki/File:Example.jpg\nhttps://pbs.twimg.com/media/sample.jpg")
         qt_app.processEvents()
         assert "upload.wikimedia.org" in iw.url_input.toPlainText()
         assert "pbs.twimg.com" in iw.url_input.toPlainText()
@@ -903,10 +906,10 @@ def test_images_ui_smoke_dark_and_white(qt_app, isolated_cache_env, tmp_path, th
 
         with patch.object(img_pkg, "extract_images", return_value=sample_assets), \
                 patch.object(img_dl_mod.ImageDownloader, "fetch_thumbnail_sync", return_value=png_bytes):
-            iw.scan_btn.click()
+            iw.scan_media()
             _pump_until(
                 qt_app,
-                lambda: iw.scan_btn.isEnabled() and len(iw._asset_cards) == 2,
+                lambda: len(iw._asset_cards) == 2,
                 timeout=5.0,
             )
             _pump_until(
@@ -958,10 +961,10 @@ def test_images_ui_smoke_dark_and_white(qt_app, isolated_cache_env, tmp_path, th
 
         with patch.object(img_pkg, "extract_images", return_value=[sample_assets[0]]), \
                 patch.object(img_dl_mod.ImageDownloader, "fetch_thumbnail_sync", return_value=png_bytes):
-            iw.scan_btn.click()
+            iw.scan_media()
             _pump_until(
                 qt_app,
-                lambda: iw.scan_btn.isEnabled() and len(iw._asset_cards) == 1,
+                lambda: len(iw._asset_cards) == 1,
                 timeout=5.0,
             )
             _pump_until(

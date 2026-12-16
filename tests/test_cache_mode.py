@@ -489,7 +489,7 @@ def test_ytdlp_flags_and_options_check(isolated_cache_env):
 
 def test_ui_smoke_dark_and_white_themes(isolated_cache_env, monkeypatch):
     """Toggle Private Mode in both Dark and White themes on QtMainWindow/ConverterWidget without crashes."""
-    from PySide6.QtCore import QEvent
+    from PySide6.QtCore import QEvent, QSize
     from PySide6.QtWidgets import QSystemTrayIcon
 
     from ggu_vdod.core.cache_policy import CacheMode
@@ -517,42 +517,39 @@ def test_ui_smoke_dark_and_white_themes(isolated_cache_env, monkeypatch):
             app.processEvents()
 
             assert hasattr(win, "private_mode_btn")
-            assert hasattr(win, "private_mode_indicator")
+            assert not hasattr(win, "private_mode_indicator")
             assert hasattr(win, "converter_widget")
             assert win.private_mode_btn.objectName() == "PrivateModePillBtn"
-            assert win.private_mode_indicator.objectName() == "PrivateModeIndicator"
+            assert win.private_mode_btn.text() == ""
+            assert win.private_mode_btn.size() == QSize(32, 28)
+            assert not win.private_mode_btn.icon().isNull()
             assert win.private_mode_btn.isChecked() is False
-            assert win.private_mode_indicator.isVisible() is False
 
             for theme_name in ("Dark", "White"):
                 win._on_title_theme_selected(theme_name)
                 app.processEvents()
 
-                # Turn Private Mode ON via header pill toggle
+                # Turn Private Mode ON via header icon toggle
                 win.private_mode_btn.setChecked(True)
                 app.processEvents()
 
                 assert policy.mode == CacheMode.PRIVATE
                 assert win.private_mode_btn.isChecked() is True
-                assert win.private_mode_indicator.isVisible() is True
-                assert win.private_mode_indicator.text() == "Private · No cache saved"
                 assert "PrivateModePillBtn" in win.private_mode_btn.styleSheet()
-                assert "PrivateModeIndicator" in win.private_mode_indicator.styleSheet()
-                assert "Private Mode (On)" in win.private_mode_btn.toolTip()
+                assert "Incognito" in win.private_mode_btn.toolTip()
 
                 conv_tmp = win.converter_widget.get_preview_temp_dir()
                 assert any(part.startswith("ggu_private_") for part in conv_tmp.parts)
                 win.converter_widget.refresh_theme()
                 app.processEvents()
 
-                # Turn Private Mode OFF via header pill toggle
+                # Turn Private Mode OFF via header icon toggle
                 win.private_mode_btn.setChecked(False)
                 app.processEvents()
 
                 assert policy.mode == CacheMode.NORMAL
                 assert win.private_mode_btn.isChecked() is False
-                assert win.private_mode_indicator.isVisible() is False
-                assert "Private Mode (Off)" in win.private_mode_btn.toolTip()
+                assert "Incognito" in win.private_mode_btn.toolTip()
                 assert "PrivateModePillBtn" in win.private_mode_btn.styleSheet()
 
             # Re-enable Private Mode right before closing and verify close cleanup removes private dir

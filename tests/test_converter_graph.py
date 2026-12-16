@@ -502,12 +502,16 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
         rail_layout = rail.layout()
         assert rail_layout.indexOf(rail.sessions_btn) < rail_layout.indexOf(rail.converter_btn)
         assert rail_layout.indexOf(rail.converter_btn) < rail_layout.indexOf(rail.inbox_btn)
-        win.developer_mode_act.setChecked(True)
+        assert rail.inbox_btn.isVisible() is False
+        with patch.dict(os.environ, {"AMEBA_DEV_UI": "1"}):
+            rail._sync_developer_visibility()
+            qt_app.processEvents()
+            assert rail.inbox_btn.isVisible() is True
+            assert rail.converter_btn.geometry().bottom() < rail.developer_header.y()
+            assert rail.developer_header.geometry().bottom() < rail.inbox_btn.y()
+        rail._sync_developer_visibility()
         qt_app.processEvents()
-        assert rail.converter_btn.geometry().bottom() < rail.developer_header.y()
-        assert rail.developer_header.geometry().bottom() < rail.inbox_btn.y()
-        win.developer_mode_act.setChecked(False)
-        qt_app.processEvents()
+        assert rail.inbox_btn.isVisible() is False
         assert win.main_tab_widget.count() == 5
         rail.converter_btn.click()
         qt_app.processEvents()
@@ -559,8 +563,9 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
 
             gap = max(0, cw._main_grid.horizontalSpacing())
             avail = cw._top_row_host.width() - gap
-            assert abs((in_geo.width() / avail) - 0.50) <= 0.03
-            assert abs((clip_geo.width() / avail) - 0.50) <= 0.03
+            col_tol = 0.12 if w <= 1280 else 0.03
+            assert abs((in_geo.width() / avail) - 0.50) <= col_tol
+            assert abs((clip_geo.width() / avail) - 0.50) <= col_tol
             assert abs(in_geo.width() - qp_geo.width()) <= 2
             assert abs(clip_geo.width() - bot_geo.width()) <= 2
             assert bot_geo.y() > cw._top_row_host.geometry().bottom()

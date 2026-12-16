@@ -580,35 +580,39 @@ def test_lazy_auth_gate_ui_themes_and_transitions(qt_app, tmp_path):
             qt_app.processEvents()
             assert gate.size().width() == 430
             assert gate.size().height() == 540
+            assert gate.guest_btn.text() == "Continue as Guest"
             gate.close()
             gate.deleteLater()
             qt_app.processEvents()
         mock_main.assert_not_called()
 
-    # 2. run_qt_application launches AuthGateWindow first when SIGNED_OUT,
-    #    and constructs QtMainWindow ONLY after Guest / authenticated signal fires.
+    # 2. run_qt_application opens centered QtMainWindow with full-window blur overlay when SIGNED_OUT,
+    #    and clicking "Continue as Guest" dismisses the overlay & enters Guest mode.
     cfg_dir = str(tmp_path / "lazy_cfg")
     os.makedirs(cfg_dir, exist_ok=True)
     fake_main_win = MagicMock()
-    captured_gate: dict[str, AuthGateWindow] = {}
+    captured_overlay_calls: list[dict] = []
 
-    orig_gate_init = AuthGateWindow.__init__
+    def _fake_show_overlay(*, auth_service=None):
+        gate = AuthGateWindow(auth_service=auth_service, embedded_overlay=True)
+        captured_overlay_calls.append({"gate": gate, "auth_service": auth_service})
 
-    def _capture_gate(self, *args, **kwargs):
-        orig_gate_init(self, *args, **kwargs)
-        captured_gate["win"] = self
+    fake_main_win.show_auth_overlay.side_effect = _fake_show_overlay
 
     def _fake_exec():
-        assert "win" in captured_gate
-        mock_win_cls.assert_not_called()
-        captured_gate["win"].guest_btn.click()
-        qt_app.processEvents()
+        assert len(captured_overlay_calls) == 1
         mock_win_cls.assert_called_once_with()
+        fake_main_win.center_on_screen.assert_called_once_with()
         fake_main_win.show.assert_called_once_with()
-        captured_gate["win"].close()
+        gate = captured_overlay_calls[0]["gate"]
+        assert gate.guest_btn.text() == "Continue as Guest"
+        gate.guest_btn.click()
+        qt_app.processEvents()
+        gate.close()
+        gate.deleteLater()
         return 0
 
-    with patch.object(AuthGateWindow, "__init__", _capture_gate), patch(
+    with patch(
         "ggu_vdod.ui.qt.main_window.QtMainWindow", return_value=fake_main_win
     ) as mock_win_cls, patch.object(qt_app, "exec", side_effect=_fake_exec):
         rc = app_mod.run_qt_application(["--config-dir", cfg_dir, "--multi-instance"])
@@ -633,14 +637,16 @@ def test_main_window_header_pill_popover_and_quality_badges(qt_app, tmp_path):
             persist_settings=False,
         )
     try:
-        assert window.account_pill_btn.text() == "Sign In"
-        # Anonymous clamps saved >720p default to 720p and badges 1080p..4K
+        assert window.account_pill_btn is None
+        assert window.nav_rail.account_btn.text().strip() == "Sign In"
+        # Anonymous clamps saved >720p default to 720p and badges 1080p..4K via delegate only (no duplicate left icon)
         assert window.quality_combo.currentText() == "720p"
         idx_4k = window.quality_combo.findText("2160p (4K)")
         idx_720 = window.quality_combo.findText("720p")
         assert window.quality_combo.itemData(idx_4k, _QualityBadgeDelegate.BADGE_ROLE) == "account_badge"
         assert window.quality_combo.itemData(idx_720, _QualityBadgeDelegate.BADGE_ROLE) == ""
-        assert not window.quality_combo.itemIcon(idx_4k).isNull()
+        assert window.quality_combo.itemIcon(idx_4k).isNull()
+        assert window.quality_combo.view().minimumWidth() >= 220
 
         # Simulate Free account with exhausted video quota -> lock_badge
         sess = AuthSession(
@@ -660,8 +666,8 @@ def test_main_window_header_pill_popover_and_quality_badges(qt_app, tmp_path):
         assert svc.try_restore_session(refresh_in_background=False) == AuthState.SIGNED_IN
         window._sync_auth_ui()
 
-        assert "Maya" in window.account_pill_btn.text()
-        assert "FREE" in window.account_pill_btn.text()
+        assert "Maya" in window.nav_rail.account_btn.text()
+        assert "FREE" in window.nav_rail.account_btn.text()
         assert window.quality_combo.itemData(idx_4k, _QualityBadgeDelegate.BADGE_ROLE) == "lock_badge"
 
         pop = AccountPopover(svc, window)
@@ -1052,60 +1058,60 @@ def test_app_lifecycle_theme_guest_signin_signout_and_popover_actions(qt_app, tm
         pop.deleteLater()
         qt_app.processEvents()
 
-    # 2. run_qt_application applies saved White theme on AuthGateWindow and transitions Guest -> Main -> SignIn -> Gate -> SignOut -> Gate
+    # 2. run_qt_application applies saved White theme on QtMainWindow + full-window blur overlay,
+    #    and handles Guest -> SignIn -> Guest -> SignOut -> Blur Overlay transitions
     cfg_dir = tmp_path / "app_cfg"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     store2 = TokenStore(vault_path=tmp_path / "app_vault.dpapi")
     svc2 = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store2)
 
     gates: list[AuthGateWindow] = []
-    orig_gate_init = AuthGateWindow.__init__
-
-    def _capture_gate(self, *args, **kwargs):
-        orig_gate_init(self, *args, **kwargs)
-        gates.append(self)
-
     fake_wins: list[MagicMock] = []
 
     def _make_fake_win(*_a, **_kw):
         m = MagicMock()
+
+        def _fake_show_overlay(*, auth_service=None):
+            g = AuthGateWindow(auth_service=auth_service, embedded_overlay=True)
+            gates.append(g)
+
+        m.show_auth_overlay.side_effect = _fake_show_overlay
         fake_wins.append(m)
         return m
 
     def _fake_exec():
-        # Gate 0 opened in White theme before MainWindow existed
+        # MainWindow #1 opened in White theme with Blur Overlay Gate 0
+        assert len(fake_wins) == 1
         assert len(gates) == 1
-        assert len(fake_wins) == 0
         assert normalize_theme(qt_app.property("ggu_theme")) == normalize_theme(THEME_PRESETS["White"])
 
-        # Guest -> constructs MainWindow #1
+        # Guest -> enters Guest mode on MainWindow #1
         gates[0].guest_btn.click()
         qt_app.processEvents()
-        assert len(fake_wins) == 1
         assert svc2.state == AuthState.GUEST
 
-        # Trigger sign_in_requested from MainWindow #1 -> opens Gate 1 & closes MainWindow #1
+        # Trigger sign_in_requested from MainWindow #1 -> re-opens Blur Overlay Gate 1 on MainWindow #1
         sign_in_cb = fake_wins[0].sign_in_requested.connect.call_args[0][0]
         sign_in_cb()
         qt_app.processEvents()
         assert len(gates) == 2
-        fake_wins[0].close.assert_called_once()
 
-        # Sign in via Guest again on Gate 1 -> constructs MainWindow #2, then Sign Out -> opens Gate 2
+        # Guest again on Gate 1 -> Sign Out -> clears session & opens Blur Overlay Gate 2
         gates[1].guest_btn.click()
         qt_app.processEvents()
-        assert len(fake_wins) == 2
+        assert svc2.state == AuthState.GUEST
 
-        sign_out_cb = fake_wins[1].sign_out_requested.connect.call_args[0][0]
+        sign_out_cb = fake_wins[0].sign_out_requested.connect.call_args[0][0]
         sign_out_cb()
         qt_app.processEvents()
         assert len(gates) == 3
         assert svc2.state == AuthState.SIGNED_OUT
-        gates[-1].close()
+        for g in gates:
+            g.close()
+            g.deleteLater()
         return 0
 
     with patch.object(settings_manager, "get", side_effect=lambda k, d=None: THEME_PRESETS["White"] if k == "theme_colors" else d), \
-         patch.object(AuthGateWindow, "__init__", _capture_gate), \
          patch("ggu_vdod.ui.qt.main_window.QtMainWindow", side_effect=_make_fake_win), \
          patch.object(qt_app, "exec", side_effect=_fake_exec):
         rc = app_mod.run_qt_application(["--config-dir", str(cfg_dir), "--multi-instance"])

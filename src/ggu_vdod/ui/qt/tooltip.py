@@ -159,9 +159,8 @@ class AnimatedToolTipFilter(QObject):
         self._last_target = None
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if not isinstance(watched, QObject):
-            return False
-        if event.type() == QEvent.Type.ToolTip:
+        etype = event.type()
+        if etype == QEvent.Type.ToolTip:
             if isinstance(watched, QWidget):
                 curr = watched
                 text = ""
@@ -174,10 +173,10 @@ class AnimatedToolTipFilter(QObject):
                     self._last_target = watched
                     self._tooltip.show_tooltip(text, QCursor.pos())
                     return True
-        elif event.type() in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+        elif etype in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             self._tooltip.hide_tooltip()
 
-        return super().eventFilter(watched, event)
+        return False
 
 
 def install_animated_tooltips(application: QApplication):

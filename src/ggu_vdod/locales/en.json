@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "GGU_VDOD - Media Downloader & Converter",
-    "dev_build": "#139 Development build : v0.4.8",
+    "title": "AMEBA Studio - Media Downloader & Converter",
+    "dev_build": "#141 Development build : v0.4.9",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -57,7 +57,7 @@
     "help_center": "Help center",
     "platforms": "Supported platforms and extractors...",
     "updates": "Check for updates & dependencies...",
-    "about_app": "About GGU_VDOD",
+    "about_app": "About AMEBA Studio",
     "minimize_to_tray": "Hide to System Tray",
     "tray_mode_toggle": "Minimize to Tray on Close",
     "tray_notifications_toggle": "Tray Completion Notifications",
@@ -65,7 +65,7 @@
     "toggle_sidebar": "Toggle sidebar",
     "open_advanced": "Advanced options...",
     "focus_logs": "Focus activity log",
-    "uninstall_app": "Uninstall GGU_VDOD...",
+    "uninstall_app": "Uninstall AMEBA Studio...",
     "developer_mode": "Developer Mode",
     "import_bookmarks": "Import browser bookmarks (.html)...",
     "clipboard_watcher": "Smart Clipboard Watcher",
@@ -138,7 +138,9 @@
     "single_video_desc": "Ignore playlist parameters in pasted URLs",
     "cancel_btn": "Cancel",
     "open_folder_tooltip": "Open Save Folder",
-    "converter": "Converter"
+    "converter": "Converter",
+    "copy_log_tooltip": "Copy all visible log lines to the clipboard.",
+    "workspace_cleared": "Workspace cleared"
   },
   "preview": {
     "prev": "Prev",
@@ -189,7 +191,8 @@
     "anonymous": "Anonymous",
     "never": "Never",
     "status_active": "Active",
-    "status_expired": "Expired"
+    "status_expired": "Expired",
+    "actions_title": "Session Actions"
   },
   "mailpit": {
     "title": "Local Test Inbox (Mailpit - Owned Staging Only)",
@@ -220,8 +223,8 @@
     "codec_desc": "Re-encode video using H.264, H.265, VP9, or AV1 with custom bitrate targets (e.g. 8000k).",
     "res_desc": "Override output video dimensions (e.g. 1920x1080, 1080p) and frame rates (e.g. 60 FPS).",
     "sample_desc": "Override audio frequency (e.g. 48000 Hz) and channel layout (Mono/Stereo).",
-    "center_title": "GGU_VDOD Help Center & Quick Guide",
-    "doc_header": "GGU_VDOD Documentation & User Guide",
+    "center_title": "AMEBA Studio Help Center & Quick Guide",
+    "doc_header": "AMEBA Studio Documentation & User Guide",
     "doc_subtitle": "Reference guide for account sessions, local mailpit testing, media downloads, and conversion options.",
     "tab_account": "Account Sessions & Local Inbox",
     "tab_download": "Downloading Media",
@@ -362,7 +365,7 @@
     "engine_pandoc": "Prefer Pandoc",
     "save_dest": "Save destination",
     "dest_source": "Same folder as source",
-    "dest_downloads": "Downloads\\GGU_VDOD\\Converted",
+    "dest_downloads": "Downloads\\AMEBA Studio\\Converted",
     "dest_custom": "Choose custom folder...",
     "convert_btn_single": "Convert 1 File to .{ext}",
     "convert_btn_plural": "Convert {count} Files to .{ext}",
@@ -399,7 +402,9 @@
     "device_cpu": "CPU · Software",
     "device_auto_fmt": "{short_tag} (Auto)",
     "route_step_single_hw": "{steps} step · {engines} ({device})",
-    "route_step_plural_hw": "{steps} steps · {engines} ({device})"
+    "route_step_plural_hw": "{steps} steps · {engines} ({device})",
+    "tab_queue_base": "Conversion Queue",
+    "tab_log_base": "Engine Log"
   },
   "history": {
     "title": "Local Download History",
@@ -438,12 +443,13 @@
     "hide_details": "Hide Technical Details",
     "copy_details": "Copy Details",
     "copied": "Copied!",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "fallback_cpu_x264": "Switch to CPU (libx264)"
   },
   "updater": {
     "available_title": "Update available",
     "available_tag": "Update available: {tag}",
-    "available_msg": "A newer version of GGU_VDOD is available. Download and install it now?",
+    "available_msg": "A newer version of AMEBA Studio is available. Download and install it now?",
     "waiting": "Waiting...",
     "downloading_title": "Downloading update {tag}...",
     "connecting": "Connecting...",
@@ -465,11 +471,11 @@
     "hide_window": "Hide to Tray",
     "cancel_queue": "Cancel Active Queue",
     "open_folder": "Open Save Folder",
-    "quit": "Quit GGU_VDOD",
-    "status_idle": "GGU_VDOD — Idle",
-    "status_downloading": "GGU_VDOD — Downloading ({active})",
-    "status_error": "GGU_VDOD — Attention needed",
-    "hidden_title": "GGU_VDOD Running in Background",
+    "quit": "Quit AMEBA Studio",
+    "status_idle": "AMEBA Studio — Idle",
+    "status_downloading": "AMEBA Studio — Downloading ({active})",
+    "status_error": "AMEBA Studio — Attention needed",
+    "hidden_title": "AMEBA Studio Running in Background",
     "hidden_body": "Minimized to the system tray. Click the tray icon to restore.",
     "completed_title": "Download Queue Completed",
     "completed_body": "{succeeded} item(s) downloaded successfully.",
@@ -612,10 +618,12 @@
     "execute_now": "Execute Now"
   },
   "private_mode": {
-    "pill_label": "Private Mode",
-    "tooltip_off": "Private Mode (Off) — Cache enabled",
-    "tooltip_on": "Private Mode (On) — No cache saved",
-    "status_indicator": "Private · No cache saved"
+    "pill_label": "Incognito",
+    "tooltip_off": "Incognito (Off) — Cache enabled",
+    "tooltip_on": "Incognito (On) — No cache saved",
+    "status_indicator": "Incognito · No cache saved",
+    "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
+    "tooltip": "Incognito mode — RAM-only, no cache saved"
   },
   "images": {
     "url_card_title": "Image & Gallery URLs",
@@ -633,7 +641,7 @@
     "select_all": "Select All",
     "select_none": "None",
     "empty_assets_title": "No images discovered yet",
-    "empty_assets_hint": "Paste image or gallery URLs above, or click Load Sample, then Scan Media",
+    "empty_assets_hint": "Paste image, gallery, or webpage URLs above to discover assets automatically.",
     "toggle_select": "Select or deselect image",
     "zoom_tooltip": "Inspect full image preview",
     "zoom_title": "Image Preview",
@@ -642,10 +650,10 @@
     "exif_stripped": "EXIF Stripped",
     "exif_kept": "EXIF Kept",
     "engine_lbl": "Extraction Engine",
-    "engine_auto": "Auto (Tier 1 -> 2 -> 3)",
-    "engine_gallery_dl": "Tier 1: gallery-dl",
-    "engine_smart_scrape": "Tier 2: Smart Scrape + CDN",
-    "engine_yt_dlp": "Tier 3: yt-dlp Thumbnails",
+    "engine_auto": "Auto (Recommended)",
+    "engine_gallery_dl": "Gallery Extractor",
+    "engine_smart_scrape": "Web & CDN Un-Resizer",
+    "engine_yt_dlp": "Cover & Thumbnails",
     "save_as_lbl": "Save As",
     "save_original": "Original (Raw)",
     "save_png": "PNG",
@@ -704,11 +712,17 @@
     "zoom_tier": "Source: {value}",
     "zoom_exif": "Metadata: {value}",
     "filtered_empty_title": "No images match the resolution filter",
-    "filtered_empty_hint": "Lower Min Resolution Filter or select All to view all discovered images"
+    "filtered_empty_hint": "Lower Min Resolution Filter or select All to view all discovered images",
+    "loading_title": "Loading...",
+    "loading_hint": "Discovering images and media assets...",
+    "scan_error_title": "Unable to load images",
+    "scan_error_generic": "Failed to extract images from the provided URL.",
+    "tab_queue_base": "Download Queue",
+    "tab_log_base": "Log Stream"
   },
   "ameba_auth": {
     "welcome_title": "Welcome to AMEBA Studio",
-    "welcome_subtitle": "Sign in to unlock 1080p–8K downloads, GPU conversion, and cloud sync.",
+    "welcome_subtitle": "Unlock 1080p–8K capture and GPU conversion.",
     "continue_google": "Continue with Google",
     "continue_github": "Continue with GitHub",
     "continue_discord": "Continue with Discord",
@@ -725,7 +739,7 @@
     "resend_countdown": "Resend ({seconds}s)",
     "resend_btn": "Resend Code",
     "change_email_btn": "Change",
-    "guest_prompt": "Just want a quick 720p download? Continue without an account",
+    "guest_prompt": "Continue as Guest",
     "sign_in_pill": "Sign In",
     "plan_free": "FREE",
     "plan_pro": "PRO",
@@ -748,6 +762,8 @@
     "gate_account_title": "Sign in free to unlock",
     "gate_quota_title": "Free daily quota reached",
     "gate_pro_title": "Pro Plan Feature",
-    "pro_placeholder_msg": "Pro Checkout (Step 4 Payment Gateway) is coming soon. Your Pro upgrade will unlock unlimited quotas, 8 concurrent workers, and the Custom Theme Editor."
+    "pro_placeholder_msg": "Upgrade to Pro for unlimited rolling quotas, 4K–8K capture, 8 concurrent workers, and the Custom Theme Editor.",
+    "quota_resets_label": "Resets in",
+    "pro_coming_soon_notice": "Pro Checkout is coming soon — thank you for supporting AMEBA Studio."
   }
 }

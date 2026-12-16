@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import importlib.util
 import io
@@ -133,7 +134,18 @@ class DatabaseHandler(BaseFormatHandler):
                     cur = conn.execute(f"SELECT * FROM {_quote_ident(table)}")
                     cols = [desc[0] for desc in (cur.description or ())]
                     payload[table] = [dict(zip(cols, row)) for row in cur.fetchall()]
-                ctx.dst_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                ctx.dst_path.write_text(
+                    json.dumps(
+                        payload,
+                        indent=2,
+                        ensure_ascii=False,
+                        default=lambda o: base64.b64encode(o).decode("ascii")
+                        if isinstance(o, (bytes, bytearray, memoryview))
+                        else str(o),
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
                 if ctx.progress_cb is not None:
                     ctx.progress_cb(100)
                 return ctx.dst_path

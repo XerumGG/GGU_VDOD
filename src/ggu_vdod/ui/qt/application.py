@@ -186,7 +186,7 @@ def create_qt_application(arguments=None):
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     application = QApplication.instance() or QApplication(arguments or sys.argv)
-    application.setApplicationName("GGU_VDOD")
+    application.setApplicationName("AMEBA Studio")
     install_crash_handlers()
     ensure_app_fonts_loaded(application)
     apply_dark_theme(application)
@@ -344,27 +344,13 @@ def run_qt_application(
                 pass
 
     def _open_auth_gate(*, for_sign_in: bool = False) -> None:
-        from .auth_gate_window import AuthGateWindow
-
         _ = for_sign_in
-        if state_holder["gate_window"] is not None:
-            gate = state_holder["gate_window"]
-            gate.showNormal()
-            gate.raise_()
-            gate.activateWindow()
+        win = state_holder["main_window"]
+        if win is None:
+            _open_main_window(show_auth_overlay=True)
             return
-
-        prev_quit = application.quitOnLastWindowClosed()
-        application.setQuitOnLastWindowClosed(False)
-        try:
-            gate = AuthGateWindow(auth_service=auth_service)
-            state_holder["gate_window"] = gate
-            gate.authenticated.connect(lambda _st: _open_main_window())
-            gate.show()
-            if state_holder["main_window"] is not None:
-                _close_main_safely()
-        finally:
-            application.setQuitOnLastWindowClosed(prev_quit)
+        if hasattr(win, "show_auth_overlay"):
+            win.show_auth_overlay(auth_service=auth_service)
 
     def _on_sign_out_requested() -> None:
         auth_service.sign_out()
@@ -374,12 +360,14 @@ def run_qt_application(
         _open_auth_gate(for_sign_in=True)
 
     def _on_session_expired(_reason: str) -> None:
-        if state_holder["main_window"] is not None or state_holder["gate_window"] is None:
+        if state_holder["main_window"] is not None:
             _open_auth_gate(for_sign_in=False)
 
-    def _open_main_window() -> None:
+    def _open_main_window(*, show_auth_overlay: bool = False) -> None:
         if state_holder["main_window"] is not None:
             _close_gate_safely()
+            if show_auth_overlay and hasattr(state_holder["main_window"], "show_auth_overlay"):
+                state_holder["main_window"].show_auth_overlay(auth_service=auth_service)
             return
 
         from .main_window import QtMainWindow
@@ -394,10 +382,13 @@ def run_qt_application(
             if hasattr(window, "sign_in_requested"):
                 window.sign_in_requested.connect(_on_sign_in_requested)
 
+            if hasattr(window, "center_on_screen"):
+                window.center_on_screen()
+
             is_initial = bool(state_holder["initial_launch"])
             state_holder["initial_launch"] = False
 
-            if is_initial and getattr(parsed_args, "minimized", False):
+            if is_initial and getattr(parsed_args, "minimized", False) and not show_auth_overlay:
                 if hasattr(window, "start_minimized_to_tray"):
                     window.start_minimized_to_tray()
                 elif hasattr(window, "can_hide_to_tray") and window.can_hide_to_tray():
@@ -406,6 +397,9 @@ def run_qt_application(
                     window.showMinimized()
             else:
                 window.show()
+
+            if show_auth_overlay and hasattr(window, "show_auth_overlay"):
+                window.show_auth_overlay(auth_service=auth_service)
 
             if pending_urls:
                 to_enqueue = list(pending_urls)
@@ -423,10 +417,8 @@ def run_qt_application(
             pass
 
     auth_service.try_restore_session()
-    if auth_service.state in (AuthState.SIGNED_IN, AuthState.OFFLINE_GRACE, AuthState.GUEST):
-        _open_main_window()
-    else:
-        _open_auth_gate(for_sign_in=False)
+    is_authed = auth_service.state in (AuthState.SIGNED_IN, AuthState.OFFLINE_GRACE, AuthState.GUEST)
+    _open_main_window(show_auth_overlay=not is_authed)
 
     try:
         return application.exec()
