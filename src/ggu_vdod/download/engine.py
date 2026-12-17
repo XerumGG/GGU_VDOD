@@ -34,10 +34,12 @@ from ..config.paths import (
     get_default_ffmpeg_dir, get_default_ffmpeg_path,
     get_default_output_dir, get_default_qjs_path,
 )
+from ..conversion import options as conversion_options
 from ..conversion.options import (
+    CONTAINER_SUPPORTED_VIDEO_CODECS,
     FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, _extract_sidecar_stem,
-    audio_conversion_args, clean_video_sidecars, output_template, video_conversion_args,
-    video_fallback_args,
+    audio_conversion_args, clean_video_sidecars, output_template, valid_bitrate,
+    video_conversion_args, video_fallback_args,
 )
 from ..core.archive_db import (
     ArchiveDB,
@@ -51,6 +53,13 @@ from ..core.constants import (
     RETRY_WAIT_SECONDS, VIDEO_FORMAT_EXTENSIONS,
 )
 from ..core.formatting import format_bytes, format_rate
+from ..core.pacing import (
+    DomainPacer,
+    get_domain_pacer,
+    is_rate_limit_error as pacer_is_rate_limit_error,
+    normalize_batch_pacing,
+    normalize_domain,
+)
 from ..core.playlist_filter import is_short_entry, normalize_shorts_filter
 from ..services import network as network_service
 from ..services.errors import classify_error
@@ -157,14 +166,195 @@ def compute_worker_ratelimit(speed_limit_kbps: int, active_worker_count: int) ->
 
 
 def _extract_domain_key(url: str) -> str:
-    """Extract a normalized per-host key for domain concurrency limiting."""
+    """Extract a normalized per-host key for domain concurrency and pacing."""
+    host = normalize_domain(url)
+    return "__unknown__" if host == "unknown" else host
+
+
+_MP4_YEAR_METADATA_EXTS = frozenset({"mp4", "m4v", "mov"})
+
+_VIDEO_CODEC_FORMAT_SORT_FALLBACK: dict[str, str] = {
+    "H.264": "codec:h264:vp9:av01",
+    "H.265": "codec:h265:h264:vp9:av01",
+    "VP9": "codec:vp9:av01:h264",
+    "AV1": "codec:av01:vp9:h264",
+}
+
+
+def _resolve_video_format_sort(
+    settings: dict,
+    *,
+    target_ext: str,
+    force_reencode: bool,
+    base_sort: list[str],
+) -> list[str]:
+    """Resolve yt-dlp ``format_sort`` with stream-select-first codec preference.
+
+    When ``force_reencode=False`` and the user picks a target ``video_codec``
+    (``H.264``, ``H.265``, ``VP9``, ``AV1``) without resolution-scale, FPS, or
+    video-bitrate overrides, prepend that codec to ``format_sort`` so yt-dlp
+    selects the matching native stream directly.
+    """
+    codec_name = str(settings.get("video_codec", "Auto") or "Auto")
+    resolution = str(settings.get("conversion_resolution", "Source") or "Source")
+    frame_rate = str(settings.get("frame_rate", "Source") or "Source")
+    video_bitrate = str(settings.get("video_bitrate") or "")
+
+    helper = getattr(conversion_options, "build_codec_format_sort", None)
+    if callable(helper):
+        return list(
+            helper(
+                codec_name,
+                force_reencode=force_reencode,
+                conversion_resolution=resolution,
+                frame_rate=frame_rate,
+                video_bitrate=video_bitrate,
+                target_ext=target_ext,
+                base_sort=base_sort,
+            )
+        )
+
+    if (
+        force_reencode
+        or codec_name not in _VIDEO_CODEC_FORMAT_SORT_FALLBACK
+        or resolution != "Source"
+        or frame_rate != "Source"
+        or bool(valid_bitrate(video_bitrate))
+    ):
+        return list(base_sort)
+
+    ext_key = str(target_ext or "").strip().lower().lstrip(".")
+    supported = CONTAINER_SUPPORTED_VIDEO_CODECS.get(ext_key)
+    if supported is not None and codec_name not in supported:
+        return list(base_sort)
+
+    codec_pref = _VIDEO_CODEC_FORMAT_SORT_FALLBACK[codec_name]
+    cleaned = [item for item in base_sort if not str(item).startswith("codec:")]
+    return [codec_pref, *cleaned]
+
+
+def _build_reencode_pp_kwargs(
+    pp_cls,
+    *,
+    trim_args: list[str],
+    force_reencode: bool,
+    video_codec: str,
+    settings: dict,
+    device_id=None,
+    ffmpeg_path: str = "",
+) -> dict:
+    """Build keyword arguments supported by ``FFmpegCustomReencodePP`` (or test doubles)."""
+    candidates: dict = {}
+    if trim_args:
+        candidates["trim_args"] = trim_args
+    candidates["force_reencode"] = bool(force_reencode)
+    candidates["video_codec"] = str(video_codec or "Auto")
+    candidates["settings"] = dict(settings or {})
+    if device_id is not None:
+        candidates["device_id"] = device_id
+    if ffmpeg_path:
+        candidates["ffmpeg_path"] = ffmpeg_path
+
+    target_callable = pp_cls
+    side_effect = getattr(pp_cls, "side_effect", None)
+    if callable(side_effect) and not isinstance(side_effect, type):
+        target_callable = side_effect
+
     try:
-        host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").strip().lower()
-    except ValueError:
-        host = ""
-    if host.startswith("www."):
-        host = host[4:]
-    return host or "__unknown__"
+        sig = inspect.signature(target_callable)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_varkw:
+            return candidates
+        return {k: v for k, v in candidates.items() if k in params}
+    except (ValueError, TypeError):
+        return {"trim_args": trim_args} if trim_args else {}
+
+
+def _build_mp4_year_metadata_pp(ydl):
+    """Build a yt-dlp MetadataParserPP that normalizes MP4 date metadata to 4-digit YYYY.
+
+    Windows Media Player overflows 8-digit ``YYYYMMDD`` dates written into the
+    MP4 ``©day`` atom (e.g. ``20250423 & 0xFFFF == 65431``). Writing a 4-digit
+    year into ``meta_date`` instructs ``FFmpegMetadataPP`` to emit
+    ``-metadata date=YYYY`` while preserving full ``upload_date`` elsewhere.
+    """
+    try:
+        from yt_dlp.postprocessor.metadataparser import MetadataParserPP
+    except ImportError:
+        return None
+    return MetadataParserPP(
+        ydl,
+        [
+            (MetadataParserPP.Actions.INTERPRET, "upload_date", r"^(?P<meta_date>\d{4})"),
+            (MetadataParserPP.Actions.REPLACE, "meta_date", r"^(\d{4}).*$", r"\1"),
+        ],
+    )
+
+
+def _attach_mp4_year_metadata_normalizer(ydl, target_ext: str) -> bool:
+    """Insert 4-digit year metadata normalization right before ``FFmpegMetadataPP`` for MP4/M4V/MOV."""
+    ext = str(target_ext or "").strip().lower().lstrip(".")
+    if ext not in _MP4_YEAR_METADATA_EXTS:
+        return False
+    pps_map = getattr(ydl, "_pps", None)
+    if not isinstance(pps_map, dict):
+        return False
+    post_pps = pps_map.get("post_process")
+    if not isinstance(post_pps, list):
+        return False
+    meta_idx = next(
+        (
+            i for i, pp in enumerate(post_pps)
+            if type(pp).__name__ == "FFmpegMetadataPP" or getattr(pp, "PP_NAME", "") == "Metadata"
+        ),
+        None,
+    )
+    if meta_idx is None:
+        return False
+    if any(getattr(pp, "_ggu_mp4_year_normalizer", False) for pp in post_pps):
+        return True
+    parser_pp = _build_mp4_year_metadata_pp(ydl)
+    if parser_pp is None:
+        return False
+    parser_pp._ggu_mp4_year_normalizer = True
+    post_pps.insert(meta_idx, parser_pp)
+    return True
+
+
+def _resolve_target_ext(output_format, *, is_audio: bool) -> str:
+    """Resolve UI output format label (e.g. 'MP4', 'WebM', 'Opus') to a lowercase extension."""
+    raw = str(output_format or "").strip()
+    if not raw:
+        return ""
+    table = AUDIO_FORMAT_EXTENSIONS if is_audio else VIDEO_FORMAT_EXTENSIONS
+    ext = table.get(raw) or table.get(raw.upper())
+    if ext:
+        return ext.lower()
+    upper = raw.upper()
+    for key, val in table.items():
+        if key.upper() == upper:
+            return val.lower()
+    return ""
+
+
+def _estimate_playlist_item_count(info) -> int:
+    """Return the item count of a yt-dlp playlist info dict without consuming generators."""
+    if not isinstance(info, dict) or info.get("_type") != "playlist":
+        return 0
+    for key in ("playlist_count", "n_entries"):
+        raw = info.get(key)
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                val = int(raw)
+                if val > 0:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    entries = info.get("entries")
+    if isinstance(entries, (list, tuple)):
+        return len(entries)
+    return 0
 
 
 _TRACKED_FFMPEG_PIDS: set[int] = set()
@@ -1043,6 +1233,7 @@ class DownloadEngine:
         archive_db_path: Path | str | None = None,
         on_queue_snapshot=None,
         on_aggregate_progress=None,
+        pacer: DomainPacer | None = None,
     ):
         self.settings = dict(settings or {})
         self._log = log or (lambda message: None)
@@ -1060,6 +1251,7 @@ class DownloadEngine:
         self._db_open_lock = threading.Lock()
         self._on_queue_snapshot_cb = on_queue_snapshot
         self._on_aggregate_progress_cb = on_aggregate_progress
+        self._pacer: DomainPacer = pacer if pacer is not None else get_domain_pacer()
 
         self._tls = threading.local()
         self._state_lock = threading.RLock()
@@ -1086,6 +1278,98 @@ class DownloadEngine:
         self._resumed_jobs_by_url: dict[str, DownloadJob] = {}
         self._in_flight_job_ids: set[str] = set()
         self._in_flight_worker_count: int = 0
+
+    @property
+    def pacer(self) -> DomainPacer:
+        """Return the universal domain-scoped pacer used by this engine."""
+        return self._pacer
+
+    def _resolve_batch_pacing_mode(self, settings: dict | None = None) -> str:
+        cfg = self.settings if settings is None else settings
+        if not isinstance(cfg, dict):
+            return normalize_batch_pacing("auto")
+        return normalize_batch_pacing(cfg.get("batch_pacing", "auto"))
+
+    def _resolve_domain_batch_count(
+        self,
+        url: str,
+        settings: dict | None = None,
+        *,
+        extra_count: int = 0,
+    ) -> int | None:
+        counts: list[int] = []
+        if url:
+            tracked = self._pacer.get_domain_batch_count(url)
+            if tracked > 0:
+                counts.append(tracked)
+        cfg = self.settings if settings is None else settings
+        if isinstance(cfg, dict):
+            for key in ("batch_count", "playlist_count"):
+                raw = cfg.get(key)
+                if raw is not None and not isinstance(raw, bool):
+                    try:
+                        val = int(raw)
+                        if val > 0:
+                            counts.append(val)
+                    except (TypeError, ValueError):
+                        pass
+        if extra_count > 0:
+            counts.append(int(extra_count))
+        return max(counts) if counts else None
+
+    def _emit_pacing_log(self, message: str) -> None:
+        if not message:
+            return
+        self._status(message)
+        self._log(f"[INFO] {message}")
+
+    def _apply_domain_pacing_ytdlp_opts(
+        self,
+        ydl_opts: dict,
+        url: str,
+        settings: dict | None = None,
+        *,
+        extra_count: int = 0,
+    ) -> dict:
+        mode = self._resolve_batch_pacing_mode(settings)
+        batch_count = self._resolve_domain_batch_count(url, settings, extra_count=extra_count)
+        if not url and mode == "auto" and batch_count is None:
+            return ydl_opts
+        return self._pacer.apply_ytdlp_sleep_opts(
+            ydl_opts,
+            url or "unknown",
+            batch_count=batch_count,
+            mode=mode,
+        )
+
+    def _wait_for_domain_pacing(
+        self,
+        job: DownloadJob,
+        *,
+        pause_event: threading.Event | None = None,
+        active_db: ArchiveDB | None = None,
+    ) -> str | None:
+        """Apply shared domain cooldown + batch-aware jitter gap before a job starts."""
+        mode = self._resolve_batch_pacing_mode(self.settings)
+        batch_count = self._resolve_domain_batch_count(job.url, self.settings)
+        self._pacer.wait_before_start(
+            job.url,
+            batch_count=batch_count,
+            mode=mode,
+            cancel_event=self._cancel_event,
+            is_cancelled=lambda: self.cancelled() or (pause_event is not None and pause_event.is_set()),
+            on_log=self._emit_pacing_log,
+            honor_cooldown=True,
+        )
+        if self.cancelled():
+            job.mark_cancelled()
+            self.last_result = {}
+            return "cancelled"
+        if pause_event is not None and pause_event.is_set():
+            self._pause_job_and_persist(job, db=active_db)
+            self.last_result = {}
+            return "paused"
+        return None
 
     @property
     def current_job(self) -> DownloadJob | None:
@@ -1725,6 +2009,10 @@ class DownloadEngine:
                         return "paused", {}
                     acquired = domain_sem.acquire(timeout=0.05)
 
+                pacing_stop = self._wait_for_domain_pacing(job, pause_event=pause_ev, active_db=active_db)
+                if pacing_stop is not None:
+                    return pacing_stop, {}
+
                 outcome = self._download_job_with_retries(job)
                 return outcome, dict(self._tls.last_result or {})
             finally:
@@ -1735,152 +2023,160 @@ class DownloadEngine:
                 self._tls.in_worker = False
                 self._tls.item_index = None
 
-        with self._open_archive_db() as active_db:
-            if queue_jobs:
-                self._emit_queue_snapshot(list(queue_jobs), db=active_db)
+        queued_urls = [j.url for j in queue_jobs]
+        if queued_urls:
+            self._pacer.register_batch(queued_urls)
 
-            cancelled_logged = False
-            executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-            active_futures: dict[concurrent.futures.Future, tuple[DownloadJob, str]] = {}
-            domain_active_counts: dict[str, int] = {}
-            next_start_index = 1
-            total_count = len(queue_jobs)
+        try:
+            with self._open_archive_db() as active_db:
+                if queue_jobs:
+                    self._emit_queue_snapshot(list(queue_jobs), db=active_db)
 
-            try:
-                while True:
-                    # 1. Reap completed worker futures
-                    done_futures = [fut for fut in list(active_futures) if fut.done()]
-                    for fut in done_futures:
-                        finished_job, finished_domain = active_futures.pop(fut)
-                        with self._queue_lock:
-                            self._in_flight_job_ids.discard(finished_job.job_id)
-                            self._in_flight_worker_count = max(0, self._in_flight_worker_count - 1)
-                            cur_dom = domain_active_counts.get(finished_domain, 0)
-                            if cur_dom <= 1:
-                                domain_active_counts.pop(finished_domain, None)
-                            else:
-                                domain_active_counts[finished_domain] = cur_dom - 1
-                            snapshot_copy = list(self._queue_jobs)
-                            self._queue_cond.notify_all()
+                cancelled_logged = False
+                executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+                active_futures: dict[concurrent.futures.Future, tuple[DownloadJob, str]] = {}
+                domain_active_counts: dict[str, int] = {}
+                next_start_index = 1
+                total_count = len(queue_jobs)
 
-                        outcome, base_res = fut.result()
-                        if outcome == "completed":
-                            self._resumed_job_ids.discard(finished_job.job_id)
-                            self._resumed_jobs_by_url.pop(finished_job.url, None)
-                            success_count += 1
-                            item_result = self._build_item_result(finished_job, outcome, base_res)
-                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
-                            _call_with_arity(
-                                self._on_item_finished,
-                                (finished_job.url, True, format_type, dict(item_result)),
-                            )
-                            if self._on_item_finished_cb is not None:
+                try:
+                    while True:
+                        # 1. Reap completed worker futures
+                        done_futures = [fut for fut in list(active_futures) if fut.done()]
+                        for fut in done_futures:
+                            finished_job, finished_domain = active_futures.pop(fut)
+                            with self._queue_lock:
+                                self._in_flight_job_ids.discard(finished_job.job_id)
+                                self._in_flight_worker_count = max(0, self._in_flight_worker_count - 1)
+                                cur_dom = domain_active_counts.get(finished_domain, 0)
+                                if cur_dom <= 1:
+                                    domain_active_counts.pop(finished_domain, None)
+                                else:
+                                    domain_active_counts[finished_domain] = cur_dom - 1
+                                snapshot_copy = list(self._queue_jobs)
+                                self._queue_cond.notify_all()
+
+                            outcome, base_res = fut.result()
+                            if outcome == "completed":
+                                self._resumed_job_ids.discard(finished_job.job_id)
+                                self._resumed_jobs_by_url.pop(finished_job.url, None)
+                                success_count += 1
+                                item_result = self._build_item_result(finished_job, outcome, base_res)
+                                self._emit_queue_snapshot(snapshot_copy, db=active_db)
                                 _call_with_arity(
-                                    self._on_item_finished_cb,
+                                    self._on_item_finished,
                                     (finished_job.url, True, format_type, dict(item_result)),
                                 )
-                        elif outcome == "paused":
-                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
-                        else:
-                            self._resumed_job_ids.discard(finished_job.job_id)
-                            self._resumed_jobs_by_url.pop(finished_job.url, None)
-                            failure_count += 1
-                            item_result = self._build_item_result(finished_job, outcome, base_res)
-                            self._emit_queue_snapshot(snapshot_copy, db=active_db)
-                            _call_with_arity(
-                                self._on_item_finished,
-                                (finished_job.url, False, format_type, dict(item_result)),
-                            )
-                            if self._on_item_finished_cb is not None:
+                                if self._on_item_finished_cb is not None:
+                                    _call_with_arity(
+                                        self._on_item_finished_cb,
+                                        (finished_job.url, True, format_type, dict(item_result)),
+                                    )
+                            elif outcome == "paused":
+                                self._emit_queue_snapshot(snapshot_copy, db=active_db)
+                            else:
+                                self._resumed_job_ids.discard(finished_job.job_id)
+                                self._resumed_jobs_by_url.pop(finished_job.url, None)
+                                failure_count += 1
+                                item_result = self._build_item_result(finished_job, outcome, base_res)
+                                self._emit_queue_snapshot(snapshot_copy, db=active_db)
                                 _call_with_arity(
-                                    self._on_item_finished_cb,
+                                    self._on_item_finished,
                                     (finished_job.url, False, format_type, dict(item_result)),
                                 )
+                                if self._on_item_finished_cb is not None:
+                                    _call_with_arity(
+                                        self._on_item_finished_cb,
+                                        (finished_job.url, False, format_type, dict(item_result)),
+                                    )
 
-                    if self.cancelled():
-                        if not cancelled_logged:
-                            self._log("[INFO] Download operation cancelled by user.")
-                            cancelled_logged = True
-                        if not active_futures:
-                            break
-                    else:
-                        # 2. Dispatch eligible QUEUED jobs up to max_workers and per-domain cap
-                        dispatched_batch: list[tuple[DownloadJob, int, str]] = []
-                        with self._queue_lock:
-                            while (len(active_futures) + len(dispatched_batch)) < max_workers:
-                                chosen: DownloadJob | None = None
-                                chosen_domain = ""
-                                for candidate in self._queue_jobs:
-                                    if candidate.status != JobStatus.QUEUED:
-                                        continue
-                                    if candidate.job_id in self._in_flight_job_ids:
-                                        continue
-                                    if self._get_pause_event(candidate.job_id).is_set():
-                                        candidate.mark_paused("Paused")
-                                        continue
-                                    dom = _extract_domain_key(candidate.url)
-                                    if domain_active_counts.get(dom, 0) < self._per_domain_limit:
-                                        chosen = candidate
-                                        chosen_domain = dom
+                        if self.cancelled():
+                            if not cancelled_logged:
+                                self._log("[INFO] Download operation cancelled by user.")
+                                cancelled_logged = True
+                            if not active_futures:
+                                break
+                        else:
+                            # 2. Dispatch eligible QUEUED jobs up to max_workers and per-domain cap
+                            dispatched_batch: list[tuple[DownloadJob, int, str]] = []
+                            with self._queue_lock:
+                                while (len(active_futures) + len(dispatched_batch)) < max_workers:
+                                    chosen: DownloadJob | None = None
+                                    chosen_domain = ""
+                                    for candidate in self._queue_jobs:
+                                        if candidate.status != JobStatus.QUEUED:
+                                            continue
+                                        if candidate.job_id in self._in_flight_job_ids:
+                                            continue
+                                        if self._get_pause_event(candidate.job_id).is_set():
+                                            candidate.mark_paused("Paused")
+                                            continue
+                                        dom = _extract_domain_key(candidate.url)
+                                        if domain_active_counts.get(dom, 0) < self._per_domain_limit:
+                                            chosen = candidate
+                                            chosen_domain = dom
+                                            break
+                                    if chosen is None:
                                         break
-                                if chosen is None:
-                                    break
-                                idx_num = next_start_index
-                                next_start_index += 1
-                                self._in_flight_job_ids.add(chosen.job_id)
-                                self._in_flight_worker_count += 1
-                                domain_active_counts[chosen_domain] = domain_active_counts.get(chosen_domain, 0) + 1
-                                chosen.mark_downloading(attempt=1)
-                                self.current_job = chosen
-                                self._update_active_stat(chosen.job_id, pct=chosen.progress)
-                                dispatched_batch.append((chosen, idx_num, chosen_domain))
+                                    idx_num = next_start_index
+                                    next_start_index += 1
+                                    self._in_flight_job_ids.add(chosen.job_id)
+                                    self._in_flight_worker_count += 1
+                                    domain_active_counts[chosen_domain] = domain_active_counts.get(chosen_domain, 0) + 1
+                                    chosen.mark_downloading(attempt=1)
+                                    self.current_job = chosen
+                                    self._update_active_stat(chosen.job_id, pct=chosen.progress)
+                                    dispatched_batch.append((chosen, idx_num, chosen_domain))
 
-                        for chosen, idx_num, chosen_domain in dispatched_batch:
-                            fut = executor.submit(_worker_run, chosen, idx_num, total_count, active_db)
-                            active_futures[fut] = (chosen, chosen_domain)
+                            for chosen, idx_num, chosen_domain in dispatched_batch:
+                                fut = executor.submit(_worker_run, chosen, idx_num, total_count, active_db)
+                                active_futures[fut] = (chosen, chosen_domain)
 
-                    if not active_futures:
-                        with self._queue_lock:
-                            has_pending = any(
-                                j.status == JobStatus.QUEUED
-                                and j.job_id not in self._in_flight_job_ids
-                                and not self._get_pause_event(j.job_id).is_set()
-                                for j in self._queue_jobs
-                            )
-                        if not has_pending:
-                            break
-                        continue
+                        if not active_futures:
+                            with self._queue_lock:
+                                has_pending = any(
+                                    j.status == JobStatus.QUEUED
+                                    and j.job_id not in self._in_flight_job_ids
+                                    and not self._get_pause_event(j.job_id).is_set()
+                                    for j in self._queue_jobs
+                                )
+                            if not has_pending:
+                                break
+                            continue
 
-                    concurrent.futures.wait(
-                        active_futures.keys(),
-                        timeout=0.05,
-                        return_when=concurrent.futures.FIRST_COMPLETED,
-                    )
-            except BaseException:
-                executor.shutdown(wait=True, cancel_futures=True)
-                raise
-            else:
-                executor.shutdown(wait=True)
-                with self._queue_lock:
-                    unfinished = [
-                        j for j in queue_jobs
-                        if j.status in (JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.PAUSED, JobStatus.RETRYING)
-                    ]
-                    final_snapshot = list(queue_jobs)
-                if unfinished:
-                    self._emit_queue_snapshot(final_snapshot, db=active_db)
-                elif active_db is not None and queue_jobs and get_cache_policy().should_persist_history():
-                    try:
-                        active_db.clear_queue_snapshot()
-                    except Exception as exc:
-                        logger.warning("Failed clearing queue snapshot: %s", exc)
-            finally:
-                with self._queue_lock:
-                    self._queue_jobs = []
-                    self._in_flight_job_ids.clear()
-                    self._in_flight_worker_count = 0
-                with self._stats_lock:
-                    self.active_stats.clear()
+                        concurrent.futures.wait(
+                            active_futures.keys(),
+                            timeout=0.05,
+                            return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                except BaseException:
+                    executor.shutdown(wait=True, cancel_futures=True)
+                    raise
+                else:
+                    executor.shutdown(wait=True)
+                    with self._queue_lock:
+                        unfinished = [
+                            j for j in queue_jobs
+                            if j.status in (JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.PAUSED, JobStatus.RETRYING)
+                        ]
+                        final_snapshot = list(queue_jobs)
+                    if unfinished:
+                        self._emit_queue_snapshot(final_snapshot, db=active_db)
+                    elif active_db is not None and queue_jobs and get_cache_policy().should_persist_history():
+                        try:
+                            active_db.clear_queue_snapshot()
+                        except Exception as exc:
+                            logger.warning("Failed clearing queue snapshot: %s", exc)
+                finally:
+                    with self._queue_lock:
+                        self._queue_jobs = []
+                        self._in_flight_job_ids.clear()
+                        self._in_flight_worker_count = 0
+                    with self._stats_lock:
+                        self.active_stats.clear()
+        finally:
+            if queued_urls:
+                self._pacer.release_batch(queued_urls)
 
         return success_count, failure_count
 
@@ -1999,6 +2295,7 @@ class DownloadEngine:
                     )
                 else:
                     job.mark_completed(final_file=final_file, title=title, output_dir=output_dir)
+                    self._pacer.record_success(url)
                 if isinstance(self.last_result, dict) and self.last_result:
                     self.last_result["job"] = job.snapshot()
                 return "completed"
@@ -2019,6 +2316,13 @@ class DownloadEngine:
                     self._log("[INFO] Item cancelled.")
                     return "cancelled"
                 last_error = error
+                cooldown_event = None
+                if pacer_is_rate_limit_error(error) or looks_like_bot_check(error):
+                    cooldown_event = self._pacer.record_rate_limit(
+                        url,
+                        error=error,
+                        on_log=self._emit_pacing_log,
+                    )
                 if (
                     not cookie_fallback_used
                     and settings.get("cookies_browser") not in (None, "", "None")
@@ -2057,11 +2361,14 @@ class DownloadEngine:
                         "YouTube client (VisionOS/Web). For reliable access configure browser cookies."
                     )
                     continue
-                if _is_retryable_network_or_rate_error(error) and attempt < MAX_RETRIES:
+                has_retry_after = bool(cooldown_event is not None and cooldown_event.from_retry_after)
+                if (_is_retryable_network_or_rate_error(error) or has_retry_after) and attempt < MAX_RETRIES:
                     retry_count += 1
                     wait_seconds = self._backoff_seconds(retry_count)
+                    if has_retry_after and cooldown_event is not None:
+                        wait_seconds = max(wait_seconds, cooldown_event.seconds)
                     wait_label = f"{wait_seconds:.1f}s" if wait_seconds % 1 else f"{int(wait_seconds)}s"
-                    if _is_rate_limit_error(error):
+                    if _is_rate_limit_error(error) or has_retry_after:
                         self._status(f"Rate limited (HTTP 429); backing off ({attempt}/{MAX_RETRIES})...")
                         self._log(
                             f"[WARNING] Rate limited (HTTP 429). Retrying in {wait_label} "
@@ -2128,9 +2435,7 @@ class DownloadEngine:
         cfg = dict(self.settings if settings is None else settings)
         resolved_output_dir = output_dir or cfg.get("output_dir") or get_default_output_dir()
         is_audio = cfg.get("format") == "audio"
-        resolved_ext = target_ext or (AUDIO_FORMAT_EXTENSIONS if is_audio else VIDEO_FORMAT_EXTENSIONS).get(
-            str(cfg.get("output_format") or "").upper(), ""
-        ).lower()
+        resolved_ext = target_ext or _resolve_target_ext(cfg.get("output_format"), is_audio=is_audio)
         if not resolved_ext:
             resolved_ext = "mp3" if is_audio else "mp4"
 
@@ -2187,6 +2492,7 @@ class DownloadEngine:
         _apply_cookies_and_proxy(ydl_opts, cfg, policy=policy)
         apply_sponsorblock_and_chapter_opts(ydl_opts, cfg)
         apply_cache_policy_ytdlp_opts(ydl_opts, policy=policy)
+        self._apply_domain_pacing_ytdlp_opts(ydl_opts, url, cfg)
         return ydl_opts
 
     def process_url(self, url, settings):
@@ -2194,9 +2500,7 @@ class DownloadEngine:
         output_dir = settings.get("output_dir") or get_default_output_dir()
         os.makedirs(output_dir, exist_ok=True)
         is_audio = settings.get("format") == "audio"
-        target_ext = (AUDIO_FORMAT_EXTENSIONS if is_audio else VIDEO_FORMAT_EXTENSIONS).get(
-            str(settings.get("output_format") or "").upper(), ""
-        ).lower()
+        target_ext = _resolve_target_ext(settings.get("output_format"), is_audio=is_audio)
         if not target_ext:
             raise ValueError("Choose a valid output format before downloading.")
 
@@ -2399,6 +2703,7 @@ class DownloadEngine:
             else ""
         )
         apply_cache_policy_ytdlp_opts(ydl_opts, policy=policy)
+        self._apply_domain_pacing_ytdlp_opts(ydl_opts, url, settings)
 
         # Subtitles configuration
         if settings.get("embed_subtitles"):
@@ -2470,6 +2775,7 @@ class DownloadEngine:
             )
 
         # Format & Quality selection
+        force_reencode = _coerce_bool(settings.get("force_reencode"), False)
         exact_format_id = settings.get("exact_format_id")
         if exact_format_id:
             ydl_opts["format"] = exact_format_id
@@ -2492,18 +2798,23 @@ class DownloadEngine:
                     f"/bestvideo+bestaudio"
                     f"/best"
                 )
-                ydl_opts["format_sort"] = [f"res:{height}", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
+                base_sort = [f"res:{height}", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
             else:
                 ydl_opts["format"] = (
                     "bestvideo+bestaudio[protocol^=http]"
                     "/bestvideo+bestaudio"
                     "/best"
                 )
-                ydl_opts["format_sort"] = ["res", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
+                base_sort = ["res", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
+            ydl_opts["format_sort"] = _resolve_video_format_sort(
+                settings,
+                target_ext=target_ext,
+                force_reencode=force_reencode,
+                base_sort=base_sort,
+            )
 
         # Local output conversion. Audio uses the custom converter so every UI
         # target (including OGG, WMA, and AIFF) is handled consistently.
-        force_reencode = _coerce_bool(settings.get("force_reencode"), False)
         if is_audio:
             audio_args = audio_conversion_args(settings, target_ext)
             video_args = []
@@ -2527,6 +2838,7 @@ class DownloadEngine:
             with self._open_archive_db() as active_db:
                 with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
                     with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
+                        _attach_mp4_year_metadata_normalizer(ydl, target_ext)
                         if is_audio:
                             pp_kwargs = {"trim_args": trim_args} if trim_args else {}
                             audio_pp = FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs)
@@ -2534,7 +2846,15 @@ class DownloadEngine:
                                 audio_pp._is_passthrough = lambda *_args, **_kwargs: False
                             ydl.add_post_processor(audio_pp)
                         elif video_args or trim_args:
-                            pp_kwargs = {"trim_args": trim_args} if trim_args else {}
+                            pp_kwargs = _build_reencode_pp_kwargs(
+                                FFmpegCustomReencodePP,
+                                trim_args=trim_args,
+                                force_reencode=force_reencode,
+                                video_codec=str(settings.get("video_codec", "Auto") or "Auto"),
+                                settings=settings,
+                                device_id=settings.get("converter_device"),
+                                ffmpeg_path=user_ffmpeg or target_ffmpeg_dir or "",
+                            )
                             ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
 
                         can_pre_extract = callable(getattr(ydl, "prepare_filename", None))
@@ -2544,6 +2864,23 @@ class DownloadEngine:
                             if pause_event is not None and pause_event.is_set():
                                 raise _JobPaused("Download paused by user")
                             pre_info = ydl.extract_info(url, download=False)
+                            playlist_items = _estimate_playlist_item_count(pre_info)
+                            if playlist_items > 1:
+                                sleep_updates = self._pacer.get_ytdlp_sleep_opts(
+                                    url,
+                                    batch_count=self._resolve_domain_batch_count(
+                                        url,
+                                        settings,
+                                        extra_count=playlist_items,
+                                    ),
+                                    mode=self._resolve_batch_pacing_mode(settings),
+                                )
+                                if sleep_updates:
+                                    ydl_opts.update(sleep_updates)
+                                    for attr_name in ("params", "options"):
+                                        container = getattr(ydl, attr_name, None)
+                                        if isinstance(container, dict):
+                                            container.update(sleep_updates)
                             if isinstance(pre_info, dict) and pre_info.get("_type", "video") == "video":
                                 ext_name, vid_id, _fmt_id, inc_height, inc_abr = self._extract_media_metadata(
                                     pre_info,
