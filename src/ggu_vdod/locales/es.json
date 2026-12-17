@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "Personalizado KB/s",
-    "speed_custom_tooltip": "Límite de ancho de banda combinado personalizado en KB/s."
+    "speed_custom_tooltip": "Límite de ancho de banda combinado personalizado en KB/s.",
+    "batch_pacing": "Ritmo de lotes:",
+    "batch_pacing_auto": "Automático (Recomendado)",
+    "batch_pacing_gentle": "Suave (Protección extra 429)",
+    "batch_pacing_off": "Desactivado",
+    "batch_pacing_tooltip": "Espacia automáticamente los lotes grandes por dominio y aplica enfriamiento ante límites HTTP 429."
   },
   "converter": {
     "title": "Convertidor de Medios Local FFmpeg",

@@ -20,6 +20,7 @@ from ..core.constants import (
     clamp_scroll_speed,
     clamp_zoom_percent,
 )
+from ..core.pacing import BATCH_PACING_MODES as BATCH_PACING_MODES, normalize_batch_pacing
 from ..core.presets import sanitize_custom_presets
 from ..core.playlist_filter import normalize_shorts_filter
 from ..core.power_actions import normalize_post_queue_action
@@ -205,6 +206,8 @@ def _normalize_settings(data) -> dict:
                     merged["duplicate_policy"] = candidate
         elif key == "shorts_filter":
             merged["shorts_filter"] = normalize_shorts_filter(value)
+        elif key == "batch_pacing":
+            merged["batch_pacing"] = normalize_batch_pacing(value)
         elif key == "sponsorblock_mode":
             merged["sponsorblock_mode"] = normalize_sponsorblock_mode(value)
         elif key == "sponsorblock_categories":
@@ -246,6 +249,7 @@ def default_settings() -> dict:
         "clean_sidecars": True,
         "duplicate_policy": "skip",
         "max_concurrent_downloads": 3,
+        "batch_pacing": "auto",
         "speed_limit_kbps": 0,
         "post_queue_action": "none",
         # Tools & network

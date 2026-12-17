@@ -77,6 +77,7 @@ from ...core.constants import (
     ZOOM_STEP_PERCENT, clamp_scroll_speed, clamp_zoom_percent,
 )
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
+from ...core.pacing import normalize_batch_pacing
 from ...core.plan_preview import build_download_plan
 from ...core.playlist_filter import normalize_shorts_filter
 from ...core.power_actions import (
@@ -2637,6 +2638,20 @@ class QtMainWindow(FramelessMainWindow):
         speed_row.addWidget(self.speed_limit_combo, 1)
         speed_row.addWidget(self.speed_limit_custom_spin, 0)
 
+        self.batch_pacing_lbl = QLabel(t("advanced.batch_pacing", "Batch pacing:"))
+        self.batch_pacing_combo = QComboBox()
+        self.batch_pacing_combo.setObjectName("BatchPacingCombo")
+        self.batch_pacing_combo.addItem(t("advanced.batch_pacing_auto", "Auto (Recommended)"), "auto")
+        self.batch_pacing_combo.addItem(t("advanced.batch_pacing_gentle", "Gentle (Extra anti-429)"), "gentle")
+        self.batch_pacing_combo.addItem(t("advanced.batch_pacing_off", "Off"), "off")
+        self.batch_pacing_combo.setToolTip(
+            t(
+                "advanced.batch_pacing_tooltip",
+                "Automatically space out large per-domain batches and cool down on HTTP 429 rate limits.",
+            )
+        )
+        _configure_drawer_input(self.batch_pacing_combo)
+
         auth_grid.addWidget(self.browser_cookies_lbl, 0, 0)
         auth_grid.addWidget(self.cookie_browser_combo, 0, 1)
         auth_grid.addWidget(self.cookies_file_lbl, 1, 0)
@@ -2648,6 +2663,8 @@ class QtMainWindow(FramelessMainWindow):
         auth_grid.addWidget(self.max_concurrent_spin, 4, 1)
         auth_grid.addWidget(self.speed_limit_lbl, 5, 0)
         auth_grid.addLayout(speed_row, 5, 1)
+        auth_grid.addWidget(self.batch_pacing_lbl, 6, 0)
+        auth_grid.addWidget(self.batch_pacing_combo, 6, 1)
         auth_grid.setColumnStretch(1, 1)
         auth_vbox.addWidget(self.auth_box)
 
@@ -3077,6 +3094,7 @@ class QtMainWindow(FramelessMainWindow):
         self.max_concurrent_spin.valueChanged.connect(self._update_advanced_override_indicators)
         self.speed_limit_combo.currentIndexChanged.connect(self._on_speed_limit_combo_changed)
         self.speed_limit_custom_spin.valueChanged.connect(self._update_advanced_override_indicators)
+        self.batch_pacing_combo.currentIndexChanged.connect(self._on_batch_pacing_changed)
         self.post_queue_action_combo.currentIndexChanged.connect(self._on_post_queue_action_changed)
 
         # Track advanced override counts live
@@ -3190,6 +3208,9 @@ class QtMainWindow(FramelessMainWindow):
                     conc_val = 3
             self.max_concurrent_spin.setValue(conc_val)
             self._apply_speed_limit_kbps_to_ui(self._config.get("speed_limit_kbps", 0))
+            bp_mode = normalize_batch_pacing(self._config.get("batch_pacing", "auto"))
+            bp_idx = self.batch_pacing_combo.findData(bp_mode)
+            self.batch_pacing_combo.setCurrentIndex(bp_idx if bp_idx >= 0 else 0)
             pq_action = normalize_post_queue_action(self._config.get("post_queue_action", "none"))
             pq_idx = self.post_queue_action_combo.findData(pq_action)
             self.post_queue_action_combo.setCurrentIndex(pq_idx if pq_idx >= 0 else 0)
@@ -3534,6 +3555,7 @@ class QtMainWindow(FramelessMainWindow):
             "single_only": self.single_only_check.isChecked(),
             "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
             "max_concurrent_downloads": int(self.max_concurrent_spin.value()),
+            "batch_pacing": normalize_batch_pacing(self.batch_pacing_combo.currentData()),
             "speed_limit_kbps": self._current_speed_limit_kbps(),
             "post_queue_action": normalize_post_queue_action(
                 str(self.post_queue_action_combo.currentData() or "none")
@@ -3961,6 +3983,8 @@ class QtMainWindow(FramelessMainWindow):
             count += 1
         if hasattr(self, "speed_limit_combo") and self._current_speed_limit_kbps() != 0:
             count += 1
+        if hasattr(self, "batch_pacing_combo") and normalize_batch_pacing(self.batch_pacing_combo.currentData()) != "auto":
+            count += 1
         if self.download_subs_check.isChecked():
             count += 1
         if self.auto_subs_check.isChecked():
@@ -4035,6 +4059,9 @@ class QtMainWindow(FramelessMainWindow):
                 self.max_concurrent_spin.setValue(3)
             if hasattr(self, "speed_limit_combo"):
                 self._apply_speed_limit_kbps_to_ui(0)
+            if hasattr(self, "batch_pacing_combo"):
+                bp_idx = self.batch_pacing_combo.findData("auto")
+                self.batch_pacing_combo.setCurrentIndex(bp_idx if bp_idx >= 0 else 0)
             if hasattr(self, "post_queue_action_combo"):
                 none_idx = self.post_queue_action_combo.findData("none")
                 self.post_queue_action_combo.setCurrentIndex(none_idx if none_idx >= 0 else 0)
@@ -4130,6 +4157,17 @@ class QtMainWindow(FramelessMainWindow):
         spin = getattr(self, "speed_limit_custom_spin", None)
         if combo is not None and spin is not None:
             spin.setVisible(combo.currentData() == "custom")
+        self._update_advanced_override_indicators()
+
+    def _on_batch_pacing_changed(self, _index: int = 0) -> None:
+        combo = getattr(self, "batch_pacing_combo", None)
+        if combo is None:
+            return
+        mode = normalize_batch_pacing(combo.currentData())
+        if not getattr(self, "_restoring_settings", False):
+            self._config["batch_pacing"] = mode
+            if self._persist_settings:
+                self._save_settings()
         self._update_advanced_override_indicators()
 
     def _on_post_queue_action_changed(self, _index: int = 0) -> None:
@@ -5664,6 +5702,7 @@ class QtMainWindow(FramelessMainWindow):
                 "single_only": self.single_only_check.isChecked(),
                 "shorts_filter": str(self.shorts_filter_combo.currentData() or "all"),
                 "max_concurrent_downloads": int(self.max_concurrent_spin.value()),
+                "batch_pacing": normalize_batch_pacing(self.batch_pacing_combo.currentData()),
                 "speed_limit_kbps": self._current_speed_limit_kbps(),
                 "filename_pattern": self.pattern_input.text().strip(),
                 "cookies_browser": "None" if browser_choice == "Custom cookies.txt file..." else browser_choice,
@@ -8372,6 +8411,18 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "speed_limit_custom_spin"):
             self.speed_limit_custom_spin.setToolTip(
                 t("advanced.speed_custom_tooltip", "Custom combined bandwidth limit in KB/s.")
+            )
+        if hasattr(self, "batch_pacing_lbl"):
+            self.batch_pacing_lbl.setText(t("advanced.batch_pacing", "Batch pacing:"))
+        if hasattr(self, "batch_pacing_combo") and self.batch_pacing_combo.count() >= 3:
+            self.batch_pacing_combo.setItemText(0, t("advanced.batch_pacing_auto", "Auto (Recommended)"))
+            self.batch_pacing_combo.setItemText(1, t("advanced.batch_pacing_gentle", "Gentle (Extra anti-429)"))
+            self.batch_pacing_combo.setItemText(2, t("advanced.batch_pacing_off", "Off"))
+            self.batch_pacing_combo.setToolTip(
+                t(
+                    "advanced.batch_pacing_tooltip",
+                    "Automatically space out large per-domain batches and cool down on HTTP 429 rate limits.",
+                )
             )
         if hasattr(self, "check_library_btn"):
             self.check_library_btn.setText(t("advanced.check_library", "Check library updates"))

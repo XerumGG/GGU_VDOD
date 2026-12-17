@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "Personnalisé KB/s",
-    "speed_custom_tooltip": "Limite de bande passante combinée personnalisée en KB/s."
+    "speed_custom_tooltip": "Limite de bande passante combinée personnalisée en KB/s.",
+    "batch_pacing": "Cadence par lot :",
+    "batch_pacing_auto": "Auto (Recommandé)",
+    "batch_pacing_gentle": "Doux (Anti-429 renforcé)",
+    "batch_pacing_off": "Désactivé",
+    "batch_pacing_tooltip": "Espace automatiquement les gros lots par domaine et applique une pause lors des limites HTTP 429."
   },
   "converter": {
     "title": "Convertisseur de Médias FFmpeg Local",

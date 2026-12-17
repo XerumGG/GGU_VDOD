@@ -30,6 +30,7 @@ EXPECTED_SETTINGS_KEYS = frozenset({
     "single_only",
     "shorts_filter",
     "max_concurrent_downloads",
+    "batch_pacing",
     "speed_limit_kbps",
     "post_queue_action",
     "ffmpeg_path",
@@ -496,9 +497,9 @@ def test_advanced_drawer_tabs_esc_reset_override_counter_and_42_keys(qt_app, iso
         assert drawer.is_open() is False
         assert drawer.stack.count() == 3
 
-        # Preserve all 57 _settings_from_ui() keys
+        # Preserve all 58 _settings_from_ui() keys
         snapshot = win._settings_from_ui()
-        assert len(snapshot) == 57
+        assert len(snapshot) == 58
         assert set(snapshot.keys()) == EXPECTED_SETTINGS_KEYS
 
         # Open drawer via advanced_toggle and verify geometry/sync

@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "Benutzerdefiniert KB/s",
-    "speed_custom_tooltip": "Benutzerdefiniertes Gesamtlimit in KB/s."
+    "speed_custom_tooltip": "Benutzerdefiniertes Gesamtlimit in KB/s.",
+    "batch_pacing": "Batch-Taktung:",
+    "batch_pacing_auto": "Auto (Empfohlen)",
+    "batch_pacing_gentle": "Sanft (Extra Anti-429)",
+    "batch_pacing_off": "Aus",
+    "batch_pacing_tooltip": "Verteilt große Stapel pro Domain automatisch zeitlich und pausiert bei HTTP-429-Ratenbegrenzungen."
   },
   "converter": {
     "title": "Lokaler FFmpeg-Medienkonverter",

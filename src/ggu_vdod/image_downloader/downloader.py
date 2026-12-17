@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import shutil
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -18,8 +20,16 @@ import urllib.request
 from urllib.parse import urlsplit
 import uuid
 
+from ..config.manager import settings_manager
 from ..config.paths import get_default_output_dir
 from ..core.cache_policy import get_cache_policy
+from ..core.pacing import (
+    DomainPacer,
+    get_domain_pacer,
+    is_rate_limit_error,
+    normalize_batch_pacing,
+    normalize_domain,
+)
 from .cdn_unresizer import _DEFAULT_USER_AGENT
 from .models import (
     CONTENT_TYPE_TO_EXT,
@@ -42,6 +52,37 @@ from .postprocess import postprocess_image
 logger = logging.getLogger(__name__)
 
 _CHUNK_SIZE = 64 * 1024
+
+
+class _ImageHTTPStatusError(RuntimeError):
+    """HTTP status error preserving status code and headers (including Retry-After)."""
+
+    def __init__(self, message: str, *, status_code: int, headers: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.headers = dict(headers or {})
+
+
+def build_gallery_dl_pacing_args(
+    url_or_host: str,
+    *,
+    batch_count: int | None = None,
+    mode: str | None = None,
+    pacer: DomainPacer | None = None,
+) -> list[str]:
+    """Return ``gallery-dl`` CLI sleep arguments derived from the domain pacing tier."""
+    active_pacer = pacer if pacer is not None else get_domain_pacer()
+    resolved_mode = normalize_batch_pacing(
+        mode if mode is not None else settings_manager.get("batch_pacing", "auto")
+    )
+    plan = active_pacer.get_plan(url_or_host, batch_count=batch_count, mode=resolved_mode)
+    if plan.max_jitter_seconds <= 0.0:
+        return []
+    args = ["--sleep", f"{plan.min_jitter_seconds:g}-{plan.max_jitter_seconds:g}"]
+    req_sleep = plan.ytdlp_sleep_opts.get("sleep_interval_requests")
+    if req_sleep and req_sleep > 0.0:
+        args.extend(["--sleep-request", f"{req_sleep:g}"])
+    return args
 
 
 def _has_module(name: str) -> bool:
@@ -126,7 +167,11 @@ class ImageDownloader:
         on_log: Callable[[str], None] | None = None,
         on_item_done: Callable[[ImageJobResult], None] | None = None,
         cancel_event: threading.Event | None = None,
+        pacer: DomainPacer | None = None,
+        batch_pacing: str | None = None,
+        rate_limit_retries: int = 1,
     ) -> None:
+        raw_opts = options if isinstance(options, dict) else None
         self.options = coerce_options(options)
         self.on_progress = on_progress
         self.on_status = on_status
@@ -138,6 +183,28 @@ class ImageDownloader:
         self._hash_lock: asyncio.Lock | None = None
         self._seen_hashes: dict[str, Path] = {}
         self._indexed_dirs: set[Path] = set()
+        self._pacer: DomainPacer = pacer if pacer is not None else get_domain_pacer()
+        if batch_pacing is not None:
+            self._batch_pacing_override: str | None = normalize_batch_pacing(batch_pacing)
+        elif raw_opts is not None and "batch_pacing" in raw_opts:
+            self._batch_pacing_override = normalize_batch_pacing(raw_opts["batch_pacing"])
+        else:
+            self._batch_pacing_override = None
+        self._rate_limit_retries: int = max(0, int(rate_limit_retries))
+
+    def _resolve_batch_pacing_mode(self, options: ImageDownloadOptions | dict[str, Any] | None = None) -> str:
+        if isinstance(options, dict) and "batch_pacing" in options and options["batch_pacing"] is not None:
+            return normalize_batch_pacing(options["batch_pacing"])
+        if self._batch_pacing_override is not None:
+            return self._batch_pacing_override
+        try:
+            return normalize_batch_pacing(settings_manager.get("batch_pacing", "auto"))
+        except Exception:
+            return "auto"
+
+    @staticmethod
+    def _asset_domain_key(asset: ImageAsset) -> str:
+        return normalize_domain(asset.url or asset.source_url or asset.domain)
 
     def pause(self) -> None:
         """Pause active streaming downloads without discarding partial files or completed outputs."""
@@ -349,7 +416,12 @@ class ImageDownloader:
         total_written = 0
         async with session.stream("GET", url, headers=headers, timeout=timeout, allow_redirects=True) as resp:
             if int(resp.status_code) >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code} for {url}")
+                hdrs = dict(getattr(resp, "headers", None) or {})
+                raise _ImageHTTPStatusError(
+                    f"HTTP {resp.status_code} for {url}",
+                    status_code=int(resp.status_code),
+                    headers=hdrs,
+                )
             ctype = str(resp.headers.get("content-type") or "").split(";")[0].strip().lower()
             try:
                 total_len = int(resp.headers.get("content-length") or 0) or None
@@ -411,6 +483,9 @@ class ImageDownloader:
         semaphore: asyncio.Semaphore,
         http_client: Any = None,
         client_kind: str = "urllib",
+        *,
+        domain_batch_count: int = 1,
+        pacing_mode: str = "auto",
     ) -> ImageJobResult:
         started = time.monotonic()
         if self._hash_lock is None:
@@ -433,149 +508,166 @@ class ImageDownloader:
             self._notify_item_done(res)
             return res
 
-        async with semaphore:
+        host = self._asset_domain_key(asset)
+        max_attempts = 1 + self._rate_limit_retries
+
+        for attempt in range(max_attempts):
             part_path: Path | None = None
             try:
                 await self._wait_if_paused_or_cancelled()
-                self._notify_status(asset, "downloading", asset.url)
-                target_dir = self._resolve_target_dir(asset, opts)
-
-                part_name = f".{sanitize_filename(asset.filename, fallback='img')}.{uuid.uuid4().hex[:8]}.part"
-                part_path = target_dir / part_name
-                headers = self._build_request_headers(asset, opts)
-
-                if client_kind == "httpx" and http_client is not None:
-                    sha256_hex, ctype, bytes_dl = await self._stream_to_part_httpx(
-                        http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
-                    )
-                elif client_kind == "curl_cffi" and http_client is not None:
-                    sha256_hex, ctype, bytes_dl = await self._stream_to_part_curl_cffi(
-                        http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
-                    )
-                else:
-                    sha256_hex, ctype, bytes_dl = await asyncio.to_thread(
-                        self._stream_to_part_urllib_sync,
-                        asset.url,
-                        headers,
-                        part_path,
-                        asset,
-                        opts.timeout_seconds,
-                        opts.verify_ssl,
-                    )
-
+                await self._pacer.async_wait_before_start(
+                    host,
+                    batch_count=domain_batch_count,
+                    mode=pacing_mode,
+                    cancel_event=self._cancel_event,
+                    on_log=self._log,
+                )
                 await self._wait_if_paused_or_cancelled()
 
-                # Determine actual source extension
-                inferred_ext = (
-                    CONTENT_TYPE_TO_EXT.get(ctype, "")
-                    or normalize_image_ext(asset.ext)
-                    or extract_ext_from_url(asset.url)
-                    or "jpg"
-                )
+                async with semaphore:
+                    await self._wait_if_paused_or_cancelled()
+                    self._notify_status(asset, "downloading", asset.url)
+                    target_dir = self._resolve_target_dir(asset, opts)
 
-                # Probe real dimensions via Pillow
-                w, h = _probe_image_dimensions(part_path, inferred_ext)
-                if w == 0 and h == 0:
-                    w, h = asset.width, asset.height
+                    part_name = f".{sanitize_filename(asset.filename, fallback='img')}.{uuid.uuid4().hex[:8]}.part"
+                    part_path = target_dir / part_name
+                    headers = self._build_request_headers(asset, opts)
 
-                if not meets_min_resolution(w, h, opts.min_resolution):
-                    part_path.unlink(missing_ok=True)
+                    if client_kind == "httpx" and http_client is not None:
+                        sha256_hex, ctype, bytes_dl = await self._stream_to_part_httpx(
+                            http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
+                        )
+                    elif client_kind == "curl_cffi" and http_client is not None:
+                        sha256_hex, ctype, bytes_dl = await self._stream_to_part_curl_cffi(
+                            http_client, asset.url, headers, part_path, asset, opts.timeout_seconds
+                        )
+                    else:
+                        sha256_hex, ctype, bytes_dl = await asyncio.to_thread(
+                            self._stream_to_part_urllib_sync,
+                            asset.url,
+                            headers,
+                            part_path,
+                            asset,
+                            opts.timeout_seconds,
+                            opts.verify_ssl,
+                        )
+
+                    await self._wait_if_paused_or_cancelled()
+                    self._pacer.record_success(host)
+
+                    # Determine actual source extension
+                    inferred_ext = (
+                        CONTENT_TYPE_TO_EXT.get(ctype, "")
+                        or normalize_image_ext(asset.ext)
+                        or extract_ext_from_url(asset.url)
+                        or "jpg"
+                    )
+
+                    # Probe real dimensions via Pillow
+                    w, h = _probe_image_dimensions(part_path, inferred_ext)
+                    if w == 0 and h == 0:
+                        w, h = asset.width, asset.height
+
+                    if not meets_min_resolution(w, h, opts.min_resolution):
+                        part_path.unlink(missing_ok=True)
+                        res = ImageJobResult(
+                            asset=asset,
+                            url=asset.url,
+                            status="skipped",
+                            sha256=sha256_hex,
+                            bytes_downloaded=bytes_dl,
+                            width=w,
+                            height=h,
+                            ext=inferred_ext,
+                            engine=asset.engine,
+                            skipped_reason="below_min_resolution",
+                            elapsed_seconds=time.monotonic() - started,
+                        )
+                        self._notify_status(asset, "skipped", f"Below {min_px}px ({w}x{h})")
+                        self._notify_item_done(res)
+                        return res
+
+                    save_as_norm = normalize_save_as(opts.save_as)
+                    final_ext = inferred_ext if save_as_norm == "original" else save_as_norm
+
+                    async with self._hash_lock:
+                        if opts.dedupe_sha256:
+                            self._seed_existing_hashes(self._resolve_base_output_dir(opts), target_dir)
+                            existing = self._seen_hashes.get(sha256_hex)
+                            if existing is not None:
+                                part_path.unlink(missing_ok=True)
+                                res = ImageJobResult(
+                                    asset=asset,
+                                    url=asset.url,
+                                    status="skipped",
+                                    output_path=str(existing),
+                                    sha256=sha256_hex,
+                                    bytes_downloaded=bytes_dl,
+                                    width=w,
+                                    height=h,
+                                    ext=inferred_ext,
+                                    engine=asset.engine,
+                                    skipped_reason="duplicate_sha256",
+                                    elapsed_seconds=time.monotonic() - started,
+                                )
+                                self._notify_status(asset, "skipped", "Skipped (Duplicate)")
+                                self._notify_item_done(res)
+                                return res
+
+                        final_path = self._unique_destination(target_dir, asset.filename, final_ext)
+
+                        needs_post = bool(opts.strip_exif) or (
+                            save_as_norm != "original" and save_as_norm != inferred_ext
+                        )
+                        postprocessed = False
+                        if needs_post:
+                            self._notify_status(asset, "processing", f"Post-processing ({final_ext})")
+                            # Stage with proper extension in cache-policy temp dir so ImageHandler/Pillow knows src_ext
+                            tmp_dir = get_cache_policy().get_temp_dir("ggu_img_dl_")
+                            tmp_dir.mkdir(parents=True, exist_ok=True)
+                            tmp_src = tmp_dir / f"src_{uuid.uuid4().hex[:8]}.{inferred_ext}"
+                            try:
+                                await asyncio.to_thread(shutil.move, str(part_path), str(tmp_src))
+                                part_path = None
+                                await asyncio.to_thread(
+                                    postprocess_image,
+                                    tmp_src,
+                                    final_path,
+                                    target_format=save_as_norm,
+                                    strip_exif=bool(opts.strip_exif),
+                                    quality=opts.image_quality,
+                                    cancel_event=self._cancel_event,
+                                )
+                                postprocessed = True
+                            finally:
+                                try:
+                                    tmp_src.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                        else:
+                            os.replace(part_path, final_path)
+                            part_path = None
+
+                        if opts.dedupe_sha256:
+                            self._seen_hashes[sha256_hex] = final_path
+
                     res = ImageJobResult(
                         asset=asset,
                         url=asset.url,
-                        status="skipped",
+                        status="completed",
+                        output_path=str(final_path),
                         sha256=sha256_hex,
                         bytes_downloaded=bytes_dl,
                         width=w,
                         height=h,
-                        ext=inferred_ext,
+                        ext=final_ext,
                         engine=asset.engine,
-                        skipped_reason="below_min_resolution",
+                        postprocessed=postprocessed,
                         elapsed_seconds=time.monotonic() - started,
                     )
-                    self._notify_status(asset, "skipped", f"Below {min_px}px ({w}x{h})")
+                    self._notify_status(asset, "completed", final_path.name)
                     self._notify_item_done(res)
                     return res
-
-                save_as_norm = normalize_save_as(opts.save_as)
-                final_ext = inferred_ext if save_as_norm == "original" else save_as_norm
-
-                async with self._hash_lock:
-                    if opts.dedupe_sha256:
-                        self._seed_existing_hashes(self._resolve_base_output_dir(opts), target_dir)
-                        existing = self._seen_hashes.get(sha256_hex)
-                        if existing is not None:
-                            part_path.unlink(missing_ok=True)
-                            res = ImageJobResult(
-                                asset=asset,
-                                url=asset.url,
-                                status="skipped",
-                                output_path=str(existing),
-                                sha256=sha256_hex,
-                                bytes_downloaded=bytes_dl,
-                                width=w,
-                                height=h,
-                                ext=inferred_ext,
-                                engine=asset.engine,
-                                skipped_reason="duplicate_sha256",
-                                elapsed_seconds=time.monotonic() - started,
-                            )
-                            self._notify_status(asset, "skipped", "Skipped (Duplicate)")
-                            self._notify_item_done(res)
-                            return res
-
-                    final_path = self._unique_destination(target_dir, asset.filename, final_ext)
-
-                    needs_post = bool(opts.strip_exif) or (save_as_norm != "original" and save_as_norm != inferred_ext)
-                    postprocessed = False
-                    if needs_post:
-                        self._notify_status(asset, "processing", f"Post-processing ({final_ext})")
-                        # Stage with proper extension in cache-policy temp dir so ImageHandler/Pillow knows src_ext
-                        tmp_dir = get_cache_policy().get_temp_dir("ggu_img_dl_")
-                        tmp_dir.mkdir(parents=True, exist_ok=True)
-                        tmp_src = tmp_dir / f"src_{uuid.uuid4().hex[:8]}.{inferred_ext}"
-                        try:
-                            await asyncio.to_thread(shutil.move, str(part_path), str(tmp_src))
-                            part_path = None
-                            await asyncio.to_thread(
-                                postprocess_image,
-                                tmp_src,
-                                final_path,
-                                target_format=save_as_norm,
-                                strip_exif=bool(opts.strip_exif),
-                                quality=opts.image_quality,
-                                cancel_event=self._cancel_event,
-                            )
-                            postprocessed = True
-                        finally:
-                            try:
-                                tmp_src.unlink(missing_ok=True)
-                            except OSError:
-                                pass
-                    else:
-                        os.replace(part_path, final_path)
-                        part_path = None
-
-                    if opts.dedupe_sha256:
-                        self._seen_hashes[sha256_hex] = final_path
-
-                res = ImageJobResult(
-                    asset=asset,
-                    url=asset.url,
-                    status="completed",
-                    output_path=str(final_path),
-                    sha256=sha256_hex,
-                    bytes_downloaded=bytes_dl,
-                    width=w,
-                    height=h,
-                    ext=final_ext,
-                    engine=asset.engine,
-                    postprocessed=postprocessed,
-                    elapsed_seconds=time.monotonic() - started,
-                )
-                self._notify_status(asset, "completed", final_path.name)
-                self._notify_item_done(res)
-                return res
 
             except InterruptedError as exc:
                 if part_path is not None:
@@ -601,6 +693,10 @@ class ImageDownloader:
                         part_path.unlink(missing_ok=True)
                     except OSError:
                         pass
+                if is_rate_limit_error(exc):
+                    self._pacer.record_rate_limit(host, error=exc, on_log=self._log)
+                    if attempt + 1 < max_attempts and not self._cancel_event.is_set():
+                        continue
                 self._log(f"[image-downloader] Failed {asset.url}: {exc}")
                 res = ImageJobResult(
                     asset=asset,
@@ -614,6 +710,20 @@ class ImageDownloader:
                 self._notify_status(asset, "failed", str(exc))
                 self._notify_item_done(res)
                 return res
+
+        # Unreachable safeguard
+        res = ImageJobResult(
+            asset=asset,
+            url=asset.url,
+            status="failed",
+            ext=asset.ext,
+            engine=asset.engine,
+            error="Rate limit retries exhausted",
+            elapsed_seconds=time.monotonic() - started,
+        )
+        self._notify_status(asset, "failed", res.error)
+        self._notify_item_done(res)
+        return res
 
     async def download_asset(
         self,
@@ -635,44 +745,75 @@ class ImageDownloader:
         if not selected_assets:
             return []
 
+        pacing_mode = self._resolve_batch_pacing_mode(options)
+        domain_keys = [self._asset_domain_key(a) for a in selected_assets]
+        domain_batch_counts = self._pacer.register_batch(domain_keys)
+
         self._hash_lock = asyncio.Lock()
         semaphore = asyncio.Semaphore(opts.parallel_streams)
 
-        if _has_module("httpx"):
-            import httpx
+        try:
+            if _has_module("httpx"):
+                import httpx
 
-            http2_ok = _has_module("h2")
-            async with httpx.AsyncClient(
-                http2=http2_ok,
-                follow_redirects=True,
-                verify=opts.verify_ssl,
-                timeout=opts.timeout_seconds,
-            ) as client:
-                tasks = [
-                    self._download_single(asset, opts, semaphore, http_client=client, client_kind="httpx")
-                    for asset in selected_assets
-                ]
-                return list(await asyncio.gather(*tasks))
+                http2_ok = _has_module("h2")
+                async with httpx.AsyncClient(
+                    http2=http2_ok,
+                    follow_redirects=True,
+                    verify=opts.verify_ssl,
+                    timeout=opts.timeout_seconds,
+                ) as client:
+                    tasks = [
+                        self._download_single(
+                            asset,
+                            opts,
+                            semaphore,
+                            http_client=client,
+                            client_kind="httpx",
+                            domain_batch_count=domain_batch_counts.get(host, 1),
+                            pacing_mode=pacing_mode,
+                        )
+                        for asset, host in zip(selected_assets, domain_keys, strict=True)
+                    ]
+                    return list(await asyncio.gather(*tasks))
 
-        if _has_module("curl_cffi"):
-            from curl_cffi.requests import AsyncSession
+            if _has_module("curl_cffi"):
+                from curl_cffi.requests import AsyncSession
 
-            async with AsyncSession(
-                impersonate="chrome",
-                verify=opts.verify_ssl,
-                max_clients=max(10, opts.parallel_streams * 2),
-            ) as session:
-                tasks = [
-                    self._download_single(asset, opts, semaphore, http_client=session, client_kind="curl_cffi")
-                    for asset in selected_assets
-                ]
-                return list(await asyncio.gather(*tasks))
+                async with AsyncSession(
+                    impersonate="chrome",
+                    verify=opts.verify_ssl,
+                    max_clients=max(10, opts.parallel_streams * 2),
+                ) as session:
+                    tasks = [
+                        self._download_single(
+                            asset,
+                            opts,
+                            semaphore,
+                            http_client=session,
+                            client_kind="curl_cffi",
+                            domain_batch_count=domain_batch_counts.get(host, 1),
+                            pacing_mode=pacing_mode,
+                        )
+                        for asset, host in zip(selected_assets, domain_keys, strict=True)
+                    ]
+                    return list(await asyncio.gather(*tasks))
 
-        tasks = [
-            self._download_single(asset, opts, semaphore, http_client=None, client_kind="urllib")
-            for asset in selected_assets
-        ]
-        return list(await asyncio.gather(*tasks))
+            tasks = [
+                self._download_single(
+                    asset,
+                    opts,
+                    semaphore,
+                    http_client=None,
+                    client_kind="urllib",
+                    domain_batch_count=domain_batch_counts.get(host, 1),
+                    pacing_mode=pacing_mode,
+                )
+                for asset, host in zip(selected_assets, domain_keys, strict=True)
+            ]
+            return list(await asyncio.gather(*tasks))
+        finally:
+            self._pacer.release_batch(domain_keys)
 
     def download_all_sync(
         self,
@@ -681,6 +822,146 @@ class ImageDownloader:
     ) -> list[ImageJobResult]:
         """Synchronous convenience wrapper around :meth:`download_all`."""
         return _run_coro_sync(self.download_all(assets, options=options))
+
+    def run_gallery_dl(
+        self,
+        urls: Sequence[str],
+        options: ImageDownloadOptions | dict[str, Any] | None = None,
+        *,
+        extra_args: Sequence[str] | None = None,
+    ) -> list[ImageJobResult]:
+        """Run ``gallery-dl`` for *urls* with shared domain pacing and 429 cooldown handling."""
+        opts = coerce_options(options) if options is not None else self.options
+        clean_urls = [str(u or "").strip() for u in (urls or []) if str(u or "").strip()]
+        if not clean_urls:
+            return []
+
+        gdl_bin = shutil.which("gallery-dl")
+        if gdl_bin:
+            base_cmd = [gdl_bin]
+        elif not getattr(sys, "frozen", False) and _has_module("gallery_dl"):
+            base_cmd = [sys.executable, "-m", "gallery_dl"]
+        else:
+            raise RuntimeError("gallery-dl is not installed")
+
+        pacing_mode = self._resolve_batch_pacing_mode(options)
+        target_dir = self._resolve_base_output_dir(opts)
+        domain_keys = [normalize_domain(u) for u in clean_urls]
+        domain_batch_counts = self._pacer.register_batch(domain_keys)
+        results: list[ImageJobResult] = []
+
+        env = os.environ.copy()
+        if get_cache_policy().is_private():
+            env["GALLERYDL_CACHE"] = ""
+
+        try:
+            for url, host in zip(clean_urls, domain_keys, strict=True):
+                started = time.monotonic()
+                batch_count = domain_batch_counts.get(host, 1)
+                max_attempts = 1 + self._rate_limit_retries
+                job_result: ImageJobResult | None = None
+
+                for attempt in range(max_attempts):
+                    if self._cancel_event.is_set():
+                        job_result = ImageJobResult(
+                            url=url,
+                            status="cancelled",
+                            engine="gallery-dl",
+                            error="Cancelled by user",
+                            elapsed_seconds=time.monotonic() - started,
+                        )
+                        break
+
+                    self._pacer.wait_before_start(
+                        host,
+                        batch_count=batch_count,
+                        mode=pacing_mode,
+                        cancel_event=self._cancel_event,
+                        on_log=self._log,
+                    )
+                    if self._cancel_event.is_set():
+                        job_result = ImageJobResult(
+                            url=url,
+                            status="cancelled",
+                            engine="gallery-dl",
+                            error="Cancelled by user",
+                            elapsed_seconds=time.monotonic() - started,
+                        )
+                        break
+
+                    cmd = list(base_cmd)
+                    cmd.extend(["-d", str(target_dir)])
+                    cmd.extend(
+                        build_gallery_dl_pacing_args(
+                            host,
+                            batch_count=batch_count,
+                            mode=pacing_mode,
+                            pacer=self._pacer,
+                        )
+                    )
+                    if opts.cookies_file and os.path.exists(opts.cookies_file):
+                        cmd.extend(["--cookies", opts.cookies_file])
+                    if extra_args:
+                        cmd.extend(str(a) for a in extra_args)
+                    cmd.append(url)
+
+                    try:
+                        proc = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=max(30.0, float(opts.timeout_seconds)),
+                            env=env,
+                            check=False,
+                        )
+                    except Exception as exc:
+                        if is_rate_limit_error(exc):
+                            self._pacer.record_rate_limit(host, error=exc, on_log=self._log)
+                            if attempt + 1 < max_attempts and not self._cancel_event.is_set():
+                                continue
+                        job_result = ImageJobResult(
+                            url=url,
+                            status="failed",
+                            engine="gallery-dl",
+                            error=str(exc),
+                            elapsed_seconds=time.monotonic() - started,
+                        )
+                        break
+
+                    combined_out = "\n".join(p for p in (proc.stderr, proc.stdout) if p).strip()
+                    if proc.returncode == 0:
+                        self._pacer.record_success(host)
+                        job_result = ImageJobResult(
+                            url=url,
+                            status="completed",
+                            output_path=str(target_dir),
+                            engine="gallery-dl",
+                            elapsed_seconds=time.monotonic() - started,
+                        )
+                        break
+
+                    if is_rate_limit_error(combined_out):
+                        self._pacer.record_rate_limit(host, error=combined_out, on_log=self._log)
+                        if attempt + 1 < max_attempts and not self._cancel_event.is_set():
+                            continue
+
+                    err_msg = combined_out or f"gallery-dl exited with code {proc.returncode}"
+                    self._log(f"[gallery-dl] Failed {url}: {err_msg}")
+                    job_result = ImageJobResult(
+                        url=url,
+                        status="failed",
+                        engine="gallery-dl",
+                        error=err_msg,
+                        elapsed_seconds=time.monotonic() - started,
+                    )
+                    break
+
+                if job_result is not None:
+                    self._notify_item_done(job_result)
+                    results.append(job_result)
+            return results
+        finally:
+            self._pacer.release_batch(domain_keys)
 
     async def fetch_thumbnail(
         self,

@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "কাস্টম KB/s",
-    "speed_custom_tooltip": "KB/s এককে কাস্টম সম্মিলিত ব্যান্ডউইথ সীমা।"
+    "speed_custom_tooltip": "KB/s এককে কাস্টম সম্মিলিত ব্যান্ডউইথ সীমা।",
+    "batch_pacing": "ব্যাচ পেসিং:",
+    "batch_pacing_auto": "স্বয়ংক্রিয় (সুপারিশকৃত)",
+    "batch_pacing_gentle": "নমনীয় (অতিরিক্ত 429 সুরক্ষা)",
+    "batch_pacing_off": "বন্ধ",
+    "batch_pacing_tooltip": "প্রতিটি ডোমেইনের বড় ব্যাচের মধ্যে স্বয়ংক্রিয়ভাবে বিরতি দেয় এবং HTTP 429 রেট লিমিটে কুলডাউন করে।"
   },
   "converter": {
     "title": "লোকাল FFmpeg মিডিয়া কনভার্টার",

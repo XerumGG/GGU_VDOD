@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "自定义 KB/s",
-    "speed_custom_tooltip": "以 KB/s 为单位的自定义总带宽上限。"
+    "speed_custom_tooltip": "以 KB/s 为单位的自定义总带宽上限。",
+    "batch_pacing": "批量节流:",
+    "batch_pacing_auto": "自动（推荐）",
+    "batch_pacing_gentle": "温和（增强防 429）",
+    "batch_pacing_off": "关闭",
+    "batch_pacing_tooltip": "自动为每个域名的大批量任务加入随机间隔，并在遇到 HTTP 429 限流时自动冷却。"
   },
   "converter": {
     "title": "本地 FFmpeg 媒体转换器",

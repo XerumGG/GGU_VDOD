@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "مخصص KB/s",
-    "speed_custom_tooltip": "حد سرعة إجمالي مخصص بوحدة كيلوبايت/ثانية."
+    "speed_custom_tooltip": "حد سرعة إجمالي مخصص بوحدة كيلوبايت/ثانية.",
+    "batch_pacing": "تنظيم سرعة الدفعات:",
+    "batch_pacing_auto": "تلقائي (موصى به)",
+    "batch_pacing_gentle": "لطيف (حماية إضافية من 429)",
+    "batch_pacing_off": "إيقاف",
+    "batch_pacing_tooltip": "يباعد تلقائياً بين طلبات الدفعات الكبيرة لكل نطاق ويبرد الاتصال عند حدود المعدل HTTP 429."
   },
   "converter": {
     "title": "محول الوسائط المحلي FFmpeg",

@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "कस्टम KB/s",
-    "speed_custom_tooltip": "KB/s में कस्टम संयुक्त बैंडविड्थ सीमा।"
+    "speed_custom_tooltip": "KB/s में कस्टम संयुक्त बैंडविड्थ सीमा।",
+    "batch_pacing": "बैच पेसिंग:",
+    "batch_pacing_auto": "ऑटो (अनुशंसित)",
+    "batch_pacing_gentle": "सौम्य (अतिरिक्त 429 सुरक्षा)",
+    "batch_pacing_off": "बंद",
+    "batch_pacing_tooltip": "प्रत्येक डोमेन के बड़े बैच में स्वचालित अंतराल रखता है और HTTP 429 दर सीमा पर कूलडाउन करता है।"
   },
   "converter": {
     "title": "लोकल एफएफएमपीईजी मीडिया कनवर्टर",

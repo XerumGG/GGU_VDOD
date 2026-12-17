@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "カスタム KB/s",
-    "speed_custom_tooltip": "KB/s単位のカスタム合計帯域幅制限。"
+    "speed_custom_tooltip": "KB/s単位のカスタム合計帯域幅制限。",
+    "batch_pacing": "バッチ間隔制御:",
+    "batch_pacing_auto": "自動 (推奨)",
+    "batch_pacing_gentle": "穏やか (追加の429対策)",
+    "batch_pacing_off": "オフ",
+    "batch_pacing_tooltip": "ドメインごとの大量バッチを自動的に間隔調整し、HTTP 429レート制限時にクールダウンします。"
   },
   "converter": {
     "title": "ローカルFFmpegメディアコンバーター",

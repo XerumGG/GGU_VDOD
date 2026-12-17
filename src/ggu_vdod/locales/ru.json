@@ -319,7 +319,12 @@
     "speed_5m": "5 MB/s",
     "speed_10m": "10 MB/s",
     "speed_custom": "Свой KB/s",
-    "speed_custom_tooltip": "Пользовательский общий лимит скорости в КБ/с."
+    "speed_custom_tooltip": "Пользовательский общий лимит скорости в КБ/с.",
+    "batch_pacing": "Темп пакетов:",
+    "batch_pacing_auto": "Авто (Рекомендуется)",
+    "batch_pacing_gentle": "Мягкий (Доп. защита от 429)",
+    "batch_pacing_off": "Выкл",
+    "batch_pacing_tooltip": "Автоматически распределяет крупные пакеты по доменам и включает паузу при ограничениях HTTP 429."
   },
   "converter": {
     "title": "Локальный медиаконвертер FFmpeg",
