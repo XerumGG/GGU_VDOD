@@ -559,12 +559,17 @@ class ConversionQueueManager(QObject):
     def set_pipeline(self, pipeline: ConversionPipeline | None) -> None:
         self._pipeline = pipeline
 
-    def _get_graph(self) -> ConversionGraph:
+    def set_converter(self, converter: Any) -> None:
+        """Attach a UniversalConverter (sets both TraversionGraph and ConversionPipeline)."""
+        self._graph = getattr(converter, "graph", self._graph)
+        self._pipeline = getattr(converter, "pipeline", self._pipeline)
+
+    def _get_graph(self) -> ConversionGraph | TraversionGraph:
         if self._graph is None:
             self._graph = build_default_conversion_graph()
         return self._graph
 
-    def set_graph(self, graph: ConversionGraph) -> None:
+    def set_graph(self, graph: ConversionGraph | TraversionGraph) -> None:
         self._graph = graph
 
     def jobs(self) -> list[ConversionJob]:

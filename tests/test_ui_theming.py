@@ -26,7 +26,6 @@ class ThemeSurfaceTests(unittest.TestCase):
             self.assertRegex(normalized["media_background"], r"^#[0-9a-f]{6}$", name)
 
     def test_eight_digit_hex_folds_to_qss_safe_six_digits(self):
-        import re
         from ggu_vdod.ui.qt.theme import is_valid_theme_color, normalize_theme
 
         self.assertTrue(is_valid_theme_color("#f5f5f699"))

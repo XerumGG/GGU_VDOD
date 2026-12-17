@@ -16,7 +16,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from ggu_vdod.auth.models import GateDecision, GateReason
-from ggu_vdod.core.version import PACKAGE_VERSION, STATUS_BUILD_LABEL
+from ggu_vdod.core.version import STATUS_BUILD_LABEL
 from ggu_vdod.ui.qt.account_popover import UpgradeOrSignInDialog
 from ggu_vdod.ui.qt.application import create_qt_application
 from ggu_vdod.ui.qt.auth_gate_window import AuthGateWindow
@@ -195,7 +195,7 @@ def test_388px_right_inspector_incognito_and_status_footer(qt_app, tmp_path):
         assert win.nav_rail.inbox_btn.isVisible() is False
         assert win.title_bar.title_lbl.text() == "AMEBA Studio"
 
-        # 32px status footer with #141 dev build v0.4.9 and >= 240px progress bar
+        # 32px status footer with #142 dev build v0.5.0 and >= 240px progress bar
         bar = win.transfer_status
         assert bar.height() == 32
         assert bar.version_label.text() == STATUS_BUILD_LABEL

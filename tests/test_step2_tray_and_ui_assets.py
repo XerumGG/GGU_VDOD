@@ -371,6 +371,7 @@ def test_sleep_inhibition_acquire_release_and_dynamic_toggle(qt_app, isolated_en
             worker_inst = MagicMock()
             worker_inst.urls = ["https://example.com/watch?v=def"]
             worker_inst.settings = {"format": "video"}
+            worker_inst.isRunning.return_value = False
             worker_cls.return_value = worker_inst
             window._start_download()
         inhibitor.acquire.assert_not_called()

@@ -163,6 +163,7 @@ class CommandPalette(QDialog):
         self._on_execute = on_execute
         self._selected_command: CommandItem | None = None
         self._applying_theme = False
+        self._theme_override: dict[str, str] | None = None
 
         self.setObjectName("CommandPalette")
         self.setProperty("ggu_compact_dialog", True)
@@ -355,17 +356,25 @@ class CommandPalette(QDialog):
             y = avail.top() + max(48, int(avail.height() * 0.18))
             self.move(x, y)
 
-    def _active_tokens(self) -> dict:
+    def _active_tokens(self, theme=None) -> dict:
         app = QApplication.instance()
-        raw_theme = app.property("ggu_theme") if app is not None else None
+        raw_theme = (
+            theme
+            if isinstance(theme, dict)
+            else (
+                self._theme_override
+                if isinstance(self._theme_override, dict)
+                else (app.property("ggu_theme") if app is not None else None)
+            )
+        )
         return theme_palette_tokens(normalize_theme(raw_theme))
 
-    def _apply_theme_styles(self) -> None:
+    def _apply_theme_styles(self, theme=None) -> None:
         if getattr(self, "_applying_theme", False):
             return
         self._applying_theme = True
         try:
-            tokens = self._active_tokens()
+            tokens = self._active_tokens(theme)
             font_tokens = app_font_tokens(QApplication.instance())
             self.frame.setStyleSheet(
                 f"QFrame#CommandPaletteFrame {{"
@@ -400,7 +409,8 @@ class CommandPalette(QDialog):
             self._applying_theme = False
 
     def refresh_theme(self, theme=None) -> None:
-        self._apply_theme_styles()
+        self._theme_override = normalize_theme(theme) if isinstance(theme, dict) else None
+        self._apply_theme_styles(self._theme_override)
         self.results_list.viewport().update()
 
     def changeEvent(self, event) -> None:

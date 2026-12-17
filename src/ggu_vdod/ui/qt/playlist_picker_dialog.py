@@ -560,17 +560,22 @@ class PlaylistPickerDialog(QDialog):
                 urls.append(resolved)
         return urls
 
-    def _active_theme(self) -> dict:
+    def _active_theme(self, theme=None) -> dict:
+        if isinstance(theme, dict):
+            return normalize_theme(theme)
+        override = getattr(self, "_theme_override", None)
+        if isinstance(override, dict):
+            return override
         app = QApplication.instance()
         raw_theme = app.property("ggu_theme") if app is not None else None
         return normalize_theme(raw_theme)
 
-    def _apply_theme_styles(self) -> None:
+    def _apply_theme_styles(self, theme=None) -> None:
         if getattr(self, "_applying_theme", False):
             return
         self._applying_theme = True
         try:
-            active_theme = self._active_theme()
+            active_theme = self._active_theme(theme)
             tokens = theme_palette_tokens(active_theme)
             self.table.setStyleSheet(
                 f"QTableWidget#PlaylistPickerTable {{"
@@ -589,7 +594,8 @@ class PlaylistPickerDialog(QDialog):
             self._applying_theme = False
 
     def refresh_theme(self, theme=None) -> None:
-        self._apply_theme_styles()
+        self._theme_override = normalize_theme(theme) if isinstance(theme, dict) else None
+        self._apply_theme_styles(self._theme_override)
 
     def retranslate_ui(self) -> None:
         self.setWindowTitle(t("picker.dialog_title", "Pick Playlist Items"))

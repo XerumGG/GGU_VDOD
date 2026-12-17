@@ -1,9 +1,10 @@
-"""Raster image handler: Tier 1 Pillow (+heif/avif/jxl), Tier 2 ImageMagick, plus RPGMVP and Piskel."""
+"""Raster image handler: Tier 1 Pillow (+AVIF/APNG/QOI/JP2/CUR/RAW/ASCII/HTML/DataURI), Tier 2 ImageMagick, RPGMVP & Piskel."""
 
 from __future__ import annotations
 
 import base64
 from functools import lru_cache
+import html as html_lib
 import io
 import json
 from pathlib import Path
@@ -23,76 +24,122 @@ from .base import (
     normalize_ext,
     registry_exts,
     report_progress,
-    run_subprocess,
+    run_cancellable_cli,
     which_binary,
 )
 
 _PILLOW_BASE_SOURCES: frozenset[str] = frozenset(
     {
         "png",
+        "apng",
         "jpg",
         "jpeg",
         "webp",
         "bmp",
+        "dib",
         "tiff",
         "tif",
         "ico",
+        "cur",
         "gif",
         "tga",
         "ppm",
         "pgm",
         "pbm",
+        "pnm",
+        "pfm",
         "dds",
         "qoi",
         "pcx",
         "sgi",
         "xbm",
+        "xpm",
         "icns",
+        "jp2",
+        "j2k",
+        "jpf",
+        "jpx",
+        "psd",
+        "ras",
+        "fits",
+        "blp",
+        "msp",
     }
 )
 
 _PILLOW_BASE_TARGETS: frozenset[str] = frozenset(
     {
         "png",
+        "apng",
         "jpg",
         "jpeg",
         "webp",
         "bmp",
+        "dib",
         "tiff",
         "tif",
         "ico",
+        "cur",
         "gif",
         "tga",
         "ppm",
+        "pgm",
+        "pbm",
+        "pnm",
+        "dds",
         "qoi",
+        "pcx",
+        "sgi",
+        "xbm",
         "icns",
+        "jp2",
+        "j2k",
         "pdf",
+        "eps",
     }
 )
 
 _PILLOW_FORMAT_MAP: dict[str, str] = {
     "png": "PNG",
+    "apng": "PNG",
     "jpg": "JPEG",
     "jpeg": "JPEG",
     "webp": "WEBP",
     "bmp": "BMP",
+    "dib": "DIB",
     "tiff": "TIFF",
     "tif": "TIFF",
     "ico": "ICO",
+    "cur": "ICO",
     "gif": "GIF",
     "tga": "TGA",
     "ppm": "PPM",
+    "pgm": "PPM",
+    "pbm": "PPM",
+    "pnm": "PPM",
     "qoi": "QOI",
+    "dds": "DDS",
+    "pcx": "PCX",
+    "sgi": "SGI",
+    "xbm": "XBM",
     "icns": "ICNS",
+    "jp2": "JPEG2000",
+    "j2k": "JPEG2000",
     "pdf": "PDF",
+    "eps": "EPS",
     "heic": "HEIF",
     "heif": "HEIF",
     "avif": "AVIF",
     "jxl": "JXL",
 }
 
+_PILLOW_LOSSLESS_TARGETS: frozenset[str] = frozenset(
+    {"png", "apng", "bmp", "dib", "tiff", "ico", "cur", "tga", "ppm", "pgm", "pbm", "pnm", "qoi", "icns", "sgi", "xbm"}
+)
+
 _ICO_SIZES = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)]
 _PNG_IHDR_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+_ASCII_RAMP = " .:-=+*#%@"
 
 _MAGICK_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\*?\s+[A-Za-z0-9_-]*\s+([r-][w-][+-])\s+")
 _MAGICK_SKIP_FORMATS: frozenset[str] = frozenset(
@@ -190,28 +237,69 @@ def _probe_magick_formats_cached(magick_exe: str) -> tuple[frozenset[str], froze
         return frozenset(), frozenset()
 
 
-def _register_optional_pillow_plugins() -> set[str]:
-    """Lazily register optional HEIF/AVIF/JXL Pillow plugins and return enabled extensions."""
-    extra: set[str] = set()
+@lru_cache(maxsize=2)
+def _detect_pillow_capabilities() -> tuple[frozenset[str], frozenset[str]]:
+    """Probe Pillow native + optional plugin read/write formats once."""
+    if not has_module("PIL"):
+        return frozenset(), frozenset()
+
+    from PIL import Image
+
+    extra_read: set[str] = set()
+    extra_write: set[str] = set()
 
     pillow_heif = lazy_import("pillow_heif")
     if pillow_heif is not None:
         try:
             pillow_heif.register_heif_opener()
-            extra.update({"heic", "heif", "avif"})
+            extra_read.update({"heic", "heif", "avif"})
+            extra_write.update({"heic", "heif", "avif"})
         except Exception:
             pass
 
-    if "avif" not in extra:
+    if "avif" not in extra_read:
         pillow_avif = lazy_import("pillow_avif")
         if pillow_avif is not None:
-            extra.add("avif")
+            extra_read.add("avif")
+            extra_write.add("avif")
 
     pillow_jxl = lazy_import("pillow_jxl")
     if pillow_jxl is not None:
-        extra.add("jxl")
+        extra_read.add("jxl")
+        extra_write.add("jxl")
 
-    return extra
+    try:
+        Image.init()
+        open_fmts = set(Image.OPEN.keys())
+        save_fmts = set(Image.SAVE.keys())
+    except Exception:
+        open_fmts = set()
+        save_fmts = set()
+
+    if "AVIF" in open_fmts:
+        extra_read.add("avif")
+    if "AVIF" in save_fmts:
+        extra_write.add("avif")
+
+    read_set = set(extra_read)
+    for ext in _PILLOW_BASE_SOURCES:
+        pil_name = _PILLOW_FORMAT_MAP.get(ext, ext.upper())
+        if not open_fmts or pil_name in open_fmts or ext in {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "ico", "gif", "cur", "apng", "ppm", "pgm", "pbm", "pnm", "tga", "qoi"}:
+            read_set.add(ext)
+
+    write_set = set(extra_write)
+    for ext in _PILLOW_BASE_TARGETS:
+        pil_name = _PILLOW_FORMAT_MAP.get(ext, ext.upper())
+        if not save_fmts or pil_name in save_fmts or ext in {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "ico", "cur", "gif", "apng", "pdf"}:
+            write_set.add(ext)
+
+    return frozenset(read_set), frozenset(write_set)
+
+
+def _register_optional_pillow_plugins() -> set[str]:
+    """Lazily register optional HEIF/AVIF/JXL Pillow plugins and return enabled extensions."""
+    r_set, _ = _detect_pillow_capabilities()
+    return {e for e in ("heic", "heif", "avif", "jxl") if e in r_set}
 
 
 def _composite_onto_white(frame: Any) -> Any:
@@ -262,13 +350,50 @@ def _save_gif(frames: list[Any], durations: list[int], dst_path: Path) -> None:
         paletted[0].save(dst_path, format="GIF", optimize=True)
 
 
-def _save_ico(frame: Any, dst_path: Path) -> None:
+def _save_apng(frames: list[Any], durations: list[int], dst_path: Path) -> None:
+    rgba_frames = [f.convert("RGBA") for f in frames]
+    if len(rgba_frames) > 1:
+        rgba_frames[0].save(
+            dst_path,
+            format="PNG",
+            save_all=True,
+            append_images=rgba_frames[1:],
+            duration=durations,
+            loop=0,
+        )
+    else:
+        rgba_frames[0].save(dst_path, format="PNG")
+
+
+def _save_ico(frame: Any, dst_path: Path, *, as_cur: bool = False) -> None:
     rgba = frame.convert("RGBA")
     w, h = rgba.size
     valid_sizes = [(sw, sh) for sw, sh in _ICO_SIZES if sw <= max(w, 256) and sh <= max(h, 256)]
     if not valid_sizes:
         valid_sizes = [(min(256, max(16, w)), min(256, max(16, h)))]
-    rgba.save(dst_path, format="ICO", sizes=valid_sizes)
+    buf = io.BytesIO()
+    rgba.save(buf, format="ICO", sizes=valid_sizes)
+    raw = bytearray(buf.getvalue())
+    if as_cur and len(raw) >= 6:
+        # Windows CUR header uses type=2 instead of type=1 (ICO).
+        raw[2] = 2
+        raw[3] = 0
+    dst_path.write_bytes(bytes(raw))
+
+
+def _save_icns(frame: Any, dst_path: Path) -> None:
+    from PIL import Image
+
+    rgba = frame.convert("RGBA")
+    side = max(rgba.width, rgba.height)
+    target = 16
+    for s in (16, 32, 64, 128, 256, 512, 1024):
+        target = s
+        if s >= side:
+            break
+    if rgba.size != (target, target):
+        rgba = rgba.resize((target, target), Image.Resampling.LANCZOS)
+    rgba.save(dst_path, format="ICNS")
 
 
 def _save_pdf(frames: list[Any], dst_path: Path) -> None:
@@ -285,12 +410,70 @@ def _save_pdf(frames: list[Any], dst_path: Path) -> None:
         rgb_pages[0].save(dst_path, format="PDF", resolution=100.0)
 
 
+def _image_to_ascii_text(frame: Any, *, max_width: int = 100) -> str:
+    from PIL import Image
+
+    gray = _composite_onto_white(frame).convert("L")
+    w, h = gray.size
+    cols = max(1, min(max_width, w))
+    rows = max(1, int(round((h / max(1, w)) * cols * 0.5)))
+    resized = gray.resize((cols, rows), Image.Resampling.BILINEAR)
+    px = list(resized.get_flattened_data()) if hasattr(resized, "get_flattened_data") else list(resized.getdata())
+    ramp_len = len(_ASCII_RAMP) - 1
+    lines: list[str] = []
+    for y in range(rows):
+        row_chars = [_ASCII_RAMP[(px[y * cols + x] * ramp_len) // 255] for x in range(cols)]
+        lines.append("".join(row_chars))
+    return "\n".join(lines) + "\n"
+
+
+def _image_to_ansi_art(frame: Any, *, max_width: int = 80) -> str:
+    from PIL import Image
+
+    rgb = _composite_onto_white(frame)
+    w, h = rgb.size
+    cols = max(1, min(max_width, w))
+    rows = max(2, int(round((h / max(1, w)) * cols)))
+    if rows % 2 == 1:
+        rows += 1
+    resized = rgb.resize((cols, rows), Image.Resampling.BILINEAR)
+    px = list(resized.get_flattened_data()) if hasattr(resized, "get_flattened_data") else list(resized.getdata())
+    lines: list[str] = []
+    for y in range(0, rows, 2):
+        parts: list[str] = []
+        for x in range(cols):
+            tr, tg, tb = px[y * cols + x]
+            br, bg, bb = px[(y + 1) * cols + x]
+            parts.append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m\u2580")
+        lines.append("".join(parts) + "\x1b[0m")
+    return "\n".join(lines) + "\n"
+
+
+def _image_to_html_embed(src_path: Path, frame: Any) -> str:
+    buf = io.BytesIO()
+    frame.convert("RGBA").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    title = html_lib.escape(src_path.stem)
+    return (
+        f'<!DOCTYPE html>\n<html>\n<head><meta charset="utf-8"><title>{title}</title>'
+        "<style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#111;}"
+        "img{max-width:100%;height:auto;}</style></head>\n"
+        f'<body><img alt="{title}" src="data:image/png;base64,{b64}"></body>\n</html>\n'
+    )
+
+
+def _image_to_datauri(frame: Any) -> str:
+    buf = io.BytesIO()
+    frame.convert("RGBA").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}\n"
+
+
 def _convert_rpgmvp_to_png(src_path: Path, dst_path: Path) -> Path:
     """Decode RPG Maker MV/MZ `.rpgmvp` (16-byte RPGMV header + XORed PNG header) to PNG."""
     raw = src_path.read_bytes()
     if len(raw) <= 32:
         raise RuntimeError(f"Invalid RPGMVP file (too small): {src_path}")
-    # Strip 16-byte RPGMV fake header and restore canonical 16-byte PNG+IHDR header.
     payload = _PNG_IHDR_HEADER + raw[32:]
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     dst_path.write_bytes(payload)
@@ -383,7 +566,7 @@ def _convert_piskel(src_path: Path, dst_path: Path, dst_ext: str) -> Path:
 
 
 class ImageHandler(BaseFormatHandler):
-    """Tier 1 Pillow (+heif/avif/jxl), Tier 2 ImageMagick, plus RPGMVP and Piskel."""
+    """Tier 1 Pillow (+AVIF/APNG/QOI/JP2/CUR/RAW/ASCII/HTML/DataURI), Tier 2 ImageMagick, RPGMVP & Piskel."""
 
     id = "image"
     priority = 15
@@ -392,20 +575,19 @@ class ImageHandler(BaseFormatHandler):
         return has_module("PIL") or bool(which_binary("magick"))
 
     def _pillow_sets(self) -> tuple[set[str], set[str]]:
-        if not has_module("PIL"):
-            return set(), set()
-        extra = _register_optional_pillow_plugins()
-        return set(_PILLOW_BASE_SOURCES) | extra, set(_PILLOW_BASE_TARGETS) | extra
+        r_set, w_set = _detect_pillow_capabilities()
+        return set(r_set), set(w_set)
 
     def discover_edges(self, registry: Any) -> list[ConversionEdge]:
         edges: list[ConversionEdge] = []
         seen: set[tuple[str, str]] = set()
         reg_images = registry_exts(registry, FormatCategory.IMAGE)
+        reg_all = registry_exts(registry)
 
         p_src, p_dst = self._pillow_sets()
         if reg_images:
             p_src_filtered = p_src & reg_images
-            p_dst_filtered = (p_dst & reg_images) | ({"pdf"} if "pdf" in p_dst else set())
+            p_dst_filtered = (p_dst & reg_images) | ({e for e in ("pdf", "eps") if e in p_dst and (not reg_all or e in reg_all)})
         else:
             p_src_filtered = p_src
             p_dst_filtered = p_dst
@@ -420,25 +602,55 @@ class ImageHandler(BaseFormatHandler):
                         src=src,
                         dst=dst,
                         handler_id=self.id,
-                        cost=1.0 if dst != "pdf" else 1.5,
+                        cost=1.0 if dst not in {"pdf", "eps"} else 1.5,
                         supports_gpu=False,
                         is_remux=False,
+                        is_lossless=(src in _PILLOW_LOSSLESS_TARGETS and dst in _PILLOW_LOSSLESS_TARGETS),
                     )
                 )
+
+        # Raw pixel export + ASCII / ANSI / HTML embed / DataURI terminal exports (from Pillow sources)
+        if p_src_filtered:
+            for src in sorted(p_src_filtered):
+                for raw_dst in ("rgb", "rgba"):
+                    if (not reg_images or raw_dst in reg_images) and (src, raw_dst) not in seen and src != raw_dst:
+                        seen.add((src, raw_dst))
+                        edges.append(
+                            ConversionEdge(
+                                src=src,
+                                dst=raw_dst,
+                                handler_id=self.id,
+                                cost=1.4,
+                                is_lossless=True,
+                                is_wrapper=True,
+                            )
+                        )
+                for sink_dst, sink_cost in (("txt", 2.2), ("ans", 2.0), ("html", 1.8), ("datauri", 1.8)):
+                    if (not reg_all or sink_dst in reg_all) and (src, sink_dst) not in seen:
+                        seen.add((src, sink_dst))
+                        edges.append(
+                            ConversionEdge(
+                                src=src,
+                                dst=sink_dst,
+                                handler_id=self.id,
+                                cost=sink_cost,
+                                is_wrapper=True,
+                            )
+                        )
 
         # Pure-Python retro formats (always available)
         if not reg_images or "rpgmvp" in reg_images:
             if ("rpgmvp", "png") not in seen:
                 seen.add(("rpgmvp", "png"))
-                edges.append(ConversionEdge(src="rpgmvp", dst="png", handler_id=self.id, cost=1.0))
+                edges.append(ConversionEdge(src="rpgmvp", dst="png", handler_id=self.id, cost=1.0, is_lossless=True))
 
         if not reg_images or "piskel" in reg_images:
             for dst in ("png", "gif"):
                 if ("piskel", dst) not in seen:
                     seen.add(("piskel", dst))
-                    edges.append(ConversionEdge(src="piskel", dst=dst, handler_id=self.id, cost=1.1))
+                    edges.append(ConversionEdge(src="piskel", dst=dst, handler_id=self.id, cost=1.1, is_lossless=(dst == "png")))
 
-        # Tier 2: ImageMagick CLI for formats not covered by Pillow
+        # Tier 2: ImageMagick CLI for formats not covered by Pillow (HDR/EXR/HEIC/JXL/XCF/KRA/RAW...)
         magick_exe = which_binary("magick")
         if magick_exe:
             m_read, m_write = _probe_magick_formats_cached(magick_exe)
@@ -485,20 +697,57 @@ class ImageHandler(BaseFormatHandler):
             return out
 
         p_src, p_dst = self._pillow_sets()
+        if src_ext in p_src and dst_ext in {"rgb", "rgba", "txt", "ans", "html", "datauri"}:
+            return self._convert_pillow_special(ctx, dst_ext, options)
+
         if src_ext in p_src and dst_ext in p_dst:
             return self._convert_pillow(ctx, dst_ext, options)
 
         magick_exe = which_binary("magick", str(options.get("magick_path") or ""))
         if magick_exe:
             ctx.dst_path.parent.mkdir(parents=True, exist_ok=True)
-            run_subprocess(
+            run_cancellable_cli(
                 [magick_exe, str(ctx.src_path), str(ctx.dst_path)],
+                cancel_event=ctx.cancel_event,
+                timeout=120.0,
                 error_prefix="ImageMagick failed",
+                register_process=options.get("_register_process"),
+                unregister_process=options.get("_unregister_process"),
             )
             report_progress(ctx, 1.0)
             return ctx.dst_path
 
         raise RuntimeError(f"No available image backend for {src_ext} -> {dst_ext}")
+
+    def _convert_pillow_special(self, ctx: ConversionContext, dst_ext: str, options: dict[str, Any]) -> Path:
+        from PIL import Image
+
+        ctx.dst_path.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(ctx.src_path) as img:
+            frames, _ = _extract_frames(img)
+        frame = frames[0]
+        check_cancelled(ctx)
+        report_progress(ctx, 0.5)
+
+        if dst_ext == "rgb":
+            ctx.dst_path.write_bytes(_composite_onto_white(frame).tobytes())
+        elif dst_ext == "rgba":
+            ctx.dst_path.write_bytes(frame.convert("RGBA").tobytes())
+        elif dst_ext == "txt":
+            max_w = int(options.get("ascii_width", 100) or 100)
+            ctx.dst_path.write_text(_image_to_ascii_text(frame, max_width=max_w), encoding="utf-8")
+        elif dst_ext == "ans":
+            max_w = int(options.get("ansi_width", 80) or 80)
+            ctx.dst_path.write_text(_image_to_ansi_art(frame, max_width=max_w), encoding="utf-8")
+        elif dst_ext == "html":
+            ctx.dst_path.write_text(_image_to_html_embed(ctx.src_path, frame), encoding="utf-8")
+        elif dst_ext == "datauri":
+            ctx.dst_path.write_text(_image_to_datauri(frame), encoding="utf-8")
+        else:
+            raise RuntimeError(f"Unsupported special image target: {dst_ext}")
+
+        report_progress(ctx, 1.0)
+        return ctx.dst_path
 
     def _convert_pillow(self, ctx: ConversionContext, dst_ext: str, options: dict[str, Any]) -> Path:
         from PIL import Image
@@ -518,14 +767,35 @@ class ImageHandler(BaseFormatHandler):
 
         if dst_ext == "gif":
             _save_gif(frames, durations, ctx.dst_path)
+        elif dst_ext == "apng":
+            _save_apng(frames, durations, ctx.dst_path)
         elif dst_ext == "ico":
-            _save_ico(frames[0], ctx.dst_path)
+            _save_ico(frames[0], ctx.dst_path, as_cur=False)
+        elif dst_ext == "cur":
+            _save_ico(frames[0], ctx.dst_path, as_cur=True)
+        elif dst_ext == "icns":
+            _save_icns(frames[0], ctx.dst_path)
         elif dst_ext == "pdf":
             _save_pdf(frames, ctx.dst_path)
         elif dst_ext in {"jpg", "jpeg"}:
             _composite_onto_white(frames[0]).save(ctx.dst_path, format="JPEG", quality=quality, optimize=True)
-        elif dst_ext == "bmp":
-            _composite_onto_white(frames[0]).save(ctx.dst_path, format="BMP")
+        elif dst_ext in {"bmp", "dib", "eps"}:
+            _composite_onto_white(frames[0]).save(ctx.dst_path, format=pil_fmt)
+        elif dst_ext == "pbm" or dst_ext == "xbm":
+            _composite_onto_white(frames[0]).convert("1").save(ctx.dst_path, format=pil_fmt)
+        elif dst_ext == "pgm":
+            _composite_onto_white(frames[0]).convert("L").save(ctx.dst_path, format="PPM")
+        elif dst_ext in {"ppm", "pnm"}:
+            _composite_onto_white(frames[0]).save(ctx.dst_path, format="PPM")
+        elif dst_ext == "dds":
+            frames[0].convert("RGBA").save(ctx.dst_path, format="DDS")
+        elif dst_ext == "pcx":
+            _composite_onto_white(frames[0]).save(ctx.dst_path, format="PCX")
+        elif dst_ext in {"jp2", "j2k"}:
+            frame = frames[0]
+            if frame.mode not in ("RGB", "RGBA", "L"):
+                frame = frame.convert("RGBA" if "A" in frame.getbands() else "RGB")
+            frame.save(ctx.dst_path, format="JPEG2000")
         elif dst_ext == "webp":
             if len(frames) > 1:
                 rgba_frames = [f.convert("RGBA") for f in frames]

@@ -26,170 +26,186 @@ from ...config.paths import get_app_dir
 # text instead of pure white.
 
 DEFAULT_THEME = {
-    "window_background": "#0d0f14",
-    "panel_background": "#13161d",
-    "input_background": "#0e1016",
-    "log_background": "#0b0d11",
-    "text": "#eceef2",
-    "muted_text": "#9aa1b2",
-    "border": "#212530",
-    "accent": "#6670b8",
-    "accent_hover": "#747fc9",
-    "accent_text": "#ffffff",
+    "window_background": "#050506",
+    "panel_background": "#0e0e10",
+    "input_background": "#161618",
+    "log_background": "#09090b",
+    "media_background": "#141416",
+    "text": "#f4f4f5",
+    "muted_text": "#8e8e93",
+    "border": "#242428",
+    "accent": "#e4e4e7",
+    "accent_hover": "#ffffff",
+    "accent_text": "#09090b",
     "success": "#4ade80",
-    "warning": "#facc15",
-    "media_background": "#1a1e27",
+    "warning": "#f59e0b",
+}
+
+INCOGNITO_THEME = {
+    "window_background": "#050508",
+    "panel_background": "#0b0c11",
+    "input_background": "#040407",
+    "log_background": "#030306",
+    "media_background": "#12131c",
+    "text": "#ede9fe",
+    "muted_text": "#847ea1",
+    "border": "#252138",
+    "accent": "#9b7bff",
+    "accent_hover": "#b197ff",
+    "accent_text": "#090614",
+    "success": "#9b7bff",
+    "warning": "#f59e0b",
 }
 
 THEME_PRESETS = {
-    # Balanced everyday dark theme with 4-step surface elevation.
+    # Monochrome studio obsidian dark theme with zero blue/indigo/purple tint.
     "Dark": DEFAULT_THEME,
-    # Clean light theme.
+    # Pure neutral light theme.
     "White": {
         **DEFAULT_THEME,
         "window_background": "#ffffff",
-        "panel_background": "#f8f9fc",
-        "input_background": "#ffffff",
-        "log_background": "#f6f7fa",
-        "text": "#111318",
-        "muted_text": "#4b5563",
-        "border": "#e2e6ee",
-        "accent": "#4f5bd5",
-        "accent_hover": "#434ec4",
+        "panel_background": "#f7f7f8",
+        "input_background": "#efeff1",
+        "log_background": "#f2f2f4",
+        "media_background": "#e8e8ec",
+        "text": "#111113",
+        "muted_text": "#66666d",
+        "border": "#dcdce0",
+        "accent": "#1c1c1f",
+        "accent_hover": "#323238",
         "accent_text": "#ffffff",
-        "success": "#166534",
-        "warning": "#9a6d00",
-        "media_background": "#edf0f5",
+        "success": "#16a34a",
+        "warning": "#d97706",
     },
-    # Low-saturation slate grey for long sessions / reduced visual fatigue.
+    # Low-saturation neutral slate grey for long sessions.
     "Grey": {
         **DEFAULT_THEME,
-        "window_background": "#242830",
-        "panel_background": "#2b303a",
-        "input_background": "#22262e",
-        "log_background": "#1f2228",
-        "text": "#f1f3f5",
-        "muted_text": "#b4bcc8",
-        "border": "#3b414e",
-        "accent": "#7480c4",
-        "accent_hover": "#838fd4",
-        "accent_text": "#ffffff",
-        "success": "#56ce8c",
-        "warning": "#efc77c",
-        "media_background": "#343a46",
+        "window_background": "#161719",
+        "panel_background": "#1e2023",
+        "input_background": "#282a2e",
+        "log_background": "#18191c",
+        "media_background": "#232529",
+        "text": "#e8eaed",
+        "muted_text": "#989ca3",
+        "border": "#36393f",
+        "accent": "#b8bdc4",
+        "accent_hover": "#cfd4db",
+        "accent_text": "#111214",
+        "success": "#4ade80",
+        "warning": "#f59e0b",
     },
-    # Softer light-grey theme with clean surface separation and readability.
+    # Neutral light-grey theme with clean surface separation and readability.
     "Light Grey": {
         **DEFAULT_THEME,
-        "window_background": "#eef0f4",
-        "panel_background": "#f6f7f9",
-        "input_background": "#ffffff",
-        "log_background": "#e8ebf0",
-        "text": "#171a21",
-        "muted_text": "#4a5262",
-        "border": "#d4d9e2",
-        "accent": "#525fa8",
-        "accent_hover": "#445096",
+        "window_background": "#e2e3e6",
+        "panel_background": "#efeff1",
+        "input_background": "#f8f8f9",
+        "log_background": "#e8e9ec",
+        "media_background": "#d6d8dc",
+        "text": "#18191b",
+        "muted_text": "#5c5f66",
+        "border": "#c7c9ce",
+        "accent": "#3f4248",
+        "accent_hover": "#2b2d31",
         "accent_text": "#ffffff",
-        "success": "#1b5e3a",
-        "warning": "#8a5a00",
-        "media_background": "#dfe3ea",
+        "success": "#15803d",
+        "warning": "#b45309",
     },
     "Orange": {
         **DEFAULT_THEME,
-        "window_background": "#17120e",
-        "panel_background": "#1f1813",
-        "input_background": "#14100d",
-        "log_background": "#140f0c",
-        "text": "#eceef2",
-        "muted_text": "#b0a39a",
-        "border": "#322821",
-        "accent": "#ea7a32",
-        "accent_hover": "#f58a42",
-        "accent_text": "#120c08",
-        "success": "#56ce8c",
-        "warning": "#f5b951",
-        "media_background": "#2a211a",
+        "window_background": "#111010",
+        "panel_background": "#1a1817",
+        "input_background": "#0c0b0b",
+        "log_background": "#0e0d0c",
+        "media_background": "#24211f",
+        "text": "#faf7f5",
+        "muted_text": "#a39993",
+        "border": "#2e2926",
+        "accent": "#f97316",
+        "accent_hover": "#fb8c3c",
+        "accent_text": "#120a04",
+        "success": "#22c55e",
+        "warning": "#fbbf24",
     },
     "Yellow": {
         **DEFAULT_THEME,
-        "window_background": "#18160d",
-        "panel_background": "#211f13",
-        "input_background": "#14130c",
-        "log_background": "#14130b",
-        "text": "#f2f2ee",
-        "muted_text": "#b8b8a8",
-        "border": "#353222",
-        "accent": "#e0b83a",
-        "accent_hover": "#ecc64d",
-        "accent_text": "#141208",
-        "success": "#72d39a",
-        "warning": "#f0b429",
-        "media_background": "#2c2919",
+        "window_background": "#111110",
+        "panel_background": "#1a1a18",
+        "input_background": "#0c0c0b",
+        "log_background": "#0e0e0d",
+        "media_background": "#242420",
+        "text": "#fafaf7",
+        "muted_text": "#a1a094",
+        "border": "#2e2e28",
+        "accent": "#facc15",
+        "accent_hover": "#fde047",
+        "accent_text": "#111008",
+        "success": "#22c55e",
+        "warning": "#f97316",
     },
     "Midnight Blue": {
         **DEFAULT_THEME,
-        "window_background": "#0b1224",
-        "panel_background": "#111a31",
-        "input_background": "#0a1020",
-        "log_background": "#090e1c",
-        "text": "#e7edf8",
-        "muted_text": "#9ba8bc",
-        "border": "#212d4a",
-        "accent": "#4c82f7",
-        "accent_hover": "#6293ff",
+        "window_background": "#08101d",
+        "panel_background": "#0f1a2d",
+        "input_background": "#060c17",
+        "log_background": "#070e1a",
+        "media_background": "#162540",
+        "text": "#f0f6ff",
+        "muted_text": "#849cc2",
+        "border": "#1e304f",
+        "accent": "#3b82f6",
+        "accent_hover": "#60a5fa",
         "accent_text": "#ffffff",
-        "success": "#6ce8a8",
-        "warning": "#8f81e8",
-        "media_background": "#182442",
+        "success": "#34d399",
+        "warning": "#fbbf24",
     },
     "Soft Rose": {
         **DEFAULT_THEME,
-        "window_background": "#1c1216",
-        "panel_background": "#24171d",
-        "input_background": "#170e12",
-        "log_background": "#180f13",
-        "text": "#f0e7ea",
-        "muted_text": "#b39da4",
-        "border": "#39272f",
-        "accent": "#e06d8c",
-        "accent_hover": "#ee7f9d",
+        "window_background": "#120f13",
+        "panel_background": "#1b161d",
+        "input_background": "#0d0b0e",
+        "log_background": "#0f0c10",
+        "media_background": "#261f29",
+        "text": "#faf5f8",
+        "muted_text": "#a695a1",
+        "border": "#302633",
+        "accent": "#f43f5e",
+        "accent_hover": "#fb7185",
         "accent_text": "#ffffff",
-        "success": "#80e5a8",
-        "warning": "#f79efa",
-        "media_background": "#301f27",
+        "success": "#34d399",
+        "warning": "#fbbf24",
     },
     "Purple": {
         **DEFAULT_THEME,
-        "window_background": "#140f21",
-        "panel_background": "#1b152c",
-        "input_background": "#100c1a",
-        "log_background": "#110d1b",
-        "text": "#eeeaf7",
-        "muted_text": "#9288ab",
-        "border": "#2d2545",
-        "accent": "#9568f0",
-        "accent_hover": "#a77df8",
+        "window_background": "#0f0d17",
+        "panel_background": "#171424",
+        "input_background": "#0b0912",
+        "log_background": "#0c0a14",
+        "media_background": "#221d34",
+        "text": "#f5f3ff",
+        "muted_text": "#988fb8",
+        "border": "#2b2542",
+        "accent": "#a855f7",
+        "accent_hover": "#c084fc",
         "accent_text": "#ffffff",
-        "success": "#7ee8a7",
-        "warning": "#be90f3",
-        "media_background": "#251d3b",
+        "success": "#34d399",
+        "warning": "#fbbf24",
     },
     "Natural Green": {
         **DEFAULT_THEME,
-        "window_background": "#0f1913",
-        "panel_background": "#15221a",
-        "input_background": "#0c1510",
-        "log_background": "#0c140f",
-        "text": "#dcefe2",
-        "muted_text": "#91ab98",
-        "border": "#24372b",
-        "accent": "#3eb478",
-        "accent_hover": "#4cc788",
-        "accent_text": "#06140c",
-        "success": "#7ee8a7",
-        "warning": "#d8c17b",
-        "media_background": "#1d2e23",
+        "window_background": "#0b120f",
+        "panel_background": "#121d18",
+        "input_background": "#080d0b",
+        "log_background": "#090f0d",
+        "media_background": "#192922",
+        "text": "#ecfdf5",
+        "muted_text": "#85a697",
+        "border": "#20332a",
+        "accent": "#10b981",
+        "accent_hover": "#34d399",
+        "accent_text": "#041a12",
+        "success": "#4ade80",
+        "warning": "#fbbf24",
     },
 }
 
@@ -395,115 +411,9 @@ def _rgba_string(hex_color: str, alpha: float) -> str:
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
 
 
-def _shift_incognito_color(
-    hex_color: str,
-    *,
-    desat_factor: float = 0.55,
-    darken_target: str = "#07080c",
-    darken_weight: float = 0.34,
-) -> str:
-    """Desaturate and deepen *hex_color* toward *darken_target* for Incognito mode."""
-    c = QColor(hex_color)
-    h, s, lightness, a = c.getHslF()
-    if h >= 0.0:
-        c.setHslF(h, max(0.0, min(1.0, s * desat_factor)), lightness, a)
-    desat_hex = c.name(QColor.NameFormat.HexRgb).lower()
-    return _blend_hex(desat_hex, darken_target, darken_weight)
-
-
 def build_incognito_theme(base_theme=None) -> dict[str, str]:
-    """Derive a deeper, slightly desaturated Incognito theme from *base_theme*.
-
-    Shifts ``bg_shell`` (``log_background``), ``bg_canvas`` (``window_background``),
-    ``bg_card`` (``panel_background``), ``bg_input`` (``input_background``), and
-    ``media_background`` darker and slightly desaturated while muting ``accent``
-    and preserving readable contrast. Restoring the original theme when Incognito
-    turns off simply re-applies the caller's saved *base_theme*.
-    """
-    base = normalize_theme(base_theme)
-    bg_q = QColor(base["window_background"])
-    is_light = bg_q.lightness() > 128
-
-    # Derive a stealthy cool-charcoal anchor tinted slightly by the base accent hue
-    muted_accent = _shift_incognito_color(
-        base["accent"],
-        desat_factor=0.58,
-        darken_target="#12141c",
-        darken_weight=0.24 if not is_light else 0.32,
-    )
-    anchor = "#050608"
-
-    if is_light:
-        # Light themes transition into a cohesive dark stealth palette preserving hue DNA
-        bg_shell = _blend_hex("#090b0f", muted_accent, 0.05)
-        bg_input = _blend_hex("#0d1016", muted_accent, 0.06)
-        bg_canvas = _blend_hex("#10131a", muted_accent, 0.06)
-        bg_card = _blend_hex("#161a23", muted_accent, 0.07)
-        media_bg = _blend_hex("#1c212c", muted_accent, 0.08)
-        border = _blend_hex("#252b38", muted_accent, 0.10)
-        text = "#e4e7ee"
-        muted_text = "#8f98aa"
-    else:
-        bg_shell = _shift_incognito_color(
-            base["log_background"], desat_factor=0.50, darken_target=anchor, darken_weight=0.40
-        )
-        bg_input = _shift_incognito_color(
-            base["input_background"], desat_factor=0.50, darken_target=anchor, darken_weight=0.36
-        )
-        bg_canvas = _shift_incognito_color(
-            base["window_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.34
-        )
-        bg_card = _shift_incognito_color(
-            base["panel_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.28
-        )
-        media_bg = _shift_incognito_color(
-            base["media_background"], desat_factor=0.55, darken_target=anchor, darken_weight=0.26
-        )
-        border = _shift_incognito_color(
-            base["border"], desat_factor=0.50, darken_target=anchor, darken_weight=0.22
-        )
-        text = _blend_hex(base["text"], "#e6e9f0", 0.25)
-        if _contrast_ratio(QColor(text), QColor(bg_card)) < 7.0:
-            text = "#e6e9f0"
-        muted_text = _shift_incognito_color(
-            base["muted_text"], desat_factor=0.55, darken_target="#8892a6", darken_weight=0.30
-        )
-        if _contrast_ratio(QColor(muted_text), QColor(bg_card)) < 3.8:
-            muted_text = _blend_hex(muted_text, text, 0.35)
-
-    accent_hover = _blend_hex(muted_accent, "#ffffff", 0.10)
-    accent_text = (
-        "#0e1116"
-        if _contrast_ratio(QColor("#0e1116"), QColor(muted_accent))
-        >= _contrast_ratio(QColor("#ffffff"), QColor(muted_accent))
-        else "#ffffff"
-    )
-    success = _shift_incognito_color(
-        base["success"], desat_factor=0.65, darken_target="#1a2e24", darken_weight=0.14
-    )
-    warning = _shift_incognito_color(
-        base["warning"], desat_factor=0.65, darken_target="#2b2416", darken_weight=0.14
-    )
-    if _contrast_ratio(QColor(success), QColor(bg_card)) < 4.5:
-        success = "#56b881"
-    if _contrast_ratio(QColor(warning), QColor(bg_card)) < 4.5:
-        warning = "#d9b45b"
-
-    return {
-        "window_background": bg_canvas,
-        "panel_background": bg_card,
-        "input_background": bg_input,
-        "log_background": bg_shell,
-        "text": text,
-        "muted_text": muted_text,
-        "border": border,
-        "accent": muted_accent,
-        "accent_hover": accent_hover,
-        "accent_text": accent_text,
-        "success": success,
-        "warning": warning,
-        "media_background": media_bg,
-    }
+    """Return a clean copy of the dedicated Stealth OLED Obsidian ``INCOGNITO_THEME``."""
+    return normalize_theme(INCOGNITO_THEME)
 
 
 @lru_cache(maxsize=64)
@@ -543,9 +453,10 @@ def _compute_theme_palette_tokens_cached(
     danger = "#b71c1c" if is_light else "#ff6b6b"
     danger_border = "#b71c1c" if is_light else "#e5484d"
     danger_bg = "#fdecea" if is_light else "#4a1c1c"
-    danger_hover_bg = "rgba(183, 28, 28, 0.12)" if is_light else "rgba(229, 72, 77, 0.18)"
+    danger_hover_bg = _rgba_string(danger_border, 0.12 if is_light else 0.18)
 
     accent_soft = _rgba_string(accent, 0.14)
+    accent_border = _rgba_string(accent, 0.45)
     accent_soft_hex = _blend_hex(panel_bg, accent, 0.14)
     danger_soft = _rgba_string(danger, 0.14)
     warn_soft = _rgba_string(warn, 0.14)
@@ -557,14 +468,22 @@ def _compute_theme_palette_tokens_cached(
     )
     warn_hover = _blend_hex(warn, "#000000" if is_light else "#ffffff", 0.14)
 
-    remux_bg = "rgba(16, 185, 129, 0.12)" if is_light else "rgba(16, 185, 129, 0.16)"
-    remux_hover = "rgba(16, 185, 129, 0.22)" if is_light else "rgba(16, 185, 129, 0.26)"
-    remux_border = "rgba(16, 185, 129, 0.45)"
-    remux_fg = "#065f46" if is_light else "#34d399"
-    transcode_bg = "rgba(245, 158, 11, 0.12)" if is_light else "rgba(245, 158, 11, 0.16)"
-    transcode_hover = "rgba(245, 158, 11, 0.22)" if is_light else "rgba(245, 158, 11, 0.26)"
-    transcode_border = "rgba(245, 158, 11, 0.45)"
-    transcode_fg = "#92400e" if is_light else "#fbbf24"
+    success_fg = success
+    if min(_contrast_ratio(QColor(success), QColor(s)) for s in (bg, panel_bg, surface_2)) < 4.5:
+        target = "#000000" if is_light else "#ffffff"
+        candidate = _blend_hex(success, target, 0.42)
+        if min(_contrast_ratio(QColor(candidate), QColor(s)) for s in (bg, panel_bg, surface_2)) < 4.5:
+            candidate = _blend_hex(success, target, 0.56)
+        success_fg = candidate
+
+    remux_bg = _rgba_string(success, 0.12 if is_light else 0.16)
+    remux_hover = _rgba_string(success, 0.22 if is_light else 0.26)
+    remux_border = _rgba_string(success, 0.45)
+    remux_fg = success_fg
+    transcode_bg = _rgba_string(warn, 0.12 if is_light else 0.16)
+    transcode_hover = _rgba_string(warn, 0.22 if is_light else 0.26)
+    transcode_border = _rgba_string(warn, 0.45)
+    transcode_fg = _blend_hex(warn, "#000000", 0.38) if is_light else warn
 
     route_fill = _blend_hex(panel_bg, accent, 0.22 if is_light else 0.24)
     route_stripe = _blend_hex(panel_bg, accent, 0.32 if is_light else 0.36)
@@ -583,7 +502,7 @@ def _compute_theme_palette_tokens_cached(
         "danger_bg": danger_bg,
         "danger_hover_bg": danger_hover_bg,
         "info": info,
-        "info_hover_bg": "rgba(13, 71, 161, 0.12)" if is_light else "rgba(108, 180, 255, 0.18)",
+        "info_hover_bg": _rgba_string(info, 0.12 if is_light else 0.18),
         "link": "#0d47a1" if is_light else info,
         "bg": bg,
         "bg_shell": sidebar_bg,
@@ -600,8 +519,10 @@ def _compute_theme_palette_tokens_cached(
         "subtle": subtle,
         "accent_fg": accent_fg,
         "accent_soft": accent_soft,
+        "accent_border": accent_border,
         "accent_soft_hex": accent_soft_hex,
         "danger_soft": danger_soft,
+        "success_fg": success_fg,
         "warn": warn,
         "warn_fg": warn_fg,
         "warn_hover": warn_hover,
@@ -634,8 +555,10 @@ def _compute_theme_palette_tokens_cached(
             "ACCENT_HOVER": accent_hover,
             "ACCENT_FG": accent_fg,
             "ACCENT_SOFT": accent_soft,
+            "ACCENT_BORDER": accent_border,
             "ACCENT_SOFT_HEX": accent_soft_hex,
             "SUCCESS": success,
+            "SUCCESS_FG": success_fg,
             "DANGER": danger,
             "DANGER_SOFT": danger_soft,
             "WARN": warn,
@@ -922,9 +845,14 @@ def _ensure_popup_sync_filter(application) -> None:
         application.setProperty("ggu_theme_popup_sync_filter", filt)
 
 
-def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
-    """Apply palette, flat minimal stylesheet, and bundled font policy."""
-    ensure_app_fonts_loaded(application)
+def build_stylesheet(
+    theme=None,
+    base_font_size=BASE_FONT_SIZE,
+    *,
+    ui_family: str | None = None,
+    mono_family: str | None = None,
+) -> str:
+    """Build the complete application QSS stylesheet from *theme*'s 13-token palette."""
     tokens = theme_palette_tokens(theme)
     colors = {key: tokens[key] for key, _label in THEME_COLOR_FIELDS}
 
@@ -944,7 +872,8 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     accent_hover = tokens["accent_hover"]
     accent_fg = tokens["accent_fg"]
     accent_soft = tokens["accent_soft"]
-    success = tokens["success"]
+    accent_border = tokens["accent_border"]
+    success_fg = tokens["success_fg"]
     warn = tokens["warn"]
     warning = warn
     warn_fg = tokens["warn_fg"]
@@ -964,45 +893,48 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     transcode_fg = tokens["transcode_fg"]
     route_fill = tokens["route_fill"]
 
-    global _APPLYING_THEME_DEPTH, _THEME_APPLY_GENERATION
-    palette = _build_theme_palette(tokens)
-    _THEME_APPLY_GENERATION += 1
-    _APPLYING_THEME_DEPTH += 1
-    try:
-        application.setPalette(palette)
-        application.setProperty("ggu_theme", deepcopy(colors))
-        _ensure_popup_sync_filter(application)
+    fz = _font_size(base_font_size)
+    fz_sm = max(MIN_FONT_SIZE, fz - 1)
+    fz_md = min(MAX_FONT_SIZE + 2, fz + 2)
+    fz_lg = min(MAX_FONT_SIZE + 4, fz + 6)
 
-        fz = _font_size(base_font_size)
-        fz_sm = max(MIN_FONT_SIZE, fz - 1)
-        fz_md = min(MAX_FONT_SIZE + 2, fz + 2)
-        fz_lg = min(MAX_FONT_SIZE + 4, fz + 6)
+    resolved_ui_family = ui_family or get_ui_font_family()
+    resolved_mono_family = mono_family or get_mono_font_family()
 
-        font = application.font()
-        ui_family = get_ui_font_family(font.family())
-        mono_family = get_mono_font_family()
-        font.setFamily(ui_family)
-        font.setPointSize(fz)
-        application.setFont(font)
+    from .icons import themed_svg_qss_path
 
-        from .icons import themed_svg_qss_path
+    chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
+    down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
+    chevron_down_disabled_url = themed_svg_qss_path("chevron_down", theme=colors, color=muted)
+    down_arrow_disabled_rule = f"image: url({chevron_down_disabled_url});" if chevron_down_disabled_url else ""
+    checkbox_check_url = themed_svg_qss_path("checkbox_check", theme=colors, color=accent_fg)
+    checkbox_check_image_rule = f"image: url({checkbox_check_url});" if checkbox_check_url else ""
+    checkbox_disabled_url = themed_svg_qss_path("checkbox_check", theme=colors, color=muted)
+    checkbox_disabled_image_rule = f"image: url({checkbox_disabled_url});" if checkbox_disabled_url else ""
 
-        chevron_down_url = themed_svg_qss_path("chevron_down", theme=colors, color=text)
-        down_arrow_image_rule = f"image: url({chevron_down_url});" if chevron_down_url else ""
-        chevron_down_disabled_url = themed_svg_qss_path("chevron_down", theme=colors, color=muted)
-        down_arrow_disabled_rule = f"image: url({chevron_down_disabled_url});" if chevron_down_disabled_url else ""
-        checkbox_check_url = themed_svg_qss_path("checkbox_check", theme=colors, color=accent_fg)
-        checkbox_check_image_rule = f"image: url({checkbox_check_url});" if checkbox_check_url else ""
-        checkbox_disabled_url = themed_svg_qss_path("checkbox_check", theme=colors, color=muted)
-        checkbox_disabled_image_rule = f"image: url({checkbox_disabled_url});" if checkbox_disabled_url else ""
-
-        application.setStyleSheet(
-        f"""
+    return f"""
         QMainWindow, QWidget {{
             background: {bg};
             color: {text};
-            font-family: "{ui_family}", "Segoe UI Variable", "Segoe UI", sans-serif;
+            font-family: "{resolved_ui_family}", "Segoe UI Variable", "Segoe UI", sans-serif;
             font-size: {fz}pt;
+        }}
+
+        QWidget#RootShell[privateMode="true"] {{
+            border: 1px solid rgba(155, 123, 255, 0.32);
+        }}
+
+        QFrame#PrivateTopHairline,
+        QWidget#PrivateTopHairline {{
+            background: qlineargradient(
+                x1:0, y1:0, x2:1, y2:0,
+                stop:0 rgba(155, 123, 255, 0.20),
+                stop:0.5 #9b7bff,
+                stop:1 rgba(155, 123, 255, 0.20)
+            );
+            border: none;
+            min-height: 2px;
+            max-height: 2px;
         }}
 
         QLabel {{
@@ -1018,6 +950,12 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             background: {panel_bg};
             border: 1px solid {border};
             border-radius: 10px;
+        }}
+
+        QFrame#UrlInputCard[privateMode="true"],
+        QFrame#PreviewCard[privateMode="true"],
+        QFrame#LowerDock[privateMode="true"] {{
+            border: 1px dashed #252138;
         }}
 
         QDialog {{
@@ -1065,14 +1003,31 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border-top: 1px solid {border};
         }}
 
+        QFrame#StatusReadyDot[privateMode="true"] {{
+            background-color: #9b7bff;
+            border-radius: 4px;
+            border: none;
+        }}
+
         QLabel#ClipboardIndicator {{
             background: {accent_soft};
             color: {text};
-            border: 1px solid {border_strong};
+            border: 1px solid {accent_border};
             border-radius: 6px;
             padding: 2px 8px;
             font-size: {fz_sm}pt;
             font-weight: 600;
+        }}
+
+        QLabel#AdvancedCountPill,
+        QLabel#BadgePill {{
+            background: {accent};
+            color: {accent_fg};
+            border: none;
+            border-radius: 8px;
+            padding: 0 5px;
+            font-size: {fz_sm}pt;
+            font-weight: 700;
         }}
 
         QFrame#ClipboardToast {{
@@ -1116,7 +1071,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             background: transparent;
         }}
 
-        QLabel#success {{ color: {success}; background: transparent; }}
+        QLabel#success {{ color: {success_fg}; background: transparent; }}
         QLabel#warning {{ color: {warning}; background: transparent; }}
         QLabel#danger {{ color: {danger}; background: transparent; }}
 
@@ -1228,7 +1183,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz}pt;
         }}
 
@@ -1237,7 +1192,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
 
@@ -1248,7 +1203,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
 
@@ -1478,7 +1433,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QToolButton#pillTab:checked {{
             background: {accent_soft};
             color: {text};
-            border: 1px solid {border_strong};
+            border: 1px solid {accent_border};
             font-weight: 600;
         }}
 
@@ -1513,7 +1468,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QFrame#NavigationRail QToolButton:checked {{
             background: {accent_soft};
             color: {text};
-            border: 1px solid {border_strong};
+            border: 1px solid {accent_border};
             font-weight: 600;
         }}
 
@@ -1535,6 +1490,45 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QWidget#TitleBar QToolButton:hover {{
             background: {surface_hover};
             border-color: {border};
+        }}
+
+        TitleBar QToolButton#PrivateModePillBtn,
+        QWidget#TitleBar QToolButton#PrivateModePillBtn,
+        QToolButton#PrivateModePillBtn {{
+            background: {surface_2};
+            color: {muted};
+            border: 1px solid {border};
+            border-radius: 7px;
+            padding: 0px 8px;
+            min-height: 26px;
+            max-height: 26px;
+        }}
+
+        TitleBar QToolButton#PrivateModePillBtn:hover,
+        QWidget#TitleBar QToolButton#PrivateModePillBtn:hover,
+        QToolButton#PrivateModePillBtn:hover {{
+            background: {surface_hover};
+            border-color: {border_strong};
+            color: {text};
+        }}
+
+        TitleBar QToolButton#PrivateModePillBtn[privateMode="true"],
+        QWidget#TitleBar QToolButton#PrivateModePillBtn[privateMode="true"],
+        QToolButton#PrivateModePillBtn[privateMode="true"],
+        QToolButton#PrivateModePillBtn:checked {{
+            background: rgba(155, 123, 255, 0.22);
+            border: 1px solid #9b7bff;
+            color: #f3e8ff;
+            font-weight: 600;
+        }}
+
+        TitleBar QToolButton#PrivateModePillBtn[privateMode="true"]:hover,
+        QWidget#TitleBar QToolButton#PrivateModePillBtn[privateMode="true"]:hover,
+        QToolButton#PrivateModePillBtn[privateMode="true"]:hover,
+        QToolButton#PrivateModePillBtn:checked:hover {{
+            background: rgba(155, 123, 255, 0.30);
+            border-color: #b197ff;
+            color: #f3e8ff;
         }}
 
         QPushButton:disabled, QToolButton:disabled {{
@@ -1865,6 +1859,13 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border-radius: 12px;
         }}
 
+        QFrame#ConverterInputCard[privateMode="true"],
+        QFrame#ConverterTargetCard[privateMode="true"],
+        QFrame#QuickPreviewCard[privateMode="true"],
+        QFrame#ConverterBottomCard[privateMode="true"] {{
+            border: 1px dashed #252138;
+        }}
+
         QFrame#ConverterDropZone {{
             background: {input_bg};
             border: 1.5px dashed {border_strong};
@@ -1900,10 +1901,10 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QLabel#ConverterExtPill {{
             background-color: {accent_soft};
             color: {text};
-            border: 1px solid {border_strong};
+            border: 1px solid {accent_border};
             border-radius: 6px;
             padding: 2px 7px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
             font-weight: 700;
         }}
@@ -1955,7 +1956,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
         QLabel#ConverterDeviceBadge {{
             background-color: {accent_soft};
             color: {text};
-            border: 1px solid {border_strong};
+            border: 1px solid {accent_border};
             border-radius: 6px;
             padding: 2px 8px;
             font-size: {fz_sm}pt;
@@ -2048,7 +2049,7 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             border: 1px solid {border};
             border-radius: 7px;
             padding: 4px 6px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
             font-weight: 600;
             min-height: 20px;
@@ -2238,10 +2239,42 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
             color: {text};
             border: 1px solid {border};
             border-radius: 8px;
-            font-family: "{mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
         """
+
+
+def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
+    """Apply palette, flat minimal stylesheet, and bundled font policy."""
+    ensure_app_fonts_loaded(application)
+    tokens = theme_palette_tokens(theme)
+    colors = {key: tokens[key] for key, _label in THEME_COLOR_FIELDS}
+
+    global _APPLYING_THEME_DEPTH, _THEME_APPLY_GENERATION
+    palette = _build_theme_palette(tokens)
+    _THEME_APPLY_GENERATION += 1
+    _APPLYING_THEME_DEPTH += 1
+    try:
+        application.setPalette(palette)
+        application.setProperty("ggu_theme", deepcopy(colors))
+        _ensure_popup_sync_filter(application)
+
+        fz = _font_size(base_font_size)
+        font = application.font()
+        ui_family = get_ui_font_family(font.family())
+        mono_family = get_mono_font_family()
+        font.setFamily(ui_family)
+        font.setPointSize(fz)
+        application.setFont(font)
+
+        application.setStyleSheet(
+            build_stylesheet(
+                colors,
+                base_font_size=fz,
+                ui_family=ui_family,
+                mono_family=mono_family,
+            )
         )
     finally:
         _APPLYING_THEME_DEPTH = max(0, _APPLYING_THEME_DEPTH - 1)

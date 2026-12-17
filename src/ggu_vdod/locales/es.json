@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Descargador y Convertidor de Medios",
-    "dev_build": "#141 Versión de desarrollo : v0.4.9",
+    "dev_build": "#142 Versión de desarrollo : v0.5.0",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} paso · {engines} ({device})",
     "route_step_plural_hw": "{steps} pasos · {engines} ({device})",
     "tab_queue_base": "Cola de conversión",
-    "tab_log_base": "Registro del motor"
+    "tab_log_base": "Registro del motor",
+    "cat_spreadsheet": "Hojas",
+    "cat_presentation": "Diapos",
+    "cat_font": "Fuente",
+    "cat_3d": "3D",
+    "cat_database": "BD",
+    "cat_text": "Texto",
+    "cat_code": "Código",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "Ningún formato alcanzable coincide con tu filtro.",
+    "convert_btn_partial": "Convertir {routable} de {total} archivos a .{ext}",
+    "convert_btn_unavailable": "No disponible para .{ext}",
+    "route_preview_prefix": "Ruta: {label}",
+    "route_batch_all": "{label} · {count}/{count} archivos listos",
+    "route_batch_partial": "{label} · {routable}/{total} archivos listos",
+    "route_none_selected": "Sin ruta de conversión de .{src} a .{dst}"
   },
   "history": {
     "title": "Historial de Descargas Locales",
@@ -623,7 +638,8 @@
     "tooltip_on": "Modo privado (Activado) — No se guarda caché",
     "status_indicator": "Privado · Sin caché guardada",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "Modo incógnito — solo RAM, no se guarda caché"
+    "tooltip": "Modo incógnito — solo RAM, no se guarda caché",
+    "status_zero_trace": "Incógnito: Listo sin rastro"
   },
   "images": {
     "url_card_title": "URLs de imágenes y galerías",

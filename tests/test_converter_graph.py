@@ -7,7 +7,6 @@ import csv
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import threading
@@ -47,10 +46,7 @@ from ggu_vdod.converter import (
 )
 from ggu_vdod.converter.adapters.ffmpeg_adapter import parse_ffmpeg_progress_line
 from ggu_vdod.converter.worker import (
-    ConversionJob,
-    ConversionQueueManager,
     QuickPreviewCache,
-    QuickPreviewRunnable,
     resolve_output_path,
 )
 

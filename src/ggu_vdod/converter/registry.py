@@ -30,8 +30,11 @@ _CANON_EXT_ALIASES: dict[str, str] = {
     "gzip": "gz",
     "bzip2": "bz2",
     "7zip": "7z",
+    "tar.gz": "tgz",
+    "tar.bz2": "tbz2",
+    "tar.xz": "txz",
+    "tar.zst": "tzst",
     "mk3d": "mkv",
-    "mka": "mkv",
     "mpg": "mpeg",
     "mpe": "mpeg",
     "aif": "aiff",
@@ -51,7 +54,14 @@ _CANON_EXT_ALIASES: dict[str, str] = {
     "cxx": "cpp",
     "hpp": "hpp",
     "h++": "hpp",
+    "dataurl": "datauri",
+    "urlencoded": "url",
+    "ansi": "ans",
+    "text": "txt",
 }
+
+
+_COMPOUND_EXTS: tuple[str, ...] = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
 
 
 def canon_ext(ext: str | None) -> str:
@@ -72,6 +82,8 @@ def _fmt(
     aliases: tuple[str, ...] = (),
     is_lossless: bool = False,
     is_popular: bool = False,
+    is_intermediate: bool = True,
+    is_dead_end: bool = False,
 ) -> FileFormat:
     return FileFormat(
         ext=ext.lower(),
@@ -81,6 +93,8 @@ def _fmt(
         aliases=aliases,
         is_lossless=is_lossless,
         is_popular=is_popular,
+        is_intermediate=is_intermediate,
+        is_dead_end=is_dead_end,
     )
 
 
@@ -130,6 +144,9 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             _fmt("exr", "image/aces", "OpenEXR High Dynamic Range", FormatCategory.IMAGE, is_lossless=True),
             _fmt("hdr", "image/vnd.radiance", "Radiance HDR", FormatCategory.IMAGE),
             _fmt("qoi", "image/qoi", "Quite OK Image", FormatCategory.IMAGE, is_lossless=True),
+            _fmt("apng", "image/apng", "Animated Portable Network Graphics", FormatCategory.IMAGE, is_lossless=True, is_popular=True),
+            _fmt("rgb", "image/x-rgb", "Raw RGB Pixel Samples", FormatCategory.IMAGE, is_lossless=True),
+            _fmt("rgba", "image/x-rgba", "Raw RGBA Pixel Samples", FormatCategory.IMAGE, is_lossless=True),
             _fmt("rpgmvp", "application/octet-stream", "RPG Maker MV Encrypted PNG", FormatCategory.IMAGE, is_lossless=True),
             _fmt("piskel", "application/json", "Piskel Pixel Art Project", FormatCategory.IMAGE, is_lossless=True),
         ]
@@ -142,6 +159,15 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
                 ("xcf", "GIMP Image"),
                 ("kra", "Krita Document"),
                 ("ora", "OpenRaster Image"),
+                ("ani", "Windows Animated Cursor"),
+                ("aseprite", "Aseprite Pixel Sprite"),
+                ("vtf", "Valve Texture Format"),
+                ("jxr", "JPEG XR Image"),
+                ("otb", "Over-The-Air Bitmap"),
+                ("jb2", "JBIG2 Bi-Level Image"),
+                ("blp", "Blizzard Texture"),
+                ("dib", "Device Independent Bitmap"),
+                ("msp", "Microsoft Paint Bitmap"),
                 ("pbm", "Portable Bitmap"),
                 ("pgm", "Portable Graymap"),
                 ("ppm", "Portable Pixmap"),
@@ -226,7 +252,7 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
     items.extend(
         [
             _fmt("mp4", "video/mp4", "MPEG-4 Video", FormatCategory.VIDEO, is_popular=True),
-            _fmt("mkv", "video/x-matroska", "Matroska Video", FormatCategory.VIDEO, aliases=("mk3d", "mka"), is_popular=True),
+            _fmt("mkv", "video/x-matroska", "Matroska Video", FormatCategory.VIDEO, aliases=("mk3d",), is_popular=True),
             _fmt("webm", "video/webm", "WebM Video", FormatCategory.VIDEO, is_popular=True),
             _fmt("mov", "video/quicktime", "QuickTime Movie", FormatCategory.VIDEO, is_popular=True),
             _fmt("avi", "video/x-msvideo", "Audio Video Interleave", FormatCategory.VIDEO, is_popular=True),
@@ -301,6 +327,7 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             _fmt("wma", "audio/x-ms-wma", "Windows Media Audio", FormatCategory.AUDIO),
             _fmt("aiff", "audio/aiff", "Audio Interchange File Format", FormatCategory.AUDIO, aliases=("aif",), is_lossless=True),
             _fmt("alac", "audio/alac", "Apple Lossless Audio Codec", FormatCategory.AUDIO, is_lossless=True),
+            _fmt("mka", "audio/x-matroska", "Matroska Audio", FormatCategory.AUDIO, is_popular=True),
         ]
     )
     items.extend(
@@ -309,6 +336,9 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             "audio/octet-stream",
             [
                 ("oga", "Ogg Audio"),
+                ("s16le", "Raw PCM Signed 16-bit LE"),
+                ("f32le", "Raw PCM Float 32-bit LE"),
+                ("rtttl", "Ring Tone Text Transfer Language"),
                 ("m4b", "MPEG-4 Audiobook"),
                 ("m4p", "Protected AAC Audio"),
                 ("m4r", "iPhone Ringtone"),
@@ -366,6 +396,7 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             _fmt("cb7", "application/x-cb7", "Comic Book 7z", FormatCategory.DOCUMENT, is_lossless=True),
             _fmt("typ", "text/x-typst", "Typst Document", FormatCategory.DOCUMENT, is_lossless=True),
             _fmt("tex", "application/x-tex", "TeX/LaTeX Document", FormatCategory.DOCUMENT, is_lossless=True),
+            _fmt("ans", "text/x-ansi", "ANSI Art Document", FormatCategory.DOCUMENT, aliases=("ansi",), is_lossless=True),
         ]
     )
     items.extend(
@@ -485,11 +516,11 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             _fmt("zip", "application/zip", "ZIP Archive", FormatCategory.ARCHIVE, is_lossless=True, is_popular=True),
             _fmt("tar", "application/x-tar", "TAR Tape Archive", FormatCategory.ARCHIVE, is_lossless=True, is_popular=True),
             _fmt("gz", "application/gzip", "Gzip Compressed Archive", FormatCategory.ARCHIVE, aliases=("gzip",), is_lossless=True, is_popular=True),
-            _fmt("tgz", "application/x-compressed-tar", "Gzipped TAR Archive", FormatCategory.ARCHIVE, is_lossless=True, is_popular=True),
+            _fmt("tgz", "application/x-compressed-tar", "Gzipped TAR Archive", FormatCategory.ARCHIVE, aliases=("tar.gz",), is_lossless=True, is_popular=True),
             _fmt("bz2", "application/x-bzip2", "Bzip2 Compressed Archive", FormatCategory.ARCHIVE, aliases=("bzip2",), is_lossless=True),
-            _fmt("tbz2", "application/x-bzip-compressed-tar", "Bzip2 TAR Archive", FormatCategory.ARCHIVE, is_lossless=True),
+            _fmt("tbz2", "application/x-bzip-compressed-tar", "Bzip2 TAR Archive", FormatCategory.ARCHIVE, aliases=("tar.bz2",), is_lossless=True),
             _fmt("xz", "application/x-xz", "XZ Compressed Archive", FormatCategory.ARCHIVE, is_lossless=True),
-            _fmt("txz", "application/x-xz-compressed-tar", "XZ TAR Archive", FormatCategory.ARCHIVE, is_lossless=True),
+            _fmt("txz", "application/x-xz-compressed-tar", "XZ TAR Archive", FormatCategory.ARCHIVE, aliases=("tar.xz",), is_lossless=True),
             _fmt("7z", "application/x-7z-compressed", "7-Zip Archive", FormatCategory.ARCHIVE, aliases=("7zip",), is_lossless=True, is_popular=True),
             _fmt("rar", "application/vnd.rar", "RAR Archive", FormatCategory.ARCHIVE, is_lossless=True, is_popular=True),
         ]
@@ -574,12 +605,14 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
                 ("asc", "ASCII Armored Text"),
                 ("texinfo", "Texinfo Source"),
                 ("bib", "BibTeX Bibliography"),
+                ("fen", "Chess Forsyth-Edwards Notation"),
+                ("pgn", "Chess Portable Game Notation"),
             ],
             is_lossless=True,
         )
     )
 
-    # 10. DATA (~40 formats)
+    # 10. DATA (~48 formats)
     items.extend(
         [
             _fmt("json", "application/json", "JSON Data", FormatCategory.DATA, is_lossless=True, is_popular=True),
@@ -589,7 +622,13 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
             _fmt("csv", "text/csv", "Comma-Separated Values", FormatCategory.DATA, is_lossless=True, is_popular=True),
             _fmt("tsv", "text/tab-separated-values", "Tab-Separated Values", FormatCategory.DATA, is_lossless=True, is_popular=True),
             _fmt("ini", "text/plain", "INI Configuration", FormatCategory.DATA, is_lossless=True),
-            _fmt("b64", "text/plain", "Base64 Encoded Data", FormatCategory.DATA, is_lossless=True),
+            _fmt("b64", "text/plain", "Base64 Encoded Data", FormatCategory.DATA, is_lossless=True, is_intermediate=False),
+            _fmt("hex", "text/plain", "Hexadecimal Encoded Data", FormatCategory.DATA, is_lossless=True, is_popular=True, is_intermediate=False),
+            _fmt("url", "text/plain", "URL Percent-Encoded Data", FormatCategory.DATA, aliases=("urlencoded",), is_lossless=True, is_intermediate=False),
+            _fmt("bin", "text/plain", "Binary Bitstream Text", FormatCategory.DATA, is_lossless=True, is_intermediate=False),
+            _fmt("datauri", "text/plain", "Data URI (Base64)", FormatCategory.DATA, aliases=("dataurl",), is_lossless=True, is_intermediate=False),
+            _fmt("ics", "text/calendar", "iCalendar Event Data", FormatCategory.DATA, is_lossless=True),
+            _fmt("vcf", "text/vcard", "vCard Contact Data", FormatCategory.DATA, is_lossless=True),
             _fmt("parquet", "application/vnd.apache.parquet", "Apache Parquet", FormatCategory.DATA, is_lossless=True),
         ]
     )
@@ -601,6 +640,10 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
                 ("jsonl", "JSON Lines"),
                 ("ndjson", "Newline Delimited JSON"),
                 ("json5", "JSON5 Data"),
+                ("jsonc", "JSON with Comments"),
+                ("toon", "Token-Oriented Object Notation"),
+                ("rss", "RSS Feed XML"),
+                ("atom", "Atom Feed XML"),
                 ("cfg", "Configuration File"),
                 ("conf", "Config File"),
                 ("properties", "Java Properties"),
@@ -821,6 +864,8 @@ def _build_default_formats() -> tuple[FileFormat, ...]:
                 ("md3", "Quake III Model"),
                 ("md5mesh", "Doom 3 Mesh"),
                 ("vox", "MagicaVoxel Model"),
+                ("xyz", "XYZ Point Cloud"),
+                ("pcd", "Point Cloud Data"),
             ],
         )
     )
@@ -900,6 +945,8 @@ class FormatRegistry:
             aliases=tuple(a.strip().lstrip(".").lower() for a in fmt.aliases if a.strip()),
             is_lossless=bool(fmt.is_lossless),
             is_popular=bool(fmt.is_popular),
+            is_intermediate=bool(getattr(fmt, "is_intermediate", True)),
+            is_dead_end=bool(getattr(fmt, "is_dead_end", False)),
         )
         # Never duplicate: overwrite canonical entry if re-registered.
         self._formats[ext] = normalized
@@ -915,6 +962,14 @@ class FormatRegistry:
             return ""
         return self._aliases.get(cleaned, cleaned)
 
+    def resolve_path_ext(self, path: str | Path) -> str:
+        """Resolve canonical extension from a file path, handling compound extensions like .tar.gz."""
+        name = Path(path).name.lower()
+        for compound in _COMPOUND_EXTS:
+            if name.endswith(compound):
+                return self.resolve_alias(compound)
+        return self.resolve_alias(Path(path).suffix)
+
     def get(self, ext: str | None) -> FileFormat | None:
         key = self.resolve_alias(ext)
         return self._formats.get(key)
@@ -922,9 +977,23 @@ class FormatRegistry:
     def all_formats(self) -> tuple[FileFormat, ...]:
         return tuple(self._formats.values())
 
+    def all_extensions(self) -> tuple[str, ...]:
+        return tuple(self._formats.keys())
+
+    def categories(self) -> tuple[FormatCategory, ...]:
+        return tuple(FormatCategory)
+
+    def category_of(self, ext: str | None) -> FormatCategory | None:
+        fmt = self.get(ext)
+        return fmt.category if fmt is not None else None
+
     def by_category(self, category: FormatCategory | str) -> tuple[FileFormat, ...]:
         cat_val = category.value if isinstance(category, FormatCategory) else str(category).strip()
         return tuple(f for f in self._formats.values() if f.category.value.lower() == cat_val.lower())
+
+    def formats_in_category(self, category: FormatCategory | str) -> tuple[FileFormat, ...]:
+        """Alias of by_category() for handler and UI convenience."""
+        return self.by_category(category)
 
     def popular_formats(self, category: FormatCategory | str | None = None) -> tuple[FileFormat, ...]:
         pool = self.by_category(category) if category is not None else self.all_formats()
@@ -1073,7 +1142,27 @@ def _sniff_text_head(head_bytes: bytes, ext_hint: str) -> str:
         return "html"
     if lower.startswith("<?xml"):
         return "xml"
-    if ext_hint in {"json", "yaml", "toml", "csv", "tsv", "xml", "md", "html", "svg", "ini", "txt"}:
+    if lower.startswith("{\\rtf"):
+        return "rtf"
+    if text.startswith("WEBVTT"):
+        return "vtt"
+    if text.startswith("BEGIN:VCALENDAR"):
+        return "ics"
+    if text.startswith("BEGIN:VCARD"):
+        return "vcf"
+    if text.startswith("#EXTM3U"):
+        return "m3u8" if ext_hint == "m3u8" else "m3u"
+    if lower.startswith("[playlist]"):
+        return "pls"
+    if text.startswith("data:") and ";base64," in text[:128]:
+        return "datauri"
+    if ext_hint in {
+        "json", "jsonl", "ndjson", "json5", "jsonc", "yaml", "toml", "csv", "tsv",
+        "xml", "md", "html", "svg", "ini", "cfg", "conf", "env", "properties", "txt",
+        "rtf", "srt", "vtt", "ass", "ssa", "sbv", "lrc", "m3u", "m3u8", "pls", "xspf",
+        "ics", "vcf", "b64", "hex", "url", "bin", "datauri", "obj", "stl", "ply", "off",
+        "gltf", "bbmodel", "piskel", "rst", "adoc", "tex", "org", "log", "ans", "sql",
+    }:
         if ext_hint == "txt" and text.startswith(("{", "[")):
             try:
                 json.loads(text)
@@ -1091,6 +1180,12 @@ def _sniff_text_head(head_bytes: bytes, ext_hint: str) -> str:
         if "<html" in lower or "<body" in lower:
             return "html"
         return "xml"
+    if lower.startswith("ply\n") or lower.startswith("ply\r\n"):
+        return "ply"
+    if text.startswith("OFF\n") or text.startswith("OFF\r\n"):
+        return "off"
+    if lower.startswith("solid ") and "facet normal" in lower[:512]:
+        return "stl"
     lines = [ln for ln in text.splitlines()[:6] if ln.strip()]
     if len(lines) >= 2 and all("," in ln for ln in lines[:3]):
         counts = {ln.count(",") for ln in lines[:3]}
@@ -1111,7 +1206,7 @@ def sniff_format(
     """Detect canonical format extension via magic bytes, ZIP namelist, ffprobe, and ext fallback."""
     reg = registry or _DEFAULT_REGISTRY
     p = Path(path)
-    ext_hint = reg.resolve_alias(p.suffix)
+    ext_hint = reg.resolve_path_ext(p)
     if not p.is_file():
         return ext_hint
 
@@ -1129,7 +1224,11 @@ def sniff_format(
 
     # Images (first 32 bytes)
     if head32.startswith(b"\x89PNG\r\n\x1a\n"):
+        if ext_hint == "apng" or b"acTL" in head[:256]:
+            return "apng"
         return "png"
+    if head32.startswith(b"RPGMV\x00\x00\x00"):
+        return "rpgmvp"
     if head32.startswith(b"\xff\xd8\xff"):
         return "jpg"
     if head32.startswith((b"GIF87a", b"GIF89a")):

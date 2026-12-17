@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Загрузчик и конвертер медиа",
-    "dev_build": "#141 Сборка для разработчиков : v0.4.9",
+    "dev_build": "#142 Сборка для разработчиков : v0.5.0",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} шаг · {engines} ({device})",
     "route_step_plural_hw": "{steps} шага(ов) · {engines} ({device})",
     "tab_queue_base": "Очередь конвертации",
-    "tab_log_base": "Журнал движка"
+    "tab_log_base": "Журнал движка",
+    "cat_spreadsheet": "Таблицы",
+    "cat_presentation": "Слайды",
+    "cat_font": "Шрифты",
+    "cat_3d": "3D",
+    "cat_database": "БД",
+    "cat_text": "Текст",
+    "cat_code": "Код",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "Нет доступных форматов по вашему фильтру.",
+    "convert_btn_partial": "Конвертировать {routable} из {total} файлов в .{ext}",
+    "convert_btn_unavailable": "Недоступно для .{ext}",
+    "route_preview_prefix": "Маршрут: {label}",
+    "route_batch_all": "{label} · {count}/{count} файлов готово",
+    "route_batch_partial": "{label} · {routable}/{total} файлов готово",
+    "route_none_selected": "Нет маршрута конвертации из .{src} в .{dst}"
   },
   "history": {
     "title": "История локальных загрузок",
@@ -623,7 +638,8 @@
     "tooltip_on": "Приватный режим (Вкл) — Кэш не сохраняется",
     "status_indicator": "Приватный · Кэш не сохраняется",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "Режим инкогнито — только RAM, кэш не сохраняется"
+    "tooltip": "Режим инкогнито — только RAM, кэш не сохраняется",
+    "status_zero_trace": "Инкогнито: без следов, готово"
   },
   "images": {
     "url_card_title": "URL изображений и галерей",

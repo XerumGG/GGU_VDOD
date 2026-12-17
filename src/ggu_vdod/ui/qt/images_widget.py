@@ -758,14 +758,14 @@ class _ImageZoomDialog(QDialog):
         self._dialog_cancel_event.set()
         super().closeEvent(event)
 
-    def _active_tokens(self):
+    def _active_tokens(self, theme=None):
         app = QApplication.instance()
-        raw = app.property("ggu_theme") if app is not None else None
+        raw = theme if isinstance(theme, dict) else (app.property("ggu_theme") if app is not None else None)
         resolved = normalize_theme(raw) if isinstance(raw, dict) else None
         return resolved, theme_palette_tokens(resolved)
 
-    def _apply_theme(self) -> None:
-        resolved, tokens = self._active_tokens()
+    def _apply_theme(self, theme=None) -> None:
+        resolved, tokens = self._active_tokens(theme)
         if hasattr(self, "detail_bar"):
             self.detail_bar.setStyleSheet(
                 f"QFrame#ImageZoomMetaBar {{ background: {tokens['surface_2']}; "
@@ -777,6 +777,18 @@ class _ImageZoomDialog(QDialog):
         )
         self.open_url_btn.setIcon(themed_icon("external_link", theme=resolved, color=tokens["text"], size=14))
         sync_widget_tree_palettes(self, resolved)
+
+    def refresh_theme(self, theme=None) -> None:
+        self._apply_theme(theme)
+        self._render_canvas()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        ):
+            self.refresh_theme()
 
     def _render_canvas(self) -> None:
         if not _is_qt_valid(self.image_lbl):
@@ -1166,6 +1178,18 @@ class ImagesWorkspaceWidget(QWidget):
         resolved = normalize_theme(raw) if isinstance(raw, dict) else None
         return resolved, theme_palette_tokens(resolved)
 
+    def _sync_private_mode_cards(self) -> None:
+        val = "true" if self._is_private_mode() else "false"
+        for card in (
+            getattr(self, "url_card", None),
+            getattr(self, "assets_card", None),
+            getattr(self, "bottom_dock", None),
+        ):
+            if card is not None and _is_qt_valid(card) and card.property("privateMode") != val:
+                card.setProperty("privateMode", val)
+                card.style().unpolish(card)
+                card.style().polish(card)
+
     def _on_cache_mode_changed(self, mode) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
@@ -1183,6 +1207,7 @@ class ImagesWorkspaceWidget(QWidget):
             self._private_job_keys.clear()
         elif not is_private and self._private_mode_active:
             self.clear_private_session_state()
+        self._sync_private_mode_cards()
 
     def clear_private_session_state(self) -> None:
         """Clear RAM-only Private-session previews, scanned cards, and logs without touching outputs."""
@@ -2268,7 +2293,10 @@ class ImagesWorkspaceWidget(QWidget):
         self._download_active = True
         worker.start()
         if svc is not None:
-            svc.consume_quota("images", len(chosen))
+            try:
+                svc.consume_quota("images", len(chosen))
+            except Exception as q_exc:
+                logger.debug("Image quota consume skipped: %s", q_exc)
 
     def _upsert_queue_row(self, asset: object) -> int:
         key = _asset_key(asset)
@@ -2624,6 +2652,7 @@ class ImagesWorkspaceWidget(QWidget):
 
             if hasattr(self, "queue_log_panel"):
                 self.queue_log_panel.refresh_theme(resolved)
+            self._sync_private_mode_cards()
             sync_widget_tree_palettes(self, resolved)
         finally:
             self._applying_theme = False

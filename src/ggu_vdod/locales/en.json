@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Media Downloader & Converter",
-    "dev_build": "#141 Development build : v0.4.9",
+    "dev_build": "#142 Development build : v0.5.0",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} step · {engines} ({device})",
     "route_step_plural_hw": "{steps} steps · {engines} ({device})",
     "tab_queue_base": "Conversion Queue",
-    "tab_log_base": "Engine Log"
+    "tab_log_base": "Engine Log",
+    "cat_spreadsheet": "Sheets",
+    "cat_presentation": "Slides",
+    "cat_font": "Font",
+    "cat_3d": "3D",
+    "cat_database": "DB",
+    "cat_text": "Text",
+    "cat_code": "Code",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "No reachable formats match your filter.",
+    "convert_btn_partial": "Convert {routable} of {total} Files to .{ext}",
+    "convert_btn_unavailable": "Unavailable for .{ext}",
+    "route_preview_prefix": "Route: {label}",
+    "route_batch_all": "{label} · {count}/{count} files ready",
+    "route_batch_partial": "{label} · {routable}/{total} files ready",
+    "route_none_selected": "No conversion route from .{src} to .{dst}"
   },
   "history": {
     "title": "Local Download History",
@@ -623,7 +638,8 @@
     "tooltip_on": "Incognito (On) — No cache saved",
     "status_indicator": "Incognito · No cache saved",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "Incognito mode — RAM-only, no cache saved"
+    "tooltip": "Incognito mode — RAM-only, no cache saved",
+    "status_zero_trace": "Incognito: Zero-Trace Ready"
   },
   "images": {
     "url_card_title": "Image & Gallery URLs",

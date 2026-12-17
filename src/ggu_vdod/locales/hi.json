@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#141 विकास संस्करण : v0.4.9",
+    "dev_build": "#142 विकास संस्करण : v0.5.0",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} चरण · {engines} ({device})",
     "route_step_plural_hw": "{steps} चरण · {engines} ({device})",
     "tab_queue_base": "कन्वर्ज़न कतार",
-    "tab_log_base": "इंजन लॉग"
+    "tab_log_base": "इंजन लॉग",
+    "cat_spreadsheet": "शीट्स",
+    "cat_presentation": "स्लाइड",
+    "cat_font": "फ़ॉन्ट",
+    "cat_3d": "3D",
+    "cat_database": "डेटाबेस",
+    "cat_text": "टेक्स्ट",
+    "cat_code": "कोड",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "आपके फ़िल्टर से कोई उपलब्ध फ़ॉर्मैट मेल नहीं खाता।",
+    "convert_btn_partial": "{total} में से {routable} फ़ाइलें .{ext} में बदलें",
+    "convert_btn_unavailable": ".{ext} के लिए उपलब्ध नहीं",
+    "route_preview_prefix": "रूट: {label}",
+    "route_batch_all": "{label} · {count}/{count} फ़ाइलें तैयार",
+    "route_batch_partial": "{label} · {routable}/{total} फ़ाइलें तैयार",
+    "route_none_selected": ".{src} से .{dst} तक कोई रूपांतरण रूट नहीं"
   },
   "history": {
     "title": "लोकल डाउनलोड इतिहास",
@@ -623,7 +638,8 @@
     "tooltip_on": "प्राइवेट मोड (चालू) — कोई कैश सहेजा नहीं गया",
     "status_indicator": "प्राइवेट · कोई कैश सहेजा नहीं गया",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "इन्कॉग्निटो मोड — केवल RAM, कोई कैश सहेजा नहीं गया"
+    "tooltip": "इन्कॉग्निटो मोड — केवल RAM, कोई कैश सहेजा नहीं गया",
+    "status_zero_trace": "इन्कॉग्निटो: ज़ीरो-ट्रेस तैयार"
   },
   "images": {
     "url_card_title": "छवि और गैलरी URL",

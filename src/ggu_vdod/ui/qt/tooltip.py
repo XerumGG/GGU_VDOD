@@ -25,6 +25,8 @@ class SmoothAnimatedToolTip(QFrame):
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
 
+        self._applying_theme = False
+        self._last_qss = ""
         self._apply_theme_colors()
 
         # Subtle Drop Shadow Effect
@@ -41,27 +43,30 @@ class SmoothAnimatedToolTip(QFrame):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide_tooltip)
 
-    def _apply_theme_colors(self):
+    def _apply_theme_colors(self, theme=None):
         """Style the tooltip from the active theme or QApplication palette."""
-        app = QApplication.instance()
-        theme_data = app.property("ggu_theme") if app is not None else None
-        if isinstance(theme_data, dict):
-            tokens = theme_palette_tokens(theme_data)
-            bg = tokens["panel_bg"]
-            fg = tokens["text"]
-            border = tokens["border_strong"]
-        else:
-            pal = app.palette() if app is not None else self.palette()
-            bg = pal.color(QPalette.ColorRole.ToolTipBase).name()
-            fg = pal.color(QPalette.ColorRole.ToolTipText).name()
-            border = pal.color(QPalette.ColorRole.Mid).name()
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            app = QApplication.instance()
+            theme_data = theme if isinstance(theme, dict) else (app.property("ggu_theme") if app is not None else None)
+            if isinstance(theme_data, dict):
+                tokens = theme_palette_tokens(theme_data)
+                bg = tokens["panel_bg"]
+                fg = tokens["text"]
+                border = tokens["border_strong"]
+            else:
+                pal = app.palette() if app is not None else self.palette()
+                bg = pal.color(QPalette.ColorRole.ToolTipBase).name()
+                fg = pal.color(QPalette.ColorRole.ToolTipText).name()
+                border = pal.color(QPalette.ColorRole.Mid).name()
 
-        app_font = app.font() if app is not None else self.font()
-        font_family = (app_font.family() or "Segoe UI").replace("'", "")
-        pt_size = max(8, (app_font.pointSize() if app_font.pointSize() > 0 else 10) - 1)
+            app_font = app.font() if app is not None else self.font()
+            font_family = (app_font.family() or "Segoe UI").replace("'", "")
+            pt_size = max(8, (app_font.pointSize() if app_font.pointSize() > 0 else 10) - 1)
 
-        self.setStyleSheet(
-            f"""
+            qss = f"""
             QFrame#ToolTipFrame {{
                 background-color: {bg};
                 color: {fg};
@@ -76,7 +81,11 @@ class SmoothAnimatedToolTip(QFrame):
                 padding: 4px 8px;
             }}
             """
-        )
+            if qss != getattr(self, "_last_qss", ""):
+                self._last_qss = qss
+                self.setStyleSheet(qss)
+        finally:
+            self._applying_theme = False
 
     def _disconnect_fade_finished(self):
         """Disconnect pending fade-out finish slots before starting a new transition."""
@@ -86,6 +95,21 @@ class SmoothAnimatedToolTip(QFrame):
                 self._fade_anim.finished.disconnect(self._on_fade_out_finished)
             except (RuntimeError, TypeError):
                 pass
+
+    def refresh_theme(self, theme=None):
+        self._apply_theme_colors(theme)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (
+            not getattr(self, "_applying_theme", False)
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
+        ):
+            self._apply_theme_colors()
 
     @classmethod
     def get_instance(cls):

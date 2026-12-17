@@ -162,12 +162,15 @@ class MailpitTestInboxWidget(QWidget):
     def _theme_colors(self) -> dict:
         return normalize_theme(self._active_theme())
 
-    def _apply_theme_styles(self):
+    def refresh_theme(self, theme=None):
+        self._apply_theme_styles(theme)
+
+    def _apply_theme_styles(self, theme=None):
         if getattr(self, "_applying_theme", False):
             return
         self._applying_theme = True
         try:
-            active_theme = self._active_theme()
+            active_theme = normalize_theme(theme) if isinstance(theme, dict) else self._active_theme()
             colors = normalize_theme(active_theme)
             tokens = theme_palette_tokens(active_theme)
             if hasattr(self, "header_icon_lbl"):
@@ -193,7 +196,7 @@ class MailpitTestInboxWidget(QWidget):
                 ("open_link_btn", "external_link", tokens["text"]),
                 ("refresh_btn", "update", tokens["text"]),
                 ("open_webui_btn", "external_link", tokens["text"]),
-                ("clear_btn", "trash", colors["warning"]),
+                ("clear_btn", "trash", tokens["warning"]),
             ):
                 btn = getattr(self, attr, None)
                 if btn is not None:

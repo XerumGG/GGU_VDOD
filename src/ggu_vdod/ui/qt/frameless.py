@@ -245,9 +245,11 @@ class CustomTitleBar(TitleBarBase):
             )
             self._refresh_theme_combo_icons(active_theme)
 
-            hover_bg = QColor(0, 0, 0, 20) if tokens["is_light"] else QColor(255, 255, 255, 22)
-            pressed_bg = QColor(0, 0, 0, 38) if tokens["is_light"] else QColor(255, 255, 255, 38)
             normal_fg = QColor(tokens["text"])
+            hover_bg = QColor(normal_fg)
+            hover_bg.setAlpha(20 if tokens["is_light"] else 22)
+            pressed_bg = QColor(normal_fg)
+            pressed_bg.setAlpha(38)
 
             for btn in (self.minBtn, self.maxBtn):
                 btn.setNormalColor(normal_fg)

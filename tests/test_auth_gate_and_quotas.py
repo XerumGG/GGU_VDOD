@@ -11,8 +11,19 @@ import sys
 import threading
 import time
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+
+def _future_iso(hours: float = 6.0) -> str:
+    dt = datetime.now(timezone.utc) + timedelta(hours=hours)
+    return dt.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _past_iso(hours: float = 2.0) -> str:
+    dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return dt.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 import httpx
 import pytest
@@ -252,7 +263,7 @@ def test_dpapi_vault_roundtrip_signout_and_private_mode(tmp_path):
         subscription_status="inactive",
     )
     quotas = {
-        "videos": QuotaBucket(bucket="videos", used=2, limit=10, remaining=8, resets_at="2026-12-13T00:00:00Z")
+        "videos": QuotaBucket(bucket="videos", used=2, limit=10, remaining=8, resets_at=_future_iso(6))
     }
 
     try:
@@ -328,7 +339,7 @@ def test_supabase_client_retries_and_endpoints():
             return httpx.Response(
                 200,
                 json=[
-                    {"bucket": "videos", "used": 3, "limit": 10, "remaining": 7, "resets_at": "2026-12-13T00:00:00Z"}
+                    {"bucket": "videos", "used": 3, "limit": 10, "remaining": 7, "resets_at": _future_iso(6)}
                 ],
             )
         if path == "/rest/v1/rpc/consume_quota":
@@ -338,7 +349,7 @@ def test_supabase_client_retries_and_endpoints():
                 return httpx.Response(404, json={"code": "PGRST202", "message": "signature mismatch"})
             return httpx.Response(
                 200,
-                json={"bucket": "videos", "used": 4, "limit": 10, "remaining": 6, "resets_at": "2026-12-13T00:00:00Z"},
+                json={"bucket": "videos", "used": 4, "limit": 10, "remaining": 6, "resets_at": _future_iso(6)},
             )
         return httpx.Response(404, json={"message": "not found"})
 
@@ -508,11 +519,12 @@ def test_3_tier_entitlements_and_quotas():
     assert free_ok.check_theme("Midnight Blue").allowed is True
 
     # FREE with exhausted video quota
+    future_reset = _future_iso(6)
     free_empty = EntitlementEngine(
         tier=AccountTier.FREE,
         quotas={
             "videos": QuotaBucket(
-                "videos", used=10, limit=10, remaining=0, resets_at="2026-12-13T12:00:00Z"
+                "videos", used=10, limit=10, remaining=0, resets_at=future_reset
             )
         },
     )
@@ -520,7 +532,7 @@ def test_3_tier_entitlements_and_quotas():
     assert dec_q.allowed is False
     assert dec_q.reason == GateReason.QUOTA_EXHAUSTED
     assert dec_q.badge == "lock"
-    assert dec_q.resets_at == "2026-12-13T12:00:00Z"
+    assert dec_q.resets_at == future_reset
 
     # PRO
     pro = EntitlementEngine(tier=AccountTier.PRO)
@@ -660,7 +672,7 @@ def test_main_window_header_pill_popover_and_quality_badges(qt_app, tmp_path):
         )
         prof = UserProfile(id="u-free", email="free@example.com", display_name="Maya", plan_tier="free")
         quotas = {
-            "videos": QuotaBucket("videos", used=10, limit=10, remaining=0, resets_at="2026-12-13T00:00:00Z")
+            "videos": QuotaBucket("videos", used=10, limit=10, remaining=0, resets_at=_future_iso(6))
         }
         store.save(sess, prof, quotas)
         assert svc.try_restore_session(refresh_in_background=False) == AuthState.SIGNED_IN
@@ -1133,6 +1145,411 @@ def test_app_lifecycle_theme_guest_signin_signout_and_popover_actions(qt_app, tm
         assert res is False
         assert sign_in_calls == [True]
     finally:
+        win._force_quit = True
+        win.close()
+        win.deleteLater()
+        qt_app.processEvents()
+
+
+def test_quota_xerumgg_repro_two_of_ten_allowed_and_column_aliases(tmp_path):
+    """Regression: Free user at 2/10 videos (with omitted limit/remaining/resets_at) is NEVER blocked."""
+    from ggu_vdod.auth.entitlements import EntitlementEngine, format_reset_countdown
+    from ggu_vdod.auth.models import (
+        AccountTier,
+        AuthSession,
+        AuthState,
+        GateReason,
+        QuotaBucket,
+        UserProfile,
+    )
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    win_start_pg = (now_dt - timedelta(hours=5, minutes=15)).strftime("%Y-%m-%d %H:%M:%S+00")
+    expired_start_pg = (now_dt - timedelta(hours=30)).strftime("%Y-%m-%d %H:%M:%S+00")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/usage_quotas":
+            # Real PostgREST schema: omits limit/remaining/resets_at, uses used_count & window_start,
+            # plus an older expired duplicate row for videos that must be ignored in favor of the active window.
+            return httpx.Response(
+                200,
+                json=[
+                    {"bucket": "videos", "used_count": 10, "window_start": expired_start_pg},
+                    {"bucket": "videos", "used_count": 2, "window_start": win_start_pg},
+                    {"bucket_name": "images", "count": 5, "window_started_at": win_start_pg},
+                    {"quota_bucket": "conversions", "usage_count": 1, "window_start": win_start_pg},
+                ],
+            )
+        if request.url.path == "/rest/v1/profiles":
+            return httpx.Response(
+                200,
+                json=[{"id": "u-xerum", "email": "xerum@example.com", "display_name": "XerumGG", "plan_tier": "free"}],
+            )
+        return httpx.Response(200, json={})
+
+    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
+    client = SupabaseClient(
+        cfg.url,
+        cfg.anon_key,
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
+        retry_backoff=0.0,
+    )
+    now_ts = int(now_dt.timestamp())
+    sess = AuthSession("tok-x", "ref-x", now_ts + 3600, "u-xerum", "xerum@example.com", "email", now_ts)
+    prof = UserProfile("u-xerum", "xerum@example.com", "XerumGG", plan_tier="free")
+
+    fetched = client.fetch_quotas(sess, now=now_dt)
+    assert fetched["videos"].used == 2
+    assert fetched["videos"].limit == 10
+    assert fetched["videos"].remaining == 8
+    assert fetched["videos"].resets_at is not None
+    assert fetched["images"].used == 5 and fetched["images"].remaining == 25
+    assert fetched["conversions"].used == 1 and fetched["conversions"].remaining == 14
+
+    # 720p single video download MUST be allowed (never triggers QUOTA_EXHAUSTED / "24h 0m")
+    eng = EntitlementEngine(tier=AccountTier.FREE, quotas=fetched, now=now_dt)
+    dec_720 = eng.check_video_download("720p", item_count=1, single_only=True, max_concurrent=1)
+    assert dec_720.allowed is True
+    assert dec_720.reason == GateReason.ALLOWED
+
+    # Corrupted cached vault with used=2, limit=10, remaining=0 self-heals on restore
+    vault = tmp_path / "corrupt_vault.dpapi"
+    store = TokenStore(vault_path=vault)
+    store.save(
+        sess,
+        prof,
+        {"videos": QuotaBucket("videos", used=2, limit=10, remaining=0, resets_at=_future_iso(12))},
+    )
+    svc = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store)
+    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+    assert svc.quotas["videos"].used == 2
+    assert svc.quotas["videos"].remaining == 8
+    assert svc.entitlements.check_video_download("720p").allowed is True
+
+    # Real format_reset_countdown output: accurate remaining time, never falsely "24h 0m"
+    assert format_reset_countdown(None, now=now_dt) == "up to 24h"
+    assert format_reset_countdown("not-a-timestamp", now=now_dt) == "up to 24h"
+    assert format_reset_countdown(_past_iso(1), now=now_dt) == "soon"
+    future_5h30 = (now_dt + timedelta(hours=5, minutes=30, seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert format_reset_countdown(future_5h30, now=now_dt) == "5h 30m"
+    future_42m = (now_dt + timedelta(minutes=42, seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert format_reset_countdown(future_42m, now=now_dt) == "42m"
+    assert format_reset_countdown(fetched["videos"].resets_at, now=now_dt) == "18h 45m"
+
+
+def test_quota_expired_window_auto_reset_and_rpc_shapes(tmp_path):
+    """Expired 24h rolling windows auto-reset to 0/limit, and consume_quota parses dict/list/nested/denied shapes."""
+    from ggu_vdod.auth.entitlements import EntitlementEngine
+    from ggu_vdod.auth.models import AccountTier, AuthSession, AuthState, QuotaBucket, UserProfile
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseAuthError, SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    past_reset = (now_dt - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    future_reset = (now_dt + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Expired 10/10 bucket automatically resets to 0/10 and allows downloads
+    expired_qb = QuotaBucket("videos", used=10, limit=10, remaining=0, resets_at=past_reset)
+    assert expired_qb.is_expired(now=now_dt) is True
+    assert expired_qb.is_exhausted is False
+    norm = expired_qb.normalized(default_limit=10, now=now_dt)
+    assert norm.used == 0 and norm.limit == 10 and norm.remaining == 10 and norm.resets_at is None
+
+    eng = EntitlementEngine(tier=AccountTier.FREE, quotas={"videos": expired_qb}, now=now_dt)
+    assert eng.check_quota("videos", 1, now=now_dt).allowed is True
+    assert eng.quotas["videos"].used == 0 and eng.quotas["videos"].remaining == 10
+
+    # 2. Vault syncs expired window automatically on AuthService.get_quotas()
+    vault = tmp_path / "expired_vault.dpapi"
+    store = TokenStore(vault_path=vault)
+    now_ts = int(now_dt.timestamp())
+    sess = AuthSession("tok", "ref", now_ts + 3600, "u-exp", "exp@example.com", "email", now_ts)
+    prof = UserProfile("u-exp", "exp@example.com", "ExpUser", plan_tier="free")
+    store.save(sess, prof, {"videos": expired_qb})
+    svc = reset_auth_service_for_tests(unlocked=False, token_store=store)
+    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+    q_now = svc.get_quotas(now=now_ts)
+    assert q_now["videos"].used == 0 and q_now["videos"].remaining == 10
+
+    # 3. consume_quota RPC response shapes: list, nested data dict, explicit allowed=False, incomplete payload
+    rpc_responses: list[httpx.Response] = [
+        # 1-element list with window_start instead of resets_at
+        httpx.Response(
+            200,
+            json=[{"bucket": "videos", "used_count": 3, "window_start": now_dt.strftime("%Y-%m-%d %H:%M:%S+00")}],
+        ),
+        # Nested {"data": {...}} dict response
+        httpx.Response(
+            200,
+            json={"ok": True, "data": {"bucket_name": "videos", "count": 4, "quota_limit": 10, "reset_at": future_reset}},
+        ),
+        # Explicit denial {"allowed": False}
+        httpx.Response(200, json={"allowed": False, "window_ends_at": future_reset}),
+        # Incomplete counter-less payload -> raises INCOMPLETE_QUOTA_PAYLOAD (is_transient=True)
+        httpx.Response(200, json={"status": "ok"}),
+    ]
+
+    def _rpc_handler(_request: httpx.Request) -> httpx.Response:
+        return rpc_responses.pop(0)
+
+    client = SupabaseClient(
+        "https://example.supabase.co",
+        "anon",
+        client=httpx.Client(transport=httpx.MockTransport(_rpc_handler)),
+        retry_backoff=0.0,
+    )
+    qb_list = client.consume_quota(sess, "videos", amount=1, limit=10)
+    assert qb_list.used == 3 and qb_list.limit == 10 and qb_list.remaining == 7 and qb_list.resets_at is not None
+
+    qb_nested = client.consume_quota(sess, "videos", amount=1, limit=10)
+    assert qb_nested.used == 4 and qb_nested.remaining == 6 and qb_nested.resets_at == future_reset
+
+    qb_denied = client.consume_quota(sess, "videos", amount=1, limit=10)
+    assert qb_denied.used == 10 and qb_denied.remaining == 0 and qb_denied.resets_at == future_reset
+
+    with pytest.raises(SupabaseAuthError) as exc_info:
+        client.consume_quota(sess, "videos", amount=1, limit=10)
+    assert exc_info.value.error_code == "INCOMPLETE_QUOTA_PAYLOAD"
+    assert exc_info.value.is_transient is True
+
+
+def test_consume_quota_401_token_refresh_retry_and_transient_error_safety(tmp_path):
+    """401 on consume_quota refreshes access_token and retries; transient/incomplete errors never exhaust 2/10."""
+    from ggu_vdod.auth.models import AuthSession, AuthState, QuotaBucket, UserProfile
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+
+    now_ts = int(time.time())
+    future_reset = _future_iso(10)
+    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
+    prof = UserProfile("u-retry", "retry@example.com", "RetryUser", plan_tier="free")
+
+    # Part A: 401 on first consume_quota -> refreshes token (preserving refresh_token) -> retries and succeeds
+    calls = {"rpc_tokens": [], "refresh": 0}
+
+    def _handler_401(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/consume_quota":
+            auth_hdr = request.headers.get("Authorization", "")
+            calls["rpc_tokens"].append(auth_hdr)
+            if auth_hdr == "Bearer stale-jwt":
+                return httpx.Response(401, json={"message": "JWT expired"})
+            return httpx.Response(
+                200,
+                json={"bucket": "videos", "used": 3, "limit": 10, "remaining": 7, "resets_at": future_reset},
+            )
+        if request.url.path == "/auth/v1/token":
+            calls["refresh"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "fresh-jwt",
+                    "expires_in": 3600,
+                    "user": {"id": "u-retry", "email": "retry@example.com"},
+                },
+            )
+        return httpx.Response(200, json=[])
+
+    store1 = TokenStore(vault_path=tmp_path / "vault_401.dpapi")
+    store1.save(
+        AuthSession("stale-jwt", "keep-refresh-tok", now_ts + 3600, "u-retry", "retry@example.com", "email", now_ts),
+        prof,
+        {"videos": QuotaBucket("videos", used=2, limit=10, remaining=8, resets_at=future_reset)},
+    )
+    client1 = SupabaseClient(
+        cfg.url, cfg.anon_key, client=httpx.Client(transport=httpx.MockTransport(_handler_401)), retry_backoff=0.0
+    )
+    svc1 = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client1, token_store=store1)
+    assert svc1.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+
+    updated = svc1.consume_quota("videos", 1)
+    assert calls["refresh"] == 1
+    assert calls["rpc_tokens"] == ["Bearer stale-jwt", "Bearer fresh-jwt"]
+    assert updated.used == 3 and updated.remaining == 7
+    assert svc1.session is not None
+    assert svc1.session.access_token == "fresh-jwt"
+    assert svc1.session.refresh_token == "keep-refresh-tok"
+
+    # Part B: Transient 500 RPC error on 2/10 user does NOT falsely exhaust quota
+    def _handler_500(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/consume_quota":
+            return httpx.Response(500, json={"message": "Internal server error"})
+        return httpx.Response(200, json=[])
+
+    store2 = TokenStore(vault_path=tmp_path / "vault_500.dpapi")
+    store2.save(
+        AuthSession("live-jwt", "ref-2", now_ts + 3600, "u-retry", "retry@example.com", "email", now_ts),
+        prof,
+        {"videos": QuotaBucket("videos", used=2, limit=10, remaining=8, resets_at=future_reset)},
+    )
+    client2 = SupabaseClient(
+        cfg.url, cfg.anon_key, client=httpx.Client(transport=httpx.MockTransport(_handler_500)), retry_backoff=0.0
+    )
+    svc2 = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client2, token_store=store2)
+    assert svc2.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+
+    optimistic = svc2.consume_quota("videos", 1)
+    assert optimistic.used == 3
+    assert optimistic.limit == 10
+    assert optimistic.remaining == 7
+    assert optimistic.resets_at == future_reset
+    assert svc2.entitlements.check_video_download("720p").allowed is True
+
+
+def test_account_popover_live_quota_countdown_and_refresh(qt_app, tmp_path):
+    """AccountPopover shows real countdown for active buckets, hides at 0, and silently refreshes."""
+    from ggu_vdod.auth.models import AuthSession, AuthState, QuotaBucket, UserProfile
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+    from ggu_vdod.ui.qt.account_popover import AccountPopover
+
+    future_7h = _future_iso(7.25)
+    now_ts = int(time.time())
+    fetch_count = {"quotas": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/profiles":
+            return httpx.Response(
+                200,
+                json=[{"id": "u-pop", "email": "pop@example.com", "display_name": "PopUser", "plan_tier": "free"}],
+            )
+        if request.url.path == "/rest/v1/usage_quotas":
+            fetch_count["quotas"] += 1
+            return httpx.Response(
+                200,
+                json=[
+                    {"bucket": "videos", "used_count": 3, "resets_at": future_7h},
+                    {"bucket": "images", "used_count": 0, "resets_at": None},
+                ],
+            )
+        return httpx.Response(200, json={})
+
+    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
+    client = SupabaseClient(
+        cfg.url, cfg.anon_key, client=httpx.Client(transport=httpx.MockTransport(_handler)), retry_backoff=0.0
+    )
+    store = TokenStore(vault_path=tmp_path / "pop_live.dpapi")
+    store.save(
+        AuthSession("tok-p", "ref-p", now_ts + 3600, "u-pop", "pop@example.com", "email", now_ts),
+        UserProfile("u-pop", "pop@example.com", "PopUser", plan_tier="free"),
+        {
+            "videos": QuotaBucket("videos", used=2, limit=10, remaining=8, resets_at=future_7h),
+            "images": QuotaBucket("images", used=0, limit=30, remaining=30, resets_at=None),
+        },
+    )
+    svc = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store)
+    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+
+    pop = AccountPopover(svc)
+    try:
+        pop.show()
+        qt_app.processEvents()
+        assert pop.videos_meter.value_lbl.text() == "2/10"
+        assert pop.videos_meter.reset_lbl.isHidden() is False
+        assert "7h" in pop.videos_meter.reset_lbl.text()
+        assert "24h 0m" not in pop.videos_meter.reset_lbl.text()
+        assert pop.images_meter.value_lbl.text() == "0/30"
+        assert pop.images_meter.reset_lbl.isHidden() is True
+
+        # Silent refresh updates meter live from Supabase
+        pop.trigger_silent_refresh(min_interval_seconds=0.0)
+        deadline = time.monotonic() + 3.0
+        while pop.videos_meter.value_lbl.text() != "3/10" and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.01)
+        assert fetch_count["quotas"] == 1
+        assert pop.videos_meter.value_lbl.text() == "3/10"
+        assert "7h" in pop.videos_meter.reset_lbl.text()
+    finally:
+        pop.close()
+        pop.deleteLater()
+        qt_app.processEvents()
+
+
+def test_main_window_free_two_of_ten_start_download_allowed_not_blocked(qt_app, tmp_path):
+    """End-to-end QtMainWindow._start_download() for Free user at 2/10 videos allows 720p download & consumes once."""
+    from types import SimpleNamespace
+
+    from ggu_vdod.auth.models import AuthSession, AuthState, QuotaBucket, UserProfile
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+    from ggu_vdod.ui.qt.main_window import QtMainWindow
+
+    future_6h = _future_iso(6)
+    now_ts = int(time.time())
+    rpc_calls = {"count": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/consume_quota":
+            rpc_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={"bucket": "videos", "used": 3, "limit": 10, "remaining": 7, "resets_at": future_6h},
+            )
+        return httpx.Response(200, json=[])
+
+    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
+    client = SupabaseClient(
+        cfg.url, cfg.anon_key, client=httpx.Client(transport=httpx.MockTransport(_handler)), retry_backoff=0.0
+    )
+    store = TokenStore(vault_path=tmp_path / "mw_2_10.dpapi")
+    store.save(
+        AuthSession("tok-mw", "ref-mw", now_ts + 3600, "u-xerum-mw", "xerum@example.com", "email", now_ts),
+        UserProfile("u-xerum-mw", "xerum@example.com", "XerumGG", plan_tier="free"),
+        {
+            "videos": QuotaBucket("videos", used=2, limit=10, remaining=8, resets_at=future_6h),
+            "images": QuotaBucket("images", used=5, limit=30, remaining=25, resets_at=future_6h),
+            "conversions": QuotaBucket("conversions", used=1, limit=15, remaining=14, resets_at=future_6h),
+        },
+    )
+    svc = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store)
+    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+
+    with patch.object(QtMainWindow, "_run_scheduled_update_check", lambda _self: None):
+        win = QtMainWindow(
+            settings={
+                "last_update_check": now_ts,
+                "quality": "720p",
+                "output_format": "mov",
+                "output_dir": str(tmp_path),
+            },
+            persist_settings=False,
+        )
+    try:
+        scheduled_timer = getattr(win, "_scheduled_update_timer", None)
+        if scheduled_timer is not None:
+            scheduled_timer.stop()
+        win.url_text.setPlainText("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        win.video_radio.setChecked(True)
+        win.quality_combo.setCurrentText("720p")
+
+        fake_worker = MagicMock()
+        fake_worker.isRunning.return_value = False
+        with (
+            patch.object(win, "_check_gate_or_prompt") as gate_spy,
+            patch.object(win, "_ensure_cookie_file_consent", return_value=True),
+            patch("shutil.disk_usage", return_value=SimpleNamespace(free=10 * 1024 * 1024 * 1024)),
+            patch("ggu_vdod.ui.qt.main_window.QtDownloadWorker", return_value=fake_worker),
+        ):
+            win._start_download()
+
+        gate_spy.assert_not_called()
+        fake_worker.start.assert_called_once()
+        assert rpc_calls["count"] == 1
+        assert svc.quotas["videos"].used == 3
+        assert svc.quotas["videos"].remaining == 7
+    finally:
+        win._download_worker = None
         win._force_quit = True
         win.close()
         win.deleteLater()

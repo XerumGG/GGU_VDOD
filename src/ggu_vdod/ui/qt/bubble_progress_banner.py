@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import math
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QLinearGradient,
@@ -394,6 +394,14 @@ class BubbleProgressBanner(QFrame):
 
         self._update_summary_style(tokens)
         self.update()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event is not None and event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        ):
+            self.refresh_theme()
 
     def retranslate_ui(self) -> None:
         """Refresh translated route/waiting strings."""

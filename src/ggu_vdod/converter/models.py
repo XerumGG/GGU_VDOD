@@ -51,6 +51,8 @@ class FileFormat:
     aliases: tuple[str, ...] = ()
     is_lossless: bool = False
     is_popular: bool = False
+    is_intermediate: bool = True
+    is_dead_end: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,7 @@ class ConversionEdge:
     supports_gpu: bool = False
     is_remux: bool = False
     is_lossless: bool = False
+    is_wrapper: bool = False
 
     @property
     def src_ext(self) -> str:

@@ -204,7 +204,7 @@ class ConversionPipeline:
             resolved_src = sniff_format(src, registry=self._registry)
         resolved_src = self._registry.resolve_alias(resolved_src) or resolved_src
 
-        resolved_dst = canon_ext(dst_ext or opts.get("dst_ext") or dst.suffix)
+        resolved_dst = canon_ext(dst_ext or opts.get("dst_ext") or self._registry.resolve_path_ext(dst))
         resolved_dst = self._registry.resolve_alias(resolved_dst) or resolved_dst
 
         if not resolved_src or not resolved_dst:

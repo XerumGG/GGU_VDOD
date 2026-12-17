@@ -42,7 +42,6 @@ from ...services.i18n import i18n, t
 from .icons import themed_icon
 from .theme import (
     MIN_FONT_SIZE,
-    _blend_hex,
     _contrast_ratio,
     app_font_tokens,
     normalize_theme,
@@ -1194,7 +1193,9 @@ class AdvancedOptionsDrawer(QWidget):
         self._applying_theme = True
         try:
             active_theme, tokens = _active_tokens(theme)
-            scrim_bg = "rgba(15, 23, 42, 95)" if tokens["is_light"] else "rgba(0, 0, 0, 140)"
+            scrim_base = QColor(tokens["text"] if tokens["is_light"] else tokens["log_background"])
+            scrim_alpha = 95 if tokens["is_light"] else 165
+            scrim_bg = f"rgba({scrim_base.red()}, {scrim_base.green()}, {scrim_base.blue()}, {scrim_alpha})"
             self.scrim.setStyleSheet(f"background: {scrim_bg}; border: none;")
 
             self._tab_bar_frame.setStyleSheet(
@@ -1216,7 +1217,7 @@ class AdvancedOptionsDrawer(QWidget):
             self.close_icon_btn.setIcon(
                 themed_icon("close", theme=active_theme, color=tokens["text"], size=16)
             )
-            done_icon_color = _blend_hex(tokens["accent_fg"], tokens["accent"], 0.04)
+            done_icon_color = tokens["accent_fg"]
             self.done_btn.setIcon(
                 themed_icon("check", theme=active_theme, color=done_icon_color, size=15)
             )

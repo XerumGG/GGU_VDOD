@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#141 ডেভেলপমেন্ট বিল্ড : v0.4.9",
+    "dev_build": "#142 ডেভেলপমেন্ট বিল্ড : v0.5.0",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} ধাপ · {engines} ({device})",
     "route_step_plural_hw": "{steps} ধাপ · {engines} ({device})",
     "tab_queue_base": "রূপান্তর কিউ",
-    "tab_log_base": "ইঞ্জিন লগ"
+    "tab_log_base": "ইঞ্জিন লগ",
+    "cat_spreadsheet": "স্প্রেডশিট",
+    "cat_presentation": "স্লাইড",
+    "cat_font": "ফন্ট",
+    "cat_3d": "3D",
+    "cat_database": "ডাটাবেস",
+    "cat_text": "টেক্সট",
+    "cat_code": "কোড",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "আপনার ফিল্টারের সাথে কোনো রূপান্তরযোগ্য ফরম্যাট মেলেনি।",
+    "convert_btn_partial": "{total}টির মধ্যে {routable}টি ফাইল .{ext}-এ রূপান্তর করুন",
+    "convert_btn_unavailable": ".{ext}-এর জন্য উপলব্ধ নয়",
+    "route_preview_prefix": "রুট: {label}",
+    "route_batch_all": "{label} · {count}/{count} ফাইল প্রস্তুত",
+    "route_batch_partial": "{label} · {routable}/{total} ফাইল প্রস্তুত",
+    "route_none_selected": ".{src} থেকে .{dst}-এ কোনো রূপান্তর রুট নেই"
   },
   "history": {
     "title": "লোকাল ডাউনলোড হিস্ট্রি",
@@ -623,7 +638,8 @@
     "tooltip_on": "প্রাইভেট মোড (চালু) — কোনো ক্যাশ সংরক্ষিত হবে না",
     "status_indicator": "প্রাইভেট · কোনো ক্যাশ সংরক্ষিত নয়",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "ইনকগনিটো মোড — কেবল RAM-এ, কোনো ক্যাশ সংরক্ষিত হবে না"
+    "tooltip": "ইনকগনিটো মোড — কেবল RAM-এ, কোনো ক্যাশ সংরক্ষিত হবে না",
+    "status_zero_trace": "ইনকগনিটো: জিরো-ট্রেস প্রস্তুত"
   },
   "images": {
     "url_card_title": "ছবি এবং গ্যালারি URL",

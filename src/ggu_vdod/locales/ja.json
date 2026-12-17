@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - メディアダウンローダー＆コンバーター",
-    "dev_build": "#141 開発ビルド : v0.4.9",
+    "dev_build": "#142 開発ビルド : v0.5.0",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} ステップ · {engines} ({device})",
     "route_step_plural_hw": "{steps} ステップ · {engines} ({device})",
     "tab_queue_base": "変換キュー",
-    "tab_log_base": "エンジンログ"
+    "tab_log_base": "エンジンログ",
+    "cat_spreadsheet": "表計算",
+    "cat_presentation": "スライド",
+    "cat_font": "フォント",
+    "cat_3d": "3D",
+    "cat_database": "DB",
+    "cat_text": "テキスト",
+    "cat_code": "コード",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "フィルターに一致する変換先形式がありません。",
+    "convert_btn_partial": "{total} ファイル中 {routable} 件を .{ext} に変換",
+    "convert_btn_unavailable": ".{ext} には変換できません",
+    "route_preview_prefix": "ルート: {label}",
+    "route_batch_all": "{label} · {count}/{count} ファイル準備完了",
+    "route_batch_partial": "{label} · {routable}/{total} ファイル準備完了",
+    "route_none_selected": ".{src} から .{dst} への変換ルートがありません"
   },
   "history": {
     "title": "ローカルダウンロード履歴",
@@ -623,7 +638,8 @@
     "tooltip_on": "プライベートモード (オン) — キャッシュを保存しません",
     "status_indicator": "プライベート · キャッシュ保存なし",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "シークレットモード — RAM のみ、キャッシュは保存されません"
+    "tooltip": "シークレットモード — RAM のみ、キャッシュは保存されません",
+    "status_zero_trace": "シークレット: ゼロトレース準備完了"
   },
   "images": {
     "url_card_title": "画像・ギャラリーURL",

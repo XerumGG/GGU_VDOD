@@ -38,7 +38,7 @@ _EXTRA_CATEGORIES: dict[str, str] = {
 _CATALOG_CATEGORIES: dict[str, str] = {spec.ext: spec.category for spec in TARGET_CATALOG}
 
 _MEDIA_CATEGORIES = frozenset({"Video", "Audio"})
-_TEXT_EXTS = frozenset({"MD", "JSON", "CSV", "XML", "HTML", "TXT", "SVG"})
+_TEXT_EXTS = frozenset({"MD", "JSON", "CSV", "XML", "HTML", "TXT", "SVG", "YAML", "TOML", "INI", "SRT", "VTT", "ASS", "LRC", "RTF", "SQL", "ICS", "VCF"})
 
 
 class _DefaultProbeCachePolicy:
@@ -326,7 +326,7 @@ def probe_file(
     if p.is_file():
         if category == "Image":
             width, height = _probe_image_dimensions(p)
-        elif ext in _TEXT_EXTS or category == "Data":
+        elif ext in _TEXT_EXTS or category in {"Data", "Text", "Code"}:
             text_snippet = _read_text_snippet(p, max_bytes=1024)
 
         if run_ffprobe and (category in _MEDIA_CATEGORIES or ext == "GIF"):

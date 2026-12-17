@@ -1,6 +1,7 @@
 """Tests for packaging, build scripts, CI workflow, and version synchronization."""
 
 import ast
+import importlib.util
 from pathlib import Path
 import re
 import sys
@@ -133,6 +134,24 @@ class PackagingAndVersionTests(unittest.TestCase):
                 self.assertEqual(analysis_kwargs["pathex"], ["src"])
                 self.assertIn("ggu_vdod.ui.qt.update_banner", analysis_kwargs["hiddenimports"])
                 self.assertIn("ggu_vdod.download.model", analysis_kwargs["hiddenimports"])
+
+                # Every converter module and every declared hiddenimport must be valid/present
+                conv_root = SOURCE_ROOT / "ggu_vdod" / "converter"
+                conv_modules = []
+                for py_path in sorted(conv_root.rglob("*.py")):
+                    rel = py_path.relative_to(SOURCE_ROOT).with_suffix("")
+                    parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
+                    conv_modules.append(".".join(parts))
+                hidden = set(analysis_kwargs["hiddenimports"])
+                missing_conv = [m for m in conv_modules if m not in hidden]
+                self.assertEqual(missing_conv, [], f"Converter modules missing from GGU_VDOD.spec: {missing_conv}")
+
+                missing_specs = [
+                    m for m in analysis_kwargs["hiddenimports"]
+                    if m not in {"PySide6", "yt_dlp", "curl_cffi", "qframelesswindow"}
+                    and importlib.util.find_spec(m) is None
+                ]
+                self.assertEqual(missing_specs, [], f"Invalid/unresolvable hiddenimports in GGU_VDOD.spec: {missing_specs}")
                 self.assertTrue(
                     any("locales" in src and dest == "ggu_vdod/locales" for src, dest in analysis_kwargs["datas"])
                 )

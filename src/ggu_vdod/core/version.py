@@ -1,9 +1,9 @@
 """Single source of truth for development build identification."""
 
 MAJOR = 0
-MINOR = 4
-PATCH = 9
-BUILD = 141
+MINOR = 5
+PATCH = 0
+BUILD = 142
 
 PACKAGE_VERSION = f"{MAJOR}.{MINOR}.{PATCH}"
 DEVELOPMENT_BUILD_LABEL = f"#{BUILD:03d} Development build : v{PACKAGE_VERSION}"

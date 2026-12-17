@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import sys
-import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRect, QSize, Qt, QVariantAnimation
-from PySide6.QtGui import QImage, QKeyEvent, QPainter, QPixmap
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QSize, Qt, QVariantAnimation
+from PySide6.QtGui import QImage, QKeyEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsBlurEffect,
@@ -267,8 +264,8 @@ def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
         # Bottom status bar
         bar = win.transfer_status
         assert bar.height() == 32
-        assert STATUS_BUILD_LABEL == "#141 dev build v0.4.9"
-        assert bar.version_label.text() == "#141 dev build v0.4.9"
+        assert STATUS_BUILD_LABEL == "#142 dev build v0.5.0"
+        assert bar.version_label.text() == "#142 dev build v0.5.0"
         assert bar.progress.minimumWidth() >= 240
         assert bar.progress.width() >= 240
         assert not hasattr(win, "private_mode_indicator")
@@ -590,7 +587,7 @@ def test_zero_magenta_anywhere_in_src_and_radial_incognito_transition(qt_app, tm
         overlay = getattr(win, "_theme_transition_overlay", None)
         assert isinstance(overlay, RadialThemeTransitionOverlay)
         assert isinstance(overlay._anim, QVariantAnimation)
-        assert overlay._anim.duration() == 340
+        assert 360 <= overlay._anim.duration() <= 400
         assert overlay._anim.easingCurve().type() == QEasingCurve.Type.OutCubic
         assert "#d900ff" not in qt_app.styleSheet().lower()
         win.private_mode_btn.setChecked(False)

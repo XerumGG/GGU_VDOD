@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
@@ -360,12 +361,13 @@ class _QuotaMeterRow(QWidget):
             self.bar.setValue(100)
             self.reset_lbl.hide()
             return
+        bucket = bucket.normalized()
         limit = max(1, int(bucket.limit))
         used = max(0, min(limit, int(bucket.used)))
         self.value_lbl.setText(f"{used}/{limit}")
         self.bar.setRange(0, limit)
         self.bar.setValue(used)
-        if bucket.resets_at:
+        if used > 0:
             countdown = format_reset_countdown(bucket.resets_at)
             self.reset_lbl.setText(
                 t("ameba_auth.quota_resets_in", "Resets in {time}", time=countdown)
@@ -391,6 +393,8 @@ class AccountPopover(QFrame):
         self._refresh_worker: _RefreshAccountWorker | None = None
         self._save_name_worker: _SaveNameWorker | None = None
         self._applying_theme = False
+        self._last_refresh_monotonic: float = 0.0
+        self._refresh_is_silent: bool = False
 
         self.setObjectName("AccountPopover")
         self.setWindowFlags(
@@ -522,7 +526,8 @@ class AccountPopover(QFrame):
             email = profile.email if profile else ""
             name = profile.display_name if profile else "AMEBA Pro"
             self.email_lbl.setText(email or name)
-            self.name_input.setText(name)
+            if not self.name_input.hasFocus():
+                self.name_input.setText(name)
             self.plan_badge_lbl.setText(t("ameba_auth.plan_pro", "PRO"))
             self.name_row_widget.show()
             self.refresh_btn.show()
@@ -532,7 +537,8 @@ class AccountPopover(QFrame):
             email = profile.email if profile else ""
             name = profile.display_name if profile else "AMEBA User"
             self.email_lbl.setText(email or name)
-            self.name_input.setText(name)
+            if not self.name_input.hasFocus():
+                self.name_input.setText(name)
             self.plan_badge_lbl.setText(t("ameba_auth.plan_free", "FREE"))
             self.name_row_widget.show()
             self.refresh_btn.show()
@@ -573,9 +579,27 @@ class AccountPopover(QFrame):
         self.show()
         self.raise_()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if _is_qt_valid(self):
+            self.refresh_from_service()
+
+    def trigger_silent_refresh(self, *, min_interval_seconds: float = 30.0) -> None:
+        """Kick off a throttled background quota/profile sync when opening the popover."""
+        if self._auth_service.session is None:
+            return
+        now = time.monotonic()
+        if (now - self._last_refresh_monotonic) < max(0.0, float(min_interval_seconds)):
+            return
+        self._start_refresh_worker(silent=True)
+
     def _trigger_refresh(self) -> None:
+        self._start_refresh_worker(silent=False)
+
+    def _start_refresh_worker(self, *, silent: bool) -> None:
         if self._refresh_worker is not None and self._refresh_worker.isRunning():
             return
+        self._refresh_is_silent = bool(silent)
         self.refresh_btn.setEnabled(False)
         worker = _RefreshAccountWorker(self._auth_service, parent=self)
         worker.completed.connect(self._on_refresh_done)
@@ -586,17 +610,25 @@ class AccountPopover(QFrame):
         worker.start()
 
     def _on_refresh_done(self, _profile, _quotas) -> None:
+        self._last_refresh_monotonic = time.monotonic()
         if _is_qt_valid(self):
             self.status_lbl.hide()
             self.refresh_from_service()
 
     def _on_refresh_failed(self, err: str) -> None:
+        if self._refresh_is_silent:
+            logger.debug("Silent account popover refresh deferred: %s", err)
+            if _is_qt_valid(self):
+                self.refresh_from_service()
+            return
         if _is_qt_valid(self):
             self.status_lbl.setText(err)
             self.status_lbl.show()
+            self.refresh_from_service()
             self.adjustSize()
 
     def _on_refresh_finished(self) -> None:
+        self._refresh_is_silent = False
         if _is_qt_valid(self):
             self.refresh_btn.setEnabled(True)
         self._refresh_worker = None

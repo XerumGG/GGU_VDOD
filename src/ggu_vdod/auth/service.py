@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from .models import (
     QuotaBucket,
     QuotaSnapshot,
     UserProfile,
+    format_quota_timestamp,
 )
 from .pkce_loopback import run_pkce_oauth_flow
 from .supabase_client import SupabaseAuthError, SupabaseClient
@@ -265,14 +267,55 @@ class AuthService:
                 return AccountTier.FREE
             return AccountTier.ANONYMOUS
 
+    def _normalize_cached_quotas_locked(
+        self,
+        *,
+        now: int | None = None,
+        persist: bool = False,
+    ) -> dict[str, QuotaBucket]:
+        """Normalize cached Free quotas against rolling 24h expiry, syncing vault if reset."""
+        if not self._quotas:
+            return {}
+        changed = False
+        normalized: dict[str, QuotaBucket] = {}
+        for name, qb in self._quotas.items():
+            default_limit = FREE_QUOTA_LIMITS.get(name)
+            norm = qb.normalized(default_limit=default_limit, now=now)
+            normalized[name] = norm
+            if (
+                norm.used != qb.used
+                or norm.limit != qb.limit
+                or norm.remaining != qb.remaining
+                or norm.resets_at != qb.resets_at
+            ):
+                changed = True
+        if changed:
+            self._quotas = normalized
+            if persist and self._session is not None:
+                try:
+                    self._token_store.save(self._session, self._profile, self._quotas)
+                except Exception as exc:
+                    logger.debug("Vault sync after quota normalization skipped: %s", exc)
+        return normalized
+
+    def get_quotas(self, *, now: int | None = None) -> dict[str, QuotaBucket]:
+        """Return expiry-aware normalized quota buckets for the active tier."""
+        with self._lock:
+            tier = self.tier
+            if tier == AccountTier.FREE:
+                self._normalize_cached_quotas_locked(now=now, persist=True)
+            anon_used, anon_resets = self._anon_usage_state(now=now)
+            return default_quota_buckets_for_tier(
+                tier,
+                self._quotas,
+                anon_used=anon_used,
+                anon_resets_at=anon_resets,
+                now=now,
+            )
+
     @property
     def quotas(self) -> dict[str, QuotaBucket]:
-        with self._lock:
-            return default_quota_buckets_for_tier(
-                self.tier,
-                self._quotas,
-                anon_used=self._anon_used_counts(),
-            )
+        return self.get_quotas()
 
     @property
     def quota_snapshot(self) -> QuotaSnapshot:
@@ -281,10 +324,15 @@ class AuthService:
     @property
     def entitlements(self) -> EntitlementEngine:
         with self._lock:
+            tier = self.tier
+            if tier == AccountTier.FREE:
+                self._normalize_cached_quotas_locked(persist=True)
+            anon_used, anon_resets = self._anon_usage_state()
             return EntitlementEngine(
-                tier=self.tier,
+                tier=tier,
                 quotas=self._quotas,
-                anon_used=self._anon_used_counts(),
+                anon_used=anon_used,
+                anon_resets_at=anon_resets,
             )
 
     def _anon_quota_path(self) -> Path:
@@ -318,14 +366,31 @@ class AuthService:
         except OSError:
             pass
 
-    def _anon_used_counts(self, *, now: int | None = None) -> dict[str, int]:
-        cutoff = (int(time.time()) if now is None else int(now)) - 86400
+    def _anon_usage_state(
+        self,
+        *,
+        now: int | None = None,
+    ) -> tuple[dict[str, int], dict[str, str | None]]:
+        current = int(time.time()) if now is None else int(now)
+        cutoff = current - 86400
         counts: dict[str, int] = {}
+        resets: dict[str, str | None] = {}
         for bucket in ANONYMOUS_QUOTA_LIMITS:
             raw = self._anon_timestamps.get(bucket, [])
             active = [ts for ts in raw if ts > cutoff]
             self._anon_timestamps[bucket] = active
             counts[bucket] = len(active)
+            if active:
+                oldest = min(active)
+                resets[bucket] = format_quota_timestamp(
+                    datetime.fromtimestamp(oldest + 86400, tz=timezone.utc)
+                )
+            else:
+                resets[bucket] = None
+        return counts, resets
+
+    def _anon_used_counts(self, *, now: int | None = None) -> dict[str, int]:
+        counts, _resets = self._anon_usage_state(now=now)
         return counts
 
     def try_restore_session(
@@ -357,7 +422,10 @@ class AuthService:
                 self._profile = profile or UserProfile.from_dict(
                     {"id": session.user_id, "email": session.email}
                 )
-                self._quotas = dict(quotas or {})
+                self._quotas = {
+                    k: v.normalized(default_limit=FREE_QUOTA_LIMITS.get(k), now=current)
+                    for k, v in (quotas or {}).items()
+                }
                 self._session_created_in_private = _is_private_mode() and not self._token_store.get_vault_path().is_file()
                 self._state = AuthState.SIGNED_IN
                 if refresh_in_background:
@@ -371,7 +439,10 @@ class AuthService:
                 self._profile = profile or UserProfile.from_dict(
                     {"id": session.user_id, "email": session.email}
                 )
-                self._quotas = dict(quotas or {})
+                self._quotas = {
+                    k: v.normalized(default_limit=FREE_QUOTA_LIMITS.get(k), now=current)
+                    for k, v in (quotas or {}).items()
+                }
                 self._session_created_in_private = _is_private_mode() and not self._token_store.get_vault_path().is_file()
                 self._state = AuthState.OFFLINE_GRACE
                 if refresh_in_background:
@@ -403,6 +474,48 @@ class AuthService:
         except Exception as exc:
             logger.debug("Background auth refresh error: %s", exc)
 
+    @staticmethod
+    def _refresh_access_token(client: SupabaseClient, session: AuthSession) -> AuthSession:
+        if not session.refresh_token:
+            raise SupabaseAuthError(
+                "Missing refresh token.", status_code=401, is_auth_invalid=True
+            )
+        refreshed = client.refresh_session(session.refresh_token)
+        if not refreshed.refresh_token:
+            refreshed.refresh_token = session.refresh_token
+        return refreshed
+
+    def _call_with_token_refresh(
+        self,
+        client: SupabaseClient,
+        session: AuthSession,
+        operation: Callable[[AuthSession], Any],
+    ) -> tuple[AuthSession, Any]:
+        """Execute *operation* with proactive refresh and a single 401 refresh-and-retry."""
+        active_session = session
+        refreshed_once = False
+        if active_session.is_expired() and active_session.refresh_token:
+            active_session = self._refresh_access_token(client, active_session)
+            refreshed_once = True
+        try:
+            return active_session, operation(active_session)
+        except SupabaseAuthError as exc:
+            if exc.is_auth_invalid and not refreshed_once and active_session.refresh_token:
+                active_session = self._refresh_access_token(client, active_session)
+                return active_session, operation(active_session)
+            raise
+
+    def _invalidate_session(self, reason: str) -> None:
+        with self._lock:
+            self._token_store.delete()
+            self._session = None
+            self._profile = None
+            self._quotas = {}
+            self._session_created_in_private = False
+            self._state = AuthState.SIGNED_OUT
+        self._emit("session_expired", str(reason))
+        self._emit("auth_state_changed", AuthState.SIGNED_OUT)
+
     def perform_silent_refresh(self, *, refresh_token_first: bool = True) -> AuthState:
         """Synchronously attempt silent token refresh + profile/quota sync.
 
@@ -420,35 +533,45 @@ class AuthService:
 
         try:
             active_session = current_session
+            refreshed_once = False
             if refresh_token_first or current_session.is_expired():
-                if not current_session.refresh_token:
-                    raise SupabaseAuthError(
-                        "Missing refresh token.", status_code=401, is_auth_invalid=True
-                    )
-                active_session = client.refresh_session(current_session.refresh_token)
-                if not active_session.refresh_token:
-                    active_session.refresh_token = current_session.refresh_token
+                active_session = self._refresh_access_token(client, current_session)
+                refreshed_once = True
 
             profile: UserProfile | None = self._profile
             quotas: dict[str, QuotaBucket] = dict(self._quotas)
             try:
                 profile = client.fetch_profile(active_session)
             except SupabaseAuthError as exc:
-                if exc.is_auth_invalid:
+                if exc.is_auth_invalid and not refreshed_once and active_session.refresh_token:
+                    active_session = self._refresh_access_token(client, active_session)
+                    refreshed_once = True
+                    profile = client.fetch_profile(active_session)
+                elif exc.is_auth_invalid:
                     raise
-                logger.debug("Profile sync skipped during refresh: %s", exc)
+                else:
+                    logger.debug("Profile sync skipped during refresh: %s", exc)
             try:
                 quotas = client.fetch_quotas(active_session)
             except SupabaseAuthError as exc:
-                if exc.is_auth_invalid:
+                if exc.is_auth_invalid and not refreshed_once and active_session.refresh_token:
+                    active_session = self._refresh_access_token(client, active_session)
+                    refreshed_once = True
+                    quotas = client.fetch_quotas(active_session)
+                elif exc.is_auth_invalid:
                     raise
-                logger.debug("Quota sync skipped during refresh: %s", exc)
+                else:
+                    logger.debug("Quota sync skipped during refresh: %s", exc)
 
+            normalized_quotas = {
+                k: v.normalized(default_limit=FREE_QUOTA_LIMITS.get(k))
+                for k, v in quotas.items()
+            }
             with self._lock:
                 self._session = active_session
                 if profile is not None:
                     self._profile = profile
-                self._quotas = quotas
+                self._quotas = normalized_quotas
                 self._state = AuthState.SIGNED_IN
                 self._token_store.save(active_session, self._profile, self._quotas)
 
@@ -459,15 +582,7 @@ class AuthService:
         except SupabaseAuthError as exc:
             if exc.is_auth_invalid:
                 logger.info("Stored session revoked or expired (%s); returning to sign-in.", exc)
-                with self._lock:
-                    self._token_store.delete()
-                    self._session = None
-                    self._profile = None
-                    self._quotas = {}
-                    self._session_created_in_private = False
-                    self._state = AuthState.SIGNED_OUT
-                self._emit("session_expired", str(exc))
-                self._emit("auth_state_changed", AuthState.SIGNED_OUT)
+                self._invalidate_session(str(exc))
                 return AuthState.SIGNED_OUT
             logger.debug("Silent refresh deferred due to transient error: %s", exc)
             return self.state
@@ -503,14 +618,18 @@ class AuthService:
         except Exception as exc:
             logger.debug("Post-login quota fetch fallback: %s", exc)
 
+        normalized_quotas = {
+            k: v.normalized(default_limit=FREE_QUOTA_LIMITS.get(k))
+            for k, v in quotas.items()
+        }
         with self._lock:
             self._unlocked_test_mode = False
             self._session = session
             self._profile = profile
-            self._quotas = quotas
+            self._quotas = normalized_quotas
             self._session_created_in_private = _is_private_mode()
             self._state = AuthState.SIGNED_IN
-            self._token_store.save(session, profile, quotas)
+            self._token_store.save(session, profile, normalized_quotas)
 
         self._emit("auth_state_changed", AuthState.SIGNED_IN)
         self._emit("profile_updated", profile)
@@ -590,7 +709,7 @@ class AuthService:
                 client.close()
 
     def refresh_account_data(self) -> tuple[UserProfile | None, dict[str, QuotaBucket]]:
-        """Refresh profile and rolling quotas from Supabase."""
+        """Refresh profile and rolling quotas from Supabase (with automatic 401 token refresh)."""
         with self._lock:
             session = self._session
         if session is None:
@@ -599,19 +718,29 @@ class AuthService:
         if client is None:
             return self._profile, self.quotas
         try:
-            if session.is_expired() and session.refresh_token:
-                session = client.refresh_session(session.refresh_token)
-            profile = client.fetch_profile(session)
-            quotas = client.fetch_quotas(session)
+            active_session, profile = self._call_with_token_refresh(
+                client, session, lambda s: client.fetch_profile(s)
+            )
+            active_session, quotas = self._call_with_token_refresh(
+                client, active_session, lambda s: client.fetch_quotas(s)
+            )
+            normalized_quotas = {
+                k: v.normalized(default_limit=FREE_QUOTA_LIMITS.get(k))
+                for k, v in quotas.items()
+            }
             with self._lock:
-                self._session = session
+                self._session = active_session
                 self._profile = profile
-                self._quotas = quotas
+                self._quotas = normalized_quotas
                 self._state = AuthState.SIGNED_IN
-                self._token_store.save(session, profile, quotas)
+                self._token_store.save(active_session, profile, normalized_quotas)
             self._emit("profile_updated", profile)
             self._emit("quotas_updated", self.quotas)
             return profile, self.quotas
+        except SupabaseAuthError as exc:
+            if exc.is_auth_invalid:
+                self._invalidate_session(str(exc))
+            raise
         finally:
             if self._client_override is None:
                 client.close()
@@ -625,12 +754,19 @@ class AuthService:
         if client is None:
             raise SupabaseAuthError("Supabase credentials are not configured.")
         try:
-            profile = client.update_display_name(session, display_name)
+            active_session, profile = self._call_with_token_refresh(
+                client, session, lambda s: client.update_display_name(s, display_name)
+            )
             with self._lock:
+                self._session = active_session
                 self._profile = profile
-                self._token_store.save(session, profile, self._quotas)
+                self._token_store.save(active_session, profile, self._quotas)
             self._emit("profile_updated", profile)
             return profile
+        except SupabaseAuthError as exc:
+            if exc.is_auth_invalid:
+                self._invalidate_session(str(exc))
+            raise
         finally:
             if self._client_override is None:
                 client.close()
@@ -645,18 +781,21 @@ class AuthService:
         if tier == AccountTier.ANONYMOUS:
             now = int(time.time())
             with self._lock:
-                self._anon_used_counts(now=now)
+                self._anon_usage_state(now=now)
                 arr = self._anon_timestamps.setdefault(bucket, [])
                 arr.extend([now] * amt)
                 self._save_anon_timestamps()
                 limit = ANONYMOUS_QUOTA_LIMITS.get(bucket, 5)
                 used = len(arr)
+                resets_at = format_quota_timestamp(
+                    datetime.fromtimestamp(min(arr) + 86400, tz=timezone.utc)
+                )
                 qb = QuotaBucket(
                     bucket=bucket,
                     used=used,
                     limit=limit,
                     remaining=max(0, limit - used),
-                    resets_at=None,
+                    resets_at=resets_at,
                 )
             self._emit("quotas_updated", self.quotas)
             return qb
@@ -665,16 +804,39 @@ class AuthService:
         limit = FREE_QUOTA_LIMITS.get(bucket, 10)
         with self._lock:
             session = self._session
+            prev_bucket = self.quotas.get(bucket) or QuotaBucket(
+                bucket=bucket, used=0, limit=limit, remaining=limit, resets_at=None
+            )
         client = self._resolve_client()
         if session is not None and client is not None:
             try:
-                active_session = session
-                if active_session.is_expired() and active_session.refresh_token:
-                    refreshed = client.refresh_session(active_session.refresh_token)
-                    if not refreshed.refresh_token:
-                        refreshed.refresh_token = active_session.refresh_token
-                    active_session = refreshed
-                qb = client.consume_quota(active_session, bucket, amount=amt, limit=limit, window_hours=24)
+                active_session, raw_qb = self._call_with_token_refresh(
+                    client,
+                    session,
+                    lambda s: client.consume_quota(
+                        s, bucket, amount=amt, limit=limit, window_hours=24
+                    ),
+                )
+                resolved_limit = raw_qb.limit if raw_qb.limit != 0 else limit
+                resolved_used = max(0, int(raw_qb.used))
+                resolved_remaining = (
+                    -1 if resolved_limit < 0 else max(0, resolved_limit - resolved_used)
+                )
+                resets_at = raw_qb.resets_at
+                if resolved_used > 0 and not resets_at:
+                    if prev_bucket.resets_at and not prev_bucket.is_expired():
+                        resets_at = prev_bucket.resets_at
+                    else:
+                        resets_at = format_quota_timestamp(
+                            datetime.now(timezone.utc) + timedelta(hours=24)
+                        )
+                qb = QuotaBucket(
+                    bucket=bucket,
+                    used=resolved_used,
+                    limit=resolved_limit,
+                    remaining=resolved_remaining,
+                    resets_at=resets_at,
+                )
                 with self._lock:
                     self._session = active_session
                     self._quotas[bucket] = qb
@@ -683,15 +845,25 @@ class AuthService:
                 return qb
             except SupabaseAuthError as exc:
                 if exc.is_auth_invalid:
-                    with self._lock:
-                        self._token_store.delete()
-                        self._session = None
-                        self._profile = None
-                        self._quotas = {}
-                        self._session_created_in_private = False
-                        self._state = AuthState.SIGNED_OUT
-                    self._emit("session_expired", str(exc))
-                    self._emit("auth_state_changed", AuthState.SIGNED_OUT)
+                    self._invalidate_session(str(exc))
+                    return self.quotas.get(bucket) or QuotaBucket(
+                        bucket=bucket, used=0, limit=ANONYMOUS_QUOTA_LIMITS.get(bucket, 5), remaining=ANONYMOUS_QUOTA_LIMITS.get(bucket, 5)
+                    )
+                if exc.error_code == "INCOMPLETE_QUOTA_PAYLOAD":
+                    try:
+                        active_session, fetched = self._call_with_token_refresh(
+                            client, session, lambda s: client.fetch_quotas(s)
+                        )
+                        fetched_qb = fetched.get(bucket)
+                        if fetched_qb is not None and fetched_qb.used >= prev_bucket.used + amt:
+                            with self._lock:
+                                self._session = active_session
+                                self._quotas.update(fetched)
+                                self._token_store.save(active_session, self._profile, self._quotas)
+                            self._emit("quotas_updated", self.quotas)
+                            return fetched_qb
+                    except Exception as fetch_exc:
+                        logger.debug("Fallback quota fetch after incomplete RPC skipped: %s", fetch_exc)
                 else:
                     logger.debug("Server consume_quota deferred locally: %s", exc)
             except Exception as exc:
@@ -700,16 +872,24 @@ class AuthService:
                 if self._client_override is None:
                     client.close()
 
-        # Optimistic local update if offline grace or transient error
+        # Optimistic local update if offline grace or transient RPC error
         with self._lock:
-            cur = self.quotas.get(bucket) or QuotaBucket(bucket=bucket, used=0, limit=limit, remaining=limit)
+            cur = self.quotas.get(bucket) or QuotaBucket(
+                bucket=bucket, used=0, limit=limit, remaining=limit, resets_at=None
+            )
+            resolved_limit = cur.limit if cur.limit != 0 else limit
             new_used = cur.used + amt
+            resets_at = cur.resets_at if (cur.resets_at and not cur.is_expired()) else None
+            if new_used > 0 and not resets_at:
+                resets_at = format_quota_timestamp(
+                    datetime.now(timezone.utc) + timedelta(hours=24)
+                )
             qb = QuotaBucket(
                 bucket=bucket,
                 used=new_used,
-                limit=cur.limit,
-                remaining=max(0, cur.limit - new_used),
-                resets_at=cur.resets_at,
+                limit=resolved_limit,
+                remaining=-1 if resolved_limit < 0 else max(0, resolved_limit - new_used),
+                resets_at=resets_at,
             )
             self._quotas[bucket] = qb
             if self._session is not None:

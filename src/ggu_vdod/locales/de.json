@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Medien-Downloader & Konverter",
-    "dev_build": "#141 Entwicklungs-Build : v0.4.9",
+    "dev_build": "#142 Entwicklungs-Build : v0.5.0",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} Schritt · {engines} ({device})",
     "route_step_plural_hw": "{steps} Schritte · {engines} ({device})",
     "tab_queue_base": "Konvertierungswarteschlange",
-    "tab_log_base": "Engine-Log"
+    "tab_log_base": "Engine-Log",
+    "cat_spreadsheet": "Tabellen",
+    "cat_presentation": "Folien",
+    "cat_font": "Schrift",
+    "cat_3d": "3D",
+    "cat_database": "DB",
+    "cat_text": "Text",
+    "cat_code": "Code",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "Keine erreichbaren Formate entsprechen dem Filter.",
+    "convert_btn_partial": "{routable} von {total} Dateien in .{ext} konvertieren",
+    "convert_btn_unavailable": "Nicht verfügbar für .{ext}",
+    "route_preview_prefix": "Route: {label}",
+    "route_batch_all": "{label} · {count}/{count} Dateien bereit",
+    "route_batch_partial": "{label} · {routable}/{total} Dateien bereit",
+    "route_none_selected": "Keine Konvertierungsroute von .{src} nach .{dst}"
   },
   "history": {
     "title": "Lokaler Download-Verlauf",
@@ -623,7 +638,8 @@
     "tooltip_on": "Incognito-Modus (Ein) — Kein Cache gespeichert",
     "status_indicator": "Privat · Kein Cache gespeichert",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "Incognito-Modus — nur RAM, kein Cache gespeichert"
+    "tooltip": "Incognito-Modus — nur RAM, kein Cache gespeichert",
+    "status_zero_trace": "Inkognito: Spurlos bereit"
   },
   "images": {
     "url_card_title": "Bild- & Galerie-URLs",

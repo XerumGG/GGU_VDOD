@@ -7,8 +7,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from datetime import datetime
 
-from .models import AccountTier, GateDecision, GateReason, QuotaBucket
+from .models import (
+    AccountTier,
+    GateDecision,
+    GateReason,
+    QuotaBucket,
+    _resolve_now_utc,
+    parse_quota_timestamp,
+)
 
 FREE_QUOTA_LIMITS: dict[str, int] = {
     "videos": 10,
@@ -60,27 +68,28 @@ def is_hd_or_higher_quality(quality: str) -> bool:
     return height > 720
 
 
-def format_reset_countdown(resets_at: str | None) -> str:
-    """Format an ISO-8601 reset timestamp into a concise ``Xh Ym`` countdown string."""
-    if not resets_at:
-        return "24h 0m"
-    try:
-        from datetime import datetime, timezone
+def format_reset_countdown(
+    resets_at: str | None,
+    *,
+    now: datetime | float | int | None = None,
+) -> str:
+    """Format an ISO-8601 reset timestamp into a concise ``Xh Ym`` countdown string.
 
-        raw = str(resets_at).strip()
-        if raw.endswith("Z"):
-            raw = raw[:-1] + "+00:00"
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        delta_s = max(0, int((dt - datetime.now(timezone.utc)).total_seconds()))
-        hours, rem = divmod(delta_s, 3600)
-        mins = rem // 60
-        if hours > 0:
-            return f"{hours}h {mins}m"
-        return f"{max(1, mins)}m" if delta_s > 0 else "soon"
-    except Exception:
-        return "24h"
+    Never fabricates ``24h 0m`` when *resets_at* is missing or unparseable.
+    """
+    if not resets_at:
+        return "up to 24h"
+    dt = parse_quota_timestamp(resets_at)
+    if dt is None:
+        return "up to 24h"
+    delta_s = int((dt - _resolve_now_utc(now)).total_seconds())
+    if delta_s <= 0:
+        return "soon"
+    hours, rem = divmod(delta_s, 3600)
+    mins = rem // 60
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{max(1, mins)}m"
 
 
 def default_quota_buckets_for_tier(
@@ -88,8 +97,10 @@ def default_quota_buckets_for_tier(
     existing: Mapping[str, QuotaBucket] | None = None,
     *,
     anon_used: Mapping[str, int] | None = None,
+    anon_resets_at: Mapping[str, str | None] | None = None,
+    now: datetime | float | int | None = None,
 ) -> dict[str, QuotaBucket]:
-    """Return normalized quota buckets for *tier*, filling defaults for missing server rows."""
+    """Return normalized, expiry-aware quota buckets for *tier*, filling defaults for missing rows."""
     if tier == AccountTier.PRO:
         return {
             name: QuotaBucket(bucket=name, used=0, limit=-1, remaining=-1, resets_at=None)
@@ -98,28 +109,31 @@ def default_quota_buckets_for_tier(
 
     if tier == AccountTier.ANONYMOUS:
         used_map = anon_used or {}
+        resets_map = anon_resets_at or {}
         out: dict[str, QuotaBucket] = {}
         for name, limit in ANONYMOUS_QUOTA_LIMITS.items():
             used = max(0, int(used_map.get(name, 0)))
-            out[name] = QuotaBucket(
+            resets_at = resets_map.get(name) if used > 0 else None
+            qb = QuotaBucket(
                 bucket=name,
                 used=used,
                 limit=limit,
                 remaining=max(0, limit - used),
-                resets_at=None,
+                resets_at=resets_at,
             )
+            out[name] = qb.normalized(default_limit=limit, now=now)
         return out
 
     out = {}
     src = existing or {}
     for name, limit in FREE_QUOTA_LIMITS.items():
-        if name in src:
-            qb = src[name]
+        if name in src and src[name] is not None:
+            qb = src[name].normalized(default_limit=limit, now=now)
             out[name] = QuotaBucket(
                 bucket=name,
-                used=max(0, int(qb.used)),
-                limit=int(qb.limit) if qb.limit != 0 else limit,
-                remaining=max(0, int(qb.remaining)),
+                used=qb.used,
+                limit=qb.limit if qb.limit != 0 else limit,
+                remaining=qb.remaining,
                 resets_at=qb.resets_at,
             )
         else:
@@ -142,9 +156,17 @@ class EntitlementEngine:
         quotas: Mapping[str, QuotaBucket] | None = None,
         *,
         anon_used: Mapping[str, int] | None = None,
+        anon_resets_at: Mapping[str, str | None] | None = None,
+        now: datetime | float | int | None = None,
     ) -> None:
         self.tier = tier
-        self.quotas = default_quota_buckets_for_tier(tier, quotas, anon_used=anon_used)
+        self.quotas = default_quota_buckets_for_tier(
+            tier,
+            quotas,
+            anon_used=anon_used,
+            anon_resets_at=anon_resets_at,
+            now=now,
+        )
 
     def effective_limits(self) -> dict[str, int]:
         """Return effective numeric caps for the active tier."""
@@ -181,14 +203,27 @@ class EntitlementEngine:
             "conversions_limit": ANONYMOUS_QUOTA_LIMITS["conversions"],
         }
 
-    def check_quota(self, bucket: str, amount: int = 1) -> GateDecision:
+    def check_quota(
+        self,
+        bucket: str,
+        amount: int = 1,
+        *,
+        now: datetime | float | int | None = None,
+    ) -> GateDecision:
         """Check whether *amount* units can be consumed from *bucket*."""
         if self.tier == AccountTier.PRO:
             return GateDecision(allowed=True, reason=GateReason.ALLOWED, badge="")
 
-        qb = self.quotas.get(bucket)
-        if qb is None:
+        raw_qb = self.quotas.get(bucket)
+        if raw_qb is None:
             return GateDecision(allowed=True, reason=GateReason.ALLOWED, badge="")
+        default_limit = (
+            ANONYMOUS_QUOTA_LIMITS.get(bucket)
+            if self.tier == AccountTier.ANONYMOUS
+            else FREE_QUOTA_LIMITS.get(bucket)
+        )
+        qb = raw_qb.normalized(default_limit=default_limit, now=now)
+        self.quotas[bucket] = qb
         if qb.is_unlimited:
             return GateDecision(allowed=True, reason=GateReason.ALLOWED, badge="")
 
@@ -205,15 +240,23 @@ class EntitlementEngine:
                     ),
                     resets_at=qb.resets_at,
                 )
-            countdown = format_reset_countdown(qb.resets_at)
+            countdown = format_reset_countdown(qb.resets_at, now=now)
+            reset_phrase = f"Resets in {countdown}" if qb.resets_at else "Resets within 24h"
+            if qb.remaining > 0:
+                msg = (
+                    f"Only {qb.remaining} of {qb.limit} daily {bucket} remaining (requested {needed}). "
+                    f"{reset_phrase}, or upgrade to Pro for unlimited access."
+                )
+            else:
+                msg = (
+                    f"Free daily {bucket} quota ({qb.limit}/24h) reached. "
+                    f"{reset_phrase}, or upgrade to Pro for unlimited access."
+                )
             return GateDecision(
                 allowed=False,
                 reason=GateReason.QUOTA_EXHAUSTED,
                 badge="lock",
-                message=(
-                    f"Free daily {bucket} quota ({qb.limit}/24h) reached. "
-                    f"Resets in {countdown}, or upgrade to Pro for unlimited access."
-                ),
+                message=msg,
                 resets_at=qb.resets_at,
             )
         return GateDecision(allowed=True, reason=GateReason.ALLOWED, badge="")

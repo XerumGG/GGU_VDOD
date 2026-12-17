@@ -101,6 +101,10 @@ _FFMPEG_FORMAT_TO_EXTS: dict[str, tuple[str, ...]] = {
     "mxf": ("mxf",),
     "dv": ("dv",),
     "swf": ("swf",),
+    "au": ("au",),
+    "wv": ("wv",),
+    "s16le": ("s16le", "pcm"),
+    "f32le": ("f32le",),
     "f4v": ("f4v",),
 }
 
@@ -138,9 +142,60 @@ _REMUX_CONTAINER_PAIRS: frozenset[tuple[str, str]] = frozenset(
 )
 
 _IMAGE_EXTS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif", "apng"})
-_AUDIO_TARGET_EXTS: frozenset[str] = frozenset({"mp3", "wav", "flac", "opus", "aac", "ogg", "m4a", "ac3", "aiff"})
+_STATIC_IMAGE_EXTS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "webp", "bmp", "tiff"})
+_AUDIO_TARGET_EXTS: frozenset[str] = frozenset(
+    {
+        "mp3",
+        "wav",
+        "flac",
+        "opus",
+        "aac",
+        "ogg",
+        "oga",
+        "m4a",
+        "m4b",
+        "m4r",
+        "wma",
+        "aiff",
+        "alac",
+        "au",
+        "caf",
+        "amr",
+        "ac3",
+        "eac3",
+        "mp2",
+        "mka",
+        "wv",
+        "pcm",
+        "s16le",
+        "f32le",
+    }
+)
+_AUDIO_WAVEFORM_SOURCES: frozenset[str] = frozenset({"mp3", "wav", "flac", "ogg", "opus", "aac", "m4a", "wma", "aiff", "mka"})
+_WAVEFORM_VIDEO_TARGETS: frozenset[str] = frozenset({"mp4", "mkv", "webm", "mov"})
 _VIDEO_FALLBACK_EXTS: frozenset[str] = frozenset(
-    {"mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "ts", "m4v", "mpeg", "mpg", "3gp", "ogv", "asf", "vob"}
+    {
+        "mp4",
+        "mkv",
+        "webm",
+        "mov",
+        "avi",
+        "flv",
+        "wmv",
+        "ts",
+        "mts",
+        "m2ts",
+        "m4v",
+        "mpeg",
+        "mpg",
+        "3gp",
+        "3g2",
+        "ogv",
+        "asf",
+        "vob",
+        "mxf",
+        "f4v",
+    }
 )
 
 
@@ -444,6 +499,25 @@ def _cpu_video_encode_args(dst_ext: str, video_codec: str = "") -> list[str]:
             return ["-c:v", "libsvtav1", "-crf", "32", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
         return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
 
+    if dst_ext == "ogv":
+        return ["-c:v", "libtheora", "-q:v", "7", "-c:a", "libvorbis", "-q:a", "5"]
+    if dst_ext in {"wmv", "asf"}:
+        return ["-c:v", "wmv2", "-b:v", "2500k", "-c:a", "wmav2", "-b:a", "192k"]
+    if dst_ext in {"mpeg", "mpg", "vob"}:
+        return ["-c:v", "mpeg2video", "-q:v", "3", "-c:a", "mp2", "-b:a", "192k"]
+    if dst_ext in {"3gp", "3g2"}:
+        return ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"]
+    if dst_ext == "flv":
+        return ["-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", "-b:a", "128k"]
+    if dst_ext == "avi":
+        return ["-c:v", "mpeg4", "-q:v", "3", "-c:a", "libmp3lame", "-b:a", "192k"]
+    if dst_ext == "mxf":
+        return ["-c:v", "mpeg2video", "-q:v", "2", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le", "-ar", "48000"]
+    if dst_ext == "apng":
+        return ["-f", "apng", "-plays", "0", "-vf", "fps=15,scale='min(640,iw)':-1:flags=lanczos"]
+    if dst_ext == "webp":
+        return ["-c:v", "libwebp", "-loop", "0", "-q:v", "75", "-vf", "fps=15,scale='min(640,iw)':-1:flags=lanczos", "-an"]
+
     if "av1" in vc:
         v_args = ["-c:v", "libsvtav1", "-crf", "30", "-pix_fmt", "yuv420p"]
     elif "hevc" in vc or "265" in vc:
@@ -451,7 +525,7 @@ def _cpu_video_encode_args(dst_ext: str, video_codec: str = "") -> list[str]:
     else:
         v_args = ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p"]
 
-    if dst_ext in {"mp4", "mov", "m4v"}:
+    if dst_ext in {"mp4", "mov", "m4v", "f4v"}:
         return v_args + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
     return v_args + ["-c:a", "aac", "-b:a", "192k"]
 
@@ -512,9 +586,24 @@ def _audio_encode_args(dst_ext: str) -> list[str]:
         "opus": ["-vn", "-c:a", "libopus", "-b:a", "160k"],
         "aac": ["-vn", "-c:a", "aac", "-b:a", "192k"],
         "m4a": ["-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+        "m4b": ["-vn", "-c:a", "aac", "-b:a", "128k", "-f", "ipod"],
+        "m4r": ["-vn", "-c:a", "aac", "-b:a", "128k", "-f", "ipod"],
+        "alac": ["-vn", "-c:a", "alac", "-f", "ipod"],
         "ogg": ["-vn", "-c:a", "libvorbis", "-q:a", "5"],
+        "oga": ["-vn", "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg"],
+        "wma": ["-vn", "-c:a", "wmav2", "-b:a", "192k"],
         "ac3": ["-vn", "-c:a", "ac3", "-b:a", "192k"],
+        "eac3": ["-vn", "-c:a", "eac3", "-b:a", "256k"],
         "aiff": ["-vn", "-c:a", "pcm_s16be"],
+        "au": ["-vn", "-c:a", "pcm_s16be", "-f", "au"],
+        "caf": ["-vn", "-c:a", "pcm_s16le", "-f", "caf"],
+        "amr": ["-vn", "-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1", "-b:a", "12.2k"],
+        "mp2": ["-vn", "-c:a", "mp2", "-b:a", "192k"],
+        "mka": ["-vn", "-c:a", "flac", "-f", "matroska"],
+        "wv": ["-vn", "-c:a", "wavpack"],
+        "pcm": ["-vn", "-c:a", "pcm_s16le", "-f", "s16le"],
+        "s16le": ["-vn", "-c:a", "pcm_s16le", "-f", "s16le"],
+        "f32le": ["-vn", "-c:a", "pcm_f32le", "-f", "f32le"],
     }
     if dst_ext in mapping:
         return mapping[dst_ext]
@@ -636,7 +725,7 @@ class FFmpegHandler(BaseFormatHandler):
                     )
                 )
 
-        # Video/Image -> Animated GIF (two-pass palette)
+        # Video/Image -> Animated GIF (two-pass palette), APNG, and animated WEBP
         if "gif" in mux_exts:
             for src in sorted(v_src | (i_src - {"gif"})):
                 edges.append(
@@ -649,18 +738,76 @@ class FFmpegHandler(BaseFormatHandler):
                         is_remux=False,
                     )
                 )
+        for anim_dst in ("apng", "webp"):
+            if anim_dst in mux_exts and (not reg_image or anim_dst in reg_image):
+                for src in sorted(v_src):
+                    edges.append(
+                        ConversionEdge(
+                            src=src,
+                            dst=anim_dst,
+                            handler_id=self.id,
+                            cost=2.3,
+                            supports_gpu=False,
+                            is_remux=False,
+                        )
+                    )
 
-        # Animated GIF -> Video
-        if "gif" in demux_exts:
+        # Video -> Still Image keyframe extraction (PNG/JPG/BMP/TIFF)
+        frame_targets = sorted((reg_image & {"png", "jpg", "bmp", "tiff"}) if reg_image else {"png", "jpg", "bmp", "tiff"})
+        for src in sorted(v_src):
+            for dst in frame_targets:
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=2.2,
+                        supports_gpu=False,
+                        is_remux=False,
+                    )
+                )
+
+        # Animated GIF & Static Images -> Video
+        img_to_vid_sources = ({"gif"} if "gif" in demux_exts else set()) | (i_src & _STATIC_IMAGE_EXTS)
+        for src in sorted(img_to_vid_sources):
             for dst in sorted(v_dst):
                 edges.append(
                     ConversionEdge(
-                        src="gif",
+                        src=src,
                         dst=dst,
                         handler_id=self.id,
-                        cost=2.0,
+                        cost=2.0 if src == "gif" else 2.5,
                         supports_gpu=True,
                         is_remux=False,
+                    )
+                )
+
+        # Audio -> Waveform/Spectrum Video and Waveform Image
+        wf_srcs = sorted(a_src & _AUDIO_WAVEFORM_SOURCES)
+        wf_vid_dsts = sorted(v_dst & _WAVEFORM_VIDEO_TARGETS)
+        wf_img_dsts = sorted((reg_image & {"png", "jpg", "webp"}) if reg_image else {"png", "jpg", "webp"})
+        for src in wf_srcs:
+            for dst in wf_vid_dsts:
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=2.8,
+                        supports_gpu=False,
+                        is_remux=False,
+                    )
+                )
+            for dst in wf_img_dsts:
+                edges.append(
+                    ConversionEdge(
+                        src=src,
+                        dst=dst,
+                        handler_id=self.id,
+                        cost=2.6,
+                        supports_gpu=False,
+                        is_remux=False,
+                        is_wrapper=True,
                     )
                 )
 
@@ -695,6 +842,106 @@ class FFmpegHandler(BaseFormatHandler):
         # 1. Two-pass palette GIF
         if dst_ext == "gif":
             return self._convert_two_pass_gif(ctx, ffmpeg_exe, duration_sec)
+
+        # 1b. Video -> Still Image keyframe extraction
+        if src_ext in _VIDEO_FALLBACK_EXTS and dst_ext in {"png", "jpg", "jpeg", "bmp", "tiff"}:
+            seek = str(options.get("frame_time") or ("00:00:01" if duration_sec >= 1.5 else "00:00:00"))
+            cmd = [
+                ffmpeg_exe,
+                "-hide_banner",
+                "-y",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-ss",
+                seek,
+                "-i",
+                str(ctx.src_path),
+                "-frames:v",
+                "1",
+                str(ctx.dst_path),
+            ]
+            _run_ffmpeg_command(
+                cmd,
+                duration_sec=1.0,
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        # 1c. Audio -> Waveform Image (showwavespic)
+        if src_ext in _AUDIO_TARGET_EXTS and dst_ext in {"png", "jpg", "jpeg", "webp"}:
+            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + [
+                "-filter_complex",
+                "showwavespic=s=1200x320:colors=#38bdf8",
+                "-frames:v",
+                "1",
+                str(ctx.dst_path),
+            ]
+            _run_ffmpeg_command(
+                cmd,
+                duration_sec=max(1.0, duration_sec),
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        # 1d. Audio -> Waveform Video (showwaves + audio)
+        if src_ext in _AUDIO_TARGET_EXTS and dst_ext in _VIDEO_FALLBACK_EXTS:
+            wf_args = _cpu_video_encode_args(dst_ext, str(options.get("video_codec") or ""))
+            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + [
+                "-filter_complex",
+                "[0:a]showwaves=s=1280x720:mode=cline:rate=25:colors=#38bdf8[v]",
+                "-map",
+                "[v]",
+                "-map",
+                "0:a",
+                *wf_args,
+                "-shortest",
+                str(ctx.dst_path),
+            ]
+            _run_ffmpeg_command(
+                cmd,
+                duration_sec=duration_sec,
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        # 1e. Static Image -> Video clip (loop single frame)
+        if src_ext in _STATIC_IMAGE_EXTS and dst_ext in _VIDEO_FALLBACK_EXTS:
+            clip_dur = str(max(1.0, float(options.get("image_video_duration", 3.0) or 3.0)))
+            vid_args = _merge_video_filter(
+                _cpu_video_encode_args(dst_ext, str(options.get("video_codec") or "")),
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            )
+            cmd = [
+                ffmpeg_exe,
+                "-hide_banner",
+                "-y",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-loop",
+                "1",
+                "-t",
+                clip_dur,
+                "-i",
+                str(ctx.src_path),
+                *vid_args,
+                str(ctx.dst_path),
+            ]
+            _run_ffmpeg_command(
+                cmd,
+                duration_sec=float(clip_dur),
+                cancel_event=ctx.cancel_event,
+                progress_cb=ctx.progress_cb,
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
 
         # 2. Audio target
         if dst_ext in _AUDIO_TARGET_EXTS:

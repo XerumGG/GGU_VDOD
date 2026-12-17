@@ -20,7 +20,7 @@ SOURCE_ROOT = PROJECT_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint
 from PySide6.QtGui import QColor, QImage, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -372,9 +372,13 @@ def test_zero_unicode_emojis_across_ui_and_all_11_locales():
         for lineno, line in enumerate(text.splitlines(), 1):
             assert EMOJI_RE.search(line) is None, f"Emoji in {py_path.name}:{lineno}: {line.strip()}"
             if EMOJI_OR_ARROW_RE.search(line):
-                # Only directional transfer-rate indicators in TransferStatusBar are allowed
-                assert py_path.name == "widgets.py"
-                assert ("↓ " in line) or ("↑ " in line), f"Disallowed symbol in {py_path.name}:{lineno}"
+                # Only transfer-rate arrows in widgets.py and conversion-route arrows in converter_widget.py are allowed
+                if py_path.name == "widgets.py":
+                    assert ("↓ " in line) or ("↑ " in line), f"Disallowed symbol in {py_path.name}:{lineno}"
+                elif py_path.name == "converter_widget.py":
+                    assert "→" in line, f"Disallowed symbol in {py_path.name}:{lineno}"
+                else:
+                    raise AssertionError(f"Disallowed arrow/symbol in {py_path.name}:{lineno}: {line.strip()}")
 
     locales_dir = SOURCE_ROOT / "ggu_vdod" / "locales"
     locale_files = sorted(locales_dir.glob("*.json"))

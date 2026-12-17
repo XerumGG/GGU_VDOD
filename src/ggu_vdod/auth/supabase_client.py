@@ -11,7 +11,12 @@ from typing import Any
 
 import httpx
 
-from .models import AuthSession, QuotaBucket, UserProfile
+from .entitlements import FREE_QUOTA_LIMITS
+from .models import AuthSession, QuotaBucket, UserProfile, parse_quota_timestamp
+
+_USAGE_COUNTER_KEYS = frozenset(
+    {"used", "used_count", "count", "usage_count", "usage", "remaining", "remaining_count"}
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,14 +180,24 @@ class SupabaseClient:
         ) from last_exc
 
     @staticmethod
-    def _raise_for_response(response: httpx.Response) -> None:
+    def _raise_for_response(response: httpx.Response, *, is_rest: bool = False) -> None:
         if 200 <= response.status_code < 300:
             return
         code, msg = _extract_error_info(response)
         lowered = f"{code} {msg}".lower()
-        is_invalid = response.status_code in (401, 403) or (
-            response.status_code == 400
-            and any(tok in lowered for tok in ("invalid_grant", "refresh_token_not_found", "invalid token"))
+        is_rls_permission_error = is_rest and response.status_code == 403 and (
+            code == "42501"
+            or "row-level security" in lowered
+            or "permission denied" in lowered
+            or "insufficient_privilege" in lowered
+        )
+        is_invalid = (
+            response.status_code == 401
+            or (response.status_code == 403 and not is_rls_permission_error)
+            or (
+                response.status_code == 400
+                and any(tok in lowered for tok in ("invalid_grant", "refresh_token_not_found", "invalid token"))
+            )
         )
         raise SupabaseAuthError(
             msg,
@@ -245,7 +260,7 @@ class SupabaseClient:
             f"/rest/v1/profiles?id=eq.{session.user_id}&select=*",
             access_token=session.access_token,
         )
-        self._raise_for_response(response)
+        self._raise_for_response(response, is_rest=True)
         rows = response.json()
         if isinstance(rows, list) and rows and isinstance(rows[0], dict):
             row = dict(rows[0])
@@ -270,7 +285,7 @@ class SupabaseClient:
             extra_headers={"Prefer": "return=representation"},
             json_body={"display_name": clean_name},
         )
-        self._raise_for_response(response)
+        self._raise_for_response(response, is_rest=True)
         rows = response.json()
         if isinstance(rows, list) and rows and isinstance(rows[0], dict):
             row = dict(rows[0])
@@ -281,21 +296,55 @@ class SupabaseClient:
             {"id": session.user_id, "email": session.email, "display_name": clean_name}
         )
 
-    def fetch_quotas(self, session: AuthSession) -> dict[str, QuotaBucket]:
+    def fetch_quotas(
+        self,
+        session: AuthSession,
+        *,
+        now: Any = None,
+    ) -> dict[str, QuotaBucket]:
         response = self._request(
             "GET",
             f"/rest/v1/usage_quotas?user_id=eq.{session.user_id}&select=*",
             access_token=session.access_token,
         )
-        self._raise_for_response(response)
+        self._raise_for_response(response, is_rest=True)
         rows = response.json()
-        result: dict[str, QuotaBucket] = {}
+        items: list[dict[str, Any]] = []
         if isinstance(rows, list):
-            for item in rows:
-                if isinstance(item, dict):
-                    qb = QuotaBucket.from_dict(item)
-                    if qb.bucket:
-                        result[qb.bucket] = qb
+            items = [item for item in rows if isinstance(item, dict)]
+        elif isinstance(rows, dict):
+            items = [rows]
+
+        result: dict[str, QuotaBucket] = {}
+        for item in items:
+            raw_bucket = str(
+                item.get("bucket")
+                or item.get("bucket_name")
+                or item.get("quota_bucket")
+                or item.get("name")
+                or ""
+            ).strip()
+            default_limit = FREE_QUOTA_LIMITS.get(raw_bucket)
+            qb = QuotaBucket.from_dict(
+                item,
+                default_bucket=raw_bucket,
+                default_limit=default_limit,
+                now=now,
+                expire_if_past=True,
+            )
+            if not qb.bucket:
+                continue
+            prev = result.get(qb.bucket)
+            if prev is None:
+                result[qb.bucket] = qb
+            else:
+                # Prefer an active rolling window over an expired one; among active rows prefer the newest window.
+                prev_dt = parse_quota_timestamp(prev.resets_at)
+                cur_dt = parse_quota_timestamp(qb.resets_at)
+                if cur_dt is not None and (prev_dt is None or cur_dt > prev_dt):
+                    result[qb.bucket] = qb
+                elif prev_dt is None and cur_dt is None and qb.used > prev.used:
+                    result[qb.bucket] = qb
         return result
 
     def consume_quota(
@@ -306,41 +355,105 @@ class SupabaseClient:
         limit: int = 10,
         window_hours: int = 24,
     ) -> QuotaBucket:
-        payload = {
-            "bucket": str(bucket),
-            "amount": int(amount),
-            "limit": int(limit),
-            "window_hours": int(window_hours),
-        }
+        bucket_name = str(bucket).strip()
+        amt = max(1, int(amount))
+        lim = int(limit)
+        win_hrs = max(1, int(window_hours))
+
+        candidate_payloads = (
+            {
+                "bucket": bucket_name,
+                "amount": amt,
+                "limit": lim,
+                "window_hours": win_hrs,
+            },
+            {
+                "p_bucket": bucket_name,
+                "p_amount": amt,
+                "p_limit": lim,
+                "p_window_hours": win_hrs,
+            },
+            {
+                "p_bucket": bucket_name,
+                "p_amount": amt,
+            },
+            {
+                "bucket": bucket_name,
+                "amount": amt,
+            },
+        )
+
         response = self._request(
             "POST",
             "/rest/v1/rpc/consume_quota",
             access_token=session.access_token,
-            json_body=payload,
+            json_body=candidate_payloads[0],
         )
-        if response.status_code == 404:
-            code, _msg = _extract_error_info(response)
-            if code == "PGRST202":
-                response = self._request(
-                    "POST",
-                    "/rest/v1/rpc/consume_quota",
-                    access_token=session.access_token,
-                    json_body={
-                        "p_bucket": str(bucket),
-                        "p_amount": int(amount),
-                        "p_limit": int(limit),
-                        "p_window_hours": int(window_hours),
-                    },
-                )
-        self._raise_for_response(response)
+        for fallback_payload in candidate_payloads[1:]:
+            if response.status_code != 404:
+                break
+            code, msg = _extract_error_info(response)
+            if code != "PGRST202" and "pgrst202" not in msg.lower():
+                break
+            response = self._request(
+                "POST",
+                "/rest/v1/rpc/consume_quota",
+                access_token=session.access_token,
+                json_body=fallback_payload,
+            )
+
+        self._raise_for_response(response, is_rest=True)
         data = response.json()
+
+        row: dict[str, Any] = {}
         if isinstance(data, list):
-            row = data[0] if data and isinstance(data[0], dict) else {}
+            dict_rows = [item for item in data if isinstance(item, dict)]
+            for candidate in dict_rows:
+                cand_bucket = str(
+                    candidate.get("bucket")
+                    or candidate.get("bucket_name")
+                    or candidate.get("quota_bucket")
+                    or ""
+                ).strip()
+                if cand_bucket == bucket_name:
+                    row = candidate
+                    break
+            if not row and dict_rows:
+                row = dict_rows[0]
         elif isinstance(data, dict):
             row = data
-        else:
-            row = {}
-        return QuotaBucket.from_dict(row, default_bucket=str(bucket))
+            if not (_USAGE_COUNTER_KEYS & set(row.keys())) and isinstance(row.get("data"), dict):
+                row = row["data"]
+
+        has_counters = any(k in row and row[k] is not None for k in _USAGE_COUNTER_KEYS)
+        if not has_counters:
+            explicitly_denied = data is False or (isinstance(row, dict) and row.get("allowed") is False)
+            if explicitly_denied:
+                parsed_meta = QuotaBucket.from_dict(
+                    row,
+                    default_bucket=bucket_name,
+                    default_limit=lim,
+                    window_hours=win_hrs,
+                )
+                return QuotaBucket(
+                    bucket=bucket_name,
+                    used=max(0, lim),
+                    limit=lim,
+                    remaining=0,
+                    resets_at=parsed_meta.resets_at,
+                )
+            raise SupabaseAuthError(
+                "consume_quota RPC returned no usage counters.",
+                error_code="INCOMPLETE_QUOTA_PAYLOAD",
+                is_transient=True,
+            )
+
+        return QuotaBucket.from_dict(
+            row,
+            default_bucket=bucket_name,
+            default_limit=lim,
+            window_hours=win_hrs,
+        )
 
     def sign_out(self, access_token: str) -> None:
         if not access_token:

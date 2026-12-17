@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace as _dc_replace
 import logging
 import math
+import mimetypes
 import os
 from pathlib import Path
 import struct
@@ -70,8 +72,13 @@ from ...converter import (
     ConversionGraph,
     ConversionRoute,
     FileProbeInfo,
+    TargetOption,
+    TraversionGraph,
+    UniversalConverter,
     build_default_conversion_graph,
+    canon_ext,
     get_cached_compute_devices,
+    get_universal_converter,
     normalize_ext,
     probe_file,
     resolve_compute_device,
@@ -145,8 +152,8 @@ _POPULAR_DEFAULT_EXTS: frozenset[str] = frozenset({
 _ENGINE_MODES: tuple[tuple[str, str, str], ...] = (
     ("auto", "converter.engine_auto", "Auto (Fastest Native)"),
     ("ffmpeg", "converter.engine_ffmpeg", "Prefer FFmpeg"),
-    ("pillow", "converter.engine_pillow", "Prefer Pillow"),
-    ("pandoc", "converter.engine_pandoc", "Prefer Pandoc"),
+    ("image", "converter.engine_pillow", "Prefer Pillow"),
+    ("document", "converter.engine_pandoc", "Prefer Pandoc"),
 )
 
 _DEST_MODES: tuple[tuple[str, str, str], ...] = (
@@ -620,33 +627,115 @@ def _normalize_category_name(raw_cat: object) -> str:
     return mapping.get(upper, text.title() if text else "Data")
 
 
-def _load_canonical_formats() -> list[tuple[str, str, str, str, bool, tuple[str, ...]]]:
+def _canon_ui_ext(ext: str | None, registry=None) -> str:
+    """Resolve a format extension to canonical uppercase without conflating distinct registry entries."""
+    if not ext:
+        return ""
+    if registry is not None:
+        resolved = registry.resolve_alias(ext)
+        if resolved:
+            return resolved.upper()
+    cleaned = canon_ext(ext)
+    return cleaned.upper() if cleaned else normalize_ext(ext)
+
+
+def _is_utf8_text_file(path: Path) -> bool:
+    """Return True if *path* begins with valid text bytes (UTF-8 or UTF-16 BOM)."""
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(1024)
+    except OSError:
+        return False
+    if not chunk:
+        return True
+    if chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
+    if b"\x00" in chunk:
+        return False
+    try:
+        chunk.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def _resolve_probe_fallback(
+    path: Path,
+    probe: FileProbeInfo,
+    converter: UniversalConverter,
+) -> FileProbeInfo:
+    """Resolve unknown file extensions via FormatRegistry, MIME guessing, or UTF-8 text detection."""
+    reg = converter.registry
+    canon = _canon_ui_ext(probe.ext, reg)
+    if canon and converter.reachable_targets(canon):
+        if canon != probe.ext:
+            fmt = reg.get(canon)
+            cat = fmt.category.value if fmt is not None else probe.category
+            return _dc_replace(probe, ext=canon, category=cat)
+        return probe
+
+    mime_type, _ = mimetypes.guess_type(str(path))
+    if mime_type:
+        mime_lower = mime_type.lower()
+        for fmt in reg.all_formats():
+            if fmt.mime.lower() == mime_lower and converter.reachable_targets(fmt.ext):
+                ext_up = fmt.ext.upper()
+                cat = fmt.category.value
+                summary = f"{ext_up} · {cat} · {probe.size_text}"
+                return _dc_replace(probe, ext=ext_up, category=cat, summary=summary)
+
+    if path.is_file() and _is_utf8_text_file(path):
+        snippet = probe.text_snippet
+        if not snippet:
+            try:
+                raw = path.read_bytes()[:1024]
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    raw = raw[3:]
+                snippet = "\n".join(raw.decode("utf-8", errors="replace").strip().splitlines()[:12]).strip()
+            except OSError:
+                snippet = ""
+        return _dc_replace(
+            probe,
+            ext="TXT",
+            category="Text",
+            summary=f"TXT · Text · {probe.size_text}",
+            text_snippet=snippet,
+        )
+
+    return probe
+
+
+def _load_canonical_formats(
+    registry=None,
+) -> list[tuple[str, str, str, str, bool, tuple[str, ...]]]:
     """Return deduplicated format entries: (ext_upper, category, name, engine, is_popular, aliases_lower)."""
     seen: set[str] = set()
     entries: list[tuple[str, str, str, str, bool, tuple[str, ...]]] = []
 
-    # Prefer new FormatRegistry when available
-    try:
-        from ...converter import registry as _reg_mod  # type: ignore
+    reg = registry
+    if reg is None:
+        try:
+            from ...converter import registry as _reg_mod  # type: ignore
 
-        reg_cls = getattr(_reg_mod, "FormatRegistry", None)
-        get_reg = getattr(_reg_mod, "get_default_registry", None)
-        reg = get_reg() if callable(get_reg) else (reg_cls() if reg_cls is not None else None)
-        if reg is not None and hasattr(reg, "all_formats"):
-            for fmt in reg.all_formats():
-                ext = normalize_ext(getattr(fmt, "ext", ""))
-                if not ext or ext in seen:
-                    continue
-                seen.add(ext)
-                cat = _normalize_category_name(getattr(fmt, "category", ""))
-                name = str(getattr(fmt, "name", "") or ext)
-                aliases = tuple(str(a).lower() for a in (getattr(fmt, "aliases", ()) or ()) if a)
-                is_pop = bool(getattr(fmt, "is_popular", False)) or (ext in _POPULAR_DEFAULT_EXTS)
-                entries.append((ext, cat, name, "Auto", is_pop, aliases))
-            if entries:
-                return entries
-    except Exception:
-        pass
+            reg_cls = getattr(_reg_mod, "FormatRegistry", None)
+            get_reg = getattr(_reg_mod, "get_default_registry", None)
+            reg = get_reg() if callable(get_reg) else (reg_cls() if reg_cls is not None else None)
+        except Exception:
+            reg = None
+
+    if reg is not None and hasattr(reg, "all_formats"):
+        for fmt in reg.all_formats():
+            ext = _canon_ui_ext(getattr(fmt, "ext", ""), reg)
+            if not ext or ext in seen:
+                continue
+            seen.add(ext)
+            cat = _normalize_category_name(getattr(fmt, "category", ""))
+            name = str(getattr(fmt, "name", "") or ext)
+            aliases = tuple(str(a).lower() for a in (getattr(fmt, "aliases", ()) or ()) if a)
+            is_pop = bool(getattr(fmt, "is_popular", False)) or (ext in _POPULAR_DEFAULT_EXTS)
+            entries.append((ext, cat, name, "Auto", is_pop, aliases))
+        if entries:
+            return entries
 
     for spec in TARGET_CATALOG:
         ext = normalize_ext(spec.ext)
@@ -666,7 +755,7 @@ def _route_hops_and_engines(route: object) -> tuple[list[str], list[str]]:
     hops_attr = getattr(route, "hops", None)
     engines_attr = getattr(route, "engines", None)
     if hops_attr:
-        return list(hops_attr), list(engines_attr or [])
+        return [str(h).upper() for h in hops_attr], list(engines_attr or [])
     edges_attr = getattr(route, "edges", None)
     if edges_attr:
         edges_list = list(edges_attr)
@@ -748,16 +837,19 @@ class _EnhancedPreviewRunnable(QRunnable):
                 kind, image, snippet = self._preview_vector(ext)
             elif cat == "Document" or ext in ("PDF", "XPS", "EPUB", "MOBI", "FB2", "CBZ"):
                 kind, image, snippet = self._preview_document(ext, probe)
-            elif cat == "Archive" or ext in ("ZIP", "TAR", "GZ", "TGZ", "BZ2", "XZ", "7Z"):
+            elif cat == "Archive" or ext in ("ZIP", "TAR", "GZ", "TGZ", "BZ2", "TBZ2", "XZ", "TXZ", "7Z", "ZST", "TZST", "CBZ", "CBT"):
                 kind, snippet = self._preview_archive(ext)
             elif cat == "Font" or ext in ("TTF", "OTF", "WOFF", "WOFF2", "TTC"):
                 kind, image, snippet = self._preview_font()
-            elif cat == "3D" or ext in ("OBJ", "STL", "PLY", "GLB", "GLTF", "3MF", "DAE", "BBMODEL"):
+            elif cat == "3D" or ext in ("OBJ", "STL", "PLY", "OFF", "GLB", "GLTF", "3MF", "DAE", "BBMODEL", "XYZ"):
                 kind, snippet = self._preview_3d(ext)
             elif cat == "Database" or ext in ("DB", "SQLITE", "SQLITE3", "ITDB"):
                 kind, snippet = self._preview_database()
             elif cat in ("Text", "Data", "Code", "Spreadsheet", "Presentation") or ext in (
-                "TXT", "MD", "JSON", "YAML", "YML", "TOML", "XML", "CSV", "TSV", "INI", "LOG", "PY", "JS", "HTML", "CSS", "SQL"
+                "TXT", "MD", "JSON", "JSONL", "NDJSON", "JSON5", "JSONC", "YAML", "YML", "TOML",
+                "XML", "CSV", "TSV", "INI", "CFG", "CONF", "ENV", "PROPERTIES", "LOG", "ANS",
+                "PY", "JS", "TS", "HTML", "HTM", "CSS", "SQL", "SRT", "VTT", "ASS", "SSA",
+                "SBV", "LRC", "ICS", "VCF", "M3U", "M3U8", "PLS", "XSPF", "B64", "HEX", "DATAURI",
             ):
                 kind, snippet = self._preview_text_capped()
 
@@ -779,6 +871,8 @@ class _EnhancedPreviewRunnable(QRunnable):
                     bars = list(res.waveform_bars)
                     snippet = res.text_snippet
                     kind = res.preview_kind
+                if kind == "generic" and _is_utf8_text_file(self.path):
+                    kind, snippet = self._preview_text_capped()
 
             result = QuickPreviewResult(
                 path=self.path,
@@ -832,6 +926,10 @@ class _EnhancedPreviewRunnable(QRunnable):
             pass
         if probe.text_snippet:
             return "text", None, "\n".join(probe.text_snippet.splitlines()[:30])
+        if ext in ("MD", "HTML", "HTM", "RTF", "RST", "ADOC", "ASCIIDOC", "TEX", "LATEX", "ORG", "TYP"):
+            txt_kind, txt_snip = self._preview_text_capped()
+            if txt_snip:
+                return txt_kind, None, txt_snip
         return "generic", None, ""
 
     def _preview_archive(self, ext: str) -> tuple[str, str]:
@@ -988,7 +1086,8 @@ class ConverterWorkspaceWidget(QWidget):
         self._pre_private_log_count: int = 0
         self._cache_policy_connected: bool = False
 
-        self._graph: ConversionGraph = self._build_graph()
+        self._converter: UniversalConverter = get_universal_converter()
+        self._graph: TraversionGraph | ConversionGraph = self._converter.graph
         self._preview_cache = QuickPreviewCache(max_entries=64)
         self._preview_pool = QThreadPool(self)
         self._preview_pool.setMaxThreadCount(2)
@@ -1003,6 +1102,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._selected_device_id: str = "auto"
 
         self._queue_manager = ConversionQueueManager(self, max_workers=2, graph=self._graph)
+        self._queue_manager.set_converter(self._converter)
         self._queue_manager.job_started.connect(self._on_job_started)
         self._queue_manager.job_progress.connect(self._on_job_progress)
         self._queue_manager.job_finished.connect(self._on_job_finished)
@@ -1016,6 +1116,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._selected_path_key: str = ""
         self._active_category: str = "All"
         self._selected_target_ext: str = "MP4"
+        self._user_picked_target: bool = False
         self._custom_output_dir: Path | None = None
         self._last_dest_mode: str = "source"
         self._paused = False
@@ -1024,7 +1125,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._job_progress_bars: dict[str, QProgressBar] = {}
         self._jobs_by_id: dict[str, ConversionJob] = {}
         self._cat_buttons: dict[str, QPushButton] = {}
-        self._canonical_formats = _load_canonical_formats()
+        self._canonical_formats = _load_canonical_formats(self._converter.registry)
         self._search_index: list[tuple[str, str, str, str, bool, str]] = [
             (
                 ext,
@@ -1037,9 +1138,10 @@ class ConverterWorkspaceWidget(QWidget):
             for ext, cat, name, engine, is_pop, aliases in self._canonical_formats
         ]
         self._format_tiles: dict[str, tuple[str, str, str, str, QToolButton]] = {}
-        self._tile_columns = 8
+        self._tile_columns = 6
         self._log_count = 0
         self._qp_full_name = ""
+        self._route_preview_full = ""
 
         self._reveal_progress = 0.0
         self._target_revealed = False
@@ -1100,6 +1202,19 @@ class ConverterWorkspaceWidget(QWidget):
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
 
+    def _sync_private_mode_cards(self) -> None:
+        val = "true" if self._is_private_mode() else "false"
+        for card in (
+            getattr(self, "input_card", None),
+            getattr(self, "target_card", None),
+            getattr(self, "quick_preview_card", None),
+            getattr(self, "bottom_card", None),
+        ):
+            if card is not None and _is_qt_valid(card) and card.property("privateMode") != val:
+                card.setProperty("privateMode", val)
+                card.style().unpolish(card)
+                card.style().polish(card)
+
     def _on_cache_mode_changed(self, mode) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
@@ -1117,6 +1232,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._private_job_ids.clear()
         elif not is_private and self._private_mode_active:
             self.clear_private_session_state()
+        self._sync_private_mode_cards()
 
     def clear_private_session_state(self) -> None:
         """Clear Private-session RAM previews, temp sample stages, and logs without touching outputs."""
@@ -1198,6 +1314,38 @@ class ConverterWorkspaceWidget(QWidget):
         ffmpeg_exe = get_default_ffmpeg_path()
         return build_default_conversion_graph(ffmpeg_path=ffmpeg_exe or "")
 
+    def eventFilter(self, obj, event) -> bool:
+        if obj is getattr(self, "cat_scroll", None) or (
+            hasattr(self, "cat_scroll") and obj is self.cat_scroll.viewport()
+        ) or obj is getattr(self, "cat_tab_bar", None):
+            if event.type() == QEvent.Type.Wheel:
+                delta = event.angleDelta().y() or event.angleDelta().x()
+                if delta:
+                    hbar = self.cat_scroll.horizontalScrollBar()
+                    hbar.setValue(hbar.value() - delta)
+                    return True
+
+        if obj is getattr(self, "input_card", None) or (
+            hasattr(self, "staged_scroll") and obj is self.staged_scroll.viewport()
+        ):
+            etype = event.type()
+            if etype in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+                if _ConverterDropZone._extract_local_files(event.mimeData()):
+                    self.drop_zone._set_drag_active(True)
+                    event.acceptProposedAction()
+                    return True
+            elif etype == QEvent.Type.DragLeave:
+                self.drop_zone._set_drag_active(False)
+            elif etype == QEvent.Type.Drop:
+                self.drop_zone._set_drag_active(False)
+                files = _ConverterDropZone._extract_local_files(event.mimeData())
+                if files:
+                    self.stage_files(files)
+                    event.acceptProposedAction()
+                    return True
+
+        return super().eventFilter(obj, event)
+
     def _active_theme_and_tokens(self, theme=None):
         app = QApplication.instance()
         raw = (
@@ -1247,6 +1395,8 @@ class ConverterWorkspaceWidget(QWidget):
     def _build_input_card(self, parent: QWidget) -> QFrame:
         card = QFrame(parent)
         card.setObjectName("ConverterInputCard")
+        card.setAcceptDrops(True)
+        card.installEventFilter(self)
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -1284,6 +1434,8 @@ class ConverterWorkspaceWidget(QWidget):
         self.staged_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.staged_scroll.setMinimumHeight(72)
         self.staged_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.staged_scroll.viewport().setAcceptDrops(True)
+        self.staged_scroll.viewport().installEventFilter(self)
 
         self._staged_container = QWidget()
         self._staged_container.setObjectName("ConverterStagedContainer")
@@ -1307,23 +1459,29 @@ class ConverterWorkspaceWidget(QWidget):
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        layout.setSpacing(5)
 
-        # Header: Convert To + inline ConverterFormatSearch
+        # Header: Convert To + reachable format count badge + live search
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
-        hdr.setSpacing(8)
+        hdr.setSpacing(6)
         self.target_title_lbl = QLabel(card)
         self.target_title_lbl.setObjectName("sectionTitle")
+
+        self.reachable_count_lbl = QLabel(card)
+        self.reachable_count_lbl.setObjectName("ConverterPreviewChip")
+        self.reachable_count_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         self.format_search = QLineEdit(card)
         self.format_search.setObjectName("ConverterFormatSearch")
         self.format_search.setClearButtonEnabled(True)
-        self.format_search.setMinimumWidth(140)
+        self.format_search.setMinimumWidth(130)
         self.format_search.setMaximumWidth(230)
         self.format_search.textChanged.connect(lambda _txt: self._refresh_target_grid())
 
-        hdr.addWidget(self.target_title_lbl, 1)
+        hdr.addWidget(self.target_title_lbl, 0)
+        hdr.addWidget(self.reachable_count_lbl, 0)
+        hdr.addStretch(1)
         hdr.addWidget(self.format_search, 0)
         layout.addLayout(hdr)
 
@@ -1334,11 +1492,13 @@ class ConverterWorkspaceWidget(QWidget):
         self.cat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.cat_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.cat_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.cat_scroll.setFixedHeight(32)
+        self.cat_scroll.setFixedHeight(30)
         self.cat_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.cat_scroll.viewport().installEventFilter(self)
 
         self.cat_tab_bar = QFrame(self.cat_scroll)
         self.cat_tab_bar.setObjectName("ConverterCatTabBar")
+        self.cat_tab_bar.installEventFilter(self)
         cat_row = QHBoxLayout(self.cat_tab_bar)
         cat_row.setContentsMargins(2, 2, 2, 2)
         cat_row.setSpacing(4)
@@ -1355,21 +1515,49 @@ class ConverterWorkspaceWidget(QWidget):
         self.cat_scroll.setWidget(self.cat_tab_bar)
         layout.addWidget(self.cat_scroll, 0)
 
-        # Deduplicated Format Grid (1 tile per ext, lazy-created on demand for <10ms filter)
-        self.format_grid_host = QWidget(card)
+        # Scrollable Format Grid exposing ALL reachable 1-hop & multi-hop targets
+        self.format_scroll = QScrollArea(card)
+        self.format_scroll.setObjectName("ConverterFormatScroll")
+        self.format_scroll.setWidgetResizable(True)
+        self.format_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.format_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.format_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.format_scroll.setMinimumHeight(64)
+        self.format_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.format_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.format_scroll.viewport().setStyleSheet("background: transparent;")
+
+        self.format_grid_host = QWidget(self.format_scroll)
         self.format_grid_host.setObjectName("ConverterFormatGridHost")
+        self.format_grid_host.setMinimumWidth(0)
         self.format_grid_host.setStyleSheet(
             "QWidget#ConverterFormatGridHost { background: transparent; }"
         )
         self.format_grid_layout = QGridLayout(self.format_grid_host)
-        self.format_grid_layout.setContentsMargins(0, 0, 0, 0)
+        self.format_grid_layout.setContentsMargins(0, 0, 2, 0)
         self.format_grid_layout.setSpacing(4)
+        self.format_grid_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        layout.addWidget(self.format_grid_host, 0)
+        self.empty_formats_lbl = QLabel(self.format_grid_host)
+        self.empty_formats_lbl.setObjectName("muted")
+        self.empty_formats_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_formats_lbl.setWordWrap(True)
+        self.empty_formats_lbl.hide()
+
+        self.format_scroll.setWidget(self.format_grid_host)
+        layout.addWidget(self.format_scroll, 1)
+
+        # Route preview line (e.g. "Route: Direct · ffmpeg" or "Route: 2 steps: MD → HTML → PDF")
+        self.route_preview_lbl = QLabel(card)
+        self.route_preview_lbl.setObjectName("muted")
+        self.route_preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.route_preview_lbl.setStyleSheet("background: transparent;")
+        layout.addWidget(self.route_preview_lbl, 0)
 
         # Route Banner
         self.route_banner = BubbleProgressBanner(card)
-        self.route_banner.setMinimumHeight(38)
+        self.route_banner.setMinimumHeight(36)
+        self.route_banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.route_banner, 0)
 
         # 3-Column Inline Options Strip (Engine | Save | Device)
@@ -1409,8 +1597,6 @@ class ConverterWorkspaceWidget(QWidget):
         opts_row.addWidget(self.dest_combo, 11)
         opts_row.addWidget(self.device_combo, 13)
         layout.addLayout(opts_row)
-
-        layout.addStretch(1)
 
         # Action Footer
         footer = QHBoxLayout()
@@ -1692,14 +1878,15 @@ class ConverterWorkspaceWidget(QWidget):
         self._update_tile_columns_for_width(full_w)
 
     def _update_tile_columns_for_width(self, card_w: int) -> None:
-        inner_w = max(240, card_w - 24)
-        max_tile_w = 56
+        inner_w = max(220, card_w - 38)
+        max_tile_w = 68
         for _ext, _cat, _name, _eng, tile in self._format_tiles.values():
-            max_tile_w = max(max_tile_w, tile.minimumSizeHint().width())
+            if tile.isVisible():
+                max_tile_w = max(max_tile_w, tile.minimumSizeHint().width())
         spacing = self.format_grid_layout.horizontalSpacing()
         if spacing < 0:
             spacing = 4
-        new_cols = max(5, min(12, (inner_w + spacing) // max(54, max_tile_w + spacing)))
+        new_cols = max(4, min(9, (inner_w + spacing) // max(66, max_tile_w + spacing)))
         if new_cols != self._tile_columns:
             self._tile_columns = new_cols
             self._refresh_target_grid()
@@ -1893,6 +2080,9 @@ class ConverterWorkspaceWidget(QWidget):
             pass
         self._active_category = category
         self._sync_category_pills()
+        btn = self._cat_buttons.get(category)
+        if btn is not None and hasattr(self, "cat_scroll"):
+            self.cat_scroll.ensureWidgetVisible(btn)
         self._refresh_target_grid()
 
     def _sync_category_pills(self) -> None:
@@ -1904,7 +2094,8 @@ class ConverterWorkspaceWidget(QWidget):
             btn.style().polish(btn)
 
     def _on_format_selected(self, ext: str) -> None:
-        self._selected_target_ext = normalize_ext(ext) or "MP4"
+        self._selected_target_ext = _canon_ui_ext(ext, self._converter.registry) or "MP4"
+        self._user_picked_target = True
         self._sync_format_tile_selection()
         self._update_route_and_actions()
 
@@ -1926,7 +2117,7 @@ class ConverterWorkspaceWidget(QWidget):
         tile.setCheckable(True)
         tile.setCursor(Qt.CursorShape.PointingHandCursor)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        tile.setToolTip(f"{ext} ({cat} - {engine})\n{name}")
+        tile.setToolTip(f".{ext} — {name} ({cat})")
         tile.clicked.connect(lambda _checked=False, target_ext=ext: self._on_format_selected(target_ext))
         selected = ext == self._selected_target_ext
         tile.setChecked(selected)
@@ -1940,70 +2131,202 @@ class ConverterWorkspaceWidget(QWidget):
                 return mapped
         return ("All",)
 
+    def _active_source_ext(self) -> str:
+        probe = self._staged_probes.get(self._selected_path_key)
+        if probe is None and self._staged_paths:
+            first_key = os.path.normcase(os.path.abspath(str(self._staged_paths[0])))
+            probe = self._staged_probes.get(first_key)
+        return _canon_ui_ext(probe.ext, self._converter.registry) if probe is not None else ""
+
+    def _ensure_valid_target_selection(self) -> None:
+        """Auto-pick the top reachable non-self target when current selection is unreachable."""
+        if not self._staged_paths:
+            return
+        src_ext = self._active_source_ext()
+        if not src_ext:
+            return
+        prefer_engine = self._current_prefer_engine()
+        current_dst = _canon_ui_ext(self._selected_target_ext, self._converter.registry)
+        route = self._graph.find_route(src_ext, current_dst, prefer_engine=prefer_engine) if current_dst else None
+        if route is not None and (self._user_picked_target or current_dst != src_ext):
+            return
+        # If another staged file in a mixed batch can reach current_dst and user picked it, preserve it
+        if self._user_picked_target and current_dst:
+            for p in self._staged_paths:
+                k = os.path.normcase(os.path.abspath(str(p)))
+                pr = self._staged_probes.get(k)
+                if pr and self._graph.find_route(pr.ext, current_dst, prefer_engine=prefer_engine) is not None:
+                    return
+        opts = self._converter.search_targets(src_ext, prefer_engine=prefer_engine, include_wrappers=True)
+        non_self = [o for o in opts if o.ext.upper() != src_ext]
+        non_wrap = [o for o in non_self if not o.is_wrapper]
+        chosen = non_wrap[0] if non_wrap else (non_self[0] if non_self else (opts[0] if opts else None))
+        if chosen is not None:
+            self._selected_target_ext = _canon_ui_ext(chosen.ext, self._converter.registry) or chosen.ext.upper()
+
     def _refresh_target_grid(self) -> None:
-        query = self.format_search.text().strip().lower()
+        query = self.format_search.text().strip().lower().lstrip(".")
         allowed_cats = self._allowed_categories_for_active_tab()
         prefer_engine = self._current_prefer_engine()
-
-        active_src_ext = ""
-        if self._selected_path_key and self._selected_path_key in self._staged_probes:
-            active_src_ext = self._staged_probes[self._selected_path_key].ext
-        reachable_for_active: set[str] | frozenset[str] | None = None
-        if active_src_ext:
-            try:
-                reachable_for_active = self._graph.reachable_targets(
-                    active_src_ext,
-                    prefer_engine=prefer_engine,
-                )
-            except TypeError:
-                reachable_for_active = self._graph.reachable_targets(active_src_ext)
-            if reachable_for_active is not None:
-                reachable_for_active = {normalize_ext(r) for r in reachable_for_active}
+        tokens = query.split() if query else []
 
         while self.format_grid_layout.count():
             item = self.format_grid_layout.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.setVisible(False)
+        if hasattr(self, "empty_formats_lbl"):
+            self.empty_formats_lbl.hide()
 
-        cols = max(5, min(12, self._tile_columns))
-        max_tiles = 48 if query else 32
+        cols = max(4, min(9, self._tile_columns))
+
+        if self._staged_paths:
+            active_src_ext = self._active_source_ext()
+            total_files = len(self._staged_paths)
+            distinct_exts: list[str] = []
+            routable_counts: dict[str, int] = {}
+            routes_by_src: dict[str, dict[str, ConversionRoute]] = {}
+
+            for p in self._staged_paths:
+                key = os.path.normcase(os.path.abspath(str(p)))
+                pr = self._staged_probes.get(key)
+                s_ext = _canon_ui_ext(pr.ext if pr is not None else p.suffix, self._converter.registry)
+                if not s_ext:
+                    continue
+                if s_ext not in routes_by_src:
+                    distinct_exts.append(s_ext)
+                    routes_by_src[s_ext] = self._converter.reachable_routes(
+                        s_ext, prefer_engine=prefer_engine, include_wrappers=True
+                    )
+                for dst_c in routes_by_src[s_ext]:
+                    dst_u = _canon_ui_ext(dst_c, self._converter.registry)
+                    routable_counts[dst_u] = routable_counts.get(dst_u, 0) + 1
+
+            combined_opts: list[TargetOption] = []
+            seen_opts: set[str] = set()
+            ordered_srcs = (
+                [active_src_ext] + [e for e in distinct_exts if e != active_src_ext]
+                if active_src_ext
+                else distinct_exts
+            )
+            for s_ext in ordered_srcs:
+                for opt in self._converter.search_targets(
+                    s_ext, query="", category=None, prefer_engine=prefer_engine, include_wrappers=True
+                ):
+                    ext_u = _canon_ui_ext(opt.ext, self._converter.registry)
+                    if ext_u and ext_u not in seen_opts:
+                        seen_opts.add(ext_u)
+                        combined_opts.append(opt)
+
+            cat_counts: dict[str, int] = {}
+            for opt in combined_opts:
+                norm_c = _normalize_category_name(opt.category)
+                cat_counts[norm_c] = cat_counts.get(norm_c, 0) + 1
+            for cat_key, loc_key, fallback, _mapped in _CATEGORY_TABS:
+                btn = self._cat_buttons.get(cat_key)
+                if btn is not None:
+                    cnt = len(combined_opts) if cat_key == "All" else cat_counts.get(cat_key, 0)
+                    btn.setToolTip(f"{t(loc_key, fallback)} ({cnt})")
+
+            matched_opts: list[TargetOption] = []
+            for opt in combined_opts:
+                norm_cat = _normalize_category_name(opt.category)
+                if "All" not in allowed_cats and norm_cat not in allowed_cats:
+                    continue
+                if tokens:
+                    aliases = " ".join(opt.fmt.aliases) if opt.fmt is not None else ""
+                    hay = (
+                        f"{opt.ext.lower()} {opt.name.lower()} {norm_cat.lower()} "
+                        f"{aliases.lower()} {opt.label.lower()}"
+                    )
+                    if not all(tok in hay for tok in tokens):
+                        continue
+                matched_opts.append(opt)
+
+            total_cnt = len(combined_opts)
+            shown_cnt = len(matched_opts)
+            if hasattr(self, "reachable_count_lbl"):
+                if shown_cnt == total_cnt:
+                    self.reachable_count_lbl.setText(
+                        t("converter.formats_count", "{count} formats", count=total_cnt)
+                    )
+                else:
+                    self.reachable_count_lbl.setText(
+                        t(
+                            "converter.formats_filtered",
+                            "{shown} / {total}",
+                            shown=shown_cnt,
+                            total=total_cnt,
+                        )
+                    )
+
+            if not matched_opts and hasattr(self, "empty_formats_lbl"):
+                self.empty_formats_lbl.setText(
+                    t("converter.no_matching_formats", "No reachable formats match your filter.")
+                )
+                self.empty_formats_lbl.setVisible(True)
+                self.format_grid_layout.addWidget(self.empty_formats_lbl, 0, 0, 1, cols)
+            else:
+                for idx, opt in enumerate(matched_opts):
+                    ext_u = _canon_ui_ext(opt.ext, self._converter.registry)
+                    norm_cat = _normalize_category_name(opt.category)
+                    eng_label = " + ".join(opt.engines) if opt.engines else "Native"
+                    tile = self._get_or_create_format_tile(ext_u, norm_cat, opt.name, eng_label)
+                    tile.setText(f".{ext_u} ·{opt.steps}" if opt.steps >= 2 else f".{ext_u}")
+                    tip = f".{ext_u} — {opt.name} ({norm_cat})\n{opt.label}"
+                    if total_files > 1:
+                        rc = routable_counts.get(ext_u, 0)
+                        tip += f"\n{rc}/{total_files} staged files ready"
+                    tile.setToolTip(tip)
+                    tile.setProperty(
+                        "routeKind",
+                        "wrapper" if opt.is_wrapper else ("multihop" if opt.steps >= 2 else "direct"),
+                    )
+                    tile.setEnabled(True)
+                    tile.setVisible(True)
+                    self.format_grid_layout.addWidget(tile, idx // cols, idx % cols)
+
+            self._sync_format_tile_selection()
+            return
+
+        # 0 files staged: browse all registered formats (capped before reveal for instant startup)
         matched_entries: list[tuple[str, str, str, str]] = []
-        tokens = query.split() if query else []
-
+        cap = 40 if (not self._target_revealed and not query and "All" in allowed_cats) else len(self._search_index)
         for ext, cat, name, engine, is_pop, haystack in self._search_index:
             if "All" not in allowed_cats and cat not in allowed_cats:
                 continue
-            if not query and not is_pop and "All" in allowed_cats:
+            if not self._target_revealed and not query and "All" in allowed_cats and not is_pop:
                 continue
             if tokens and not all(tok in haystack for tok in tokens):
                 continue
-            if query and reachable_for_active is not None and ext not in reachable_for_active:
-                continue
             matched_entries.append((ext, cat, name, engine))
-            if len(matched_entries) >= max_tiles:
+            if len(matched_entries) >= cap:
                 break
 
-        # If category filter has no popular items (e.g. a niche category), show all items in that category
-        if not matched_entries and not query and "All" not in allowed_cats:
-            for ext, cat, name, engine, _is_pop, _haystack in self._search_index:
-                if cat in allowed_cats:
-                    matched_entries.append((ext, cat, name, engine))
-                    if len(matched_entries) >= max_tiles:
-                        break
+        if hasattr(self, "reachable_count_lbl"):
+            total_reg = len(self._canonical_formats)
+            self.reachable_count_lbl.setText(
+                t("converter.formats_count", "{count} formats", count=total_reg)
+            )
+        for cat_key, loc_key, fallback, _mapped in _CATEGORY_TABS:
+            btn = self._cat_buttons.get(cat_key)
+            if btn is not None:
+                btn.setToolTip(t(loc_key, fallback))
 
         for idx, (ext, cat, name, engine) in enumerate(matched_entries):
             tile = self._get_or_create_format_tile(ext, cat, name, engine)
+            tile.setText(f".{ext}")
+            tile.setToolTip(f".{ext} — {name} ({cat})")
+            tile.setEnabled(True)
             tile.setVisible(True)
-            tile.setEnabled(True if reachable_for_active is None else (ext in reachable_for_active))
-            row = idx // cols
-            col = idx % cols
-            self.format_grid_layout.addWidget(tile, row, col)
+            self.format_grid_layout.addWidget(tile, idx // cols, idx % cols)
+        self._sync_format_tile_selection()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._apply_top_row_geometry()
         self._refresh_qp_filename_elide()
+        self._refresh_route_preview_elide()
         self._re_elide_queue_filenames()
 
     def showEvent(self, event) -> None:
@@ -2036,14 +2359,15 @@ class ConverterWorkspaceWidget(QWidget):
 
         chosen: Path | None = None
         if os.path.normcase(os.path.abspath(str(png_path))) not in existing_keys:
+            _, tokens = self._active_theme_and_tokens()
             img = QImage(160, 90, QImage.Format.Format_ARGB32)
-            img.fill(QColor("#1e293b"))
+            img.fill(QColor(tokens["media_background"]))
             painter = QPainter(img)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#38bdf8"))
+            painter.setBrush(QColor(tokens["accent"]))
             painter.drawRoundedRect(24, 18, 112, 54, 10, 10)
-            painter.setBrush(QColor("#0f172a"))
+            painter.setBrush(QColor(tokens["panel_background"]))
             painter.drawEllipse(64, 29, 32, 32)
             painter.end()
             if img.save(str(png_path), "PNG"):
@@ -2094,6 +2418,7 @@ class ConverterWorkspaceWidget(QWidget):
                 run_ffprobe=False,
                 custom_ffmpeg_path=get_default_ffmpeg_path() or "",
             )
+            probe = _resolve_probe_fallback(p, probe, self._converter)
             self._staged_paths.append(p)
             self._staged_probes[key] = probe
             self._add_staged_row(p, probe)
@@ -2114,6 +2439,10 @@ class ConverterWorkspaceWidget(QWidget):
         row.remove_btn.setIcon(
             themed_icon("close", theme=resolved, color=tokens["muted"], size=12)
         )
+        fmt = self._converter.registry.get(probe.ext)
+        reach_cnt = len(self._converter.reachable_targets(probe.ext))
+        fmt_desc = fmt.name if fmt is not None else probe.ext
+        row.setToolTip(f"{path}\n{fmt_desc} ({probe.category}) · {reach_cnt} targets")
         insert_idx = max(0, self._staged_layout.count() - 1)
         self._staged_layout.insertWidget(insert_idx, row)
         self._staged_rows[row.path_key] = row
@@ -2137,10 +2466,14 @@ class ConverterWorkspaceWidget(QWidget):
                 first_key = os.path.normcase(os.path.abspath(str(self._staged_paths[0])))
                 self.select_staged_file(first_key)
             else:
+                self._user_picked_target = False
                 self._reset_quick_preview()
         self._sync_staged_empty_state()
         if not self._staged_paths:
+            self._user_picked_target = False
             self._set_convert_panel_revealed(False, animate=True)
+        else:
+            self._ensure_valid_target_selection()
         self._refresh_target_grid()
         self._update_route_and_actions()
         self.staged_count_changed.emit(len(self._staged_paths))
@@ -2154,6 +2487,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._staged_paths.clear()
         self._staged_probes.clear()
         self._selected_path_key = ""
+        self._user_picked_target = False
         self._sync_staged_empty_state()
         self._set_convert_panel_revealed(False, animate=True)
         self._reset_quick_preview()
@@ -2188,6 +2522,7 @@ class ConverterWorkspaceWidget(QWidget):
         if probe is None:
             return
 
+        self._ensure_valid_target_selection()
         self._refresh_target_grid()
         self._update_route_and_actions()
         self._trigger_quick_preview(probe.path)
@@ -2260,10 +2595,13 @@ class ConverterWorkspaceWidget(QWidget):
 
         probe = result.probe
         key = os.path.normcase(os.path.abspath(str(result.path)))
+        if probe is not None:
+            probe = _resolve_probe_fallback(result.path, probe, self._converter)
         if probe is not None and key in self._staged_rows:
             self._staged_probes[key] = probe
             self._staged_rows[key].update_probe(probe)
             if key == self._selected_path_key:
+                self._ensure_valid_target_selection()
                 self._refresh_target_grid()
                 self._update_route_and_actions()
 
@@ -2331,7 +2669,7 @@ class ConverterWorkspaceWidget(QWidget):
             self.dest_combo.setToolTip("")
 
     def _active_route(self) -> tuple[ConversionRoute | None, str, bool]:
-        """Return (route, active_src_ext, unreachable) for the current selection."""
+        """Return (route, active_src_ext, unreachable) for the current selection or batch."""
         if not self._staged_paths:
             return None, "", False
         probe = self._staged_probes.get(self._selected_path_key)
@@ -2340,21 +2678,72 @@ class ConverterWorkspaceWidget(QWidget):
             probe = self._staged_probes.get(first_key)
         if probe is None:
             return None, "", False
+        prefer_engine = self._current_prefer_engine()
         route = self._graph.find_route(
             probe.ext,
             self._selected_target_ext,
-            prefer_engine=self._current_prefer_engine(),
+            prefer_engine=prefer_engine,
         )
-        return route, probe.ext, route is None
+        if route is not None:
+            return route, probe.ext, False
+        # Mixed-file batch: show first routable file's route when selected file lacks a path
+        for p in self._staged_paths:
+            k = os.path.normcase(os.path.abspath(str(p)))
+            other_probe = self._staged_probes.get(k)
+            if other_probe is None:
+                continue
+            alt_route = self._graph.find_route(
+                other_probe.ext,
+                self._selected_target_ext,
+                prefer_engine=prefer_engine,
+            )
+            if alt_route is not None:
+                return alt_route, other_probe.ext, False
+        return None, probe.ext, True
+
+    def _set_route_preview_text(self, text: str) -> None:
+        self._route_preview_full = text
+        if hasattr(self, "route_preview_lbl") and _is_qt_valid(self.route_preview_lbl):
+            self.route_preview_lbl.setToolTip(text)
+            self._refresh_route_preview_elide()
+
+    def _refresh_route_preview_elide(self) -> None:
+        if not hasattr(self, "route_preview_lbl") or not _is_qt_valid(self.route_preview_lbl):
+            return
+        full = self._route_preview_full
+        if not full:
+            self.route_preview_lbl.setText("")
+            return
+        avail = max(
+            180,
+            self.route_preview_lbl.width()
+            or (self.target_card.width() - 28 if hasattr(self, "target_card") else 320),
+        )
+        fm = QFontMetrics(self.route_preview_lbl.font())
+        self.route_preview_lbl.setText(fm.elidedText(full, Qt.TextElideMode.ElideRight, avail))
 
     def _update_route_and_actions(self) -> None:
         route, src_ext, unreachable = self._active_route()
         device_tag = self._active_device_banner_tag()
+        prefer_engine = self._current_prefer_engine()
+        dst_ext = self._selected_target_ext
+        count = len(self._staged_paths)
+
+        routable_count = 0
+        if count > 0:
+            for p in self._staged_paths:
+                key = os.path.normcase(os.path.abspath(str(p)))
+                pr = self._staged_probes.get(key)
+                if pr is not None and (
+                    self._graph.find_route(pr.ext, dst_ext, prefer_engine=prefer_engine) is not None
+                ):
+                    routable_count += 1
+
         if not self._queue_manager.is_running():
             self.route_banner.set_route(
                 route,
                 src_ext=src_ext,
-                dst_ext=self._selected_target_ext,
+                dst_ext=dst_ext,
                 unreachable=unreachable,
                 device_tag=device_tag,
             )
@@ -2363,52 +2752,91 @@ class ConverterWorkspaceWidget(QWidget):
             elif self.route_banner._state == "unreachable":
                 self.route_banner.set_state("idle")
 
-        count = len(self._staged_paths)
-        dst_ext = self._selected_target_ext
+        if route is not None:
+            desc = self._converter.describe_route(route)
+            if count > 1 and routable_count == count:
+                preview_txt = t(
+                    "converter.route_batch_all",
+                    "{label} · {count}/{count} files ready",
+                    label=desc,
+                    count=count,
+                )
+            elif count > 1 and routable_count < count:
+                preview_txt = t(
+                    "converter.route_batch_partial",
+                    "{label} · {routable}/{total} files ready",
+                    label=desc,
+                    routable=routable_count,
+                    total=count,
+                )
+            else:
+                preview_txt = t("converter.route_preview_prefix", "Route: {label}", label=desc)
+            self._set_route_preview_text(preview_txt)
+            self.route_banner.setToolTip(desc)
+        elif count > 0 and unreachable:
+            self._set_route_preview_text(
+                t(
+                    "converter.route_none_selected",
+                    "No conversion route from .{src} to .{dst}",
+                    src=src_ext or "FILE",
+                    dst=dst_ext,
+                )
+            )
+            self.route_banner.setToolTip("")
+        else:
+            self._set_route_preview_text("")
+            self.route_banner.setToolTip("")
+
         if count <= 0:
             self.convert_btn.setText(t("converter.convert_btn_empty", "Drop a file to convert"))
             self.convert_btn.setEnabled(False)
         else:
-            if count == 1:
+            if routable_count <= 0:
+                label = t(
+                    "converter.convert_btn_unavailable",
+                    "Unavailable for .{ext}",
+                    ext=dst_ext,
+                )
+            elif count == 1:
                 label = t(
                     "converter.convert_btn_single",
                     "Convert 1 File to .{ext}",
                     ext=dst_ext,
                 )
-            else:
+            elif routable_count == count:
                 label = t(
                     "converter.convert_btn_plural",
                     "Convert {count} Files to .{ext}",
                     count=count,
                     ext=dst_ext,
                 )
-            self.convert_btn.setText(label)
-            prefer_engine = self._current_prefer_engine()
-            any_routable = any(
-                self._graph.find_route(
-                    self._staged_probes[os.path.normcase(os.path.abspath(str(p)))].ext,
-                    dst_ext,
-                    prefer_engine=prefer_engine,
+            else:
+                label = t(
+                    "converter.convert_btn_partial",
+                    "Convert {routable} of {total} Files to .{ext}",
+                    routable=routable_count,
+                    total=count,
+                    ext=dst_ext,
                 )
-                is not None
-                for p in self._staged_paths
-                if os.path.normcase(os.path.abspath(str(p))) in self._staged_probes
-            )
-            self.convert_btn.setEnabled(any_routable and not self._queue_manager.is_running())
+            self.convert_btn.setText(label)
+            self.convert_btn.setEnabled(routable_count > 0 and not self._queue_manager.is_running())
 
     def start_conversion(self) -> list[ConversionJob]:
         """Queue and start conversions for all staged files to the selected target format."""
         if not self._staged_paths or self._queue_manager.is_running():
             return []
 
+        gate_category = getattr(self, "_active_category", "All")
+        device_id = self.selected_device_id()
+        svc = None
         try:
             from ...auth.service import get_auth_service
 
             svc = get_auth_service()
             dec = svc.entitlements.check_converter(
-                file_count=len(self._staged_paths),
-                category=getattr(self, "_active_category", "All"),
-                device_id=self.selected_device_id(),
+                file_count=1,
+                category=gate_category,
+                device_id=device_id,
             )
             if not dec.allowed:
                 self._prompt_gate_decision(dec)
@@ -2419,17 +2847,17 @@ class ConverterWorkspaceWidget(QWidget):
         prefer_engine = self._current_prefer_engine()
         dest_mode = self._current_dest_mode()
         dst_ext = self._selected_target_ext
-        device_id = self.selected_device_id()
         device_tag = self._active_device_banner_tag()
         jobs: list[ConversionJob] = []
+        skipped_logs: list[str] = []
 
         for src_path in self._staged_paths:
             key = os.path.normcase(os.path.abspath(str(src_path)))
             probe = self._staged_probes.get(key)
-            src_ext = probe.ext if probe is not None else normalize_ext(src_path.suffix)
+            src_ext = probe.ext if probe is not None else _canon_ui_ext(src_path.suffix, self._converter.registry)
             route = self._graph.find_route(src_ext, dst_ext, prefer_engine=prefer_engine)
             if route is None:
-                self._append_log(
+                skipped_logs.append(
                     f"[Skip] {src_path.name}: no conversion route {src_ext} to {dst_ext}"
                 )
                 continue
@@ -2451,7 +2879,25 @@ class ConverterWorkspaceWidget(QWidget):
             jobs.append(job)
 
         if not jobs:
+            for msg in skipped_logs:
+                self._append_log(msg)
             return []
+
+        if svc is not None:
+            try:
+                dec = svc.entitlements.check_converter(
+                    file_count=len(jobs),
+                    category=gate_category,
+                    device_id=device_id,
+                )
+                if not dec.allowed:
+                    self._prompt_gate_decision(dec)
+                    return []
+            except Exception:
+                pass
+
+        for msg in skipped_logs:
+            self._append_log(msg)
 
         self._paused = False
         self._active_job_id = jobs[0].job_id
@@ -2480,9 +2926,13 @@ class ConverterWorkspaceWidget(QWidget):
             graph=self._graph,
             prefer_engine=prefer_engine,
             device_id=device_id,
+            options={"ffmpeg_path": get_default_ffmpeg_path() or ""},
         )
         if svc is not None:
-            svc.consume_quota("conversions", len(jobs))
+            try:
+                svc.consume_quota("conversions", len(jobs))
+            except Exception as exc:
+                logger.debug("Conversion quota consume skipped: %s", exc)
         self._update_bottom_tab_counts()
         return jobs
 
@@ -2507,11 +2957,14 @@ class ConverterWorkspaceWidget(QWidget):
         self.queue_table.setItem(row_idx, 1, file_item)
 
         hops, _engines = _route_hops_and_engines(job.route)
-        route_text = " / ".join(hops) if hops else f"{job.src_ext} / {job.dst_ext}"
+        route_text = " → ".join(hops) if hops else f"{job.src_ext} → {job.dst_ext}"
         route_item = QTableWidgetItem(route_text)
+        if job.route is not None:
+            route_item.setToolTip(self._converter.describe_route(job.route))
         self.queue_table.setItem(row_idx, 2, route_item)
 
         status_item = QTableWidgetItem(self._localized_status("queued"))
+        status_item.setData(Qt.ItemDataRole.UserRole, "queued")
         self.queue_table.setItem(row_idx, 3, status_item)
 
         pbar = QProgressBar(self.queue_table)
@@ -2584,6 +3037,7 @@ class ConverterWorkspaceWidget(QWidget):
         if row_idx is not None and row_idx < self.queue_table.rowCount():
             item = self.queue_table.item(row_idx, 3)
             if item is not None:
+                item.setData(Qt.ItemDataRole.UserRole, "converting")
                 item.setText(self._localized_status("converting"))
 
     def _on_job_progress(self, job_id: str, pct: float, detail: str) -> None:
@@ -2597,10 +3051,13 @@ class ConverterWorkspaceWidget(QWidget):
             item = self.queue_table.item(row_idx, 3)
             if item is not None:
                 if detail == "Paused":
+                    item.setData(Qt.ItemDataRole.UserRole, "paused")
                     item.setText(self._localized_status("paused"))
                 elif detail == "Queued":
+                    item.setData(Qt.ItemDataRole.UserRole, "queued")
                     item.setText(self._localized_status("queued"))
                 else:
+                    item.setData(Qt.ItemDataRole.UserRole, "converting")
                     item.setText(self._localized_status("converting"))
         if job_id == self._active_job_id or not self._active_job_id:
             self.route_banner.set_progress(pct)
@@ -2613,15 +3070,12 @@ class ConverterWorkspaceWidget(QWidget):
         if row_idx is not None and row_idx < self.queue_table.rowCount():
             status_item = self.queue_table.item(row_idx, 3)
             if status_item is not None:
+                status_item.setData(Qt.ItemDataRole.UserRole, status)
                 status_item.setText(self._localized_status(status))
                 _, tokens = self._active_theme_and_tokens()
-                if status == "completed":
-                    status_item.setForeground(QColor(tokens["success"]))
-                elif status == "failed":
-                    status_item.setForeground(QColor(tokens["danger"]))
+                self._apply_queue_status_color(status_item, status, tokens)
+                if status == "failed":
                     status_item.setToolTip(payload)
-                elif status == "cancelled":
-                    status_item.setForeground(QColor(tokens["warn"]))
 
             pbar = self._job_progress_bars.get(job_id)
             if pbar is not None and _is_qt_valid(pbar) and success:
@@ -2714,6 +3168,12 @@ class ConverterWorkspaceWidget(QWidget):
         """Reset staged files, quick preview, queue, and engine log cleanly (Ctrl+N)."""
         self._preview_cancel_event.set()
         self._preview_cancel_event = threading.Event()
+        if hasattr(self, "format_search"):
+            with self._block_signals(self.format_search):
+                self.format_search.clear()
+        self._active_category = "All"
+        self._user_picked_target = False
+        self._sync_category_pills()
         self.clear_staged_files()
         self.clear_queue()
         if hasattr(self, "queue_log_panel"):
@@ -2757,6 +3217,18 @@ class ConverterWorkspaceWidget(QWidget):
             self.queue_log_panel.set_log_count(self._log_count)
 
     # --- Theme & Localization ---
+
+    def _apply_queue_status_color(self, item: QTableWidgetItem, status: str, tokens: dict) -> None:
+        if status == "completed":
+            item.setForeground(QColor(tokens["success"]))
+        elif status == "failed":
+            item.setForeground(QColor(tokens["danger"]))
+        elif status in ("cancelled", "paused"):
+            item.setForeground(QColor(tokens["warn"]))
+        elif status == "converting":
+            item.setForeground(QColor(tokens["info"]))
+        else:
+            item.setForeground(QColor(tokens["text"]))
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -2808,6 +3280,10 @@ class ConverterWorkspaceWidget(QWidget):
                     )
 
             for row_idx in range(self.queue_table.rowCount()):
+                status_item = self.queue_table.item(row_idx, 3)
+                if status_item is not None:
+                    role = str(status_item.data(Qt.ItemDataRole.UserRole) or "queued").lower()
+                    self._apply_queue_status_color(status_item, role, tokens)
                 reveal_btn = self.queue_table.cellWidget(row_idx, 5)
                 if isinstance(reveal_btn, QPushButton):
                     reveal_btn.setIcon(
@@ -2818,6 +3294,7 @@ class ConverterWorkspaceWidget(QWidget):
             self.qp_visual.refresh_theme(resolved)
             if hasattr(self, "queue_log_panel"):
                 self.queue_log_panel.refresh_theme(resolved)
+            self._sync_private_mode_cards()
             sync_widget_tree_palettes(self, resolved)
         finally:
             self._applying_theme = False

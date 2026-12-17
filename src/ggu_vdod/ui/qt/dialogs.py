@@ -1020,6 +1020,9 @@ class DeepMediaInspectorDialog(QDialog):
         self.resize(750, 560)
         self.setMinimumSize(640, 440)
         self._raw_json_text = ""
+        self._health_state = "analyzing"
+        self._last_probe_res = None
+        self._last_probe_error = None
 
         self._build_ui()
         self._start_probe()
@@ -1146,6 +1149,36 @@ class DeepMediaInspectorDialog(QDialog):
         layout.addLayout(btn_row)
         self._apply_theme_styles()
 
+    def _apply_health_badge_style(self, tokens=None, ft=None):
+        if not hasattr(self, "health_badge"):
+            return
+        if tokens is None:
+            tokens = theme_palette_tokens(_active_qt_theme())
+        if ft is None:
+            ft = app_font_tokens()
+        state = getattr(self, "_health_state", "analyzing")
+        if state == "failed":
+            qss = (
+                f"background: {tokens['danger_bg']}; color: {tokens['danger']}; border: 1px solid {tokens['danger']};"
+                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
+            )
+        elif state == "healthy":
+            qss = (
+                f"background: {tokens['input_background']}; color: {tokens['success']}; border: 1px solid {tokens['success']};"
+                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
+            )
+        elif state == "warning":
+            qss = (
+                f"background: {tokens['input_background']}; color: {tokens['warning']}; border: 1px solid {tokens['warning']};"
+                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
+            )
+        else:
+            qss = (
+                f"background: {tokens['panel_background']}; color: {tokens['muted']}; font-weight: 700;"
+                f" border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
+            )
+        self.health_badge.setStyleSheet(qss)
+
     def _apply_theme_styles(self):
         if getattr(self, "_applying_theme", False):
             return
@@ -1161,6 +1194,7 @@ class DeepMediaInspectorDialog(QDialog):
             self.title_lbl.setStyleSheet(
                 f"font-size: {ft['pt_lg']}pt; font-weight: 700; color: {tokens['text']}; background: transparent;"
             )
+            self._apply_health_badge_style(tokens, ft)
             _set_label_themed_icon(self.header_icon_lbl, "video", theme=active_theme, color=tokens["info"], size=22)
             self.tabs.setTabIcon(0, themed_icon("preview", theme=active_theme, color=tokens["text"], size=16))
             self.tabs.setTabIcon(1, themed_icon("video", theme=active_theme, color=tokens["text"], size=16))
@@ -1169,6 +1203,10 @@ class DeepMediaInspectorDialog(QDialog):
             _apply_button_icon(self.copy_json_btn, "copy", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.save_json_btn, "folder", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            if self._last_probe_error is not None:
+                self._render_probe_failure(self._last_probe_error)
+            elif self._last_probe_res is not None:
+                self._on_probe_completed(self._last_probe_res)
             _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
@@ -1190,15 +1228,14 @@ class DeepMediaInspectorDialog(QDialog):
                 except (RuntimeError, TypeError):
                     pass
             detach_running_worker(prev, grace_ms=0)
-        pal = _dialog_palette()
         ft = app_font_tokens()
         self._raw_json_text = ""
+        self._last_probe_res = None
+        self._last_probe_error = None
+        self._health_state = "analyzing"
         self.title_lbl.setText("Inspecting Media Stream…")
         self.health_badge.setText("ANALYZING…")
-        self.health_badge.setStyleSheet(
-            f"background: {pal['panel']}; color: {pal['muted']}; font-weight: 700;"
-            f" border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
-        )
+        self._apply_health_badge_style(ft=ft)
         if hasattr(self, "refresh_btn"):
             self.refresh_btn.setEnabled(False)
         worker = MediaProbeWorker(self.target, self)
@@ -1220,19 +1257,18 @@ class DeepMediaInspectorDialog(QDialog):
         pal = _dialog_palette()
         ft = app_font_tokens()
         family_esc = html.escape(ft["family"])
-        err_bg = pal["danger_bg"]
         err_fg = pal["danger"]
         self._raw_json_text = ""
         if hasattr(self, "refresh_btn"):
             self.refresh_btn.setEnabled(True)
 
+        self._last_probe_error = error_text
+        self._last_probe_res = None
+        self._health_state = "failed"
         details = classify_error(error_text, context=self.target)
         self.title_lbl.setText(f"Inspection Failed: {details.title}")
         self.health_badge.setText("PROBE FAILED")
-        self.health_badge.setStyleSheet(
-            f"background: {err_bg}; color: {err_fg}; border: 1px solid {err_fg};"
-            f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
-        )
+        self._apply_health_badge_style(ft=ft)
         title_esc = html.escape(details.title)
         code_esc = html.escape(details.code)
         msg_esc = html.escape(details.simple_message)
@@ -1261,20 +1297,17 @@ class DeepMediaInspectorDialog(QDialog):
             self._render_probe_failure(str(res.get("error", "Unknown error inspecting media file")))
             return
 
+        self._last_probe_res = res
+        self._last_probe_error = None
         self.title_lbl.setText(str(res.get("filename") or os.path.basename(self.target) or "Media Stream Overview"))
         is_healthy = res.get("is_healthy", True)
         if is_healthy:
+            self._health_state = "healthy"
             self.health_badge.setText("HEALTHY STREAM")
-            self.health_badge.setStyleSheet(
-                f"background: {pal['input']}; color: {pal['success']}; border: 1px solid {pal['success']};"
-                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
-            )
         else:
+            self._health_state = "warning"
             self.health_badge.setText("CHECK REQUIRED")
-            self.health_badge.setStyleSheet(
-                f"background: {pal['input']}; color: {pal['warning']}; border: 1px solid {pal['warning']};"
-                f" font-weight: 700; border-radius: 4px; padding: 6px 12px; font-size: {ft['pt_sm']}pt;"
-            )
+        self._apply_health_badge_style(ft=ft)
 
         filename = html.escape(str(res.get("filename", "Media File")))
         format_name = html.escape(str(res.get("format_name", "—")))
@@ -1585,6 +1618,7 @@ class HelpCenterDialog(QDialog):
         """)
 
         # Tab 1: Account Sessions & Local Test Inbox (Extreme Top / First Tab!)
+        self._help_tab_renderers = []
         self.tabs.addTab(
             self._build_account_mailpit_tab(),
             _escape_qt_amp(t("help.tab_account", "Account Sessions & Local Inbox")),
@@ -1651,6 +1685,8 @@ class HelpCenterDialog(QDialog):
             """)
             _set_label_themed_icon(self.header_icon_lbl, "help", theme=active_theme, color=tokens["info"], size=22)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            for browser, render_fn in getattr(self, "_help_tab_renderers", ()):
+                render_fn(browser)
             _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
@@ -1662,10 +1698,16 @@ class HelpCenterDialog(QDialog):
 
     def _build_account_mailpit_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
-        from ...auth.mailpit import DEFAULT_TEST_DOMAIN_ALLOWLIST
 
         browser = QTextBrowser(self)
         browser.setOpenExternalLinks(True)
+        self._render_account_mailpit_tab(browser)
+        self._help_tab_renderers.append((browser, self._render_account_mailpit_tab))
+        return browser
+
+    def _render_account_mailpit_tab(self, browser) -> None:
+        from ...auth.mailpit import DEFAULT_TEST_DOMAIN_ALLOWLIST
+
         d = self._doc
         ft = self._ft
         family_esc = html.escape(ft["family"])
@@ -1717,11 +1759,15 @@ class HelpCenterDialog(QDialog):
         </div>
         """
         browser.setHtml(doc_html)
-        return browser
 
     def _build_download_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
+        self._render_download_tab(browser)
+        self._help_tab_renderers.append((browser, self._render_download_tab))
+        return browser
+
+    def _render_download_tab(self, browser) -> None:
         d = self._doc
         ft = self._ft
         family_esc = html.escape(ft["family"])
@@ -1742,11 +1788,15 @@ class HelpCenterDialog(QDialog):
         </div>
         """
         browser.setHtml(doc_html)
-        return browser
 
     def _build_complex_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
+        self._render_complex_tab(browser)
+        self._help_tab_renderers.append((browser, self._render_complex_tab))
+        return browser
+
+    def _render_complex_tab(self, browser) -> None:
         d = self._doc
         ft = self._ft
         family_esc = html.escape(ft["family"])
@@ -1769,11 +1819,15 @@ class HelpCenterDialog(QDialog):
         </div>
         """
         browser.setHtml(doc_html)
-        return browser
 
     def _build_shortcuts_tab(self) -> QWidget:
         from PySide6.QtWidgets import QTextBrowser
         browser = QTextBrowser(self)
+        self._render_shortcuts_tab(browser)
+        self._help_tab_renderers.append((browser, self._render_shortcuts_tab))
+        return browser
+
+    def _render_shortcuts_tab(self, browser) -> None:
         d = self._doc
         ft = self._ft
         family_esc = html.escape(ft["family"])
@@ -1813,7 +1867,6 @@ class HelpCenterDialog(QDialog):
         </div>
         """
         browser.setHtml(doc_html)
-        return browser
 
 
 class LinkHistoryDialog(QDialog):
@@ -1906,9 +1959,32 @@ class LinkHistoryDialog(QDialog):
             _apply_button_icon(self.retry_failed_btn, "download", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.retry_cancelled_btn, "history", theme=active_theme, tokens=tokens)
             _apply_button_icon(self.close_btn, "check", theme=active_theme, tokens=tokens)
+            self._refresh_status_colors(tokens)
             _style_dialog_elevated(self, active_theme)
         finally:
             self._applying_theme = False
+
+    def _refresh_status_colors(self, tokens: dict | None = None):
+        if not hasattr(self, "table"):
+            return
+        resolved = tokens if tokens is not None else theme_palette_tokens(_active_qt_theme())
+        failed_color = QColor(resolved["danger"])
+        cancelled_color = QColor(resolved["warning"])
+        completed_color = QColor(resolved["success"])
+        default_color = QColor(resolved["text"])
+        for row in range(self.table.rowCount()):
+            status_item = self.table.item(row, 1)
+            if status_item is None:
+                continue
+            status_text = status_item.text()
+            if self._is_cancelled_status(status_text):
+                status_item.setForeground(cancelled_color)
+            elif self._is_failed_status(status_text):
+                status_item.setForeground(failed_color)
+            elif status_text == "Completed":
+                status_item.setForeground(completed_color)
+            else:
+                status_item.setForeground(default_color)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -3909,6 +3985,7 @@ class OptionalToolchainsWidget(QWidget):
             str(k): str(v) for k, v in (overrides or {}).items() if v
         }
         self._resolved_paths: dict[str, str] = {}
+        self._status_availability: dict[str, bool] = {}
         self._row_by_key: dict[str, int] = {}
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
@@ -3980,6 +4057,22 @@ class OptionalToolchainsWidget(QWidget):
         runnable.signals.ready.connect(self._on_probe_ready)
         self._pool.start(runnable)
 
+    def refresh_theme(self, theme=None) -> None:
+        resolved = normalize_theme(theme) if isinstance(theme, dict) else _active_qt_theme()
+        tokens = theme_palette_tokens(resolved)
+        for key, row_idx in self._row_by_key.items():
+            if key not in self._status_availability:
+                continue
+            status_item = self.table.item(row_idx, 1)
+            if status_item is not None:
+                available = self._status_availability[key]
+                status_item.setForeground(QColor(tokens["success"] if available else tokens["muted"]))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if _is_theme_change_event(event):
+            self.refresh_theme()
+
     def _on_probe_ready(self, results: list) -> None:
         tokens = theme_palette_tokens(_active_qt_theme())
         fm = QFontMetrics(self.table.font())
@@ -3989,6 +4082,7 @@ class OptionalToolchainsWidget(QWidget):
             if row_idx is None:
                 continue
             self._resolved_paths[key] = resolved_path
+            self._status_availability[key] = bool(available)
             status_item = self.table.item(row_idx, 1)
             if status_item is not None:
                 status_item.setText(version_text)

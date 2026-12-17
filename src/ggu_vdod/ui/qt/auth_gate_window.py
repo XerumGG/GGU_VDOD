@@ -31,6 +31,7 @@ from ...services.i18n import t
 from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
     _blend_hex,
+    _rgba_string,
     app_font_tokens,
     normalize_theme,
     sync_widget_tree_palettes,
@@ -501,15 +502,11 @@ class AuthGateWindow(QWidget):
 
             is_light = bool(tokens["is_light"])
             card_bg = (
-                _blend_hex(tokens["bg_card"], "#ffffff", 0.03)
+                _blend_hex(tokens["bg_card"], tokens["text"], 0.03)
                 if not is_light
                 else tokens["bg_card"]
             )
-            inner_border = (
-                "rgba(255, 255, 255, 0.10)"
-                if not is_light
-                else "rgba(15, 23, 42, 0.10)"
-            )
+            inner_border = _rgba_string(tokens["text"], 0.10)
             input_bg = tokens["bg_input"]
             soft_fill = _blend_hex(card_bg, tokens["text"], 0.05 if not is_light else 0.04)
             hover_bg = _blend_hex(card_bg, tokens["text"], 0.10 if not is_light else 0.08)

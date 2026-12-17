@@ -1,4 +1,4 @@
-"""Pure-Python data/text/config converter (<10ms) + Base64 + optional Pygments Code->HTML."""
+"""Pure-Python data/config/encoding/subtitle/playlist/calendar/contact/code converter (<10ms) + Pygments Code->HTML."""
 
 from __future__ import annotations
 
@@ -10,19 +10,45 @@ from html.parser import HTMLParser
 import importlib.util
 import io
 import json
+import mimetypes
 from pathlib import Path
+import plistlib
 import re
 from typing import Any
+from urllib.parse import quote, unquote
 import xml.etree.ElementTree as ET
 
-from ggu_vdod.converter.handlers.base import BaseFormatHandler
+from ggu_vdod.converter.handlers.base import BaseFormatHandler, registry_exts
 from ggu_vdod.converter.models import ConversionContext, ConversionEdge, FormatCategory
 
-_CORE_FORMATS = ("json", "yaml", "toml", "xml", "csv", "tsv", "ini", "md", "html", "txt")
-_STRUCTURED_FORMATS = frozenset({"json", "yaml", "toml", "xml", "csv", "tsv", "ini"})
+_STRUCTURED_FORMATS = (
+    "json",
+    "jsonl",
+    "ndjson",
+    "json5",
+    "jsonc",
+    "yaml",
+    "toml",
+    "xml",
+    "csv",
+    "tsv",
+    "ini",
+    "cfg",
+    "conf",
+    "env",
+    "properties",
+    "plist",
+    "har",
+)
+_STRUCTURED_SET = frozenset(_STRUCTURED_FORMATS)
+_CORE_FORMATS = _STRUCTURED_FORMATS + ("md", "html", "txt")
+_ENCODING_FORMATS = ("b64", "hex", "url", "bin", "datauri")
+_SUBTITLE_FORMATS = ("srt", "vtt", "ass", "ssa", "sbv", "lrc")
+_PLAYLIST_FORMATS = ("m3u", "m3u8", "pls", "xspf")
+_TEXT_TO_SOURCE_TARGETS = ("py", "js", "c", "cpp", "go", "rs", "cs", "sh", "bat")
 _FALLBACK_CODE_EXTS = (
     "py", "js", "ts", "jsx", "tsx", "rs", "go", "c", "cpp", "h", "hpp",
-    "java", "cs", "rb", "php", "sh", "ps1", "sql", "css", "scss", "lua", "swift", "kt",
+    "java", "cs", "rb", "php", "sh", "ps1", "sql", "css", "scss", "lua", "swift", "kt", "bat",
 )
 
 
@@ -78,6 +104,50 @@ def _xml_to_python(elem: ET.Element) -> Any:
     return result
 
 
+def _strip_json_comments_and_trailing_commas(raw: str) -> str:
+    """Clean JSONC / JSON5 comments, trailing commas, and unquoted keys for stdlib json.loads."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    quote_ch = ""
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            if ch == quote_ch:
+                in_str = False
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = True
+            quote_ch = ch
+            out.append('"')
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    cleaned = re.sub(r"([{,]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)", r'\1"\2"\3', cleaned)
+    return cleaned
+
+
 def _parse_yaml_scalar(token: str) -> Any:
     t = token.strip()
     if t in ("", "null", "Null", "NULL", "~"):
@@ -101,7 +171,6 @@ def _parse_yaml_scalar(token: str) -> Any:
 
 
 def _pure_yaml_load(text: str) -> Any:
-    """Lightweight pure-Python YAML subset parser for common mappings and lists."""
     lines = [
         ln.rstrip()
         for ln in text.splitlines()
@@ -214,16 +283,13 @@ def _format_yaml_scalar(val: Any) -> str:
 
 
 def _pure_toml_dump(data: Any) -> str:
-    """Serialize Python dict (or wrapped value) to valid TOML."""
     if not isinstance(data, dict):
         data = {"data": data}
 
     def _fmt_val(v: Any) -> str:
         if isinstance(v, bool):
             return "true" if v else "false"
-        if isinstance(v, int):
-            return str(v)
-        if isinstance(v, float):
+        if isinstance(v, (int, float)):
             return str(v)
         if v is None:
             return '""'
@@ -250,6 +316,24 @@ def _pure_toml_dump(data: Any) -> str:
     return "\n".join(top_lines + section_lines).strip() + "\n"
 
 
+def _flatten_dict(data: Any, prefix: str = "") -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            key = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict):
+                out.update(_flatten_dict(v, key))
+            elif isinstance(v, list):
+                out[key] = json.dumps(v, ensure_ascii=False)
+            elif v is None:
+                out[key] = ""
+            else:
+                out[key] = str(v)
+    else:
+        out[prefix or "VALUE"] = json.dumps(data, ensure_ascii=False) if isinstance(data, list) else str(data)
+    return out
+
+
 def _to_rows(data: Any) -> tuple[list[str], list[dict[str, str]]]:
     if isinstance(data, dict):
         items = [data]
@@ -268,16 +352,17 @@ def _to_rows(data: Any) -> tuple[list[str], list[dict[str, str]]]:
                 if sk not in seen:
                     seen.add(sk)
                     headers.append(sk)
-        rows = []
-        for r in items:
-            rows.append({
+        rows = [
+            {
                 h: (
                     json.dumps(r[h], ensure_ascii=False)
                     if isinstance(r.get(h), (dict, list))
                     else ("" if r.get(h) is None else str(r.get(h, "")))
                 )
                 for h in headers
-            })
+            }
+            for r in items
+        ]
         return headers or ["value"], rows
     return ["value"], [{"value": json.dumps(x, ensure_ascii=False) if isinstance(x, (dict, list)) else str(x)} for x in items]
 
@@ -306,9 +391,13 @@ class _HTMLTextParser(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", "".join(self._parts)).strip() + "\n"
 
 
-def _load_structured(raw: str, ext: str) -> Any:
-    if ext == "json":
+def _load_structured(raw: str, ext: str, raw_bytes: bytes | None = None) -> Any:
+    if ext in ("json", "har"):
         return json.loads(raw)
+    if ext in ("json5", "jsonc"):
+        return json.loads(_strip_json_comments_and_trailing_commas(raw))
+    if ext in ("jsonl", "ndjson"):
+        return [json.loads(ln) for ln in raw.splitlines() if ln.strip()]
     if ext == "yaml":
         try:
             import yaml
@@ -318,7 +407,7 @@ def _load_structured(raw: str, ext: str) -> Any:
             return _pure_yaml_load(raw)
     if ext == "toml":
         try:
-            import tomllib  # Python 3.11+
+            import tomllib
 
             return tomllib.loads(raw)
         except ImportError:
@@ -331,21 +420,49 @@ def _load_structured(raw: str, ext: str) -> Any:
     if ext in ("csv", "tsv"):
         delim = "\t" if ext == "tsv" else ","
         return list(csv.DictReader(io.StringIO(raw), delimiter=delim))
-    if ext == "ini":
+    if ext in ("ini", "cfg", "conf"):
         cp = configparser.ConfigParser()
-        cp.read_string(raw)
+        try:
+            cp.read_string(raw)
+        except configparser.MissingSectionHeaderError:
+            cp.read_string("[DEFAULT]\n" + raw)
         out: dict[str, Any] = {}
         if cp.defaults():
             out["DEFAULT"] = dict(cp.defaults())
         for sec in cp.sections():
             out[sec] = dict(cp.items(sec, raw=True))
         return out
+    if ext in ("env", "properties"):
+        result: dict[str, str] = {}
+        for ln in raw.splitlines():
+            s = ln.strip()
+            if not s or s.startswith(("#", ";", "!")):
+                continue
+            if s.startswith("export "):
+                s = s[7:].strip()
+            if "=" in s:
+                k, v = s.split("=", 1)
+            elif ":" in s and ext == "properties":
+                k, v = s.split(":", 1)
+            else:
+                continue
+            val = v.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            result[k.strip()] = val
+        return result
+    if ext == "plist":
+        payload = raw_bytes if raw_bytes is not None else raw.encode("utf-8")
+        return plistlib.loads(payload)
     raise RuntimeError(f"Not a structured format: {ext}")
 
 
 def _dump_structured(data: Any, ext: str) -> str:
-    if ext == "json":
-        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if ext in ("json", "har", "json5", "jsonc"):
+        return json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n"
+    if ext in ("jsonl", "ndjson"):
+        items = data if isinstance(data, list) else [data]
+        return "\n".join(json.dumps(item, ensure_ascii=False, default=str) for item in items) + "\n"
     if ext == "yaml":
         try:
             import yaml
@@ -380,7 +497,7 @@ def _dump_structured(data: Any, ext: str) -> str:
         writer.writeheader()
         writer.writerows(rows)
         return buf.getvalue()
-    if ext == "ini":
+    if ext in ("ini", "cfg", "conf"):
         cp = configparser.ConfigParser()
         if isinstance(data, dict):
             for k, v in data.items():
@@ -391,15 +508,303 @@ def _dump_structured(data: Any, ext: str) -> str:
                         cp["DEFAULT"] = {}
                     cp["DEFAULT"][str(k)] = "" if v is None else str(v)
         else:
-            cp["data"] = {"value": json.dumps(data, ensure_ascii=False)}
+            cp["data"] = {"value": json.dumps(data, ensure_ascii=False, default=str)}
         buf = io.StringIO()
         cp.write(buf)
         return buf.getvalue()
+    if ext == "env":
+        flat = _flatten_dict(data)
+        lines = []
+        for k, v in flat.items():
+            env_key = re.sub(r"[^A-Za-z0-9_]", "_", k).upper()
+            val = json.dumps(v, ensure_ascii=False) if (" " in v or "\n" in v or "#" in v) else v
+            lines.append(f"{env_key}={val}")
+        return "\n".join(lines) + "\n"
+    if ext == "properties":
+        flat = _flatten_dict(data)
+        return "\n".join(f"{k}={v}" for k, v in flat.items()) + "\n"
+    if ext == "plist":
+        def _clean(o: Any) -> Any:
+            if o is None:
+                return ""
+            if isinstance(o, dict):
+                return {str(k): _clean(v) for k, v in o.items()}
+            if isinstance(o, list):
+                return [_clean(x) for x in o]
+            if isinstance(o, (str, int, float, bool, bytes)):
+                return o
+            return str(o)
+        return plistlib.dumps(_clean(data), fmt=plistlib.FMT_XML).decode("utf-8")
     raise RuntimeError(f"Not a structured format: {ext}")
 
 
+# ---------------------------------------------------------------------------
+# Subtitles (SRT / VTT / ASS / SSA / SBV / LRC)
+# ---------------------------------------------------------------------------
+
+
+def _parse_ts(ts: str) -> float:
+    ts = ts.strip().replace(",", ".")
+    parts = ts.split(":")
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    return float(ts)
+
+
+def _fmt_srt_ts(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    h, rem = divmod(ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _fmt_vtt_ts(sec: float) -> str:
+    return _fmt_srt_ts(sec).replace(",", ".")
+
+
+def _fmt_ass_ts(sec: float) -> str:
+    cs = max(0, int(round(sec * 100)))
+    h, rem = divmod(cs, 360_000)
+    m, rem = divmod(rem, 6_000)
+    s, cs = divmod(rem, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _fmt_lrc_ts(sec: float) -> str:
+    cs = max(0, int(round(sec * 100)))
+    m, rem = divmod(cs, 6_000)
+    s, cs = divmod(rem, 100)
+    return f"[{m:02d}:{s:02d}.{cs:02d}]"
+
+
+def _parse_subtitles(raw: str, ext: str) -> list[dict[str, Any]]:
+    cues: list[dict[str, Any]] = []
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+
+    if ext in ("srt", "vtt"):
+        body = re.sub(r"^WEBVTT[^\n]*\n+", "", text, flags=re.IGNORECASE)
+        for block in re.split(r"\n{2,}", body.strip()):
+            lines = [ln for ln in block.splitlines() if ln.strip()]
+            if not lines:
+                continue
+            time_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), -1)
+            if time_idx < 0:
+                continue
+            m = re.match(r"([^\s]+)\s*-->\s*([^\s]+)", lines[time_idx].strip())
+            if not m:
+                continue
+            cues.append(
+                {
+                    "start": _parse_ts(m.group(1)),
+                    "end": _parse_ts(m.group(2)),
+                    "text": "\n".join(lines[time_idx + 1 :]).strip(),
+                }
+            )
+        return cues
+
+    if ext == "sbv":
+        for block in re.split(r"\n{2,}", text.strip()):
+            lines = [ln for ln in block.splitlines() if ln.strip()]
+            if len(lines) < 2 or "," not in lines[0]:
+                continue
+            s_ts, e_ts = lines[0].split(",", 1)
+            cues.append({"start": _parse_ts(s_ts), "end": _parse_ts(e_ts), "text": "\n".join(lines[1:]).strip()})
+        return cues
+
+    if ext in ("ass", "ssa"):
+        for ln in text.splitlines():
+            if ln.startswith("Dialogue:"):
+                parts = ln.split(",", 9)
+                if len(parts) >= 10:
+                    cue_txt = re.sub(r"\{[^}]*\}", "", parts[9]).replace("\\N", "\n").replace("\\n", "\n").strip()
+                    cues.append({"start": _parse_ts(parts[1]), "end": _parse_ts(parts[2]), "text": cue_txt})
+        return cues
+
+    if ext == "lrc":
+        entries: list[tuple[float, str]] = []
+        for ln in text.splitlines():
+            tags = re.findall(r"\[(\d+:\d+(?:\.\d+)?)\]", ln)
+            lyric = re.sub(r"\[[^\]]+\]", "", ln).strip()
+            for t in tags:
+                entries.append((_parse_ts(t), lyric))
+        entries.sort(key=lambda x: x[0])
+        for i, (st, lyric) in enumerate(entries):
+            end = entries[i + 1][0] if i + 1 < len(entries) else st + 3.0
+            cues.append({"start": st, "end": max(end, st + 0.5), "text": lyric})
+        return cues
+
+    raise RuntimeError(f"Unsupported subtitle source: {ext}")
+
+
+def _dump_subtitles(cues: list[dict[str, Any]], ext: str) -> str:
+    if ext == "srt":
+        blocks = [
+            f"{i}\n{_fmt_srt_ts(c['start'])} --> {_fmt_srt_ts(c['end'])}\n{c['text']}"
+            for i, c in enumerate(cues, start=1)
+        ]
+        return "\n\n".join(blocks) + "\n"
+    if ext == "vtt":
+        blocks = ["WEBVTT"] + [
+            f"{_fmt_vtt_ts(c['start'])} --> {_fmt_vtt_ts(c['end'])}\n{c['text']}" for c in cues
+        ]
+        return "\n\n".join(blocks) + "\n"
+    if ext == "sbv":
+        blocks = [f"{_fmt_vtt_ts(c['start'])},{_fmt_vtt_ts(c['end'])}\n{c['text']}" for c in cues]
+        return "\n\n".join(blocks) + "\n"
+    if ext in ("ass", "ssa"):
+        header = (
+            "[Script Info]\nScriptType: v4.00+\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, BackColour, Bold, Italic, Alignment\n"
+            "Style: Default,Arial,20,&H00FFFFFF,&H00000000,0,0,2\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        )
+        ass_nl = "\\N"
+        lines = [
+            f"Dialogue: 0,{_fmt_ass_ts(c['start'])},{_fmt_ass_ts(c['end'])},Default,,0,0,0,,{c['text'].replace(chr(10), ass_nl)}"
+            for c in cues
+        ]
+        return header + "\n".join(lines) + "\n"
+    if ext == "lrc":
+        return "\n".join(f"{_fmt_lrc_ts(c['start'])}{c['text'].replace(chr(10), ' ')}" for c in cues) + "\n"
+    if ext == "txt":
+        return "\n".join(c["text"] for c in cues) + "\n"
+    if ext == "json":
+        return json.dumps(cues, indent=2, ensure_ascii=False) + "\n"
+    if ext == "csv":
+        return _dump_structured(cues, "csv")
+    raise RuntimeError(f"Unsupported subtitle target: {ext}")
+
+
+# ---------------------------------------------------------------------------
+# Playlists (M3U / M3U8 / PLS / XSPF), Calendar (ICS), Contacts (VCF)
+# ---------------------------------------------------------------------------
+
+
+def _parse_playlist(raw: str, ext: str) -> list[dict[str, str]]:
+    tracks: list[dict[str, str]] = []
+    if ext in ("m3u", "m3u8"):
+        pending_title = ""
+        for ln in raw.splitlines():
+            s = ln.strip()
+            if not s or s == "#EXTM3U":
+                continue
+            if s.startswith("#EXTINF:"):
+                pending_title = s.split(",", 1)[1].strip() if "," in s else ""
+            elif not s.startswith("#"):
+                tracks.append({"title": pending_title or Path(s).stem, "location": s})
+                pending_title = ""
+        return tracks
+    if ext == "pls":
+        files: dict[str, str] = {}
+        titles: dict[str, str] = {}
+        for ln in raw.splitlines():
+            s = ln.strip()
+            m_f = re.match(r"^File(\d+)=(.+)$", s, flags=re.IGNORECASE)
+            m_t = re.match(r"^Title(\d+)=(.+)$", s, flags=re.IGNORECASE)
+            if m_f:
+                files[m_f.group(1)] = m_f.group(2).strip()
+            elif m_t:
+                titles[m_t.group(1)] = m_t.group(2).strip()
+        for idx in sorted(files.keys(), key=int):
+            tracks.append({"title": titles.get(idx, Path(files[idx]).stem), "location": files[idx]})
+        return tracks
+    if ext == "xspf":
+        root = ET.fromstring(raw)
+        for tr in root.findall(".//{*}track"):
+            loc = tr.findtext("{*}location", default="").strip()
+            title = tr.findtext("{*}title", default="").strip()
+            if loc:
+                tracks.append({"title": title or Path(loc).stem, "location": loc})
+        return tracks
+    raise RuntimeError(f"Unsupported playlist source: {ext}")
+
+
+def _dump_playlist(tracks: list[dict[str, str]], ext: str) -> str:
+    if ext in ("m3u", "m3u8"):
+        lines = ["#EXTM3U"]
+        for t in tracks:
+            lines.append(f"#EXTINF:-1,{t.get('title', '')}")
+            lines.append(t.get("location", ""))
+        return "\n".join(lines) + "\n"
+    if ext == "pls":
+        lines = ["[playlist]"]
+        for idx, t in enumerate(tracks, start=1):
+            lines.append(f"File{idx}={t.get('location', '')}")
+            lines.append(f"Title{idx}={t.get('title', '')}")
+        lines.append(f"NumberOfEntries={len(tracks)}")
+        lines.append("Version=2")
+        return "\n".join(lines) + "\n"
+    if ext == "xspf":
+        items = [
+            f"    <track><title>{html_lib.escape(t.get('title', ''))}</title>"
+            f"<location>{html_lib.escape(t.get('location', ''))}</location></track>"
+            for t in tracks
+        ]
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<playlist version="1" xmlns="http://xspf.org/ns/0/">\n  <trackList>\n'
+            + "\n".join(items)
+            + "\n  </trackList>\n</playlist>\n"
+        )
+    if ext == "json":
+        return json.dumps(tracks, indent=2, ensure_ascii=False) + "\n"
+    if ext == "csv":
+        return _dump_structured(tracks, "csv")
+    if ext == "txt":
+        return "\n".join(f"{t.get('title', '')} - {t.get('location', '')}" for t in tracks) + "\n"
+    raise RuntimeError(f"Unsupported playlist target: {ext}")
+
+
+def _parse_ics_or_vcf(raw: str, ext: str) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    block_tag = "VEVENT" if ext == "ics" else "VCARD"
+    current: dict[str, str] | None = None
+    for ln in raw.replace("\r\n", "\n").splitlines():
+        s = ln.strip()
+        if s.upper() == f"BEGIN:{block_tag}":
+            current = {}
+        elif s.upper() == f"END:{block_tag}" and current is not None:
+            records.append(current)
+            current = None
+        elif current is not None and ":" in s:
+            k, v = s.split(":", 1)
+            key = k.split(";", 1)[0].strip().upper()
+            current[key] = v.strip()
+    return records
+
+
+def _text_to_source_code(text: str, dst_ext: str) -> str:
+    """Wrap plain text as a runnable source program (ported from p2r3/convert textToSource.ts)."""
+    if dst_ext == "py":
+        return f"print({json.dumps(text, ensure_ascii=False)})\n"
+    if dst_ext == "js":
+        return f"console.log({json.dumps(text, ensure_ascii=False)});\n"
+    if dst_ext == "c":
+        esc = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+        return f'#include <stdio.h>\n\nint main(void) {{\n    printf("%s\\n", "{esc}");\n    return 0;\n}}\n'
+    if dst_ext == "cpp":
+        return f"#include <iostream>\n\nint main() {{\n    std::cout << {json.dumps(text, ensure_ascii=False)} << std::endl;\n    return 0;\n}}\n"
+    if dst_ext == "go":
+        return f'package main\n\nimport "fmt"\n\nfunc main() {{\n\tfmt.Println({json.dumps(text, ensure_ascii=False)})\n}}\n'
+    if dst_ext == "rs":
+        return f'fn main() {{\n    println!("{{}}", {json.dumps(text, ensure_ascii=False)});\n}}\n'
+    if dst_ext == "cs":
+        esc = text.replace('"', '""')
+        return f'using System;\n\nConsole.WriteLine(@"{esc}");\n'
+    if dst_ext == "sh":
+        esc = text.replace("'", "'\"'\"'")
+        return f"#!/bin/sh\nprintf '%s\\n' '{esc}'\n"
+    if dst_ext == "bat":
+        lines = [f"echo({ln}" for ln in text.splitlines()]
+        return "@echo off\r\nchcp 65001 >nul\r\n" + "\r\n".join(lines) + "\r\n"
+    raise RuntimeError(f"Unsupported textToSource target: {dst_ext}")
+
+
 class DataTextHandler(BaseFormatHandler):
-    """Fast pure-Python data/text/config converter with Base64 and optional Pygments Code->HTML."""
+    """Fast pure-Python data/config/encoding/subtitle/playlist/calendar/contact/code converter + Pygments."""
 
     id: str = "data_text"
     priority: int = 40
@@ -408,9 +813,9 @@ class DataTextHandler(BaseFormatHandler):
         return True
 
     def _code_exts(self, registry) -> tuple[str, ...]:
-        if registry is not None and hasattr(registry, "formats_in_category"):
+        if registry is not None and hasattr(registry, "by_category"):
             try:
-                fmts = registry.formats_in_category(FormatCategory.CODE)
+                fmts = registry.by_category(FormatCategory.CODE)
                 if fmts:
                     return tuple(f.ext for f in fmts)
             except Exception:
@@ -419,17 +824,70 @@ class DataTextHandler(BaseFormatHandler):
 
     def discover_edges(self, registry) -> list[ConversionEdge]:
         edges: list[ConversionEdge] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _add(src: str, dst: str, cost: float, *, is_lossless: bool = False, is_wrapper: bool = False) -> None:
+            if src == dst or (src, dst) in seen:
+                return
+            seen.add((src, dst))
+            edges.append(
+                ConversionEdge(
+                    src=src,
+                    dst=dst,
+                    handler_id=self.id,
+                    cost=cost,
+                    is_lossless=is_lossless,
+                    is_wrapper=is_wrapper,
+                )
+            )
+
+        # 1. Structured data & text cross-conversion (defer md/html/txt <-> md/html/txt to DocumentHandler)
+        _RICH_MARKUP = frozenset({"md", "html", "txt"})
         for src in _CORE_FORMATS:
             for dst in _CORE_FORMATS:
-                if src != dst:
-                    edges.append(ConversionEdge(src=src, dst=dst, handler_id=self.id, cost=0.9))
-            edges.append(ConversionEdge(src=src, dst="b64", handler_id=self.id, cost=0.8))
-            edges.append(ConversionEdge(src="b64", dst=src, handler_id=self.id, cost=0.8))
+                if src in _RICH_MARKUP and dst in _RICH_MARKUP:
+                    continue
+                _add(src, dst, 0.9, is_lossless=(src in _STRUCTURED_SET and dst in _STRUCTURED_SET))
+            for enc in _ENCODING_FORMATS:
+                _add(src, enc, 0.85, is_lossless=True, is_wrapper=True)
+                _add(enc, src, 0.85, is_lossless=True)
 
-        if _has_module("pygments"):
-            for code_ext in self._code_exts(registry):
-                if code_ext not in _CORE_FORMATS:
-                    edges.append(ConversionEdge(src=code_ext, dst="html", handler_id=self.id, cost=1.0))
+        # 2. Universal file -> b64 / hex / datauri (terminal wrapper edges only, never intermediate!)
+        all_exts = registry_exts(registry)
+        for src in sorted(all_exts):
+            if src in _ENCODING_FORMATS:
+                continue
+            for enc in ("b64", "hex", "datauri"):
+                _add(src, enc, 2.5, is_lossless=True, is_wrapper=True)
+
+        # 3. Subtitles full cross-conversion matrix
+        for src in _SUBTITLE_FORMATS:
+            for dst in _SUBTITLE_FORMATS:
+                _add(src, dst, 0.9, is_lossless=True)
+            for dst in ("txt", "json", "csv"):
+                _add(src, dst, 1.0)
+
+        # 4. Playlists full cross-conversion matrix
+        for src in _PLAYLIST_FORMATS:
+            for dst in _PLAYLIST_FORMATS:
+                _add(src, dst, 0.9, is_lossless=True)
+            for dst in ("json", "csv", "txt"):
+                _add(src, dst, 1.0)
+
+        # 5. Calendar (ICS) & Contacts (VCF)
+        for src in ("ics", "vcf"):
+            for dst in ("json", "csv", "txt"):
+                _add(src, dst, 1.0)
+
+        # 6. Code -> HTML (Pygments syntax highlighting or <pre> fallback), MD, TXT + TXT -> Source Code
+        for code_ext in self._code_exts(registry):
+            if code_ext not in _CORE_FORMATS:
+                _add(code_ext, "html", 1.0)
+                _add(code_ext, "md", 1.1)
+                _add(code_ext, "txt", 1.0)
+        for dst in _TEXT_TO_SOURCE_TARGETS:
+            _add("txt", dst, 1.8, is_wrapper=True)
+
         return edges
 
     def convert(self, ctx: ConversionContext) -> Path:
@@ -437,29 +895,109 @@ class DataTextHandler(BaseFormatHandler):
         dst_ext = _norm(ctx.dst_ext or ctx.dst_path.suffix)
         ctx.dst_path.parent.mkdir(parents=True, exist_ok=True)
 
+        # 1. Encoding outputs (any file -> b64/hex/url/bin/datauri)
         if dst_ext == "b64":
             encoded = base64.b64encode(ctx.src_path.read_bytes()).decode("ascii")
             ctx.dst_path.write_text(encoded + "\n", encoding="utf-8")
             return ctx.dst_path
-
-        if src_ext == "b64":
-            cleaned = "".join(ctx.src_path.read_text(encoding="utf-8", errors="replace").split())
-            decoded = base64.b64decode(cleaned.encode("ascii"))
-            ctx.dst_path.write_bytes(decoded)
+        if dst_ext == "hex":
+            ctx.dst_path.write_text(ctx.src_path.read_bytes().hex() + "\n", encoding="utf-8")
+            return ctx.dst_path
+        if dst_ext == "bin":
+            raw_b = ctx.src_path.read_bytes()
+            ctx.dst_path.write_text(" ".join(f"{b:08b}" for b in raw_b) + "\n", encoding="utf-8")
+            return ctx.dst_path
+        if dst_ext == "url":
+            ctx.dst_path.write_text(quote(ctx.src_path.read_text(encoding="utf-8-sig", errors="replace"), safe=""), encoding="utf-8")
+            return ctx.dst_path
+        if dst_ext == "datauri":
+            mime, _ = mimetypes.guess_type(ctx.src_path.name)
+            mime = mime or "application/octet-stream"
+            b64 = base64.b64encode(ctx.src_path.read_bytes()).decode("ascii")
+            ctx.dst_path.write_text(f"data:{mime};base64,{b64}\n", encoding="utf-8")
             return ctx.dst_path
 
-        if dst_ext == "html" and src_ext not in _CORE_FORMATS and _has_module("pygments"):
-            return self._highlight_code_html(ctx)
+        # 2. Decoding inputs (b64/hex/url/bin/datauri -> target)
+        if src_ext == "b64":
+            cleaned = "".join(ctx.src_path.read_text(encoding="utf-8", errors="replace").split())
+            ctx.dst_path.write_bytes(base64.b64decode(cleaned.encode("ascii")))
+            return ctx.dst_path
+        if src_ext == "hex":
+            cleaned = re.sub(r"\s+", "", ctx.src_path.read_text(encoding="utf-8", errors="replace"))
+            ctx.dst_path.write_bytes(bytes.fromhex(cleaned))
+            return ctx.dst_path
+        if src_ext == "bin":
+            bits = re.sub(r"[^01]", "", ctx.src_path.read_text(encoding="utf-8", errors="replace"))
+            decoded = bytes(int(bits[i : i + 8], 2) for i in range(0, len(bits) - (len(bits) % 8), 8))
+            ctx.dst_path.write_bytes(decoded)
+            return ctx.dst_path
+        if src_ext == "url":
+            ctx.dst_path.write_text(unquote(ctx.src_path.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+            return ctx.dst_path
+        if src_ext == "datauri":
+            raw_uri = ctx.src_path.read_text(encoding="utf-8", errors="replace").strip()
+            payload = raw_uri.split(",", 1)[1] if "," in raw_uri else raw_uri
+            ctx.dst_path.write_bytes(base64.b64decode("".join(payload.split())))
+            return ctx.dst_path
 
-        raw = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+        # 3. Subtitles
+        if src_ext in _SUBTITLE_FORMATS:
+            raw = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+            cues = _parse_subtitles(raw, src_ext)
+            ctx.dst_path.write_text(_dump_subtitles(cues, dst_ext), encoding="utf-8")
+            return ctx.dst_path
 
-        if src_ext in _STRUCTURED_FORMATS and dst_ext in _STRUCTURED_FORMATS:
-            data = _load_structured(raw, src_ext)
+        # 4. Playlists
+        if src_ext in _PLAYLIST_FORMATS:
+            raw = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+            tracks = _parse_playlist(raw, src_ext)
+            ctx.dst_path.write_text(_dump_playlist(tracks, dst_ext), encoding="utf-8")
+            return ctx.dst_path
+
+        # 5. Calendar / Contacts
+        if src_ext in ("ics", "vcf"):
+            raw = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+            recs = _parse_ics_or_vcf(raw, src_ext)
+            if dst_ext == "txt":
+                lines = ["\n".join(f"{k}: {v}" for k, v in r.items()) for r in recs]
+                ctx.dst_path.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+            else:
+                ctx.dst_path.write_text(_dump_structured(recs, dst_ext), encoding="utf-8")
+            return ctx.dst_path
+
+        # 6. Text -> Source Code
+        if src_ext == "txt" and dst_ext in _TEXT_TO_SOURCE_TARGETS:
+            raw = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+            ctx.dst_path.write_text(_text_to_source_code(raw, dst_ext), encoding="utf-8")
+            return ctx.dst_path
+
+        # 7. Code -> HTML / MD / TXT
+        if src_ext not in _CORE_FORMATS and dst_ext in ("html", "md", "txt"):
+            if dst_ext == "html" and _has_module("pygments"):
+                return self._highlight_code_html(ctx)
+            code = ctx.src_path.read_text(encoding="utf-8-sig", errors="replace")
+            if dst_ext == "md":
+                ctx.dst_path.write_text(f"```{src_ext}\n{code}\n```\n", encoding="utf-8")
+            elif dst_ext == "html":
+                ctx.dst_path.write_text(
+                    f"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{html_lib.escape(ctx.src_path.name)}</title></head>"
+                    f"<body><pre><code>{html_lib.escape(code)}</code></pre></body></html>\n",
+                    encoding="utf-8",
+                )
+            else:
+                ctx.dst_path.write_text(code, encoding="utf-8")
+            return ctx.dst_path
+
+        raw_bytes = ctx.src_path.read_bytes()
+        raw = raw_bytes.decode("utf-8-sig", errors="replace")
+
+        if src_ext in _STRUCTURED_SET and dst_ext in _STRUCTURED_SET:
+            data = _load_structured(raw, src_ext, raw_bytes=raw_bytes)
             ctx.dst_path.write_text(_dump_structured(data, dst_ext), encoding="utf-8")
             return ctx.dst_path
 
-        if src_ext in _STRUCTURED_FORMATS and dst_ext in ("md", "html", "txt"):
-            data = _load_structured(raw, src_ext)
+        if src_ext in _STRUCTURED_SET and dst_ext in ("md", "html", "txt"):
+            data = _load_structured(raw, src_ext, raw_bytes=raw_bytes)
             if dst_ext == "txt":
                 ctx.dst_path.write_text(_dump_structured(data, "json"), encoding="utf-8")
                 return ctx.dst_path
@@ -473,7 +1011,7 @@ class DataTextHandler(BaseFormatHandler):
                     lines.append("| " + " | ".join(r[h].replace("|", "\\|") for h in headers) + " |")
                 ctx.dst_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 return ctx.dst_path
-            parts = ["<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><table><tr>"]
+            parts = ["<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:4px 8px}</style></head><body><table><tr>"]
             parts.extend(f"<th>{html_lib.escape(h)}</th>" for h in headers)
             parts.append("</tr>")
             for r in rows:
@@ -482,7 +1020,7 @@ class DataTextHandler(BaseFormatHandler):
             ctx.dst_path.write_text("\n".join(parts), encoding="utf-8")
             return ctx.dst_path
 
-        if src_ext in ("md", "html", "txt") and dst_ext in _STRUCTURED_FORMATS:
+        if src_ext in ("md", "html", "txt") and dst_ext in _STRUCTURED_SET:
             text_val = raw
             if src_ext == "html":
                 p = _HTMLTextParser()

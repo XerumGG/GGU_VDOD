@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - 媒体下载与转换器",
-    "dev_build": "#141 开发版本 : v0.4.9",
+    "dev_build": "#142 开发版本 : v0.5.0",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "{steps} 步 · {engines} ({device})",
     "route_step_plural_hw": "{steps} 步 · {engines} ({device})",
     "tab_queue_base": "转换队列",
-    "tab_log_base": "引擎日志"
+    "tab_log_base": "引擎日志",
+    "cat_spreadsheet": "表格",
+    "cat_presentation": "演示",
+    "cat_font": "字体",
+    "cat_3d": "3D",
+    "cat_database": "数据库",
+    "cat_text": "文本",
+    "cat_code": "代码",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "没有符合筛选条件的可转换格式。",
+    "convert_btn_partial": "将 {routable}/{total} 个文件转换为 .{ext}",
+    "convert_btn_unavailable": "无法转换为 .{ext}",
+    "route_preview_prefix": "路径: {label}",
+    "route_batch_all": "{label} · {count}/{count} 个文件就绪",
+    "route_batch_partial": "{label} · {routable}/{total} 个文件就绪",
+    "route_none_selected": "没有从 .{src} 到 .{dst} 的转换路径"
   },
   "history": {
     "title": "本地下载历史记录",
@@ -623,7 +638,8 @@
     "tooltip_on": "隐私模式（开启）— 不保存缓存",
     "status_indicator": "隐私 · 不保存缓存",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "无痕模式 — 仅限内存，不保存缓存"
+    "tooltip": "无痕模式 — 仅限内存，不保存缓存",
+    "status_zero_trace": "无痕模式：零痕迹就绪"
   },
   "images": {
     "url_card_title": "图片与图库链接",

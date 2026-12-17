@@ -81,24 +81,56 @@ class TraversionGraph:
         self,
         registry: FormatRegistry | None = None,
         *,
-        max_hops: int = 4,
+        max_hops: int = 5,
     ) -> None:
         self._registry = registry or get_default_registry()
         self._max_hops = max(1, int(max_hops))
         self._adj: dict[str, list[ModelConversionEdge]] = {}
         self._rev_adj: dict[str, list[ModelConversionEdge]] = {}
+        self._dead_ends: set[tuple[str, str, str]] = set()
         self._find_route_cached = functools.lru_cache(maxsize=4096)(self._find_route_impl)
         self._reachable_cached = functools.lru_cache(maxsize=512)(self._reachable_impl)
+        self._reachable_routes_cached = functools.lru_cache(maxsize=256)(self._reachable_routes_impl)
+
+    @property
+    def registry(self) -> FormatRegistry:
+        return self._registry
+
+    @property
+    def max_hops(self) -> int:
+        return self._max_hops
 
     def _invalidate_caches(self) -> None:
         self._find_route_cached.cache_clear()
         self._reachable_cached.cache_clear()
+        self._reachable_routes_cached.cache_clear()
 
     def clear(self) -> None:
         """Remove all registered edges and clear routing caches."""
         self._adj.clear()
         self._rev_adj.clear()
+        self._dead_ends.clear()
         self._invalidate_caches()
+
+    def add_dead_end(self, src_ext: str, dst_ext: str, handler_id: str = "") -> None:
+        """Temporarily block a failed edge (or all handlers for src->dst when handler_id is empty)."""
+        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        dst = self._registry.resolve_alias(dst_ext) or canon_ext(dst_ext)
+        if src and dst:
+            self._dead_ends.add((src, dst, (handler_id or "").strip().lower()))
+            self._invalidate_caches()
+
+    def clear_dead_ends(self) -> None:
+        """Clear all recorded temporary dead-end hops."""
+        if self._dead_ends:
+            self._dead_ends.clear()
+            self._invalidate_caches()
+
+    def _is_dead_end_edge(self, edge: ModelConversionEdge) -> bool:
+        if not self._dead_ends:
+            return False
+        hid = edge.handler_id.strip().lower()
+        return (edge.src, edge.dst, hid) in self._dead_ends or (edge.src, edge.dst, "") in self._dead_ends
 
     def add_edge(self, edge: ModelConversionEdge) -> None:
         """Register a directed conversion edge and invalidate caches."""
@@ -114,6 +146,7 @@ class TraversionGraph:
             supports_gpu=bool(edge.supports_gpu),
             is_remux=bool(edge.is_remux),
             is_lossless=bool(edge.is_lossless),
+            is_wrapper=bool(getattr(edge, "is_wrapper", False)),
         )
         self._adj.setdefault(src, []).append(normalized)
         self._rev_adj.setdefault(dst, []).append(normalized)
@@ -134,6 +167,7 @@ class TraversionGraph:
                 supports_gpu=bool(edge.supports_gpu),
                 is_remux=bool(edge.is_remux),
                 is_lossless=bool(edge.is_lossless),
+                is_wrapper=bool(getattr(edge, "is_wrapper", False)),
             )
             self._adj.setdefault(src, []).append(normalized)
             self._rev_adj.setdefault(dst, []).append(normalized)
@@ -148,6 +182,10 @@ class TraversionGraph:
             out.extend(edges)
         return tuple(out)
 
+    def all_reachable_formats(self) -> frozenset[str]:
+        """Return all canonical extensions participating in at least one graph edge."""
+        return frozenset(self._adj.keys()) | frozenset(self._rev_adj.keys())
+
     def _category_of(self, ext: str) -> FormatCategory | None:
         fmt = self._registry.get(ext)
         return fmt.category if fmt is not None else None
@@ -156,18 +194,33 @@ class TraversionGraph:
         fmt = self._registry.get(ext)
         return bool(fmt.is_lossless) if fmt is not None else False
 
+    def _can_be_intermediate(self, ext: str) -> bool:
+        fmt = self._registry.get(ext)
+        if fmt is None:
+            return True
+        if getattr(fmt, "is_dead_end", False) or not getattr(fmt, "is_intermediate", True):
+            return False
+        return True
+
     def _is_destructive_bridge(
         self,
         src_cat: FormatCategory | None,
         bridge_ext: str,
         dst_cat: FormatCategory | None,
     ) -> bool:
-        """Forbid destructive bridges such as rasterizing documents (docx -> png -> pdf)."""
+        """Forbid destructive bridges (e.g. docx->png->pdf, image->video->audio, non-intermediate nodes)."""
+        if not self._can_be_intermediate(bridge_ext):
+            return True
         bridge_cat = self._category_of(bridge_ext)
         if (
             bridge_cat == FormatCategory.IMAGE
             and src_cat != FormatCategory.IMAGE
             and dst_cat != FormatCategory.IMAGE
+        ):
+            return True
+        if bridge_cat == FormatCategory.VIDEO and (
+            (src_cat == FormatCategory.IMAGE and dst_cat == FormatCategory.AUDIO)
+            or (src_cat == FormatCategory.AUDIO and dst_cat == FormatCategory.IMAGE)
         ):
             return True
         return False
@@ -182,6 +235,8 @@ class TraversionGraph:
         bridge_ext: str | None = None,
     ) -> float:
         cost = edge.cost
+        if edge.is_wrapper:
+            cost += 4.0
         if prefer_engine and prefer_engine != "auto":
             hid = edge.handler_id.strip().lower()
             if hid != prefer_engine and prefer_engine not in hid:
@@ -196,6 +251,17 @@ class TraversionGraph:
             ):
                 cost += 50.0
         return cost
+
+    def find_path(
+        self,
+        src_ext: str,
+        dst_ext: str,
+        *,
+        prefer_engine: str = "auto",
+        max_hops: int | None = None,
+    ) -> ModelConversionRoute | None:
+        """Alias of find_route() matching p2r3/convert naming conventions."""
+        return self.find_route(src_ext, dst_ext, prefer_engine=prefer_engine, max_hops=max_hops)
 
     def find_route(
         self,
@@ -338,10 +404,14 @@ class TraversionGraph:
                 if f_steps >= max_hops:
                     continue
                 for edge in self._adj.get(u, ()):
+                    if self._is_dead_end_edge(edge):
+                        continue
                     v = edge.dst
                     if v in f_vis:
                         continue
                     is_bridge = v != dst
+                    if edge.is_wrapper and is_bridge:
+                        continue
                     if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
                         continue
                     step_eff = self._edge_effective_cost(
@@ -395,8 +465,12 @@ class TraversionGraph:
                 if b_steps >= max_hops:
                     continue
                 for edge in self._rev_adj.get(u, ()):
+                    if self._is_dead_end_edge(edge):
+                        continue
                     v = edge.src
                     if v in b_vis:
+                        continue
+                    if edge.is_wrapper and b_steps > 0:
                         continue
                     is_bridge = v != src
                     if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
@@ -458,22 +532,21 @@ class TraversionGraph:
         src_ext: str,
         *,
         max_hops: int | None = None,
+        include_wrappers: bool = True,
     ) -> frozenset[str]:
         """Return cached frozenset of all reachable target extensions from src_ext."""
         src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
         if not src:
             return frozenset()
         hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
-        return self._reachable_cached(src, hops_limit)
+        return self._reachable_cached(src, hops_limit, bool(include_wrappers))
 
-    def _reachable_impl(self, src: str, max_hops: int) -> frozenset[str]:
+    def _reachable_impl(self, src: str, max_hops: int, include_wrappers: bool) -> frozenset[str]:
         reachable: set[str] = set()
         if src in self._registry or src in self._adj or src in self._rev_adj:
             reachable.add(src)
         src_cat = self._category_of(src)
 
-        # Bounded BFS tracking min depth per node; allow reaching dst even if dst is IMAGE,
-        # but do not traverse *through* an IMAGE node when src is non-IMAGE.
         best_depth: dict[str, int] = {src: 0}
         queue: list[tuple[int, str]] = [(0, src)]
         head = 0
@@ -483,11 +556,19 @@ class TraversionGraph:
             if depth >= max_hops:
                 continue
             for edge in self._adj.get(u, ()):
+                if self._is_dead_end_edge(edge):
+                    continue
+                if edge.is_wrapper and not include_wrappers:
+                    continue
                 v = edge.dst
-                reachable.add(v)
                 v_cat = self._category_of(v)
+                if u != src and self._is_destructive_bridge(src_cat, u, v_cat):
+                    continue
+                reachable.add(v)
+                if edge.is_wrapper or not self._can_be_intermediate(v):
+                    # Terminal sink / non-intermediate format: reachable directly, do not expand past it.
+                    continue
                 if src_cat != FormatCategory.IMAGE and v_cat == FormatCategory.IMAGE:
-                    # Can target v directly, but don't expand past v to non-image targets.
                     continue
                 next_depth = depth + 1
                 prev = best_depth.get(v)
@@ -495,6 +576,154 @@ class TraversionGraph:
                     best_depth[v] = next_depth
                     queue.append((next_depth, v))
         return frozenset(reachable)
+
+    def reachable_routes(
+        self,
+        src_ext: str,
+        *,
+        prefer_engine: str = "auto",
+        max_hops: int | None = None,
+        include_wrappers: bool = True,
+    ) -> dict[str, ModelConversionRoute]:
+        """Return optimal route to every reachable target from src_ext via single-source Dijkstra."""
+        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        if not src:
+            return {}
+        pref = (prefer_engine or "auto").strip().lower()
+        hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
+        return dict(self._reachable_routes_cached(src, pref, hops_limit, bool(include_wrappers)))
+
+    def _reachable_routes_impl(
+        self,
+        src: str,
+        pref: str,
+        max_hops: int,
+        include_wrappers: bool,
+    ) -> tuple[tuple[str, ModelConversionRoute], ...]:
+        routes: dict[str, ModelConversionRoute] = {}
+        self_route = self._find_route_impl(src, src, pref, max_hops)
+        if self_route is not None:
+            routes[src] = self_route
+
+        if src not in self._adj:
+            return tuple(routes.items())
+
+        src_cat = self._category_of(src)
+        best_target_key: dict[str, tuple[float, int, float]] = {}
+        best_expand: dict[str, float] = {src: 0.0}
+        seq = 0
+        heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
+            (0.0, 0, 0.0, seq, src, (), frozenset({src}))
+        ]
+
+        while heap:
+            eff_cost, steps, real_cost, _, u, path_edges, visited = heapq.heappop(heap)
+            if eff_cost > best_expand.get(u, math.inf) + 1e-9:
+                continue
+            if steps >= max_hops:
+                continue
+
+            for edge in self._adj.get(u, ()):
+                if self._is_dead_end_edge(edge):
+                    continue
+                if edge.is_wrapper and not include_wrappers:
+                    continue
+                v = edge.dst
+                if v in visited:
+                    continue
+                dst_cat = self._category_of(v)
+                if u != src and self._is_destructive_bridge(src_cat, u, dst_cat):
+                    continue
+                step_eff = self._edge_effective_cost(
+                    edge,
+                    pref,
+                    src_cat=src_cat,
+                    dst_cat=dst_cat,
+                    bridge_ext=None,
+                )
+                cand_eff = eff_cost + step_eff
+                cand_steps = steps + 1
+                cand_real = real_cost + edge.cost
+                cand_edges = path_edges + (edge,)
+                cand_key = (cand_eff, cand_steps, cand_real)
+
+                prev_target = best_target_key.get(v)
+                if prev_target is None or cand_key < prev_target:
+                    best_target_key[v] = cand_key
+                    routes[v] = ModelConversionRoute(
+                        src=src,
+                        dst=v,
+                        edges=cand_edges,
+                        total_cost=round(cand_real, 6),
+                    )
+
+                if edge.is_wrapper or cand_steps >= max_hops:
+                    continue
+                if not self._can_be_intermediate(v):
+                    continue
+                if src_cat != FormatCategory.IMAGE and dst_cat == FormatCategory.IMAGE:
+                    continue
+
+                bridge_eff = eff_cost + self._edge_effective_cost(
+                    edge,
+                    pref,
+                    src_cat=src_cat,
+                    dst_cat=dst_cat,
+                    bridge_ext=v,
+                )
+                if bridge_eff < best_expand.get(v, math.inf) - 1e-9:
+                    best_expand[v] = bridge_eff
+                    seq += 1
+                    heapq.heappush(
+                        heap,
+                        (bridge_eff, cand_steps, cand_real, seq, v, cand_edges, visited | {v}),
+                    )
+
+        return tuple(routes.items())
+
+    @staticmethod
+    def describe_route(route: ModelConversionRoute | ConversionRoute | None) -> str:
+        """Return a concise UI-ready description such as 'Direct · FFmpeg' or '2 steps: MD → HTML → PDF'."""
+        if route is None or not route.edges:
+            return "Unavailable"
+        hops = [h.upper() for h in route.hops]
+        engines = [e for e in route.engines]
+        if route.steps == 1:
+            eng = engines[0] if engines else "Native"
+            edge0 = route.edges[0]
+            if getattr(edge0, "is_remux", False):
+                return f"Direct remux · {eng}"
+            if getattr(edge0, "is_wrapper", False):
+                return f"Wrap · {eng}"
+            return f"Direct · {eng}"
+        chain = " → ".join(hops)
+        return f"{route.steps} steps: {chain}"
+
+    def route_info(
+        self,
+        src_ext: str,
+        dst_ext: str,
+        *,
+        prefer_engine: str = "auto",
+        max_hops: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Return structured metadata for the best route from src_ext to dst_ext."""
+        route = self.find_route(src_ext, dst_ext, prefer_engine=prefer_engine, max_hops=max_hops)
+        if route is None:
+            return None
+        return {
+            "src": route.src,
+            "dst": route.dst,
+            "hops": route.hops,
+            "engines": route.engines,
+            "steps": route.steps,
+            "total_cost": route.total_cost,
+            "is_direct": route.steps == 1,
+            "is_remux": all(bool(getattr(e, "is_remux", False)) for e in route.edges),
+            "is_lossless": all(bool(getattr(e, "is_lossless", False)) for e in route.edges),
+            "is_wrapper": any(bool(getattr(e, "is_wrapper", False)) for e in route.edges),
+            "label": self.describe_route(route),
+        }
 
 
 # ---------------------------------------------------------------------------

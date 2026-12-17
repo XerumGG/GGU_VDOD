@@ -5,6 +5,12 @@ from .adapters import (
     extract_video_keyframe_bytes,
     inspect_optional_capabilities,
 )
+from .engine import (
+    TargetOption,
+    UniversalConverter,
+    build_universal_converter,
+    get_universal_converter,
+)
 from .graph import (
     TARGET_CATALOG,
     ConversionCancelledError,
@@ -63,8 +69,11 @@ __all__ = [
     "RouteSpec",
     "SecurityError",
     "TARGET_CATALOG",
+    "TargetOption",
     "TraversionGraph",
+    "UniversalConverter",
     "build_default_conversion_graph",
+    "build_universal_converter",
     "canon_ext",
     "detect_compute_devices",
     "detect_format_by_magic",
@@ -74,6 +83,7 @@ __all__ = [
     "get_capability_cache_path",
     "get_default_registry",
     "get_format_category",
+    "get_universal_converter",
     "inspect_optional_capabilities",
     "normalize_ext",
     "probe_file",

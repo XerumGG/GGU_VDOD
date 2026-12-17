@@ -446,7 +446,17 @@ class QueueAndLogPanel(QWidget):
             tokens = theme_palette_tokens(resolved)
             ft = app_font_tokens()
             pt_sm = ft["pt_sm"]
-            render_key = (tokens["border"], tokens["text"], tokens["muted"], pt_sm)
+            render_key = (
+                tokens["bg"],
+                tokens["panel_bg"],
+                tokens["surface_2"],
+                tokens["border"],
+                tokens["text"],
+                tokens["muted"],
+                tokens["accent"],
+                tokens["accent_fg"],
+                pt_sm,
+            )
             if self._last_theme_render_key == render_key:
                 return
             self._last_theme_render_key = render_key

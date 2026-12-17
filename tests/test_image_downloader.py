@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from fractions import Fraction
-from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -13,7 +12,6 @@ from pathlib import Path
 import sys
 import threading
 import time
-from types import SimpleNamespace
 from unittest.mock import patch
 import urllib.error
 
@@ -690,7 +688,6 @@ def test_downloader_streaming_part_rename_dedupe_min_res_and_folders(tmp_path):
 def test_downloader_private_mode_zero_trace(isolated_cache_env):
     from ggu_vdod.core.cache_policy import CacheMode
     from ggu_vdod.image_downloader import (
-        ImageAsset,
         ImageDownloader,
         clear_private_session_state,
         extract_images,
@@ -832,7 +829,6 @@ def _pump_until(qt_app, predicate, timeout: float = 4.0) -> None:
 def test_images_ui_smoke_dark_and_white(qt_app, isolated_cache_env, tmp_path, theme_name):
     from ggu_vdod.core.cache_policy import CacheMode
     from ggu_vdod.image_downloader.models import ImageAsset
-    from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
 
     app_cache_dir = isolated_cache_env["app_cache_dir"]
     policy = isolated_cache_env["policy"]

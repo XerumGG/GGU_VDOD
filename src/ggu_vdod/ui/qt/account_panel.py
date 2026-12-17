@@ -175,15 +175,17 @@ class AccountSessionWidget(QWidget):
         ):
             self._apply_theme_styles()
 
-    def _apply_theme_styles(self):
+    def refresh_theme(self, theme=None):
+        self._apply_theme_styles(theme)
+
+    def _apply_theme_styles(self, theme=None):
         if getattr(self, "_applying_theme", False):
             return
         self._applying_theme = True
         try:
             app = QApplication.instance()
-            raw_theme = app.property("ggu_theme") if app is not None else None
+            raw_theme = theme if isinstance(theme, dict) else (app.property("ggu_theme") if app is not None else None)
             active_theme = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
-            colors = normalize_theme(active_theme)
             tokens = theme_palette_tokens(active_theme)
             if hasattr(self, "header_icon_lbl"):
                 pm = themed_icon("account", theme=active_theme, color=tokens["info"], size=20).pixmap(20, 20)
@@ -191,12 +193,12 @@ class AccountSessionWidget(QWidget):
                 self.header_icon_lbl.setFixedSize(20, 20)
                 self.header_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.header_icon_lbl.setStyleSheet("background: transparent; border: none;")
-            add_icon_color = _blend_hex(tokens["accent_fg"], tokens["accent"], 0.04)
+            add_icon_color = tokens["accent_text"]
             for attr, icon_name, color in (
                 ("add_btn", "account", add_icon_color),
                 ("forget_btn", "trash", tokens["text"]),
                 ("purge_btn", "update", tokens["text"]),
-                ("clear_btn", "trash", colors["warning"]),
+                ("clear_btn", "trash", tokens["warning"]),
             ):
                 btn = getattr(self, attr, None)
                 if btn is not None:

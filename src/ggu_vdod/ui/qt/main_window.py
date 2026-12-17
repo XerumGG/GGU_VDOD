@@ -28,7 +28,20 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPalette, QPixmap, QShortcut
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
@@ -37,6 +50,7 @@ from PySide6.QtWidgets import (
     QStyle, QStyleOptionViewItem, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid as _is_qt_valid
 
 from ...config.manager import (
     normalize_sponsorblock_categories,
@@ -120,7 +134,7 @@ from ...services.i18n import SUPPORTED_LANGUAGES, i18n, t
 from ...services.power import SleepInhibitor
 from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import (
-    BASE_FONT_SIZE, THEME_PRESETS, _blend_hex, _contrast_ratio, apply_theme, build_incognito_theme,
+    BASE_FONT_SIZE, THEME_PRESETS, _contrast_ratio, apply_theme, build_incognito_theme,
     normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import TransferStatusBar, detach_running_worker
@@ -735,7 +749,8 @@ class RadialThemeTransitionOverlay(QWidget):
         before_pixmap: QPixmap,
         origin: QPoint | None = None,
         *,
-        duration_ms: int = 340,
+        duration_ms: int = 380,
+        ring_color: str | QColor | None = "#9B7BFF",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("RadialThemeTransitionOverlay")
@@ -754,6 +769,8 @@ class RadialThemeTransitionOverlay(QWidget):
             math.hypot(w - self._origin.x(), h - self._origin.y()),
             math.hypot(w / 2.0, h / 2.0),
         )
+        self._max_radius = float(max_r)
+        self._ring_color = QColor(ring_color) if ring_color else QColor()
         self._anim = QVariantAnimation(self)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(float(max_r))
@@ -781,12 +798,28 @@ class RadialThemeTransitionOverlay(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.save()
         path = QPainterPath()
         path.setFillRule(Qt.FillRule.OddEvenFill)
         path.addRect(QRectF(self.rect()))
         path.addEllipse(QPointF(self._origin), self._radius, self._radius)
         painter.setClipPath(path)
         painter.drawPixmap(0, 0, self._before_pixmap)
+        painter.restore()
+
+        if self._radius > 1.0 and self._ring_color.isValid():
+            progress = min(1.0, max(0.0, self._radius / max(1.0, self._max_radius)))
+            fade = max(0.0, 1.0 - (progress * progress) * 0.55)
+            glow_col = QColor(self._ring_color)
+            glow_col.setAlpha(round(56 * fade))
+            edge_col = QColor(self._ring_color)
+            edge_col.setAlpha(round(185 * fade))
+            center = QPointF(self._origin)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(glow_col, 4.0))
+            painter.drawEllipse(center, self._radius, self._radius)
+            painter.setPen(QPen(edge_col, 1.5))
+            painter.drawEllipse(center, self._radius, self._radius)
         painter.end()
 
 
@@ -899,6 +932,20 @@ class QtMainWindow(FramelessMainWindow):
         self.update_btn.setToolTip(t("home.update_btn", "Check for Updates"))
         self.update_btn.clicked.connect(self._check_for_updates_clicked)
 
+        self.private_top_hairline = QFrame(self)
+        self.private_top_hairline.setObjectName("PrivateTopHairline")
+        self.private_top_hairline.setFrameShape(QFrame.Shape.NoFrame)
+        self.private_top_hairline.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.private_top_hairline.setStyleSheet(
+            "QFrame#PrivateTopHairline {"
+            " background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
+            " stop:0 rgba(155, 123, 255, 0.20), stop:0.5 #9B7BFF, stop:1 rgba(155, 123, 255, 0.20));"
+            " border: none; min-height: 2px; max-height: 2px;"
+            "}"
+        )
+        self.private_top_hairline.setFixedHeight(0)
+        self.private_top_hairline.setVisible(False)
+
         self._private_preview_urls: set[str] = set()
         self._current_preview_is_private = False
         self._private_queue_urls: set[str] = set()
@@ -957,8 +1004,6 @@ class QtMainWindow(FramelessMainWindow):
             logger.debug("Could not connect AuthService signals: %s", exc)
 
     def _on_auth_service_changed(self, *_args) -> None:
-        from shiboken6 import isValid as _is_qt_valid
-
         if not _is_qt_valid(self):
             return
         self._sync_auth_ui()
@@ -1004,6 +1049,8 @@ class QtMainWindow(FramelessMainWindow):
             y = max(avail.top() + 8, min(y, avail.bottom() - self._account_popover.height() - 8))
         self._account_popover.move(x, y)
         self._account_popover.show()
+        if self._auth_service is not None and self._auth_service.session is not None:
+            self._account_popover.trigger_silent_refresh()
 
     def _request_sign_in_gate(self) -> None:
         self.sign_in_requested.emit()
@@ -1059,8 +1106,7 @@ class QtMainWindow(FramelessMainWindow):
     def _refresh_account_pill_theme(self, theme=None) -> None:
         rail = getattr(self, "nav_rail", None)
         if rail is not None:
-            resolved = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
-            rail.refresh_theme(resolved)
+            rail.refresh_theme(self._active_theme_colors(theme))
 
     def _sync_quality_combo_badges(self, theme=None) -> None:
         combo = getattr(self, "quality_combo", None)
@@ -1184,9 +1230,41 @@ class QtMainWindow(FramelessMainWindow):
         )
         policy.set_mode(target)
 
-    def _on_cache_mode_changed(self, mode) -> None:
-        from shiboken6 import isValid as _is_qt_valid
+    def _active_theme_colors(self, theme=None) -> dict[str, str]:
+        """Return normalized active theme dict, applying ``build_incognito_theme`` in Private Mode."""
+        base_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        if theme is None and self._is_private_mode():
+            return build_incognito_theme(base_theme)
+        return base_theme
 
+    def _set_widget_private_mode(self, widget, is_private: bool) -> None:
+        """Set dynamic ``privateMode`` QSS property and re-polish *widget* cleanly."""
+        if widget is None or not _is_qt_valid(widget):
+            return
+        prop_val = "true" if is_private else "false"
+        if widget.property("privateMode") != prop_val:
+            widget.setProperty("privateMode", prop_val)
+            style = widget.style()
+            if style is not None:
+                style.unpolish(widget)
+                style.polish(widget)
+            widget.update()
+
+    def _sync_private_top_hairline(self, is_private: bool) -> None:
+        """Show the 2px top-edge stealth hairline only while ``CacheMode.PRIVATE`` is active."""
+        hairline = getattr(self, "private_top_hairline", None)
+        if hairline is None or not _is_qt_valid(hairline):
+            return
+        if is_private:
+            hairline.setFixedHeight(2)
+            hairline.setGeometry(0, 0, max(1, self.width()), 2)
+            hairline.setVisible(True)
+            hairline.raise_()
+        else:
+            hairline.setVisible(False)
+            hairline.setFixedHeight(0)
+
+    def _on_cache_mode_changed(self, mode) -> None:
         if not _is_qt_valid(self):
             return
         is_private = (
@@ -1235,9 +1313,14 @@ class QtMainWindow(FramelessMainWindow):
         self._sync_private_mode_ui()
         if changed:
             self._apply_ui_theme()
+            self._sync_private_top_hairline(self._private_mode_active)
             if not before_pixmap.isNull():
                 self._theme_transition_overlay = RadialThemeTransitionOverlay(
-                    self, before_pixmap, origin, duration_ms=340
+                    self,
+                    before_pixmap,
+                    origin,
+                    duration_ms=380,
+                    ring_color="#9B7BFF",
                 )
 
     def _clear_private_session_ui_state(self) -> None:
@@ -1297,34 +1380,59 @@ class QtMainWindow(FramelessMainWindow):
         if btn is not None:
             with QSignalBlocker(btn):
                 btn.setChecked(is_private)
-            btn.setText("")
+            if is_private:
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                btn.setText(t("private_mode.pill_label", "Incognito"))
+            else:
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                btn.setText("")
             btn.setToolTip(
                 t("private_mode.tooltip", "Incognito mode — RAM-only, no cache saved")
             )
 
+        for target in (
+            getattr(self, "_root_shell", None),
+            getattr(self, "url_card", None),
+            getattr(self, "preview_card", None),
+            getattr(self, "lower_dock", None),
+            btn,
+        ):
+            self._set_widget_private_mode(target, is_private)
+
+        self._sync_private_top_hairline(is_private)
+
+        status_bar = getattr(self, "transfer_status", None)
+        if status_bar is not None and hasattr(status_bar, "set_private_mode"):
+            status_bar.set_private_mode(is_private)
+
         self._refresh_private_mode_theme(theme)
 
     def _refresh_private_mode_theme(self, theme=None) -> None:
-        base_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        resolved = self._active_theme_colors(theme)
         is_private = self._is_private_mode()
-        resolved = build_incognito_theme(base_theme) if is_private and theme is None else base_theme
         tokens = theme_palette_tokens(resolved)
 
         btn = getattr(self, "private_mode_btn", None)
         if btn is not None:
             if is_private:
-                bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.22)
-                hover_bg = _blend_hex(tokens["panel_bg"], tokens["accent"], 0.30)
-                border_col = tokens["accent"]
-                border_hover = tokens["accent_hover"]
-                fg = tokens["text"]
-                if _contrast_ratio(QColor(bg), QColor(fg)) < 4.5:
-                    fg = "#17191c" if tokens["is_light"] else "#f4f7fb"
-                icon_fg = (
-                    tokens["accent"]
-                    if _contrast_ratio(QColor(bg), QColor(tokens["accent"])) >= 3.0
-                    else fg
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                btn.setText(t("private_mode.pill_label", "Incognito"))
+                btn.setIcon(themed_icon("incognito", theme=resolved, color="#F3E8FF", size=16))
+                btn.setMinimumSize(0, 28)
+                btn.setMaximumSize(16777215, 28)
+                btn.setFixedHeight(28)
+                btn.setStyleSheet(
+                    "QToolButton#PrivateModePillBtn {"
+                    " background: rgba(155, 123, 255, 0.22); color: #F3E8FF;"
+                    " border: 1px solid #9B7BFF; border-radius: 7px;"
+                    " padding: 0px 10px; min-height: 26px; max-height: 26px;"
+                    " font-weight: 600;"
+                    "}"
+                    "QToolButton#PrivateModePillBtn:hover {"
+                    f" background: rgba(155, 123, 255, 0.30); border-color: {tokens['accent_hover']}; color: #F3E8FF;"
+                    "}"
                 )
+                btn.adjustSize()
             else:
                 bg = tokens["surface_2"]
                 hover_bg = tokens["surface_hover"]
@@ -1333,20 +1441,20 @@ class QtMainWindow(FramelessMainWindow):
                 fg = tokens["muted"]
                 if _contrast_ratio(QColor(bg), QColor(fg)) < 4.5:
                     fg = tokens["text"]
-                icon_fg = fg
-
-            btn.setIcon(themed_icon("incognito", theme=resolved, color=icon_fg, size=16))
-            btn.setFixedSize(32, 28)
-            btn.setStyleSheet(
-                f"QToolButton#PrivateModePillBtn {{"
-                f" background: {bg}; color: {fg};"
-                f" border: 1px solid {border_col}; border-radius: 7px;"
-                f" padding: 0px; min-width: 30px; max-width: 30px; min-height: 26px; max-height: 26px;"
-                f"}}"
-                f"QToolButton#PrivateModePillBtn:hover {{"
-                f" background: {hover_bg}; border-color: {border_hover}; color: {tokens['text']};"
-                f"}}"
-            )
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                btn.setText("")
+                btn.setIcon(themed_icon("incognito", theme=resolved, color=fg, size=16))
+                btn.setFixedSize(32, 28)
+                btn.setStyleSheet(
+                    f"QToolButton#PrivateModePillBtn {{"
+                    f" background: {bg}; color: {fg};"
+                    f" border: 1px solid {border_col}; border-radius: 7px;"
+                    f" padding: 0px; min-width: 30px; max-width: 30px; min-height: 26px; max-height: 26px;"
+                    f"}}"
+                    f"QToolButton#PrivateModePillBtn:hover {{"
+                    f" background: {hover_bg}; border-color: {border_hover}; color: {tokens['text']};"
+                    f"}}"
+                )
 
     def center_on_screen(self) -> None:
         """Clamp window dimensions to 88% of screen availableGeometry and strictly center."""
@@ -1389,6 +1497,7 @@ class QtMainWindow(FramelessMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._sync_private_top_hairline(bool(getattr(self, "_private_mode_active", False)))
         self._sync_preview_image_size()
         drawer = getattr(self, "advanced_drawer", None)
         if drawer is not None:
@@ -1425,7 +1534,11 @@ class QtMainWindow(FramelessMainWindow):
         overlay.setObjectName("AuthBlurOverlay")
         overlay.setGeometry(self.rect())
         overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        overlay.setStyleSheet("QWidget#AuthBlurOverlay { background-color: rgba(0, 0, 0, 0.42); }")
+        tokens = theme_palette_tokens(self._active_theme_colors())
+        scrim = QColor(tokens["log_background"])
+        overlay.setStyleSheet(
+            f"QWidget#AuthBlurOverlay {{ background-color: rgba({scrim.red()}, {scrim.green()}, {scrim.blue()}, 0.42); }}"
+        )
         lay = _QVBoxLayout(overlay)
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1714,6 +1827,7 @@ class QtMainWindow(FramelessMainWindow):
     def _build_content(self):
         root = QWidget(self)
         root.setObjectName("RootShell")
+        root.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._root_shell = root
         main_vbox = QVBoxLayout(root)
         main_vbox.setContentsMargins(0, 0, 0, 0)
@@ -1766,9 +1880,10 @@ class QtMainWindow(FramelessMainWindow):
         left_col.setSpacing(12)
         self.url_card = self._build_url_input_card()
         self.preview_card = self._build_preview_card()
+        self.lower_dock = self._build_lower_dock()
         left_col.addWidget(self.url_card, 0)
         left_col.addWidget(self.preview_card, 0)
-        left_col.addWidget(self._build_lower_dock(), 1)
+        left_col.addWidget(self.lower_dock, 1)
 
         self.options_card = self._build_options_card()
         self.options_card.setFixedWidth(388)
@@ -3248,7 +3363,7 @@ class QtMainWindow(FramelessMainWindow):
             self._update_ffmpeg_status_label()
 
     def _update_ffmpeg_status_label(self):
-        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        tokens = theme_palette_tokens(self._active_theme_colors())
         path = self.ffmpeg_path_input.text().strip()
         ready = bool(path and os.path.exists(path))
         dot = getattr(self, "_ffmpeg_status_dot", None)
@@ -3742,7 +3857,7 @@ class QtMainWindow(FramelessMainWindow):
             toast.setObjectName("inlineToast")
             toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self._inline_toast = toast
-        tokens = theme_palette_tokens(self._config.get("theme_colors"))
+        tokens = theme_palette_tokens(self._active_theme_colors())
         self._inline_toast.setStyleSheet(
             f"QLabel#inlineToast {{ background: {tokens['surface_2']}; color: {tokens['text']}; "
             f"border: 1px solid {tokens['border_strong']}; border-radius: 8px; "
@@ -4720,7 +4835,7 @@ class QtMainWindow(FramelessMainWindow):
         self._current_preview_pixmap = None
         if not hasattr(self, "preview_image"):
             return
-        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        resolved_theme = self._active_theme_colors(theme)
         target = self._target_preview_size()
         self.preview_image.setPixmap(
             media_placeholder_pixmap(target.width(), target.height(), theme=resolved_theme)
@@ -5060,8 +5175,6 @@ class QtMainWindow(FramelessMainWindow):
             QTimer.singleShot(2500, self, self._restore_ready_after_workspace_clear)
 
     def _restore_ready_after_workspace_clear(self) -> None:
-        from shiboken6 import isValid as _is_qt_valid
-
         if not _is_qt_valid(self) or not hasattr(self, "transfer_status") or not _is_qt_valid(self.transfer_status) or self._is_downloading():
             return
         cleared_msg = t("home.workspace_cleared", "Workspace cleared")
@@ -5192,7 +5305,7 @@ class QtMainWindow(FramelessMainWindow):
         return urls
 
     def _update_batch_nav_icons(self, theme=None):
-        resolved_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        resolved_theme = self._active_theme_colors(theme)
         tokens = theme_palette_tokens(resolved_theme)
         nav_btn_qss = (
             "QPushButton { padding: 0px; min-width: 28px; min-height: 28px; "
@@ -5463,6 +5576,9 @@ class QtMainWindow(FramelessMainWindow):
 
     def _start_download(self):
         try:
+            existing_worker = getattr(self, "_download_worker", None)
+            if existing_worker is not None and existing_worker.isRunning():
+                return
             raw_text = self.url_text.toPlainText()
             clean_res = normalize_and_dedupe_urls(raw_text)
             urls = list(clean_res.urls)
@@ -5620,8 +5736,6 @@ class QtMainWindow(FramelessMainWindow):
                 format_type=settings.get("format", "video"),
                 fingerprint=current_fingerprint,
             )
-            if svc is not None:
-                svc.consume_quota("videos", len(urls))
             if self._is_private_mode():
                 self._private_queue_urls.update(u for u in urls if u)
 
@@ -5671,6 +5785,11 @@ class QtMainWindow(FramelessMainWindow):
                 self._sleep_inhibitor.acquire("Active download queue")
             self._set_tray_state("downloading")
             worker.start()
+            if svc is not None:
+                try:
+                    svc.consume_quota("videos", len(urls))
+                except Exception as q_exc:
+                    logger.debug("Video quota consume skipped: %s", q_exc)
         except Exception as err:
             self._sleep_inhibitor.release("Active download queue")
             self._set_tray_state("error")
@@ -5849,7 +5968,7 @@ class QtMainWindow(FramelessMainWindow):
             btn.setProperty("hasFailed", prop_val)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        resolved_theme = normalize_theme(self._config.get("theme_colors"))
+        resolved_theme = self._active_theme_colors()
         tokens = theme_palette_tokens(resolved_theme)
         icon_color = tokens["warn_fg"] if has_failed else tokens["text"]
         btn.setIcon(themed_icon("history", theme=resolved_theme, color=icon_color, size=13))
@@ -6578,7 +6697,7 @@ class QtMainWindow(FramelessMainWindow):
 
         self._queue_paused = paused_mode
         btn.setText(t("home.resume_btn", "Resume") if paused_mode else t("home.pause_btn", "Pause"))
-        resolved_theme = normalize_theme(self._config.get("theme_colors"))
+        resolved_theme = self._active_theme_colors()
         tokens = theme_palette_tokens(resolved_theme)
         icon_name = "download" if paused_mode else "pause"
         btn.setIcon(themed_icon(icon_name, theme=resolved_theme, color=tokens["text"], size=18))

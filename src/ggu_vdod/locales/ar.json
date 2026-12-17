@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#141 إصدار التطوير : v0.4.9",
+    "dev_build": "#142 إصدار التطوير : v0.5.0",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -404,7 +404,22 @@
     "route_step_single_hw": "خطوة واحدة ({steps}) · {engines} ({device})",
     "route_step_plural_hw": "{steps} خطوات · {engines} ({device})",
     "tab_queue_base": "قائمة التحويل",
-    "tab_log_base": "سجل المحرك"
+    "tab_log_base": "سجل المحرك",
+    "cat_spreadsheet": "جداول",
+    "cat_presentation": "عروض",
+    "cat_font": "خطوط",
+    "cat_3d": "3D",
+    "cat_database": "قواعد",
+    "cat_text": "نص",
+    "cat_code": "كود",
+    "formats_filtered": "{shown} / {total}",
+    "no_matching_formats": "لا توجد صيغ متاحة تطابق الفلتر.",
+    "convert_btn_partial": "تحويل {routable} من {total} ملفات إلى .{ext}",
+    "convert_btn_unavailable": "غير متاح لـ .{ext}",
+    "route_preview_prefix": "المسار: {label}",
+    "route_batch_all": "{label} · {count}/{count} ملفات جاهزة",
+    "route_batch_partial": "{label} · {routable}/{total} ملفات جاهزة",
+    "route_none_selected": "لا يوجد مسار تحويل من .{src} إلى .{dst}"
   },
   "history": {
     "title": "سجل التنزيلات المحلي",
@@ -623,7 +638,8 @@
     "tooltip_on": "الوضع الخاص (مفعل) — لا يتم حفظ أي ذاكرة مؤقتة",
     "status_indicator": "خاص · لا يتم حفظ أي ذاكرة مؤقتة",
     "banner_text": "Incognito active — RAM-only session, zero cache or history written to disk",
-    "tooltip": "وضع التصفح المتخفي — في الذاكرة فقط، لا يتم حفظ ذاكرة مؤقتة"
+    "tooltip": "وضع التصفح المتخفي — في الذاكرة فقط، لا يتم حفظ ذاكرة مؤقتة",
+    "status_zero_trace": "التصفح المتخفي: جاهز بلا أثر"
   },
   "images": {
     "url_card_title": "روابط الصور والمعارض",

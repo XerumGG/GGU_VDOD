@@ -65,11 +65,11 @@ class UpdateBanner(QFrame):
         self._apply_theme_styles()
         i18n.language_changed.connect(self.retranslate_ui)
 
-    def _resolve_theme_tokens(self):
+    def _resolve_theme_tokens(self, theme=None):
         from .theme import BASE_FONT_SIZE, normalize_theme, theme_palette_tokens
 
         app = QApplication.instance()
-        raw_theme = app.property("ggu_theme") if app is not None else None
+        raw_theme = theme if isinstance(theme, dict) else (app.property("ggu_theme") if app is not None else None)
         base_pt = BASE_FONT_SIZE
         if app is not None and app.font().pointSize() > 0:
             base_pt = app.font().pointSize()
@@ -90,6 +90,7 @@ class UpdateBanner(QFrame):
             success = palette_tokens["success"]
             danger = palette_tokens["danger"]
             info = palette_tokens["info"]
+            link_color = palette_tokens["link"]
         else:
             pal = app.palette() if app is not None else self.palette()
             bg_color = pal.color(QPalette.ColorRole.AlternateBase)
@@ -105,15 +106,14 @@ class UpdateBanner(QFrame):
             success = "#1b5e3a" if is_light_pal else "#70d6a0"
             danger = "#b71c1c" if is_light_pal else "#ff6b6b"
             info = None
-
-        bg_qcolor = QColor(bg)
-        accent_qcolor = QColor(accent)
-        if _contrast_ratio(bg_qcolor, accent_qcolor) >= 4.5:
-            link_color = accent
-        elif _relative_luminance(bg_qcolor) > 0.35:
-            link_color = "#0d47a1"
-        else:
-            link_color = "#7ab8ff"
+            bg_qcolor = QColor(bg)
+            accent_qcolor = QColor(accent)
+            if _contrast_ratio(bg_qcolor, accent_qcolor) >= 4.5:
+                link_color = accent
+            elif is_light_pal:
+                link_color = "#0d47a1"
+            else:
+                link_color = "#7ab8ff"
 
         return {
             "theme": active_theme,
@@ -132,14 +132,17 @@ class UpdateBanner(QFrame):
             "icon_pt": base_pt + 6,
         }
 
-    def _apply_theme_styles(self):
+    def refresh_theme(self, theme=None):
+        self._apply_theme_styles(theme)
+
+    def _apply_theme_styles(self, theme=None):
         if self._applying_theme:
             return
         self._applying_theme = True
         try:
             from .theme import sync_widget_tree_palettes
 
-            tokens = self._resolve_theme_tokens()
+            tokens = self._resolve_theme_tokens(theme)
             self.setStyleSheet(f"""
                 QFrame#updateBanner {{
                     background-color: {tokens['bg']};

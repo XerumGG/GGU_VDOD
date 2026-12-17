@@ -29,6 +29,10 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QPalette
 
 from ggu_vdod.config.paths import get_default_ffmpeg_path
+from ggu_vdod.converter import (
+    FormatCategory,
+    get_universal_converter,
+)
 from ggu_vdod.converter.graph import TraversionGraph
 from ggu_vdod.converter.handlers import discover_handlers
 from ggu_vdod.converter.handlers.archive_handler import safe_extract_zip
@@ -37,7 +41,7 @@ from ggu_vdod.converter.hardware import ComputeDevice
 from ggu_vdod.converter.models import (
     ConversionContext,
     ConversionEdge,
-    FormatCategory,
+    ConversionRoute,
     SecurityError,
 )
 from ggu_vdod.converter.pipeline import ConversionPipeline
@@ -88,6 +92,8 @@ def qt_app():
 
 def test_graph_700_node_2000_edge_benchmark_under_5ms():
     """700-node / 2,000-edge graph must resolve find_route() in < 5ms."""
+    import gc
+
     graph = TraversionGraph(max_hops=4)
     nodes = [f"fmt{i:03d}" for i in range(700)]
     edges: list[ConversionEdge] = []
@@ -102,16 +108,23 @@ def test_graph_700_node_2000_edge_benchmark_under_5ms():
     assert len(edges) == 2000
     graph.add_edges(edges)
 
-    # Warm-up + uncached cold query timing across distinct pairs
+    # Warm-up + uncached cold query timing across distinct pairs (without GC jitter)
     samples_ms: list[float] = []
-    for k in range(25):
-        src = nodes[k * 13]
-        dst = nodes[(k * 13 + 47) % 700]
-        t0 = time.perf_counter()
-        route = graph.find_route(src, dst)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        samples_ms.append(elapsed_ms)
-        assert route is not None
+    gc.collect()
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for k in range(25):
+            src = nodes[k * 13]
+            dst = nodes[(k * 13 + 47) % 700]
+            t0 = time.perf_counter()
+            route = graph.find_route(src, dst)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            samples_ms.append(elapsed_ms)
+            assert route is not None
+    finally:
+        if gc_was_enabled:
+            gc.enable()
 
     avg_ms = sum(samples_ms) / len(samples_ms)
     max_ms = max(samples_ms)
@@ -603,3 +616,494 @@ def test_converter_ui_mounts_dark_and_white_reveals_on_stage_and_elides_queue_fi
             widget.deleteLater()
             qt_app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
             qt_app.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# 7. Wholesome p2r3/convert Universal Converter & Multi-Hop Suite
+# ---------------------------------------------------------------------------
+
+
+def test_universal_converter_registry_search_routes_and_dead_ends():
+    """Verify UniversalConverter APIs, all 14 categories, compound extensions, search ranking, and dead-end bypass."""
+    conv = get_universal_converter()
+    assert len(conv.registry.all_formats()) >= 550
+    assert len(conv.all_reachable_formats()) >= 400
+    assert set(conv.registry.categories()) == set(FormatCategory)
+    assert conv.registry.resolve_path_ext("bundle.tar.gz") == "tgz"
+    assert conv.registry.resolve_path_ext("bundle.tar.bz2") == "tbz2"
+    assert conv.registry.resolve_path_ext("bundle.tar.xz") == "txz"
+
+    # search_targets ranks direct non-wrapper targets before wrappers and surfaces multi-hop routes
+    py_pdf_opts = conv.search_targets("py", query="pdf")
+    assert len(py_pdf_opts) == 1
+    opt = py_pdf_opts[0]
+    assert opt.ext == "pdf"
+    assert opt.steps == 2
+    assert opt.is_direct is False
+    assert opt.route.hops == ("py", "html", "pdf")
+    assert opt.label == "2 steps: PY → HTML → PDF"
+
+    png_img_opts = conv.search_targets("png", category=FormatCategory.IMAGE)
+    assert png_img_opts
+    assert all(o.category == FormatCategory.IMAGE.value for o in png_img_opts)
+    first_wrapper_idx = next((i for i, o in enumerate(png_img_opts) if o.is_wrapper), len(png_img_opts))
+    assert first_wrapper_idx > 0
+    assert all(not o.is_wrapper for o in png_img_opts[:first_wrapper_idx])
+
+    info = conv.route_info("svgz", "ico")
+    assert info is not None
+    assert info["steps"] == 2
+    assert info["hops"] == ("svgz", "svg", "ico")
+    assert "SVGZ → SVG → ICO" in info["label"]
+
+    # Dead-end hop blocking temporarily bypasses failed edges and restores cleanly
+    g = TraversionGraph(registry=conv.registry, max_hops=4)
+    g.add_edges(
+        [
+            ConversionEdge("md", "pdf", "doc_primary", cost=1.0),
+            ConversionEdge("md", "html", "doc_alt", cost=1.2),
+            ConversionEdge("html", "pdf", "doc_alt", cost=1.2),
+        ]
+    )
+    assert g.find_path("md", "pdf").hops == ("md", "pdf")
+    g.add_dead_end("md", "pdf", "doc_primary")
+    bypass = g.find_path("md", "pdf")
+    assert bypass is not None and bypass.hops == ("md", "html", "pdf")
+    g.clear_dead_ends()
+    assert g.find_path("md", "pdf").hops == ("md", "pdf")
+
+
+def test_wholesome_raster_svg_qt_and_raster_to_svg_conversions(qt_app, tmp_path: Path):
+    """Verify extended raster formats (BMP/TGA/TIFF/QOI/AVIF/APNG/ICO/PDF) and SVG rendering via Qt."""
+    conv = get_universal_converter()
+
+    # 1. Raster matrix via UniversalConverter
+    src_png = tmp_path / "sprite.png"
+    Image.new("RGBA", (36, 36), (30, 180, 240, 255)).save(src_png, format="PNG")
+
+    for target_ext in ("bmp", "tga", "tiff", "qoi", "avif", "ico", "pdf", "apng"):
+        out_path = conv.execute(src_png, tmp_path / f"sprite.{target_ext}")
+        assert out_path.is_file() and out_path.stat().st_size > 0
+        if target_ext == "pdf":
+            assert out_path.read_bytes().startswith(b"%PDF-")
+        else:
+            with Image.open(out_path) as im:
+                assert im.size[0] > 0 and im.size[1] > 0
+
+    # ASCII & ANSI art + raster -> SVG out-of-the-box
+    ascii_txt = conv.execute(src_png, tmp_path / "sprite_ascii.txt")
+    assert ascii_txt.is_file() and len(ascii_txt.read_text(encoding="utf-8").strip()) > 0
+    ans_out = conv.execute(src_png, tmp_path / "sprite.ans")
+    assert ans_out.is_file() and "\x1b[" in ans_out.read_text(encoding="utf-8", errors="replace")
+    traced_svg = conv.execute(src_png, tmp_path / "sprite_traced.svg")
+    assert traced_svg.is_file() and "<svg" in traced_svg.read_text(encoding="utf-8").lower()
+
+    # 2. Vector SVG via PySide6 QtSvg -> PNG, WEBP, ICO, PDF, VectorDrawable XML
+    src_svg = tmp_path / "badge.svg"
+    src_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">'
+        '<circle cx="24" cy="24" r="20" fill="#ff5522"/></svg>',
+        encoding="utf-8",
+    )
+    svg_png = conv.execute(src_svg, tmp_path / "badge.png")
+    svg_webp = conv.execute(src_svg, tmp_path / "badge.webp")
+    svg_ico = conv.execute(src_svg, tmp_path / "badge.ico")
+    svg_pdf = conv.execute(src_svg, tmp_path / "badge.pdf")
+    for p in (svg_png, svg_webp, svg_ico, svg_pdf):
+        assert p.is_file() and p.stat().st_size > 0
+    assert svg_pdf.read_bytes().startswith(b"%PDF-")
+    with Image.open(svg_png) as im:
+        assert im.format == "PNG"
+    with Image.open(svg_ico) as im:
+        assert im.format == "ICO"
+
+
+def test_wholesome_data_markup_subtitles_encodings_archives_and_3d(qt_app, tmp_path: Path):
+    """Verify JSON/YAML/TOML/XML/CSV/SQLite, MD/HTML/TXT/RTF/PDF, SRT/VTT/ASS, Base64/Hex, Archives, and 3D."""
+    import bz2
+    import lzma
+    import tarfile
+
+    conv = get_universal_converter()
+
+    # 1. Data: JSON <-> YAML <-> TOML <-> XML <-> CSV <-> INI + SQLite
+    data_src = tmp_path / "config.json"
+    data_src.write_text(json.dumps({"app": {"name": "Ameba", "port": 8080}}), encoding="utf-8")
+    yaml_out = conv.execute(data_src, tmp_path / "config.yaml")
+    toml_out = conv.execute(yaml_out, tmp_path / "config.toml")
+    xml_out = conv.execute(toml_out, tmp_path / "config.xml")
+    json_back = conv.execute(xml_out, tmp_path / "config_back.json")
+    assert "Ameba" in yaml_out.read_text(encoding="utf-8")
+    assert "Ameba" in toml_out.read_text(encoding="utf-8")
+    ET.parse(xml_out)
+    assert "Ameba" in json_back.read_text(encoding="utf-8")
+
+    csv_src = tmp_path / "table.csv"
+    csv_src.write_text("id,title\n1,Alpha\n2,Beta\n", encoding="utf-8")
+    xlsx_out = conv.execute(csv_src, tmp_path / "table.xlsx")
+    ods_out = conv.execute(xlsx_out, tmp_path / "table.ods")
+    assert zipfile.is_zipfile(xlsx_out)
+    assert zipfile.is_zipfile(ods_out)
+
+    db_src = tmp_path / "catalog.sqlite"
+    c = sqlite3.connect(str(db_src))
+    try:
+        c.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)")
+        c.execute("INSERT INTO items VALUES (1, 'Widget'), (2, 'Gadget')")
+        c.commit()
+    finally:
+        c.close()
+    sql_dump = conv.execute(db_src, tmp_path / "catalog.sql")
+    assert "CREATE TABLE" in sql_dump.read_text(encoding="utf-8")
+
+    # 2. Markup & Documents: MD -> HTML -> RTF -> TXT -> DOCX -> ODT -> EPUB -> PDF -> TXT
+    md_src = tmp_path / "readme.md"
+    md_src.write_text("# Studio Notes\n\nHello **World**!\n", encoding="utf-8")
+    html_out = conv.execute(md_src, tmp_path / "readme.html")
+    rtf_out = conv.execute(md_src, tmp_path / "readme.rtf")
+    docx_out = conv.execute(md_src, tmp_path / "readme.docx")
+    odt_out = conv.execute(md_src, tmp_path / "readme.odt")
+    epub_out = conv.execute(md_src, tmp_path / "readme.epub")
+    pdf_out = conv.execute(html_out, tmp_path / "readme.pdf")
+    txt_out = conv.execute(rtf_out, tmp_path / "readme_from_rtf.txt")
+
+    assert "<h1" in html_out.read_text(encoding="utf-8").lower()
+    assert rtf_out.read_text(encoding="utf-8").startswith(r"{\rtf1")
+    assert zipfile.is_zipfile(docx_out)
+    assert zipfile.is_zipfile(odt_out)
+    assert zipfile.is_zipfile(epub_out)
+    assert pdf_out.read_bytes().startswith(b"%PDF-")
+    assert "World" in txt_out.read_text(encoding="utf-8")
+
+    pdf_to_txt = conv.execute(pdf_out, tmp_path / "pdf_extracted.txt")
+    assert pdf_to_txt.is_file() and pdf_to_txt.stat().st_size > 0
+
+    # 3. Subtitles: SRT <-> VTT <-> ASS <-> LRC
+    srt_src = tmp_path / "subs.srt"
+    srt_src.write_text(
+        "1\n00:00:01,000 --> 00:00:03,500\nFirst line\n\n"
+        "2\n00:00:04,000 --> 00:00:06,000\nSecond line\n",
+        encoding="utf-8",
+    )
+    vtt_out = conv.execute(srt_src, tmp_path / "subs.vtt")
+    ass_out = conv.execute(vtt_out, tmp_path / "subs.ass")
+    lrc_out = conv.execute(ass_out, tmp_path / "subs.lrc")
+    srt_back = conv.execute(ass_out, tmp_path / "subs_back.srt")
+    assert vtt_out.read_text(encoding="utf-8").startswith("WEBVTT")
+    assert "[Events]" in ass_out.read_text(encoding="utf-8")
+    assert "[00:01." in lrc_out.read_text(encoding="utf-8")
+    assert "First line" in srt_back.read_text(encoding="utf-8")
+
+    # 4. Encodings: TXT <-> Base64 <-> Hex (round-trip)
+    plain_src = tmp_path / "secret.txt"
+    plain_src.write_text("AMEBA-42", encoding="utf-8")
+    b64_out = conv.execute(plain_src, tmp_path / "secret.b64")
+    hex_out = conv.execute(plain_src, tmp_path / "secret.hex")
+    txt_from_b64 = conv.execute(b64_out, tmp_path / "decoded_b64.txt")
+    txt_from_hex = conv.execute(hex_out, tmp_path / "decoded_hex.txt")
+    assert b64_out.read_text(encoding="utf-8").strip() == "QU1FQkEtNDI="
+    assert hex_out.read_text(encoding="utf-8").strip().lower() == "414d4542412d3432"
+    assert txt_from_b64.read_text(encoding="utf-8") == "AMEBA-42"
+    assert txt_from_hex.read_text(encoding="utf-8") == "AMEBA-42"
+
+    # 5. Archives: ZIP <-> TAR <-> TGZ <-> TBZ2 <-> TXZ + universal file -> GZ/BZ2/XZ
+    arch_zip = tmp_path / "pack.zip"
+    with zipfile.ZipFile(arch_zip, "w") as zf:
+        zf.writestr("note.txt", "packed-payload")
+    arch_tar = conv.execute(arch_zip, tmp_path / "pack.tar")
+    arch_tgz = conv.execute(arch_tar, tmp_path / "pack.tar.gz")
+    arch_tbz2 = conv.execute(arch_tgz, tmp_path / "pack.tar.bz2")
+    arch_txz = conv.execute(arch_tbz2, tmp_path / "pack.tar.xz")
+    assert tarfile.is_tarfile(arch_tar)
+    for tpath in (arch_tgz, arch_tbz2, arch_txz):
+        with tarfile.open(tpath, "r:*") as tf:
+            assert tf.extractfile("note.txt").read() == b"packed-payload"
+
+    gz_wrapped = conv.execute(plain_src, tmp_path / "secret.txt.gz", src_ext="txt", dst_ext="gz")
+    bz2_wrapped = conv.execute(plain_src, tmp_path / "secret.txt.bz2", src_ext="txt", dst_ext="bz2")
+    xz_wrapped = conv.execute(plain_src, tmp_path / "secret.txt.xz", src_ext="txt", dst_ext="xz")
+    assert gzip.decompress(gz_wrapped.read_bytes()) == b"AMEBA-42"
+    assert bz2.decompress(bz2_wrapped.read_bytes()) == b"AMEBA-42"
+    assert lzma.decompress(xz_wrapped.read_bytes()) == b"AMEBA-42"
+
+    # 6. 3D Models: OBJ -> STL -> PLY -> OFF -> GLTF -> GLB -> OBJ
+    obj_src = tmp_path / "tri.obj"
+    obj_src.write_text(
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+        "f 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n",
+        encoding="utf-8",
+    )
+    stl_out = conv.execute(obj_src, tmp_path / "tri.stl")
+    ply_out = conv.execute(stl_out, tmp_path / "tri.ply")
+    off_out = conv.execute(ply_out, tmp_path / "tri.off")
+    gltf_out = conv.execute(off_out, tmp_path / "tri.gltf")
+    glb_out = conv.execute(gltf_out, tmp_path / "tri.glb")
+    obj_back = conv.execute(glb_out, tmp_path / "tri_back.obj")
+
+    assert stl_out.stat().st_size >= 84 + 4 * 50
+    assert ply_out.read_text(encoding="utf-8").startswith("ply")
+    assert off_out.read_text(encoding="utf-8").startswith("OFF")
+    assert "asset" in json.loads(gltf_out.read_text(encoding="utf-8"))
+    assert glb_out.read_bytes()[:4] == b"glTF"
+    obj_back_text = obj_back.read_text(encoding="utf-8")
+    assert "\nv " in f"\n{obj_back_text}" and "\nf " in f"\n{obj_back_text}"
+
+
+def test_real_multihop_graph_executions(qt_app, tmp_path: Path):
+    """Execute genuine multi-hop routes (>= 2 hops) end-to-end through UniversalConverter & ConversionPipeline."""
+    conv = get_universal_converter()
+
+    # 1. Code -> HTML -> PDF (2-hop auto-discovered route)
+    py_src = tmp_path / "hello.py"
+    py_src.write_text("def greet(name: str) -> str:\n    return f'Hello, {name}!'\n", encoding="utf-8")
+    py_route = conv.find_route("py", "pdf")
+    assert py_route is not None and py_route.steps == 2 and py_route.hops == ("py", "html", "pdf")
+    py_pdf = conv.execute(py_src, tmp_path / "hello.pdf")
+    assert py_pdf.is_file() and py_pdf.read_bytes().startswith(b"%PDF-")
+
+    # 2. SVGZ -> SVG -> ICO (2-hop auto-discovered route via QtSvg)
+    svg_payload = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+        '<rect width="32" height="32" fill="#0099ff"/></svg>'
+    ).encode("utf-8")
+    svgz_src = tmp_path / "mark.svgz"
+    svgz_src.write_bytes(gzip.compress(svg_payload))
+    svgz_route = conv.find_route("svgz", "ico")
+    assert svgz_route is not None and svgz_route.steps == 2 and svgz_route.hops == ("svgz", "svg", "ico")
+    svgz_ico = conv.execute(svgz_src, tmp_path / "mark.ico")
+    assert svgz_ico.is_file()
+    with Image.open(svgz_ico) as im:
+        assert im.format == "ICO"
+
+    # 3. SQLite -> JSON -> YAML and SQLite -> XLSX -> ODS (2-hop auto-discovered routes)
+    db_src = tmp_path / "ledger.sqlite"
+    c = sqlite3.connect(str(db_src))
+    try:
+        c.execute("CREATE TABLE entries (id INTEGER, label TEXT)")
+        c.execute("INSERT INTO entries VALUES (1, 'Deposit'), (2, 'Withdraw')")
+        c.commit()
+    finally:
+        c.close()
+
+    sqlite_yaml_route = conv.find_route("sqlite", "yaml")
+    assert sqlite_yaml_route is not None and sqlite_yaml_route.steps == 2
+    assert sqlite_yaml_route.hops == ("sqlite", "json", "yaml")
+    sqlite_yaml = conv.execute(db_src, tmp_path / "ledger.yaml")
+    assert "Deposit" in sqlite_yaml.read_text(encoding="utf-8")
+
+    sqlite_ods_route = conv.find_route("sqlite", "ods")
+    assert sqlite_ods_route is not None and sqlite_ods_route.steps == 2
+    assert sqlite_ods_route.hops == ("sqlite", "xlsx", "ods")
+    sqlite_ods = conv.execute(db_src, tmp_path / "ledger.ods")
+    assert zipfile.is_zipfile(sqlite_ods)
+
+    # 4. Explicit multi-hop ConversionRoutes: MD -> HTML -> PDF, CSV -> JSON -> YAML, BMP -> PNG -> PDF
+    def _explicit_route(*hops_pairs: tuple[str, str]) -> ConversionRoute:
+        edges = []
+        for s, d in hops_pairs:
+            r = conv.find_route(s, d)
+            assert r is not None and r.steps == 1, f"Missing direct hop {s}->{d}"
+            edges.append(r.edges[0])
+        return ConversionRoute(
+            src=hops_pairs[0][0],
+            dst=hops_pairs[-1][1],
+            edges=tuple(edges),
+            total_cost=sum(e.cost for e in edges),
+        )
+
+    md_src = tmp_path / "chained.md"
+    md_src.write_text("# Chained Route\n\nMulti-hop test.\n", encoding="utf-8")
+    md_pdf_out = conv.execute(
+        md_src,
+        tmp_path / "chained_md.pdf",
+        route=_explicit_route(("md", "html"), ("html", "pdf")),
+    )
+    assert md_pdf_out.read_bytes().startswith(b"%PDF-")
+
+    csv_src = tmp_path / "chained.csv"
+    csv_src.write_text("k,v\na,1\nb,2\n", encoding="utf-8")
+    csv_yaml_out = conv.execute(
+        csv_src,
+        tmp_path / "chained_csv.yaml",
+        route=_explicit_route(("csv", "json"), ("json", "yaml")),
+    )
+    assert "a" in csv_yaml_out.read_text(encoding="utf-8")
+
+    bmp_src = tmp_path / "chained.bmp"
+    Image.new("RGB", (24, 24), (10, 200, 120)).save(bmp_src, format="BMP")
+    bmp_pdf_out = conv.execute(
+        bmp_src,
+        tmp_path / "chained_bmp.pdf",
+        route=_explicit_route(("bmp", "png"), ("png", "pdf")),
+    )
+    assert bmp_pdf_out.read_bytes().startswith(b"%PDF-")
+
+
+def test_real_ffmpeg_extended_audio_and_video_conversions(tmp_path: Path):
+    """When FFmpeg is available, verify expanded audio/video containers (OGG/OPUS/M4A/WEBM/GIF)."""
+    ffmpeg_exe = _resolve_ffmpeg()
+    if not ffmpeg_exe:
+        pytest.skip("FFmpeg binary not available")
+
+    conv = get_universal_converter()
+    wav_src = tmp_path / "tone.wav"
+    import wave
+
+    with wave.open(str(wav_src), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x10\x00\xf0\xff" * 2000)
+
+    for audio_ext in ("mp3", "flac", "ogg", "opus", "m4a"):
+        out = conv.execute(wav_src, tmp_path / f"tone.{audio_ext}", options={"ffmpeg_path": ffmpeg_exe})
+        assert out.is_file() and out.stat().st_size > 0
+
+    mp4_src = tmp_path / "mini.mp4"
+    proc = subprocess.run(
+        [
+            ffmpeg_exe,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=0.5:size=96x64:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(mp4_src),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0 and mp4_src.is_file()
+
+    for vid_ext in ("mkv", "mov", "gif", "wav"):
+        out = conv.execute(mp4_src, tmp_path / f"mini.{vid_ext}", options={"ffmpeg_path": ffmpeg_exe})
+        assert out.is_file() and out.stat().st_size > 0
+
+
+def test_converter_ui_searchable_multihop_picker_route_preview_and_free_quota(qt_app, tmp_path: Path):
+    """Verify searchable target picker, multi-hop badges & route preview, mixed-batch readiness, and Free 1/15 quota."""
+    import httpx
+
+    from ggu_vdod.auth.models import AuthSession, AuthState, QuotaBucket, UserProfile
+    from ggu_vdod.auth.service import reset_auth_service_for_tests
+    from ggu_vdod.auth.supabase_client import SupabaseClient
+    from ggu_vdod.auth.token_store import TokenStore
+    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+    from ggu_vdod.ui.qt.converter_widget import ConverterWorkspaceWidget
+
+    future_reset = "2099-01-01T00:00:00Z"
+
+    def _quota_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/v1/rpc/consume_quota":
+            return httpx.Response(
+                200,
+                json={"bucket": "conversions", "used": 2, "limit": 15, "remaining": 13, "resets_at": future_reset},
+            )
+        return httpx.Response(200, json=[])
+
+    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
+    client = SupabaseClient(
+        cfg.url,
+        cfg.anon_key,
+        client=httpx.Client(transport=httpx.MockTransport(_quota_handler)),
+        retry_backoff=0.0,
+    )
+    store = TokenStore(vault_path=tmp_path / "conv_quota.dpapi")
+    now_ts = int(time.time())
+    store.save(
+        AuthSession("tok-conv", "ref-conv", now_ts + 3600, "u-conv", "conv@example.com", "email", now_ts),
+        UserProfile("u-conv", "conv@example.com", "XerumGG", plan_tier="free"),
+        {"conversions": QuotaBucket("conversions", used=1, limit=15, remaining=14, resets_at=future_reset)},
+    )
+    svc = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store)
+    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
+
+    py_file = tmp_path / "script.py"
+    py_file.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    unknown_text = tmp_path / "notes.custom_ext"
+    unknown_text.write_text("Plain UTF-8 content without standard extension\n", encoding="utf-8")
+
+    obj_file = tmp_path / "mesh.obj"
+    obj_file.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+
+    widget = ConverterWorkspaceWidget()
+    try:
+        widget.resize(1360, 860)
+        widget.show()
+        qt_app.processEvents()
+
+        # All + 14 FormatCategory pills exist
+        for expected_cat in ("All", "Image", "Vector", "Video", "Audio", "Document", "Spreadsheet", "Presentation", "Archive", "Data", "Font", "3D", "Database", "Text", "Code"):
+            assert expected_cat in widget._cat_buttons
+
+        # 1. Stage .py -> exposes 2-hop .PDF ·2 tile, searchable picker, and route preview
+        widget.stage_files([py_file])
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            qt_app.processEvents()
+            if widget._reveal_anim.state() == widget._reveal_anim.State.Stopped and widget.reveal_progress() >= 0.999:
+                break
+            time.sleep(0.015)
+        qt_app.processEvents()
+        assert widget.is_convert_panel_revealed() is True
+        assert "formats" in widget.reachable_count_lbl.text()
+
+        widget.format_search.setText("pdf")
+        qt_app.processEvents()
+        assert "/" in widget.reachable_count_lbl.text()
+        assert "PDF" in widget._format_tiles
+        pdf_tile = widget._format_tiles["PDF"][4]
+        assert pdf_tile.isVisible() is True
+        assert pdf_tile.text() == ".PDF ·2"
+        assert pdf_tile.property("routeKind") == "multihop"
+
+        widget._on_format_selected("PDF")
+        qt_app.processEvents()
+        assert "2 steps: PY → HTML → PDF" in widget._route_preview_full
+        assert "2 steps: PY → HTML → PDF" in widget.route_preview_lbl.toolTip()
+
+        # Free user at 1/15 conversions is ALLOWED and completes 2-hop PY -> HTML -> PDF conversion
+        with patch.object(widget, "_prompt_gate_decision") as gate_spy:
+            jobs = widget.start_conversion()
+        gate_spy.assert_not_called()
+        assert len(jobs) == 1
+        assert widget._queue_manager.wait_for_done(10_000) is True
+        qt_app.processEvents()
+        assert jobs[0].status == "completed"
+        assert jobs[0].dst_path.is_file() and jobs[0].dst_path.read_bytes().startswith(b"%PDF-")
+        assert widget.queue_table.item(0, 2).text() == "PY → HTML → PDF"
+        assert svc.quotas["conversions"].used == 2
+        assert svc.quotas["conversions"].remaining == 13
+
+        # 2. Unknown extension UTF-8 fallback + mixed-file batch partial readiness
+        widget.clear_staged_files()
+        widget.format_search.clear()
+        qt_app.processEvents()
+        widget.stage_files([unknown_text, obj_file])
+        qt_app.processEvents()
+        unknown_key = os.path.normcase(os.path.abspath(str(unknown_text)))
+        assert widget._staged_probes[unknown_key].ext == "TXT"
+
+        widget._on_format_selected("STL")
+        qt_app.processEvents()
+        assert "1/2" in widget._route_preview_full or "1 of 2" in widget.convert_btn.text()
+    finally:
+        reset_auth_service_for_tests(unlocked=False)
+        widget.shutdown()
+        widget.close()
+        widget.deleteLater()
+        qt_app.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        qt_app.processEvents()

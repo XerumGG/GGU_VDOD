@@ -100,15 +100,16 @@ class QtThemeTests(unittest.TestCase):
         self.assertIsNone(re.search(r"font-size\s*:\s*\d+px", self.application.styleSheet()))
 
     def test_presets_have_accessible_success_and_text_contrast(self):
-        from ggu_vdod.ui.qt.theme import THEME_PRESETS, normalize_theme
+        from ggu_vdod.ui.qt.theme import THEME_PRESETS, normalize_theme, theme_palette_tokens
 
         for name in ("Purple", "Midnight Blue", "Soft Rose", "White", "Light Grey"):
             colors = normalize_theme(THEME_PRESETS[name])
+            tokens = theme_palette_tokens(colors)
             for surface in ("window_background", "panel_background", "input_background"):
                 self.assertGreaterEqual(
-                    _contrast_ratio(colors["success"], colors[surface]),
+                    _contrast_ratio(tokens["success_fg"], colors[surface]),
                     4.5,
-                    f"{name} success vs {surface}",
+                    f"{name} success_fg vs {surface}",
                 )
                 self.assertGreaterEqual(
                     _contrast_ratio(colors["text"], colors[surface]),

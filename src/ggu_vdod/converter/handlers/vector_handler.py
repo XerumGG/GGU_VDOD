@@ -1,10 +1,14 @@
-"""Vector graphics handler: SVGZ <-> SVG, SVG -> raster (QtSvg/resvg), SVG <-> VectorDrawable (.xml), optional vtracer/potrace."""
+"""Vector graphics handler: SVG/SVGZ <-> raster/PDF/HTML/VectorDrawable, raster -> SVG, optional Inkscape/ImageMagick/LibreOffice."""
 
 from __future__ import annotations
 
+import base64
 import gzip
+import html as html_lib
+import io
 from pathlib import Path
 import re
+import threading
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -19,14 +23,15 @@ from .base import (
     normalize_ext,
     registry_exts,
     report_progress,
-    run_subprocess,
+    run_cancellable_cli,
     which_binary,
 )
 
 _ANDROID_NS = "http://schemas.android.com/apk/res/android"
 _SVG_NS = "http://www.w3.org/2000/svg"
-_RASTER_TARGETS: tuple[str, ...] = ("png", "jpg", "webp")
-_RASTER_TRACE_SOURCES: tuple[str, ...] = ("png", "jpg", "jpeg", "webp", "bmp", "gif")
+_RASTER_TARGETS: tuple[str, ...] = ("png", "jpg", "webp", "bmp", "tiff", "ico")
+_RASTER_TRACE_SOURCES: tuple[str, ...] = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff", "ico", "avif")
+_CLI_VECTOR_SOURCES: tuple[str, ...] = ("eps", "ps", "emf", "wmf", "ai", "odg")
 
 
 def _strip_ns(tag: str) -> str:
@@ -233,8 +238,8 @@ def vectordrawable_to_svg(xml_text: str) -> str:
 
 
 def _render_svg_with_qt(svg_bytes: bytes, dst_path: Path, dst_ext: str, options: dict[str, Any]) -> Path:
-    from PySide6.QtCore import QByteArray, Qt
-    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtCore import QByteArray, QMarginsF, QSizeF, Qt
+    from PySide6.QtGui import QGuiApplication, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter
     from PySide6.QtSvg import QSvgRenderer
 
     renderer = QSvgRenderer(QByteArray(svg_bytes))
@@ -246,8 +251,38 @@ def _render_svg_with_qt(svg_bytes: bytes, dst_path: Path, dst_ext: str, options:
     width = int(options.get("width") or max(1, round((default_size.width() or 512) * scale)))
     height = int(options.get("height") or max(1, round((default_size.height() or 512) * scale)))
 
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if dst_ext == "pdf":
+        can_use_pdf_writer = QGuiApplication.instance() is not None or threading.current_thread() is threading.main_thread()
+        if can_use_pdf_writer:
+            try:
+                if QGuiApplication.instance() is None:
+                    import os
+
+                    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                    QGuiApplication([])
+                writer = QPdfWriter(str(dst_path))
+                page_size = QPageSize(QSizeF(float(width), float(height)), QPageSize.Unit.Point)
+                writer.setPageLayout(
+                    QPageLayout(page_size, QPageLayout.Orientation.Portrait, QMarginsF(0, 0, 0, 0))
+                )
+                painter = QPainter(writer)
+                try:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    renderer.render(painter)
+                finally:
+                    painter.end()
+                if dst_path.is_file() and dst_path.stat().st_size > 0:
+                    return dst_path
+            except Exception:
+                pass
+        # Fallback: rasterize at 2x and wrap into PDF via Pillow
+        width = max(width, 256)
+        height = max(height, 256)
+
     image = QImage(width, height, QImage.Format.Format_RGBA8888)
-    if dst_ext in {"jpg", "jpeg"}:
+    if dst_ext in {"jpg", "jpeg", "bmp", "pdf"}:
         image.fill(Qt.GlobalColor.white)
     else:
         image.fill(Qt.GlobalColor.transparent)
@@ -259,15 +294,24 @@ def _render_svg_with_qt(svg_bytes: bytes, dst_path: Path, dst_ext: str, options:
     finally:
         painter.end()
 
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
     pil_mod = lazy_import("PIL.Image")
     if pil_mod is not None:
         buf = bytes(image.constBits())
         pil_img = pil_mod.frombytes("RGBA", (width, height), buf)
+        quality = int(options.get("image_quality", 92))
         if dst_ext in {"jpg", "jpeg"}:
-            pil_img.convert("RGB").save(dst_path, format="JPEG", quality=int(options.get("image_quality", 92)))
+            pil_img.convert("RGB").save(dst_path, format="JPEG", quality=quality)
         elif dst_ext == "webp":
-            pil_img.save(dst_path, format="WEBP", quality=int(options.get("image_quality", 92)))
+            pil_img.save(dst_path, format="WEBP", quality=quality)
+        elif dst_ext == "bmp":
+            pil_img.convert("RGB").save(dst_path, format="BMP")
+        elif dst_ext == "tiff":
+            pil_img.save(dst_path, format="TIFF")
+        elif dst_ext == "ico":
+            sizes = [(s, s) for s in (256, 128, 64, 48, 32, 16) if s <= max(width, 256)]
+            pil_img.save(dst_path, format="ICO", sizes=sizes or [(32, 32)])
+        elif dst_ext == "pdf":
+            pil_img.convert("RGB").save(dst_path, format="PDF", resolution=100.0)
         else:
             pil_img.save(dst_path, format="PNG")
         return dst_path
@@ -278,10 +322,23 @@ def _render_svg_with_qt(svg_bytes: bytes, dst_path: Path, dst_ext: str, options:
     return dst_path
 
 
-def _render_svg_with_resvg(resvg_exe: str, svg_path: Path, dst_path: Path, dst_ext: str, options: dict[str, Any]) -> Path:
+def _render_svg_with_resvg(
+    resvg_exe: str,
+    svg_path: Path,
+    dst_path: Path,
+    dst_ext: str,
+    ctx: ConversionContext,
+) -> Path:
+    options = ctx.options or {}
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     if dst_ext == "png":
-        run_subprocess([resvg_exe, str(svg_path), str(dst_path)], error_prefix="resvg failed")
+        run_cancellable_cli(
+            [resvg_exe, str(svg_path), str(dst_path)],
+            cancel_event=ctx.cancel_event,
+            error_prefix="resvg failed",
+            register_process=options.get("_register_process"),
+            unregister_process=options.get("_unregister_process"),
+        )
         return dst_path
 
     pil_mod = lazy_import("PIL.Image")
@@ -290,22 +347,84 @@ def _render_svg_with_resvg(resvg_exe: str, svg_path: Path, dst_path: Path, dst_e
 
     tmp_png = dst_path.with_suffix(".resvg_tmp.png")
     try:
-        run_subprocess([resvg_exe, str(svg_path), str(tmp_png)], error_prefix="resvg failed")
+        run_cancellable_cli(
+            [resvg_exe, str(svg_path), str(tmp_png)],
+            cancel_event=ctx.cancel_event,
+            error_prefix="resvg failed",
+            register_process=options.get("_register_process"),
+            unregister_process=options.get("_unregister_process"),
+        )
         with pil_mod.open(tmp_png) as img:
-            if dst_ext in {"jpg", "jpeg"}:
+            if dst_ext in {"jpg", "jpeg", "bmp", "pdf"}:
                 rgba = img.convert("RGBA")
                 bg = pil_mod.new("RGB", rgba.size, (255, 255, 255))
                 bg.paste(rgba, mask=rgba.split()[3])
-                bg.save(dst_path, format="JPEG", quality=int(options.get("image_quality", 92)))
+                fmt = "JPEG" if dst_ext in {"jpg", "jpeg"} else dst_ext.upper()
+                bg.save(dst_path, format=fmt)
+            elif dst_ext == "ico":
+                img.convert("RGBA").save(dst_path, format="ICO", sizes=[(256, 256), (64, 64), (32, 32), (16, 16)])
             else:
-                img.save(dst_path, format=dst_ext.upper(), quality=int(options.get("image_quality", 92)))
+                img.save(dst_path, format=dst_ext.upper())
     finally:
         tmp_png.unlink(missing_ok=True)
     return dst_path
 
 
-def _trace_raster_to_svg(src_path: Path, dst_path: Path, sandbox_dir: Path) -> Path:
+def _raster_to_svg_pure_python(src_path: Path, dst_path: Path) -> Path:
+    """Pure-Python raster -> SVG: pixel-perfect rects for small sprites, crisp embedded SVG for larger images."""
+    from PIL import Image
+
+    with Image.open(src_path) as im:
+        rgba = im.convert("RGBA")
+        w, h = rgba.size
+
+        # Pixel-perfect vector rectangles for tiny pixel-art/icons (<= 48x48)
+        if w * h <= 2304:
+            pixels = rgba.load()
+            rects: list[str] = []
+            for y in range(h):
+                x = 0
+                while x < w:
+                    r, g, b, a = pixels[x, y]
+                    run = 1
+                    while x + run < w and pixels[x + run, y] == (r, g, b, a):
+                        run += 1
+                    if a > 0:
+                        color = f"#{r:02x}{g:02x}{b:02x}"
+                        op = f' fill-opacity="{a / 255.0:.3f}"' if a < 255 else ""
+                        rects.append(f'  <rect x="{x}" y="{y}" width="{run}" height="1" fill="{color}"{op}/>')
+                    x += run
+            svg = (
+                f'<?xml version="1.0" encoding="utf-8"?>\n'
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+                f'viewBox="0 0 {w} {h}" shape-rendering="crispEdges">\n'
+                + "\n".join(rects)
+                + "\n</svg>\n"
+            )
+            dst_path.write_text(svg, encoding="utf-8")
+            return dst_path
+
+        buf = io.BytesIO()
+        rgba.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        svg = (
+            f'<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="{w}" height="{h}" viewBox="0 0 {w} {h}">\n'
+            f'  <image width="{w}" height="{h}" href="data:image/png;base64,{b64}"/>\n'
+            f"</svg>\n"
+        )
+        dst_path.write_text(svg, encoding="utf-8")
+        return dst_path
+
+
+def _trace_raster_to_svg(ctx: ConversionContext) -> Path:
+    src_path = ctx.src_path
+    dst_path = ctx.dst_path
+    sandbox_dir = ctx.sandbox_dir or dst_path.parent
+    options = ctx.options or {}
     dst_path.parent.mkdir(parents=True, exist_ok=True)
+
     vtracer_mod = lazy_import("vtracer")
     if vtracer_mod is not None:
         vtracer_mod.convert_image_to_svg_py(str(src_path), str(dst_path))
@@ -313,68 +432,105 @@ def _trace_raster_to_svg(src_path: Path, dst_path: Path, sandbox_dir: Path) -> P
 
     vtracer_exe = which_binary("vtracer")
     if vtracer_exe:
-        run_subprocess([vtracer_exe, "--input", str(src_path), "--output", str(dst_path)], error_prefix="vtracer failed")
+        run_cancellable_cli(
+            [vtracer_exe, "--input", str(src_path), "--output", str(dst_path)],
+            cancel_event=ctx.cancel_event,
+            error_prefix="vtracer failed",
+            register_process=options.get("_register_process"),
+            unregister_process=options.get("_unregister_process"),
+        )
         return dst_path
 
     potrace_exe = which_binary("potrace")
-    if potrace_exe:
+    if potrace_exe and has_module("PIL"):
         pil_mod = lazy_import("PIL.Image")
-        if pil_mod is None:
-            raise RuntimeError("Pillow is required to prepare BMP input for potrace")
         sandbox_dir.mkdir(parents=True, exist_ok=True)
         tmp_bmp = sandbox_dir / f"{src_path.stem}_potrace.bmp"
         try:
             with pil_mod.open(src_path) as img:
                 img.convert("L").save(tmp_bmp, format="BMP")
-            run_subprocess([potrace_exe, "-s", "-o", str(dst_path), str(tmp_bmp)], error_prefix="potrace failed")
+            run_cancellable_cli(
+                [potrace_exe, "-s", "-o", str(dst_path), str(tmp_bmp)],
+                cancel_event=ctx.cancel_event,
+                error_prefix="potrace failed",
+                register_process=options.get("_register_process"),
+                unregister_process=options.get("_unregister_process"),
+            )
+            return dst_path
         finally:
             tmp_bmp.unlink(missing_ok=True)
-        return dst_path
 
-    raise RuntimeError("Neither vtracer nor potrace is available for raster -> SVG tracing")
+    if has_module("PIL"):
+        return _raster_to_svg_pure_python(src_path, dst_path)
+
+    raise RuntimeError("No raster -> SVG backend available")
 
 
 class VectorHandler(BaseFormatHandler):
-    """Vector handler for SVG/SVGZ, QtSvg/resvg rasterization, VectorDrawable XML, and vtracer/potrace."""
+    """Vector handler for SVG/SVGZ, QtSvg/resvg/Inkscape, PDF, VectorDrawable XML, and raster->SVG."""
 
     id = "vector"
     priority = 20
 
     def is_available(self) -> bool:
-        # SVGZ <-> SVG and SVG <-> VectorDrawable XML are pure-Python stdlib.
         return True
 
     def discover_edges(self, registry: Any) -> list[ConversionEdge]:
         edges: list[ConversionEdge] = []
+        seen: set[tuple[str, str]] = set()
         reg_all = registry_exts(registry)
 
         def _has(ext: str) -> bool:
             return not reg_all or ext in reg_all
 
-        # 1. SVGZ <-> SVG (always available via stdlib gzip)
-        if _has("svg") and _has("svgz"):
-            edges.append(ConversionEdge(src="svg", dst="svgz", handler_id=self.id, cost=1.0))
-            edges.append(ConversionEdge(src="svgz", dst="svg", handler_id=self.id, cost=1.0))
+        def _add(src: str, dst: str, cost: float, *, is_lossless: bool = False, is_wrapper: bool = False) -> None:
+            if src == dst or (src, dst) in seen:
+                return
+            if not (_has(src) and _has(dst)):
+                return
+            seen.add((src, dst))
+            edges.append(
+                ConversionEdge(
+                    src=src,
+                    dst=dst,
+                    handler_id=self.id,
+                    cost=cost,
+                    is_lossless=is_lossless,
+                    is_wrapper=is_wrapper,
+                )
+            )
 
-        # 2. SVG <-> Android VectorDrawable (.xml)
-        if _has("svg") and _has("xml"):
-            edges.append(ConversionEdge(src="svg", dst="xml", handler_id=self.id, cost=1.5))
-            edges.append(ConversionEdge(src="xml", dst="svg", handler_id=self.id, cost=1.5))
+        # 1. SVGZ <-> SVG (stdlib gzip)
+        _add("svg", "svgz", 0.8, is_lossless=True)
+        _add("svgz", "svg", 0.8, is_lossless=True)
 
-        # 3. SVG -> PNG/JPG/WEBP via PySide6 QSvgRenderer or resvg
-        has_svg_render = has_module("PySide6.QtSvg") or bool(which_binary("resvg"))
-        if has_svg_render and _has("svg"):
+        # 2. SVG <-> Android VectorDrawable (.xml) & inline HTML
+        _add("svg", "xml", 1.5, is_lossless=True)
+        _add("xml", "svg", 1.5, is_lossless=True)
+        _add("svg", "html", 1.4, is_lossless=True, is_wrapper=True)
+        _add("svg", "datauri", 1.5, is_lossless=True, is_wrapper=True)
+
+        # 3. SVG -> PNG/JPG/WEBP/BMP/TIFF/ICO/PDF via PySide6 QSvgRenderer, resvg, or Inkscape
+        has_svg_render = has_module("PySide6.QtSvg") or bool(which_binary("resvg")) or bool(which_binary("inkscape"))
+        if has_svg_render:
             for dst in _RASTER_TARGETS:
-                if _has(dst):
-                    edges.append(ConversionEdge(src="svg", dst=dst, handler_id=self.id, cost=1.3))
+                _add("svg", dst, 1.3, is_lossless=(dst in {"png", "bmp", "tiff", "ico"}))
+            _add("svg", "pdf", 1.2, is_lossless=True)
 
-        # 4. Optional vtracer / potrace raster -> SVG
+        # 4. Raster -> SVG (vtracer/potrace preferred, pure-Python Pillow vector/embed fallback out of the box!)
         has_tracer = has_module("vtracer") or bool(which_binary("vtracer")) or bool(which_binary("potrace"))
-        if has_tracer and _has("svg"):
+        if has_tracer or has_module("PIL"):
+            cost = 2.0 if has_tracer else 2.6
             reg_img = registry_exts(registry, FormatCategory.IMAGE)
             for src in _RASTER_TRACE_SOURCES:
                 if (not reg_img and _has(src)) or src in reg_img:
-                    edges.append(ConversionEdge(src=src, dst="svg", handler_id=self.id, cost=2.8))
+                    _add(src, "svg", cost, is_lossless=not has_tracer)
+
+        # 5. Optional Inkscape / ImageMagick / LibreOffice for EPS/PS/EMF/WMF/AI/ODG
+        if which_binary("inkscape") or which_binary("magick") or which_binary("soffice") or which_binary("libreoffice"):
+            for src in _CLI_VECTOR_SOURCES:
+                for dst in ("svg", "pdf", "png"):
+                    _add(src, dst, 2.2)
 
         return edges
 
@@ -412,8 +568,26 @@ class VectorHandler(BaseFormatHandler):
             report_progress(ctx, 1.0)
             return ctx.dst_path
 
-        # SVG / SVGZ -> Raster (PNG/JPG/WEBP)
-        if src_ext in {"svg", "svgz"} and dst_ext in _RASTER_TARGETS:
+        # SVG -> HTML / DataURI
+        if src_ext == "svg" and dst_ext == "html":
+            svg_text = ctx.src_path.read_text(encoding="utf-8", errors="replace")
+            title = html_lib.escape(ctx.src_path.stem)
+            ctx.dst_path.write_text(
+                f'<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>{title}</title></head>'
+                f'<body style="margin:0;display:grid;place-items:center;min-height:100vh;">{svg_text}</body></html>\n',
+                encoding="utf-8",
+            )
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        if src_ext == "svg" and dst_ext == "datauri":
+            b64 = base64.b64encode(ctx.src_path.read_bytes()).decode("ascii")
+            ctx.dst_path.write_text(f"data:image/svg+xml;base64,{b64}\n", encoding="utf-8")
+            report_progress(ctx, 1.0)
+            return ctx.dst_path
+
+        # SVG / SVGZ -> Raster or PDF
+        if src_ext in {"svg", "svgz"} and (dst_ext in _RASTER_TARGETS or dst_ext == "pdf"):
             svg_bytes = (
                 gzip.decompress(ctx.src_path.read_bytes()) if src_ext == "svgz" else ctx.src_path.read_bytes()
             )
@@ -432,18 +606,68 @@ class VectorHandler(BaseFormatHandler):
                         svg_input = tmp_svg
                     else:
                         svg_input = ctx.src_path
-                    out = _render_svg_with_resvg(resvg_exe, svg_input, ctx.dst_path, dst_ext, options)
+                    out = _render_svg_with_resvg(resvg_exe, svg_input, ctx.dst_path, dst_ext, ctx)
                     report_progress(ctx, 1.0)
                     return out
                 finally:
                     tmp_svg.unlink(missing_ok=True)
-            raise RuntimeError("Neither PySide6.QtSvg nor resvg is available for SVG rasterization")
+            inkscape_exe = which_binary("inkscape")
+            if inkscape_exe:
+                run_cancellable_cli(
+                    [inkscape_exe, str(ctx.src_path), f"--export-filename={ctx.dst_path}"],
+                    cancel_event=ctx.cancel_event,
+                    error_prefix="Inkscape failed",
+                    register_process=options.get("_register_process"),
+                    unregister_process=options.get("_unregister_process"),
+                )
+                report_progress(ctx, 1.0)
+                return ctx.dst_path
+            raise RuntimeError("No SVG renderer available (PySide6.QtSvg, resvg, or inkscape)")
 
         # Raster -> SVG
         if dst_ext == "svg" and src_ext in _RASTER_TRACE_SOURCES:
-            sandbox = ctx.sandbox_dir or ctx.dst_path.parent
-            out = _trace_raster_to_svg(ctx.src_path, ctx.dst_path, sandbox)
+            out = _trace_raster_to_svg(ctx)
             report_progress(ctx, 1.0)
             return out
+
+        # CLI vector sources (EPS/PS/EMF/WMF/AI/ODG)
+        if src_ext in _CLI_VECTOR_SOURCES and dst_ext in {"svg", "pdf", "png"}:
+            inkscape_exe = which_binary("inkscape")
+            if inkscape_exe:
+                run_cancellable_cli(
+                    [inkscape_exe, str(ctx.src_path), f"--export-filename={ctx.dst_path}"],
+                    cancel_event=ctx.cancel_event,
+                    error_prefix="Inkscape failed",
+                    register_process=options.get("_register_process"),
+                    unregister_process=options.get("_unregister_process"),
+                )
+                report_progress(ctx, 1.0)
+                return ctx.dst_path
+            soffice_exe = which_binary("soffice") or which_binary("libreoffice")
+            if soffice_exe and dst_ext in {"pdf", "svg", "png"}:
+                out_dir = ctx.dst_path.parent
+                run_cancellable_cli(
+                    [soffice_exe, "--headless", "--convert-to", dst_ext, "--outdir", str(out_dir), str(ctx.src_path)],
+                    cancel_event=ctx.cancel_event,
+                    error_prefix="LibreOffice vector conversion failed",
+                    register_process=options.get("_register_process"),
+                    unregister_process=options.get("_unregister_process"),
+                )
+                produced = out_dir / f"{ctx.src_path.stem}.{dst_ext}"
+                if produced.is_file() and produced != ctx.dst_path:
+                    produced.replace(ctx.dst_path)
+                report_progress(ctx, 1.0)
+                return ctx.dst_path
+            magick_exe = which_binary("magick")
+            if magick_exe:
+                run_cancellable_cli(
+                    [magick_exe, str(ctx.src_path), str(ctx.dst_path)],
+                    cancel_event=ctx.cancel_event,
+                    error_prefix="ImageMagick vector conversion failed",
+                    register_process=options.get("_register_process"),
+                    unregister_process=options.get("_unregister_process"),
+                )
+                report_progress(ctx, 1.0)
+                return ctx.dst_path
 
         raise RuntimeError(f"Unsupported vector conversion: {src_ext} -> {dst_ext}")

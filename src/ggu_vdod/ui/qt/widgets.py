@@ -4,8 +4,16 @@ import logging
 import re
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, QThread, Qt, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QSizePolicy,
+    QWidget,
+)
 from shiboken6 import isValid as _is_qt_valid
 
 from ...core.formatting import format_rate
@@ -227,6 +235,8 @@ class TransferStatusBar(QFrame):
         self._last_pct = 0
         self._ema_dl_bps = 0.0
         self._ema_ul_bps = 0.0
+        self._private_mode = False
+        self._applying_theme = False
 
         status_group = QWidget(self)
         status_group.setStyleSheet("background: transparent;")
@@ -255,7 +265,6 @@ class TransferStatusBar(QFrame):
         self._separator.setObjectName("statusSeparator")
         self._separator.setFrameShape(QFrame.Shape.VLine)
         self._separator.setFixedSize(1, 16)
-        self._separator.setStyleSheet("background: rgba(128, 128, 128, 0.30); border: none;")
         self._separator.hide()
 
         self.download_rate_label = QLabel(self)
@@ -316,6 +325,7 @@ class TransferStatusBar(QFrame):
         self._mono_labels = (*self._telemetry_labels, self.pct_label, self.version_label)
 
         self._apply_metric_font()
+        self._apply_separator_style()
         self._update_text()
 
         self._i18n_connected = False
@@ -342,6 +352,16 @@ class TransferStatusBar(QFrame):
             if _is_qt_valid(widget):
                 widget.setFont(mono)
 
+    def _apply_separator_style(self) -> None:
+        if not hasattr(self, "_separator") or not _is_qt_valid(self._separator):
+            return
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        raw = app.property("ggu_theme") if app is not None else None
+        tokens = theme_palette_tokens(normalize_theme(raw) if isinstance(raw, dict) else None)
+        self._separator.setStyleSheet(f"background: {tokens['border']}; border: none;")
+
     def _apply_status_dot_style(self, *, active_job: bool) -> None:
         if not hasattr(self, "status_dot") or not _is_qt_valid(self.status_dot):
             return
@@ -350,21 +370,54 @@ class TransferStatusBar(QFrame):
         app = QApplication.instance()
         raw = app.property("ggu_theme") if app is not None else None
         tokens = theme_palette_tokens(normalize_theme(raw) if isinstance(raw, dict) else None)
-        dot_color = tokens["accent"] if active_job else tokens["success"]
+        if getattr(self, "_private_mode", False):
+            dot_color = "#9B7BFF"
+            glow = self.status_dot.graphicsEffect()
+            if not isinstance(glow, QGraphicsDropShadowEffect):
+                glow = QGraphicsDropShadowEffect(self.status_dot)
+                glow.setOffset(0.0, 0.0)
+                glow.setBlurRadius(10.0)
+                self.status_dot.setGraphicsEffect(glow)
+            glow.setColor(QColor("#9B7BFF"))
+        else:
+            dot_color = tokens["accent"] if active_job else tokens["success"]
+            if self.status_dot.graphicsEffect() is not None:
+                self.status_dot.setGraphicsEffect(None)
         self.status_dot.setStyleSheet(
             f"QFrame#StatusReadyDot {{ background-color: {dot_color}; border-radius: 4px; border: none; }}"
         )
 
+    def set_private_mode(self, private: bool) -> None:
+        """Toggle Private/Incognito signifier on the status bar dot and idle label."""
+        self._private_mode = bool(private)
+        prop_val = "true" if self._private_mode else "false"
+        for target in (self, getattr(self, "status_dot", None)):
+            if target is not None and _is_qt_valid(target) and target.property("privateMode") != prop_val:
+                target.setProperty("privateMode", prop_val)
+                style = target.style()
+                if style is not None:
+                    style.unpolish(target)
+                    style.polish(target)
+                target.update()
+        self._update_text()
+
     def changeEvent(self, event):
         super().changeEvent(event)
+        if getattr(self, "_applying_theme", False):
+            return
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
             QEvent.Type.FontChange,
         ):
-            self._apply_metric_font()
-            active_job = not _is_idle_status(getattr(self, "_last_status", "Ready")) or getattr(self, "_last_pct", 0) > 0
-            self._apply_status_dot_style(active_job=active_job)
+            self._applying_theme = True
+            try:
+                self._apply_metric_font()
+                self._apply_separator_style()
+                active_job = not _is_idle_status(getattr(self, "_last_status", "Ready")) or getattr(self, "_last_pct", 0) > 0
+                self._apply_status_dot_style(active_job=active_job)
+            finally:
+                self._applying_theme = False
 
     def _disconnect_i18n(self, *_args):
         """Disconnect the global i18n signal when shutting down or destroyed."""
@@ -469,7 +522,10 @@ class TransferStatusBar(QFrame):
             self._disconnect_i18n()
             return
         if self._last_status in ("Ready", "Status: Ready"):
-            st = f"Status: {t('home.status_idle', 'Ready')}"
+            if getattr(self, "_private_mode", False):
+                st = t("private_mode.status_zero_trace", "Incognito: Zero-Trace Ready")
+            else:
+                st = f"Status: {t('home.status_idle', 'Ready')}"
         else:
             st = str(self._last_status or "")
         self.status_label.setText(st)
