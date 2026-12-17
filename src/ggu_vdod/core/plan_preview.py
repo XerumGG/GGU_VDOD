@@ -14,15 +14,22 @@ from ..config.manager import (
     normalize_sponsorblock_mode,
 )
 from ..conversion.options import (
+    CONTAINER_SUPPORTED_AUDIO_CODECS,
     CONTAINER_SUPPORTED_VIDEO_CODECS,
     FFmpegCustomAudioConvertPP,
     _extract_audio_bitrate,
+    _extract_flag_value,
     audio_conversion_args,
+    build_codec_format_sort,
+    build_gpu_reencode_args,
+    normalize_audio_codec,
+    normalize_video_codec,
     output_template,
     valid_bitrate,
     video_conversion_args,
     video_fallback_args,
 )
+from ..converter.hardware import get_cached_compute_devices, resolve_compute_device
 from .constants import (
     AUDIO_FORMAT_EXTENSIONS,
     COMPRESSION_OPTIONS,
@@ -72,6 +79,8 @@ class DownloadPlan:
     format_selector: str = ""
     output_template: str = ""
     preset_id: str = ""
+    gpu_encoder: str = ""
+    gpu_label: str = ""
 
 
 def _redact_url_credentials(raw_url: str) -> tuple[str, bool]:
@@ -108,18 +117,7 @@ def _redact_url_credentials(raw_url: str) -> tuple[str, bool]:
 
 def _canonical_vcodec_name(raw_vcodec: Any) -> str:
     """Map raw ffprobe/yt-dlp vcodec strings (e.g. 'vp09.00', 'avc1') to canonical names."""
-    text = str(raw_vcodec or "").strip().lower()
-    if not text or text == "none":
-        return ""
-    if "h264" in text or "avc" in text or "x264" in text:
-        return "H.264"
-    if "h265" in text or "hevc" in text or "hvc" in text or "hev" in text or "x265" in text:
-        return "H.265"
-    if "vp9" in text or "vp09" in text:
-        return "VP9"
-    if "av01" in text or "av1" in text:
-        return "AV1"
-    return str(raw_vcodec).strip()
+    return normalize_video_codec(raw_vcodec)
 
 
 def _friendly_resolution_label(resolution: str) -> str:
@@ -133,6 +131,13 @@ def _build_format_selector_and_sort(
     mode: Literal["video", "audio"],
     quality: str,
     exact_format_id: str,
+    *,
+    video_codec: str = "Auto",
+    force_reencode: bool = False,
+    conversion_resolution: str = "Source",
+    frame_rate: str = "Source",
+    video_bitrate: str = "",
+    target_ext: str | None = None,
 ) -> tuple[str, list[str]]:
     if exact_format_id:
         return exact_format_id, []
@@ -152,18 +157,29 @@ def _build_format_selector_and_sort(
             f"/bestvideo+bestaudio"
             f"/best"
         )
-        sort_fields = [f"res:{height}", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
-        return selector, sort_fields
-    return (
-        "bestvideo+bestaudio[protocol^=http]/bestvideo+bestaudio/best",
-        ["res", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"],
+        base_sort = [f"res:{height}", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
+    else:
+        selector = "bestvideo+bestaudio[protocol^=http]/bestvideo+bestaudio/best"
+        base_sort = ["res", "fps", "codec:av01:vp9:h264", "proto:https:m3u8"]
+
+    sort_fields = build_codec_format_sort(
+        video_codec,
+        force_reencode=force_reencode,
+        conversion_resolution=conversion_resolution,
+        frame_rate=frame_rate,
+        video_bitrate=video_bitrate,
+        target_ext=target_ext,
+        base_sort=base_sort,
     )
+    return selector, sort_fields
 
 
-def _extract_preview_source_info(preview_meta: dict[str, Any] | None) -> tuple[str, float | None, str, str]:
-    """Extract (source_ext, source_abr, source_vcodec, target_url) from preview metadata."""
+def _extract_preview_source_info(
+    preview_meta: dict[str, Any] | None,
+) -> tuple[str, float | None, str, str, str]:
+    """Extract (source_ext, source_abr, source_vcodec, source_acodec, target_url) from preview metadata."""
     if not isinstance(preview_meta, dict):
-        return "", None, "", ""
+        return "", None, "", "", ""
     source_ext = str(preview_meta.get("source_ext") or preview_meta.get("ext") or "").strip().lower().lstrip(".")
     raw_abr = preview_meta.get("source_abr")
     if raw_abr is None:
@@ -177,8 +193,9 @@ def _extract_preview_source_info(preview_meta: dict[str, Any] | None) -> tuple[s
         except (TypeError, ValueError):
             pass
     source_vcodec = _canonical_vcodec_name(preview_meta.get("vcodec"))
+    source_acodec = normalize_audio_codec(preview_meta.get("acodec"))
     target_url = str(preview_meta.get("webpage_url") or preview_meta.get("url") or "").strip()
-    return source_ext, source_abr, source_vcodec, target_url
+    return source_ext, source_abr, source_vcodec, source_acodec, target_url
 
 
 def build_download_plan(
@@ -224,11 +241,13 @@ def build_download_plan(
     if end_time:
         trim_args.extend(["-to", end_time])
 
-    source_ext, source_abr, source_vcodec, preview_url = _extract_preview_source_info(preview_meta)
+    source_ext, source_abr, source_vcodec, source_acodec, preview_url = _extract_preview_source_info(preview_meta)
     target_url = preview_url or str(cfg.get("url") or "").strip()
 
     transcode_reasons: list[str] = []
     active_overrides: list[str] = []
+    gpu_encoder = ""
+    gpu_label = ""
 
     if exact_format_id:
         active_overrides.append(f"Exact format ID: {exact_format_id}")
@@ -337,9 +356,73 @@ def build_download_plan(
                 f"Source stream codec {source_vcodec} incompatible with {container}"
             )
 
-        if force_reencode or video_args or trim_active or incompatible_container or incompatible_source_stream:
+        has_video_filters = (resolution != "Source") or (fps != "Source") or bool(bitrate)
+        has_audio_overrides = (sample_rate != "Source") or (channels != "Source")
+        canonical_target_vcodec = _canonical_vcodec_name(video_codec)
+        stream_select_eligible = bool(
+            not force_reencode
+            and not trim_active
+            and not has_video_filters
+            and not incompatible_container
+            and not incompatible_user_codec
+            and canonical_target_vcodec
+            and (supported_codecs is None or canonical_target_vcodec in supported_codecs)
+        )
+        supported_audio_codecs = CONTAINER_SUPPORTED_AUDIO_CODECS.get(target_ext)
+        source_audio_compatible = (
+            (not source_acodec)
+            or (supported_audio_codecs is None)
+            or (source_acodec in supported_audio_codecs)
+            or (bool(source_ext) and source_ext == target_ext)
+        )
+        smart_passthrough_matched = bool(
+            stream_select_eligible
+            and not has_audio_overrides
+            and not incompatible_source_stream
+            and source_vcodec
+            and source_vcodec == canonical_target_vcodec
+            and source_audio_compatible
+        )
+        is_audio_only_video_copy = bool(
+            not force_reencode
+            and not trim_active
+            and not has_video_filters
+            and not VIDEO_CODEC_ARGS.get(video_codec)
+            and has_audio_overrides
+            and not incompatible_container
+            and not incompatible_source_stream
+            and _extract_flag_value(video_args, "-c:v", "-vcodec").lower() == "copy"
+        )
+
+        if smart_passthrough_matched:
+            execution_mode = "instant_remux"
+            reason = (
+                f"Smart passthrough (-c copy): source {source_vcodec} already matches "
+                f"{container} target (0% re-encode)"
+            )
+        elif force_reencode or video_args or trim_active or incompatible_container or incompatible_source_stream:
             execution_mode = "transcode"
             reason = "; ".join(transcode_reasons) if transcode_reasons else f"Transcode to {container}"
+            if is_audio_only_video_copy:
+                reason = f"{reason} (audio-only re-encode; video stream copied via -c:v copy)"
+            elif stream_select_eligible and not has_audio_overrides:
+                reason = (
+                    f"{reason} (stream-select first; -c copy passthrough if native "
+                    f"{canonical_target_vcodec} stream available)"
+                )
+
+            # Check cached GPU acceleration when video transcoding is required.
+            if not is_audio_only_video_copy and not incompatible_container and video_args:
+                device_pref = str(cfg.get("converter_device") or "auto").strip() or "auto"
+                if device_pref.lower() not in {"cpu", "software"}:
+                    cached_devices = get_cached_compute_devices()
+                    if cached_devices:
+                        resolved_dev = resolve_compute_device(device_pref, cached_devices)
+                        _, _, hw_enc = build_gpu_reencode_args(video_args, target_ext, resolved_dev)
+                        if hw_enc:
+                            gpu_encoder = hw_enc
+                            gpu_label = resolved_dev.display_label
+                            reason = f"{reason} [GPU: {resolved_dev.short_tag} ({hw_enc})]"
         else:
             execution_mode = "instant_remux"
             reason = f"Direct stream download & remux to {container} (no re-encode)"
@@ -394,7 +477,17 @@ def build_download_plan(
     format_summary = " · ".join(summary_parts)
 
     # Build accurate yt-dlp CLI command
-    format_selector, format_sort = _build_format_selector_and_sort(mode, quality, exact_format_id)
+    format_selector, format_sort = _build_format_selector_and_sort(
+        mode,
+        quality,
+        exact_format_id,
+        video_codec=video_codec,
+        force_reencode=force_reencode,
+        conversion_resolution=resolution,
+        frame_rate=fps,
+        video_bitrate=bitrate,
+        target_ext=target_ext if mode == "video" else None,
+    )
     out_dir = str(cfg.get("output_dir") or ".").strip() or "."
     outtmpl = output_template(cfg, out_dir, target_ext)
 
@@ -502,4 +595,6 @@ def build_download_plan(
         format_selector=format_selector,
         output_template=outtmpl,
         preset_id=str(cfg.get("active_preset_id") or "").strip(),
+        gpu_encoder=gpu_encoder,
+        gpu_label=gpu_label,
     )

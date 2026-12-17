@@ -189,7 +189,7 @@ def test_custom_pps_apply_trim_args_locally_only(tmp_path):
 
     ydl = FakeYDL()
     base_vid = ["-c:v", "libx264", "-c:a", "aac"]
-    pp_vid = FFmpegCustomReencodePP(ydl, "mp4", base_vid, trim_args=["-ss", "10.0", "-to", "20.0"])
+    pp_vid = FFmpegCustomReencodePP(ydl, "mp4", base_vid, trim_args=["-ss", "10.0", "-to", "20.0"], device_id="cpu")
     pp_vid.to_screen = lambda *_a, **_kw: None
     captured_vid = []
     pp_vid.run_ffmpeg = lambda _in, out, args: (captured_vid.append(list(args)), Path(out).write_bytes(b"ok"))
