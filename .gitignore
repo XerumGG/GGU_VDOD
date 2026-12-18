@@ -63,4 +63,5 @@ Thumbs.db
 
 # Download output folder (local to user; never track generated files)
 VDOs/
+scripts/qa_output/
 #Dev : XerumGG
