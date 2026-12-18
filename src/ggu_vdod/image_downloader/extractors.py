@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 from typing import Any, Callable, Sequence
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 import urllib.error
 import urllib.request
 import uuid
@@ -98,6 +98,24 @@ _ARTSTATION_ARTWORK_RE = re.compile(
     r"^https?://(?:(?:www\.)?artstation\.com/artwork|[A-Za-z0-9_-]+\.artstation\.com/projects)/([A-Za-z0-9_-]+)(?:[/?#].*)?$",
     re.IGNORECASE,
 )
+_WIKIMEDIA_FILE_RE = re.compile(
+    r"^https?://([a-z0-9-]+\.(?:wikimedia|wikipedia)\.org)/wiki/((?:File|Image):[^?#]+)$",
+    re.IGNORECASE,
+)
+_PIXIV_ARTWORK_RE = re.compile(
+    r"^https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+_NON_DIRECT_PAGE_PATH_MARKERS: tuple[str, ...] = (
+    "/wiki/file:",
+    "/wiki/image:",
+    "/wiki/special:",
+    "/photos/",
+    "/artworks/",
+    "/posts/",
+    "/gallery/",
+    "/projects/",
+)
 _HTTP_STATUS_PHRASE_RE = re.compile(r"\b(401|403|404|410|429|451|500|502|503|504)\b")
 
 _SCAN_ERROR_TLS = threading.local()
@@ -172,6 +190,18 @@ def _build_browser_headers(
     return headers
 
 
+def _is_probable_webpage_url(url: str) -> bool:
+    """Return True when *url* matches a known webpage/gallery pattern rather than a direct image file."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return True
+    path_low = unquote(parts.path or "").lower()
+    if any(marker in path_low for marker in _NON_DIRECT_PAGE_PATH_MARKERS):
+        return True
+    return False
+
+
 def _format_http_exception(exc: Exception, url: str = "") -> str:
     """Extract a concise, human-readable HTTP/site error reason from an exception."""
     resp = getattr(exc, "response", None)
@@ -194,8 +224,17 @@ def _format_http_exception(exc: Exception, url: str = "") -> str:
         hdrs = getattr(resp, "headers", None) or {}
         server_hdr = str(hdrs.get("server") or hdrs.get("Server") or "").lower()
         cf_ray = hdrs.get("cf-ray") or hdrs.get("CF-Ray")
+        body_snippet = ""
+        try:
+            body_snippet = str(getattr(resp, "text", "") or "")[:512].lower()
+        except Exception:
+            body_snippet = ""
         if code == 403 and ("cloudflare" in server_hdr or cf_ray):
             return f"{code} {reason} (Cloudflare anti-bot challenge)"
+        if code in (401, 403) and "anubis" in body_snippet:
+            return f"{code} {reason} (anti-bot challenge)"
+        if code in (401, 403) and "unsplash.com" in str(url or "").lower():
+            return f"{code} {reason} (Unsplash auth/anti-bot block)"
         return f"{code} {reason}"
     if isinstance(exc, urllib.error.HTTPError):
         reason = str(getattr(exc, "reason", "") or "HTTP Error").strip()
@@ -496,6 +535,7 @@ def parse_html_images(
     *,
     upgrade_cdn: bool = True,
     include_raw: bool = True,
+    allow_svg: bool = False,
     max_assets: int = 200,
 ) -> list[ImageAsset]:
     """Parse HTML text for image/RAW candidates and return deduplicated :class:`ImageAsset` items."""
@@ -533,6 +573,8 @@ def parse_html_images(
 
         upgraded = upgrade_cdn_url(resolved) if upgrade_cdn else resolved
         ext = extract_ext_from_url(upgraded) or extract_ext_from_url(resolved)
+        if not allow_svg and ext == "svg":
+            continue
         if not include_raw and ext in RAW_IMAGE_EXTENSIONS:
             continue
         if upgraded in seen_urls:
@@ -597,8 +639,8 @@ def _fetch_html_sync(url: str, options: ImageDownloadOptions) -> tuple[str, str,
                 return str(resp.url), ctype, text
         except httpx.HTTPStatusError as exc:
             last_exc = exc
-            # Retry anti-bot / Cloudflare blocks with curl_cffi Chrome TLS impersonation if available.
-            if exc.response.status_code not in (403, 429, 503) or not _has_module("curl_cffi"):
+            # Retry anti-bot / Cloudflare / Anubis blocks with curl_cffi TLS impersonation if available.
+            if exc.response.status_code not in (401, 403, 429, 503) or not _has_module("curl_cffi"):
                 raise ImageExtractionError(
                     _format_http_exception(exc, url),
                     status_code=exc.response.status_code,
@@ -614,14 +656,26 @@ def _fetch_html_sync(url: str, options: ImageDownloadOptions) -> tuple[str, str,
         try:
             from curl_cffi import requests as cf_requests
 
-            resp = cf_requests.get(
-                url,
-                headers=headers,
-                timeout=options.timeout_seconds,
-                allow_redirects=True,
-                verify=options.verify_ssl,
-                impersonate="chrome",
-            )
+            try:
+                resp = cf_requests.get(
+                    url,
+                    headers=headers,
+                    timeout=options.timeout_seconds,
+                    allow_redirects=True,
+                    verify=options.verify_ssl,
+                    impersonate="chrome131",
+                )
+            except Exception as imp_exc:
+                if "impersonate" not in str(imp_exc).lower():
+                    raise
+                resp = cf_requests.get(
+                    url,
+                    headers=headers,
+                    timeout=options.timeout_seconds,
+                    allow_redirects=True,
+                    verify=options.verify_ssl,
+                    impersonate="chrome",
+                )
             resp.raise_for_status()
             ctype = str(resp.headers.get("content-type") or "").lower()
             text = resp.text if "image/" not in ctype else ""
@@ -676,15 +730,29 @@ def _fetch_json_sync(url: str, options: ImageDownloadOptions, *, referer: str = 
         try:
             from curl_cffi import requests as cf_requests
 
-            resp = cf_requests.get(
-                url,
-                headers=headers,
-                timeout=options.timeout_seconds,
-                allow_redirects=True,
-                verify=options.verify_ssl,
-                impersonate="chrome",
-            )
-            resp.raise_for_status()
+            resp = None
+            last_cf_exc: Exception | None = None
+            for imp in ("chrome131", "safari"):
+                try:
+                    candidate = cf_requests.get(
+                        url,
+                        headers=headers,
+                        timeout=options.timeout_seconds,
+                        allow_redirects=True,
+                        verify=options.verify_ssl,
+                        impersonate=imp,
+                    )
+                    candidate.raise_for_status()
+                    resp = candidate
+                    break
+                except Exception as cf_exc:
+                    last_cf_exc = cf_exc
+                    status = _extract_status_code_from_exc(cf_exc)
+                    if status in (401, 403) or "impersonate" in str(cf_exc).lower():
+                        continue
+                    raise
+            if resp is None and last_cf_exc is not None:
+                raise last_cf_exc
             return resp.json()
         except Exception as exc:
             last_exc = exc
@@ -897,6 +965,10 @@ def _extract_tier1_gallery_dl(
     elif options.cookies_browser and options.cookies_browser.lower() not in {"none", "custom"}:
         cmd.extend(["--cookies-from-browser", options.cookies_browser.lower()])
 
+    if options.max_assets_per_url and int(options.max_assets_per_url) > 0:
+        range_limit = max(10, int(options.max_assets_per_url) * 2)
+        cmd.extend(["--range", f"1-{range_limit}"])
+
     cmd.append(url)
     _emit_log(log_cb, f"[gallery-dl] Scanning {url}")
 
@@ -1075,21 +1147,192 @@ def _extract_tier1_gallery_dl(
     return assets
 
 
+def _extract_wikimedia_file(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Resolve Wikimedia Commons / Wikipedia ``/wiki/File:...`` pages via MediaWiki API."""
+    m = _WIKIMEDIA_FILE_RE.match(str(url or "").strip())
+    if not m:
+        return []
+    _check_cancelled(cancel_event)
+
+    host = m.group(1)
+    file_title = unquote(m.group(2)).strip()
+    if file_title.lower().startswith("image:"):
+        file_title = "File:" + file_title[6:]
+    api_url = (
+        f"https://{host}/w/api.php?action=query"
+        f"&titles={quote(file_title, safe=':_()-')}"
+        f"&prop=imageinfo&iiprop=url|size|mime&format=json"
+    )
+    _emit_log(log_cb, f"[wikimedia] Resolving {file_title} via {api_url}")
+    wiki_opts = ImageDownloadOptions(
+        output_dir=options.output_dir,
+        timeout_seconds=options.timeout_seconds,
+        verify_ssl=options.verify_ssl,
+        user_agent="GGU-VDOD/3.2 (https://github.com/ameba-studio; desktop-media-client)",
+    )
+    try:
+        payload = _fetch_json_sync(api_url, wiki_opts, referer=url)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        reason = _format_http_exception(exc, api_url)
+        _emit_log(log_cb, f"[wikimedia] Failed resolving {file_title}: {reason}")
+        _record_scan_error(reason, priority=95)
+        return []
+
+    pages = (payload.get("query") or {}).get("pages") if isinstance(payload, dict) else None
+    if not isinstance(pages, dict):
+        return []
+
+    from .models import CONTENT_TYPE_TO_EXT
+
+    assets: list[ImageAsset] = []
+    for page in pages.values():
+        if not isinstance(page, dict):
+            continue
+        title = str(page.get("title") or file_title).strip()
+        for info in page.get("imageinfo") or []:
+            if not isinstance(info, dict):
+                continue
+            img_url = str(info.get("url") or "").strip()
+            if not img_url or not _is_valid_http_image_candidate(img_url):
+                continue
+            mime = str(info.get("mime") or "").split(";")[0].strip().lower()
+            ext = CONTENT_TYPE_TO_EXT.get(mime, "") or extract_ext_from_url(img_url) or "jpg"
+            if ext == "svg" and str(options.save_as or "").strip().lower() != "svg":
+                continue
+            if not options.include_raw and ext in RAW_IMAGE_EXTENSIONS:
+                continue
+            assets.append(
+                ImageAsset(
+                    url=img_url,
+                    original_url=url,
+                    source_url=url,
+                    title=title,
+                    ext=ext,
+                    width=_parse_int_dim(info.get("width")),
+                    height=_parse_int_dim(info.get("height")),
+                    size_bytes=max(0, int(info.get("size") or 0)),
+                    domain=extract_domain(img_url) or host,
+                    gallery_name="Wikimedia Commons",
+                    engine="wikimedia",
+                    tier=2,
+                    headers={"User-Agent": wiki_opts.user_agent},
+                    metadata={"discovery": "mediawiki-imageinfo", "mime": mime},
+                )
+            )
+            break
+    return assets
+
+
+def _extract_pixiv_artwork(
+    url: str,
+    options: ImageDownloadOptions,
+    cancel_event: threading.Event | None,
+    log_cb: Callable[[str], None] | None,
+) -> list[ImageAsset]:
+    """Resolve Pixiv artwork pages via Pixiv Ajax pages API with required Referer header."""
+    m = _PIXIV_ARTWORK_RE.match(str(url or "").strip())
+    if not m:
+        return []
+    _check_cancelled(cancel_event)
+
+    illust_id = m.group(1)
+    pages_api = f"https://www.pixiv.net/ajax/illust/{illust_id}/pages"
+    referer = f"https://www.pixiv.net/en/artworks/{illust_id}"
+    _emit_log(log_cb, f"[pixiv] Resolving artwork {illust_id} via {pages_api}")
+    try:
+        payload = _fetch_json_sync(pages_api, options, referer=referer)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        reason = _format_http_exception(exc, pages_api)
+        _emit_log(log_cb, f"[pixiv] Failed resolving {illust_id}: {reason}")
+        _record_scan_error(reason, priority=100)
+        return []
+
+    if not isinstance(payload, dict) or payload.get("error"):
+        err_msg = str(payload.get("message") or "Pixiv artwork requires authentication") if isinstance(payload, dict) else "Pixiv API error"
+        _record_scan_error(f"403 Forbidden: {err_msg}", priority=100)
+        return []
+
+    body = payload.get("body")
+    if not isinstance(body, list):
+        return []
+
+    assets: list[ImageAsset] = []
+    seen_urls: set[str] = set()
+    for idx, page in enumerate(body):
+        _check_cancelled(cancel_event)
+        if not isinstance(page, dict):
+            continue
+        urls_map = page.get("urls") if isinstance(page.get("urls"), dict) else {}
+        orig_url = str(
+            urls_map.get("original")
+            or urls_map.get("regular")
+            or urls_map.get("small")
+            or ""
+        ).strip()
+        if not orig_url or orig_url in seen_urls or not _is_valid_http_image_candidate(orig_url):
+            continue
+        seen_urls.add(orig_url)
+        ext = extract_ext_from_url(orig_url) or "jpg"
+        if ext == "svg":
+            continue
+        thumb_url = str(urls_map.get("small") or urls_map.get("thumb_mini") or "").strip()
+        assets.append(
+            ImageAsset(
+                url=orig_url,
+                original_url=orig_url,
+                source_url=referer,
+                title=f"pixiv_{illust_id}_p{idx}",
+                ext=ext,
+                width=_parse_int_dim(page.get("width")),
+                height=_parse_int_dim(page.get("height")),
+                thumbnail_url=thumb_url,
+                domain=extract_domain(orig_url) or "i.pximg.net",
+                gallery_name=f"pixiv_{illust_id}",
+                engine="pixiv",
+                tier=2,
+                headers={"Referer": "https://www.pixiv.net/"},
+                metadata={"discovery": "pixiv-ajax", "illust_id": illust_id, "page": idx},
+            )
+        )
+        if len(assets) >= options.max_assets_per_url:
+            break
+    return assets
+
+
 def _extract_tier2_smart_scrape(
     url: str,
     options: ImageDownloadOptions,
     cancel_event: threading.Event | None,
     log_cb: Callable[[str], None] | None,
 ) -> list[ImageAsset]:
-    """Tier 2 extraction: ArtStation artwork API, direct image/RAW links, or Smart HTML Scrape + CDN unresize."""
+    """Tier 2 extraction: Wikimedia/ArtStation/Pixiv APIs, direct image/RAW links, or Smart HTML Scrape + CDN unresize."""
     _check_cancelled(cancel_event)
+    if _WIKIMEDIA_FILE_RE.match(str(url or "").strip()):
+        wiki_assets = _extract_wikimedia_file(url, options, cancel_event, log_cb)
+        if wiki_assets:
+            return wiki_assets
+
     if _ARTSTATION_ARTWORK_RE.match(str(url or "").strip()):
         art_assets = _extract_artstation_artwork(url, options, cancel_event, log_cb)
         if art_assets:
             return art_assets
 
+    if _PIXIV_ARTWORK_RE.match(str(url or "").strip()):
+        pixiv_assets = _extract_pixiv_artwork(url, options, cancel_event, log_cb)
+        if pixiv_assets:
+            return pixiv_assets
+
     direct_ext = extract_ext_from_url(url)
-    if direct_ext in IMAGE_EXTENSIONS:
+    if direct_ext in IMAGE_EXTENSIONS and not _is_probable_webpage_url(url):
         if not options.include_raw and direct_ext in RAW_IMAGE_EXTENSIONS:
             return []
         if options.upgrade_cdn_urls:
@@ -1112,19 +1355,28 @@ def _extract_tier2_smart_scrape(
                 if options.probe_head
                 else None
             )
-        resolved_ext = (head_res.inferred_ext if head_res else "") or extract_ext_from_url(best_url) or direct_ext
-        return [
-            ImageAsset(
-                url=best_url,
-                original_url=url,
-                source_url=url,
-                ext=resolved_ext,
-                size_bytes=head_res.content_length if head_res else 0,
-                domain=extract_domain(best_url),
-                engine="direct",
-                tier=2,
+        head_ctype = (head_res.content_type if head_res else "").split(";")[0].strip().lower()
+        is_non_image_head = bool(
+            head_ctype
+            and (
+                head_ctype in {"text/html", "application/xhtml+xml", "application/json", "text/plain", "application/xml", "text/xml"}
+                or (head_ctype.startswith("text/") and head_ctype != "image/svg+xml")
             )
-        ]
+        )
+        if not is_non_image_head:
+            resolved_ext = (head_res.inferred_ext if head_res else "") or extract_ext_from_url(best_url) or direct_ext
+            return [
+                ImageAsset(
+                    url=best_url,
+                    original_url=url,
+                    source_url=url,
+                    ext=resolved_ext,
+                    size_bytes=head_res.content_length if head_res else 0,
+                    domain=extract_domain(best_url),
+                    engine="direct",
+                    tier=2,
+                )
+            ]
 
     _emit_log(log_cb, f"[smart-scrape] Fetching {url}")
     try:
@@ -1158,11 +1410,16 @@ def _extract_tier2_smart_scrape(
     if not html_text:
         return []
 
+    allow_svg = (
+        str(options.save_as or "").strip().lower() == "svg"
+        or extract_ext_from_url(url) == "svg"
+    )
     assets = parse_html_images(
         html_text,
         final_url,
         upgrade_cdn=options.upgrade_cdn_urls,
         include_raw=options.include_raw,
+        allow_svg=allow_svg,
         max_assets=options.max_assets_per_url,
     )
 
@@ -1373,16 +1630,20 @@ def extract_images(
                 if engines["yt_dlp"]:
                     found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)
             else:
-                # Auto 3-Tier Cascade (with dedicated ArtStation JSON fast-path)
-                is_artstation_artwork = bool(_ARTSTATION_ARTWORK_RE.match(target_url))
-                if is_artstation_artwork:
+                # Auto 3-Tier Cascade (with Wikimedia / ArtStation / Pixiv fast-paths)
+                if _WIKIMEDIA_FILE_RE.match(target_url):
+                    found = _extract_wikimedia_file(target_url, opts, cancel_event, log_cb)
+                elif _ARTSTATION_ARTWORK_RE.match(target_url):
                     found = _extract_artstation_artwork(target_url, opts, cancel_event, log_cb)
+                elif _PIXIV_ARTWORK_RE.match(target_url):
+                    found = _extract_pixiv_artwork(target_url, opts, cancel_event, log_cb)
+
                 direct_ext = extract_ext_from_url(target_url)
-                if not found and direct_ext in IMAGE_EXTENSIONS:
+                if not found and direct_ext in IMAGE_EXTENSIONS and not _is_probable_webpage_url(target_url):
                     found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
                 if not found and engines["gallery_dl"]:
                     found = _extract_tier1_gallery_dl(target_url, opts, cancel_event, log_cb)
-                if not found and not is_artstation_artwork:
+                if not found:
                     found = _extract_tier2_smart_scrape(target_url, opts, cancel_event, log_cb)
                 if not found and engines["yt_dlp"]:
                     found = _extract_tier3_ytdlp(target_url, opts, cancel_event, log_cb)

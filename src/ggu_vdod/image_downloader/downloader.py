@@ -53,6 +53,112 @@ logger = logging.getLogger(__name__)
 
 _CHUNK_SIZE = 64 * 1024
 
+_NON_IMAGE_CONTENT_TYPES: frozenset[str] = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "application/json",
+        "text/plain",
+        "application/xml",
+        "text/xml",
+    }
+)
+
+_DISGUISED_TEXT_PREFIXES: tuple[bytes, ...] = (
+    b"<!doctype",
+    b"<html",
+    b"<head",
+    b"<body",
+    b"<script",
+    b"<title",
+    b"<error",
+    b"<accessdenied",
+)
+
+
+def detect_magic_image_ext(head: bytes) -> str:
+    """Identify image format from magic bytes, or return '' if unrecognized."""
+    if not head:
+        return ""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        brands = head[8:32].lower()
+        if any(tag in brands for tag in (b"avif", b"avis")):
+            return "avif"
+        if any(tag in brands for tag in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"miaf")):
+            return "heic"
+    if head.startswith(b"BM"):
+        return "bmp"
+    if head.startswith((b"II*\x00", b"MM\x00*")):
+        return "tiff"
+    if head.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")):
+        return "ico"
+    text_head = head.lstrip(b"\xef\xbb\xbf\r\n\t ").lower()
+    if text_head.startswith(b"<svg") or (text_head.startswith(b"<?xml") and b"<svg" in text_head):
+        return "svg"
+    return ""
+
+
+def validate_downloaded_image_payload(
+    path: Path,
+    *,
+    content_type: str = "",
+    expected_ext: str = "",
+    allow_svg: bool = False,
+) -> tuple[bool, str, str]:
+    """Validate Content-Type and leading magic bytes on *path*.
+
+    Returns ``(ok, detected_ext, error_reason)``.
+    """
+    ctype = str(content_type or "").split(";")[0].strip().lower()
+    if ctype and (
+        ctype in _NON_IMAGE_CONTENT_TYPES
+        or (ctype.startswith("text/") and ctype != "image/svg+xml")
+    ):
+        return False, "", f"Rejected non-image Content-Type {ctype!r}"
+
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(512)
+    except OSError as exc:
+        return False, "", f"Unable to read downloaded payload: {exc}"
+
+    if not head:
+        return False, "", "Downloaded payload is empty (0 bytes)"
+
+    stripped_low = head.lstrip(b"\xef\xbb\xbf\r\n\t ").lower()
+    if any(stripped_low.startswith(prefix) for prefix in _DISGUISED_TEXT_PREFIXES):
+        return False, "", "HTML/XML page disguised as image"
+
+    if stripped_low.startswith((b"{", b"[")) and any(
+        tok in stripped_low for tok in (b'"error"', b'"message"', b'"status"', b'"detail"')
+    ):
+        return False, "", "JSON error payload disguised as image"
+
+    magic_ext = detect_magic_image_ext(head)
+    if magic_ext == "svg":
+        if not allow_svg:
+            return False, "svg", "Unexpected SVG payload (expected raster image)"
+        return True, "svg", ""
+
+    if magic_ext:
+        return True, magic_ext, ""
+
+    exp_norm = normalize_image_ext(expected_ext)
+    if exp_norm in RAW_IMAGE_EXTENSIONS:
+        # Camera RAW formats (e.g. DNG/CR2/CR3/NEF/ARW/RAF) vary in header layout;
+        # HTML/XML/JSON disguised payloads were already rejected above.
+        return True, exp_norm, ""
+
+    return False, "", "Unrecognized or corrupt image magic bytes"
+
 
 class _ImageHTTPStatusError(RuntimeError):
     """HTTP status error preserving status code and headers (including Retry-After)."""
@@ -364,8 +470,13 @@ class ImageDownloader:
         }
         headers.update(opts.headers)
         headers.update(asset.headers)
-        if asset.source_url and "referer" not in {k.lower() for k in headers}:
-            headers["Referer"] = asset.source_url
+        lower_keys = {k.lower() for k in headers}
+        if "referer" not in lower_keys:
+            dom = (asset.domain or extract_domain(asset.url)).lower()
+            if dom.endswith(("pximg.net", "pixiv.net")):
+                headers["Referer"] = "https://www.pixiv.net/"
+            elif asset.source_url:
+                headers["Referer"] = asset.source_url
         if opts.cookies_file and "cookie" not in {k.lower() for k in headers}:
             cookie_hdr = self._cookie_header_for_url(asset.url, opts.cookies_file)
             if cookie_hdr:
@@ -555,11 +666,33 @@ class ImageDownloader:
                     await self._wait_if_paused_or_cancelled()
                     self._pacer.record_success(host)
 
-                    # Determine actual source extension
-                    inferred_ext = (
+                    # Universal Content-Type & Magic-Byte Gate before trusting/committing payload
+                    raw_hint_ext = (
                         CONTENT_TYPE_TO_EXT.get(ctype, "")
                         or normalize_image_ext(asset.ext)
                         or extract_ext_from_url(asset.url)
+                    )
+                    allow_svg = (
+                        normalize_save_as(opts.save_as) == "svg"
+                        or extract_ext_from_url(asset.source_url) == "svg"
+                        or (
+                            (not asset.source_url or asset.source_url == asset.url)
+                            and extract_ext_from_url(asset.url) == "svg"
+                        )
+                    )
+                    valid_payload, magic_ext, payload_err = validate_downloaded_image_payload(
+                        part_path,
+                        content_type=ctype,
+                        expected_ext=raw_hint_ext,
+                        allow_svg=allow_svg,
+                    )
+                    if not valid_payload:
+                        raise ValueError(f"{payload_err} for {asset.url}")
+
+                    # Determine actual source extension (prefer verified magic bytes over URL guess)
+                    inferred_ext = (
+                        magic_ext
+                        or raw_hint_ext
                         or "jpg"
                     )
 
@@ -930,6 +1063,20 @@ class ImageDownloader:
 
                     combined_out = "\n".join(p for p in (proc.stderr, proc.stdout) if p).strip()
                     if proc.returncode == 0:
+                        allow_svg = normalize_save_as(opts.save_as) == "svg" or extract_ext_from_url(url) == "svg"
+                        for item in target_dir.rglob("*"):
+                            if not item.is_file() or item.name.endswith(".part"):
+                                continue
+                            ok_file, _m_ext, _err = validate_downloaded_image_payload(
+                                item,
+                                expected_ext=normalize_image_ext(item.suffix),
+                                allow_svg=allow_svg,
+                            )
+                            if not ok_file:
+                                try:
+                                    item.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
                         self._pacer.record_success(host)
                         job_result = ImageJobResult(
                             url=url,
