@@ -70,7 +70,7 @@ def _sfnt_to_woff(sfnt_bytes: bytes) -> bytes:
 
     total_woff_len = 44 + len(table_dir) + len(data_blob)
     header = struct.pack(
-        ">4s4sIHHIIHHIIIII",
+        ">4s4sIHHIHHIIIII",
         b"wOFF",
         flavor,
         total_woff_len,
@@ -84,9 +84,11 @@ def _sfnt_to_woff(sfnt_bytes: bytes) -> bytes:
         0,
         0,
         0,
-        0,
     )
-    return bytes(header) + bytes(table_dir) + bytes(data_blob)
+    out = bytes(header) + bytes(table_dir) + bytes(data_blob)
+    if len(out) != total_woff_len:
+        raise RuntimeError(f"WOFF 1.0 serialization length mismatch: {len(out)} != {total_woff_len}")
+    return out
 
 
 def _woff_to_sfnt(woff_bytes: bytes) -> bytes:
@@ -158,18 +160,25 @@ class FontHandler(BaseFormatHandler):
                 )
             )
 
-        # Pure-Python WOFF 1.0 <-> TTF / OTF always available!
-        for src in _SFNT_FORMATS:
-            for dst in _SFNT_FORMATS:
-                _add(src, dst, 1.0, is_lossless=True)
+        # Pure-Python WOFF 1.0 <-> SFNT (never claim TTF <-> OTF without outline converter)
+        _add("ttf", "woff", 1.0, is_lossless=True)
+        _add("woff", "ttf", 1.0, is_lossless=True)
+        _add("otf", "woff", 1.0, is_lossless=True)
 
         if has_ft:
+            has_cu2qu = _has_module("fontTools.cu2qu")
+            if has_cu2qu:
+                _add("ttf", "otf", 1.2)
+                _add("woff", "otf", 1.2)
             sfnt = list(_SFNT_FORMATS)
             if has_brotli:
                 sfnt.append("woff2")
-                for other in _SFNT_FORMATS:
+                for other in ("ttf", "woff"):
                     _add("woff2", other, 1.0, is_lossless=True)
                     _add(other, "woff2", 1.0, is_lossless=True)
+                _add("otf", "woff2", 1.0, is_lossless=True)
+                if has_cu2qu:
+                    _add("woff2", "otf", 1.2)
             for dst in sfnt:
                 _add("ttc", dst, 1.1, is_lossless=True)
             _add("ttc", "zip", 1.1, is_lossless=True)
@@ -206,6 +215,14 @@ class FontHandler(BaseFormatHandler):
 
             font = TTFont(str(ctx.src_path))
             try:
+                if dst_ext == "otf" and font.sfntVersion != "OTTO":
+                    raise RuntimeError(
+                        "TrueType-to-OTF outline conversion (glyf -> CFF) is not supported without a quadratic-to-cubic CFF builder"
+                    )
+                if dst_ext == "ttf" and font.sfntVersion == "OTTO":
+                    raise RuntimeError(
+                        "CFF/OTF-to-TTF outline conversion (CFF -> glyf) is not supported"
+                    )
                 font.flavor = _flavor_for_ext(dst_ext)
                 font.save(str(ctx.dst_path))
             finally:
@@ -215,9 +232,13 @@ class FontHandler(BaseFormatHandler):
             if src_ext in ("ttf", "otf") and dst_ext == "woff":
                 ctx.dst_path.write_bytes(_sfnt_to_woff(raw))
             elif src_ext == "woff" and dst_ext in ("ttf", "otf"):
-                ctx.dst_path.write_bytes(_woff_to_sfnt(raw))
-            elif src_ext in ("ttf", "otf") and dst_ext in ("ttf", "otf"):
-                ctx.dst_path.write_bytes(raw)
+                sfnt_bytes = _woff_to_sfnt(raw)
+                is_otto = sfnt_bytes[:4] == b"OTTO"
+                if dst_ext == "otf" and not is_otto:
+                    raise RuntimeError("fontTools is required to convert TrueType WOFF to OTF")
+                if dst_ext == "ttf" and is_otto:
+                    raise RuntimeError("fontTools is required to convert CFF OTF WOFF to TTF")
+                ctx.dst_path.write_bytes(sfnt_bytes)
             else:
                 raise RuntimeError(f"fontTools is required for {src_ext} -> {dst_ext}")
 

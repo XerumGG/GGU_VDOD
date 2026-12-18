@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 from typing import Any
@@ -365,7 +366,67 @@ def _save_apng(frames: list[Any], durations: list[int], dst_path: Path) -> None:
         rgba_frames[0].save(dst_path, format="PNG")
 
 
+def _save_cur(frame: Any, dst_path: Path, *, hotspot_x: int = 0, hotspot_y: int = 0) -> None:
+    """Write a spec-valid Windows CUR file with a 32-bit BGRA BITMAPINFOHEADER DIB."""
+    from PIL import Image
+
+    rgba = frame.convert("RGBA")
+    if rgba.width > 256 or rgba.height > 256:
+        rgba = rgba.copy()
+        rgba.thumbnail((256, 256), Image.Resampling.LANCZOS)
+    w, h = max(1, rgba.width), max(1, rgba.height)
+    hx = max(0, min(w - 1, int(hotspot_x)))
+    hy = max(0, min(h - 1, int(hotspot_y)))
+
+    pixels = rgba.tobytes()  # top-down RGBA
+    xor_buf = bytearray(w * h * 4)
+    mask_stride = ((w + 31) // 32) * 4
+    and_buf = bytearray(mask_stride * h)
+
+    # Bottom-up BGRA XOR bitmap + 1-bit AND mask
+    for dst_row in range(h):
+        src_row = h - 1 - dst_row
+        src_row_off = src_row * w * 4
+        dst_xor_off = dst_row * w * 4
+        dst_and_off = dst_row * mask_stride
+        for col in range(w):
+            si = src_row_off + col * 4
+            di = dst_xor_off + col * 4
+            r, g, b, a = pixels[si], pixels[si + 1], pixels[si + 2], pixels[si + 3]
+            xor_buf[di] = b
+            xor_buf[di + 1] = g
+            xor_buf[di + 2] = r
+            xor_buf[di + 3] = a
+            if a == 0:
+                and_buf[dst_and_off + (col >> 3)] |= 0x80 >> (col & 7)
+
+    dib_header = struct.pack(
+        "<IIIHHIIIIII",
+        40,          # biSize
+        w,           # biWidth
+        h * 2,       # biHeight (XOR + AND)
+        1,           # biPlanes
+        32,          # biBitCount
+        0,           # biCompression (BI_RGB)
+        len(xor_buf),  # biSizeImage
+        0,           # biXPelsPerMeter
+        0,           # biYPelsPerMeter
+        0,           # biClrUsed
+        0,           # biClrImportant
+    )
+    dib_bytes = dib_header + bytes(xor_buf) + bytes(and_buf)
+
+    w_byte = 0 if w >= 256 else w
+    h_byte = 0 if h >= 256 else h
+    icondir = struct.pack("<HHH", 0, 2, 1)
+    entry = struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, hx, hy, len(dib_bytes), 22)
+    dst_path.write_bytes(icondir + entry + dib_bytes)
+
+
 def _save_ico(frame: Any, dst_path: Path, *, as_cur: bool = False) -> None:
+    if as_cur:
+        _save_cur(frame, dst_path)
+        return
     rgba = frame.convert("RGBA")
     w, h = rgba.size
     valid_sizes = [(sw, sh) for sw, sh in _ICO_SIZES if sw <= max(w, 256) and sh <= max(h, 256)]
@@ -373,12 +434,7 @@ def _save_ico(frame: Any, dst_path: Path, *, as_cur: bool = False) -> None:
         valid_sizes = [(min(256, max(16, w)), min(256, max(16, h)))]
     buf = io.BytesIO()
     rgba.save(buf, format="ICO", sizes=valid_sizes)
-    raw = bytearray(buf.getvalue())
-    if as_cur and len(raw) >= 6:
-        # Windows CUR header uses type=2 instead of type=1 (ICO).
-        raw[2] = 2
-        raw[3] = 0
-    dst_path.write_bytes(bytes(raw))
+    dst_path.write_bytes(buf.getvalue())
 
 
 def _save_icns(frame: Any, dst_path: Path) -> None:
@@ -772,7 +828,12 @@ class ImageHandler(BaseFormatHandler):
         elif dst_ext == "ico":
             _save_ico(frames[0], ctx.dst_path, as_cur=False)
         elif dst_ext == "cur":
-            _save_ico(frames[0], ctx.dst_path, as_cur=True)
+            _save_cur(
+                frames[0],
+                ctx.dst_path,
+                hotspot_x=int(options.get("hotspot_x", 0) or 0),
+                hotspot_y=int(options.get("hotspot_y", 0) or 0),
+            )
         elif dst_ext == "icns":
             _save_icns(frames[0], ctx.dst_path)
         elif dst_ext == "pdf":

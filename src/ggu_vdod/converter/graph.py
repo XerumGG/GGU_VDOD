@@ -325,6 +325,13 @@ class TraversionGraph:
         if src not in self._adj or dst not in self._rev_adj:
             return None
 
+        if (
+            src == "xyz"
+            and dst == "stl"
+            and not any(e.dst == "stl" for e in self._adj.get("xyz", ()))
+        ):
+            return None
+
         src_cat = self._category_of(src)
         dst_cat = self._category_of(dst)
 

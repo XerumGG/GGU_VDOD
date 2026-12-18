@@ -12,7 +12,7 @@ import struct
 from typing import Any
 
 from ggu_vdod.converter.handlers.base import BaseFormatHandler, run_cancellable_cli
-from ggu_vdod.converter.models import ConversionContext, ConversionEdge
+from ggu_vdod.converter.models import ConversionContext, ConversionEdge, ConversionError
 
 _PURE_MESH_FORMATS = ("obj", "stl", "ply", "off", "gltf", "glb")
 _TRIMESH_EXTRA_FORMATS = ("3mf", "dae")
@@ -405,6 +405,11 @@ def _write_obj(dst: Path, verts: list[tuple[float, float, float]], tris: list[tu
 
 
 def _write_stl_binary(dst: Path, verts: list[tuple[float, float, float]], tris: list[tuple[int, int, int]]) -> Path:
+    if not tris:
+        dst.unlink(missing_ok=True)
+        raise ConversionError(
+            "Point-cloud input contains 0 faces/triangles and cannot be exported directly to a triangle-mesh STL without surface reconstruction."
+        )
     header = b"AMEBA Universal Converter Binary STL".ljust(80, b"\x00")
     buf = bytearray(header)
     buf.extend(struct.pack("<I", len(tris)))
@@ -638,7 +643,19 @@ class Model3DHandler(BaseFormatHandler):
         mesh = trimesh.load(str(ctx.src_path), file_type=src_ext)
         if ctx.cancel_event is not None and ctx.cancel_event.is_set():
             raise RuntimeError("Conversion cancelled")
+        if dst_ext == "stl":
+            faces = getattr(mesh, "faces", None)
+            if faces is None or len(faces) == 0:
+                ctx.dst_path.unlink(missing_ok=True)
+                raise ConversionError(
+                    "Point-cloud input contains 0 faces/triangles and cannot be exported directly to a triangle-mesh STL without surface reconstruction."
+                )
         mesh.export(str(ctx.dst_path), file_type=dst_ext)
+        if dst_ext == "stl" and ctx.dst_path.is_file():
+            raw = ctx.dst_path.read_bytes()
+            if len(raw) >= 84 and struct.unpack("<I", raw[80:84])[0] == 0:
+                ctx.dst_path.unlink(missing_ok=True)
+                raise ConversionError("Exported STL contains 0 triangles.")
         if ctx.progress_cb is not None:
             ctx.progress_cb(100)
         return ctx.dst_path

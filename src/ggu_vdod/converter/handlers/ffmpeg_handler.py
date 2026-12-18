@@ -66,20 +66,20 @@ _OUT_TIME_HMS_RE = re.compile(r"^(\d+):(\d{2}):(\d+(?:\.\d+)?)$")
 _FFMPEG_FORMAT_TO_EXTS: dict[str, tuple[str, ...]] = {
     "matroska": ("mkv", "mka"),
     "webm": ("webm",),
-    "mov": ("mov", "mp4", "m4v", "m4a"),
+    "mov": ("mov", "mp4", "m4v", "m4a", "m4b", "m4r", "f4v"),
     "mp4": ("mp4", "m4v"),
     "ipod": ("m4a", "m4b"),
     "avi": ("avi",),
     "flv": ("flv",),
     "asf": ("wmv", "wma", "asf"),
     "mpegts": ("ts", "mts", "m2ts"),
-    "mpeg": ("mpg", "mpeg"),
+    "mpeg": ("mpg", "mpeg", "vob"),
     "vob": ("vob",),
     "3gp": ("3gp",),
     "3g2": ("3g2",),
-    "ogg": ("ogg", "ogv", "oga"),
+    "ogg": ("ogg", "ogv", "oga", "opus", "spx"),
     "opus": ("opus",),
-    "mp3": ("mp3",),
+    "mp3": ("mp3", "mp2", "mpa"),
     "mp2": ("mp2",),
     "wav": ("wav",),
     "flac": ("flac",),
@@ -105,6 +105,17 @@ _FFMPEG_FORMAT_TO_EXTS: dict[str, tuple[str, ...]] = {
     "wv": ("wv",),
     "s16le": ("s16le", "pcm"),
     "f32le": ("f32le",),
+    "mulaw": ("ulaw",),
+    "alaw": ("alaw",),
+    "dts": ("dts",),
+    "tta": ("tta",),
+    "gsm": ("gsm",),
+    "voc": ("voc",),
+    "hevc": ("hevc", "h265"),
+    "ivf": ("ivf",),
+    "roq": ("roq",),
+    "amv": ("amv",),
+    "dnxhd": ("dnxhd",),
     "f4v": ("f4v",),
 }
 
@@ -164,12 +175,39 @@ _AUDIO_TARGET_EXTS: frozenset[str] = frozenset(
         "ac3",
         "eac3",
         "mp2",
+        "mpa",
         "mka",
         "wv",
+        "dts",
+        "tta",
+        "spx",
+        "gsm",
+        "voc",
         "pcm",
         "s16le",
         "f32le",
+        "alaw",
+        "ulaw",
     }
+)
+RAW_AUDIO_INPUT_ARGS: dict[str, tuple[str, ...]] = {
+    "s16le": ("-f", "s16le", "-ar", "44100", "-ac", "2"),
+    "f32le": ("-f", "f32le", "-ar", "44100", "-ac", "2"),
+    "pcm": ("-f", "s16le", "-ar", "44100", "-ac", "2"),
+    "alaw": ("-f", "alaw", "-ar", "8000", "-ac", "1"),
+    "ulaw": ("-f", "mulaw", "-ar", "8000", "-ac", "1"),
+    "mulaw": ("-f", "mulaw", "-ar", "8000", "-ac", "1"),
+    "s16be": ("-f", "s16be", "-ar", "44100", "-ac", "2"),
+    "s24le": ("-f", "s24le", "-ar", "44100", "-ac", "2"),
+    "s24be": ("-f", "s24be", "-ar", "44100", "-ac", "2"),
+    "s32le": ("-f", "s32le", "-ar", "44100", "-ac", "2"),
+    "s32be": ("-f", "s32be", "-ar", "44100", "-ac", "2"),
+    "u8": ("-f", "u8", "-ar", "44100", "-ac", "2"),
+    "u16le": ("-f", "u16le", "-ar", "44100", "-ac", "2"),
+    "f64le": ("-f", "f64le", "-ar", "44100", "-ac", "2"),
+}
+_GPU_CAPABLE_VIDEO_TARGETS: frozenset[str] = frozenset(
+    {"mp4", "mkv", "mov", "m4v", "ts", "mts", "m2ts", "webm", "f4v"}
 )
 _AUDIO_WAVEFORM_SOURCES: frozenset[str] = frozenset({"mp3", "wav", "flac", "ogg", "opus", "aac", "m4a", "wma", "aiff", "mka"})
 _WAVEFORM_VIDEO_TARGETS: frozenset[str] = frozenset({"mp4", "mkv", "webm", "mov"})
@@ -273,6 +311,34 @@ def _probe_ffmpeg_formats_cached(ffmpeg_exe: str) -> tuple[frozenset[str], froze
         return frozenset(demux), frozenset(mux)
     except Exception:
         return frozenset(), frozenset()
+
+
+_ENCODER_LINE_RE = re.compile(r"^[VASFXBD\.]{6}\s+([^\s]+)\s+")
+
+
+@lru_cache(maxsize=4)
+def _probe_ffmpeg_encoders_cached(ffmpeg_exe: str) -> frozenset[str]:
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0:
+            return frozenset()
+        encoders: set[str] = set()
+        for line in (res.stdout or "").splitlines():
+            m = _ENCODER_LINE_RE.match(line.strip())
+            if m:
+                encoders.add(m.group(1).strip().lower())
+        return frozenset(encoders)
+    except Exception:
+        return frozenset()
 
 
 def _parse_hms(value: str) -> float | None:
@@ -492,12 +558,42 @@ def _run_ffmpeg_command(
                     pass
 
 
-def _cpu_video_encode_args(dst_ext: str, video_codec: str = "") -> list[str]:
+def _cpu_video_encode_args(
+    dst_ext: str,
+    video_codec: str = "",
+    *,
+    available_encoders: frozenset[str] = frozenset(),
+    has_audio: bool = True,
+) -> list[str]:
     vc = (video_codec or "").strip().lower()
     if dst_ext == "webm":
         if "av1" in vc:
             return ["-c:v", "libsvtav1", "-crf", "32", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
         return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"]
+
+    if dst_ext in {"hevc", "h265"}:
+        return ["-an", "-c:v", "libx265", "-f", "hevc"]
+    if dst_ext == "ivf":
+        vp_enc = "libvpx" if (available_encoders and "libvpx-vp9" not in available_encoders and "libvpx" in available_encoders) else "libvpx-vp9"
+        if vp_enc == "libvpx":
+            return ["-an", "-c:v", "libvpx", "-b:v", "1M", "-f", "ivf"]
+        return ["-an", "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-f", "ivf"]
+    if dst_ext == "roq":
+        audio_args = ["-c:a", "roq_dpcm", "-ar", "22050", "-ac", "2"] if has_audio else ["-an"]
+        return ["-c:v", "roqvideo", "-vf", "scale=256:256", "-r", "30", *audio_args, "-f", "roq"]
+    if dst_ext == "swf":
+        has_mp3 = not available_encoders or "libmp3lame" in available_encoders
+        audio_args = ["-c:a", "libmp3lame", "-ar", "44100"] if (has_audio and has_mp3) else ["-an"]
+        return ["-c:v", "flv1", *audio_args, "-f", "swf"]
+    if dst_ext == "amv":
+        audio_args = ["-c:a", "adpcm_ima_amv", "-ar", "22050", "-ac", "1", "-block_size", "1470"] if has_audio else ["-an"]
+        return ["-c:v", "amv", "-vf", "scale=160:128", "-r", "15", *audio_args, "-strict", "-2", "-f", "amv"]
+    if dst_ext == "dnxhd":
+        return ["-c:v", "dnxhd", "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p", "-an", "-f", "dnxhd"]
+    if dst_ext in {"rm", "rmvb"}:
+        rv_enc = "rv20" if (not available_encoders or "rv20" in available_encoders) else "rv10"
+        audio_args = ["-c:a", "ac3"] if has_audio else ["-an"]
+        return ["-c:v", rv_enc, *audio_args, "-f", "rm"]
 
     if dst_ext == "ogv":
         return ["-c:v", "libtheora", "-q:v", "7", "-c:a", "libvorbis", "-q:a", "5"]
@@ -534,9 +630,14 @@ def _gpu_video_encode_args(
     dst_ext: str,
     device: ComputeDevice | None,
     video_codec: str = "",
+    *,
+    available_encoders: frozenset[str] = frozenset(),
+    has_audio: bool = True,
 ) -> tuple[list[str], list[str], bool]:
-    if device is None or device.backend in {"cpu", "auto"}:
-        return [], _cpu_video_encode_args(dst_ext, video_codec), False
+    if device is None or device.backend in {"cpu", "auto"} or dst_ext not in _GPU_CAPABLE_VIDEO_TARGETS:
+        return [], _cpu_video_encode_args(
+            dst_ext, video_codec, available_encoders=available_encoders, has_audio=has_audio
+        ), False
 
     vc = (video_codec or "").strip().lower()
     if dst_ext == "webm":
@@ -554,7 +655,9 @@ def _gpu_video_encode_args(
             hw_enc = device.encoders.get("h264")
 
     if not hw_enc:
-        return [], _cpu_video_encode_args(dst_ext, video_codec), False
+        return [], _cpu_video_encode_args(
+            dst_ext, video_codec, available_encoders=available_encoders, has_audio=has_audio
+        ), False
 
     out_args: list[str] = ["-c:v", hw_enc, *device.encoder_args]
     if device.backend == "nvenc":
@@ -578,7 +681,7 @@ def _gpu_video_encode_args(
     return list(device.hwaccel_args), out_args, True
 
 
-def _audio_encode_args(dst_ext: str) -> list[str]:
+def _audio_encode_args(dst_ext: str, *, available_encoders: frozenset[str] = frozenset()) -> list[str]:
     mapping: dict[str, list[str]] = {
         "mp3": ["-vn", "-c:a", "libmp3lame", "-b:a", "320k"],
         "wav": ["-vn", "-c:a", "pcm_s16le"],
@@ -599,18 +702,51 @@ def _audio_encode_args(dst_ext: str) -> list[str]:
         "caf": ["-vn", "-c:a", "pcm_s16le", "-f", "caf"],
         "amr": ["-vn", "-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1", "-b:a", "12.2k"],
         "mp2": ["-vn", "-c:a", "mp2", "-b:a", "192k"],
+        "mpa": ["-vn", "-c:a", "mp2", "-b:a", "192k", "-f", "mp2"],
         "mka": ["-vn", "-c:a", "flac", "-f", "matroska"],
         "wv": ["-vn", "-c:a", "wavpack"],
+        "dts": ["-vn", "-c:a", "dca", "-strict", "-2", "-ar", "48000", "-b:a", "768k", "-f", "dts"],
+        "tta": ["-vn", "-c:a", "tta", "-f", "tta"],
+        "spx": ["-vn", "-c:a", "libspeex", "-ar", "16000", "-f", "ogg"],
+        "gsm": ["-vn", "-c:a", "libgsm", "-ar", "8000", "-ac", "1", "-b:a", "13k", "-f", "gsm"],
+        "voc": ["-vn", "-c:a", "pcm_u8", "-f", "voc"],
+        "alaw": ["-vn", "-c:a", "pcm_alaw", "-ar", "8000", "-ac", "1", "-f", "alaw"],
+        "ulaw": ["-vn", "-c:a", "pcm_mulaw", "-ar", "8000", "-ac", "1", "-f", "mulaw"],
         "pcm": ["-vn", "-c:a", "pcm_s16le", "-f", "s16le"],
         "s16le": ["-vn", "-c:a", "pcm_s16le", "-f", "s16le"],
         "f32le": ["-vn", "-c:a", "pcm_f32le", "-f", "f32le"],
     }
-    if dst_ext in mapping:
-        return mapping[dst_ext]
-    raise RuntimeError(f"Unsupported FFmpeg audio target: {dst_ext}")
+    if dst_ext not in mapping:
+        raise RuntimeError(f"Unsupported FFmpeg audio target: {dst_ext}")
+    if available_encoders:
+        required_enc = {
+            "dts": ("dca",),
+            "tta": ("tta",),
+            "spx": ("libspeex",),
+            "gsm": ("libgsm",),
+        }.get(dst_ext)
+        if required_enc and not any(enc in available_encoders for enc in required_enc):
+            raise RuntimeError(f"Required FFmpeg encoder ({'/'.join(required_enc)}) is not compiled in for .{dst_ext}")
+    return mapping[dst_ext]
+
+
+def _raw_audio_input_args(src_ext: str, options: dict[str, Any] | None = None) -> list[str]:
+    """Return pre-``-i`` demuxer flags for headerless raw PCM/A-law/Mu-law audio inputs."""
+    base = RAW_AUDIO_INPUT_ARGS.get(src_ext)
+    if not base:
+        return []
+    args = list(base)
+    opts = options or {}
+    if opts.get("sample_rate") and "-ar" in args:
+        args[args.index("-ar") + 1] = str(opts["sample_rate"])
+    if opts.get("channels") and "-ac" in args:
+        args[args.index("-ac") + 1] = str(opts["channels"])
+    return args
 
 
 def _can_stream_copy(src_ext: str, dst_ext: str, v_codec: str, a_codec: str, *, is_audio_only: bool) -> bool:
+    if src_ext in RAW_AUDIO_INPUT_ARGS:
+        return False
     if is_audio_only:
         return src_ext == dst_ext and a_codec in {"MP3", "PCM_S16LE", "FLAC", "OPUS", "AAC"}
     if src_ext == dst_ext:
@@ -622,7 +758,12 @@ def _can_stream_copy(src_ext: str, dst_ext: str, v_codec: str, a_codec: str, *, 
     return v_ok and a_ok
 
 
-def _build_base_cmd(ffmpeg_exe: str, src_path: Path, hwaccel_args: Sequence[str] = ()) -> list[str]:
+def _build_base_cmd(
+    ffmpeg_exe: str,
+    src_path: Path,
+    hwaccel_args: Sequence[str] = (),
+    input_args: Sequence[str] = (),
+) -> list[str]:
     return [
         ffmpeg_exe,
         "-hide_banner",
@@ -631,6 +772,7 @@ def _build_base_cmd(ffmpeg_exe: str, src_path: Path, hwaccel_args: Sequence[str]
         "pipe:1",
         "-nostats",
         *hwaccel_args,
+        *input_args,
         "-i",
         str(src_path),
     ]
@@ -658,6 +800,36 @@ class FFmpegHandler(BaseFormatHandler):
         demux_exts, mux_exts = _probe_ffmpeg_formats_cached(ffmpeg_exe)
         if not demux_exts and not mux_exts:
             return []
+        avail_encoders = _probe_ffmpeg_encoders_cached(ffmpeg_exe)
+        unsupported_targets: set[str] = set()
+        if avail_encoders:
+            if not any(e in avail_encoders for e in ("libx265", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_vaapi", "hevc_videotoolbox")):
+                unsupported_targets.update({"hevc", "h265"})
+            if not any(e in avail_encoders for e in ("libvpx-vp9", "libvpx")):
+                unsupported_targets.add("ivf")
+            if "roqvideo" not in avail_encoders:
+                unsupported_targets.add("roq")
+            if not any(e in avail_encoders for e in ("flv", "flv1")):
+                unsupported_targets.add("swf")
+            if "amv" not in avail_encoders or "adpcm_ima_amv" not in avail_encoders:
+                unsupported_targets.add("amv")
+            if "dnxhd" not in avail_encoders:
+                unsupported_targets.add("dnxhd")
+            if not any(e in avail_encoders for e in ("rv20", "rv10")):
+                unsupported_targets.update({"rm", "rmvb"})
+            if "dca" not in avail_encoders:
+                unsupported_targets.add("dts")
+            if "tta" not in avail_encoders:
+                unsupported_targets.add("tta")
+            if "libspeex" not in avail_encoders:
+                unsupported_targets.add("spx")
+            if "libgsm" not in avail_encoders:
+                unsupported_targets.add("gsm")
+            if "pcm_alaw" not in avail_encoders:
+                unsupported_targets.add("alaw")
+            if "pcm_mulaw" not in avail_encoders:
+                unsupported_targets.add("ulaw")
+        mux_exts = mux_exts - unsupported_targets
 
         reg_video = registry_exts(registry, FormatCategory.VIDEO)
         reg_audio = registry_exts(registry, FormatCategory.AUDIO)
@@ -833,9 +1005,13 @@ class FFmpegHandler(BaseFormatHandler):
         src_ext = normalize_ext(ctx.src_ext or ctx.src_path.suffix)
         dst_ext = normalize_ext(ctx.dst_ext or ctx.dst_path.suffix)
         ctx.dst_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_input_args = _raw_audio_input_args(src_ext, options)
+        avail_encoders = _probe_ffmpeg_encoders_cached(ffmpeg_exe)
 
         duration_sec = float(options.get("duration_sec") or 0.0)
-        probed_dur, v_codec, a_codec = _probe_codecs_and_duration(ctx.src_path, ffmpeg_path=custom_ffmpeg)
+        probed_dur, v_codec, a_codec = (
+            (0.0, "", "") if raw_input_args else _probe_codecs_and_duration(ctx.src_path, ffmpeg_path=custom_ffmpeg)
+        )
         if duration_sec <= 0 and probed_dur > 0:
             duration_sec = probed_dur
 
@@ -872,7 +1048,7 @@ class FFmpegHandler(BaseFormatHandler):
 
         # 1c. Audio -> Waveform Image (showwavespic)
         if src_ext in _AUDIO_TARGET_EXTS and dst_ext in {"png", "jpg", "jpeg", "webp"}:
-            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + [
+            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path, input_args=raw_input_args) + [
                 "-filter_complex",
                 "showwavespic=s=1200x320:colors=#38bdf8",
                 "-frames:v",
@@ -890,8 +1066,10 @@ class FFmpegHandler(BaseFormatHandler):
 
         # 1d. Audio -> Waveform Video (showwaves + audio)
         if src_ext in _AUDIO_TARGET_EXTS and dst_ext in _VIDEO_FALLBACK_EXTS:
-            wf_args = _cpu_video_encode_args(dst_ext, str(options.get("video_codec") or ""))
-            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + [
+            wf_args = _cpu_video_encode_args(
+                dst_ext, str(options.get("video_codec") or ""), available_encoders=avail_encoders, has_audio=True
+            )
+            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path, input_args=raw_input_args) + [
                 "-filter_complex",
                 "[0:a]showwaves=s=1280x720:mode=cline:rate=25:colors=#38bdf8[v]",
                 "-map",
@@ -948,7 +1126,7 @@ class FFmpegHandler(BaseFormatHandler):
             if not options.get("force_reencode") and _can_stream_copy(
                 src_ext, dst_ext, v_codec, a_codec, is_audio_only=True
             ):
-                copy_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + ["-vn", "-c:a", "copy", str(ctx.dst_path)]
+                copy_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path, input_args=raw_input_args) + ["-vn", "-c:a", "copy", str(ctx.dst_path)]
                 try:
                     _run_ffmpeg_command(
                         copy_cmd,
@@ -962,7 +1140,11 @@ class FFmpegHandler(BaseFormatHandler):
                 except RuntimeError:
                     if ctx.cancel_event is not None and ctx.cancel_event.is_set():
                         raise
-            cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + _audio_encode_args(dst_ext) + [str(ctx.dst_path)]
+            cmd = (
+                _build_base_cmd(ffmpeg_exe, ctx.src_path, input_args=raw_input_args)
+                + _audio_encode_args(dst_ext, available_encoders=avail_encoders)
+                + [str(ctx.dst_path)]
+            )
             _run_ffmpeg_command(
                 cmd,
                 duration_sec=duration_sec,
@@ -1000,7 +1182,10 @@ class FFmpegHandler(BaseFormatHandler):
         device = self._resolve_device(ctx, custom_ffmpeg)
         video_codec = str(options.get("video_codec") or "")
         extra_vf = "pad=ceil(iw/2)*2:ceil(ih/2)*2" if src_ext == "gif" else ""
-        hw_in_args, hw_out_args, uses_hw = _gpu_video_encode_args(dst_ext, device, video_codec)
+        has_audio = bool(a_codec) or (src_ext in _AUDIO_TARGET_EXTS) or (not v_codec and src_ext not in _STATIC_IMAGE_EXTS)
+        hw_in_args, hw_out_args, uses_hw = _gpu_video_encode_args(
+            dst_ext, device, video_codec, available_encoders=avail_encoders, has_audio=has_audio
+        )
 
         if uses_hw:
             out_args = _merge_video_filter(hw_out_args, extra_vf) if extra_vf else hw_out_args
@@ -1020,10 +1205,12 @@ class FFmpegHandler(BaseFormatHandler):
                 if ctx.dst_path.exists():
                     ctx.dst_path.unlink(missing_ok=True)
 
-        cpu_out = _cpu_video_encode_args(dst_ext, video_codec)
+        cpu_out = _cpu_video_encode_args(
+            dst_ext, video_codec, available_encoders=avail_encoders, has_audio=has_audio
+        )
         if extra_vf:
             cpu_out = _merge_video_filter(cpu_out, extra_vf)
-        cpu_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path) + cpu_out + [str(ctx.dst_path)]
+        cpu_cmd = _build_base_cmd(ffmpeg_exe, ctx.src_path, input_args=raw_input_args) + cpu_out + [str(ctx.dst_path)]
         _run_ffmpeg_command(
             cpu_cmd,
             duration_sec=duration_sec,
