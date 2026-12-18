@@ -147,7 +147,7 @@ class DatabaseHandler(BaseFormatHandler):
                         raise RuntimeError("Conversion cancelled")
                     cur = conn.execute(f"SELECT * FROM {_quote_ident(table)}")
                     cols = [desc[0] for desc in (cur.description or ())]
-                    payload[table] = [dict(zip(cols, row)) for row in cur.fetchall()]
+                    payload[table] = [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
                 default_enc = lambda o: base64.b64encode(o).decode("ascii") if isinstance(o, (bytes, bytearray, memoryview)) else str(o)
                 if dst_ext == "json":
                     ctx.dst_path.write_text(

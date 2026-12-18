@@ -97,10 +97,10 @@ def _vtracer_handler(src_path: Path, dst_path: Path, options: dict[str, Any]) ->
 
         vtracer.convert_image_to_svg_py(str(src_path), str(dst_path))
         return dst_path
-    except ImportError:
+    except ImportError as exc:
         exe = shutil.which("vtracer")
         if not exe:
-            raise ConversionError("vtracer is not available")
+            raise ConversionError("vtracer is not available") from exc
         _run_subprocess([exe, "--input", str(src_path), "--output", str(dst_path)], "vtracer failed")
         return dst_path
 

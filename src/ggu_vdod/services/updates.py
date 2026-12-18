@@ -278,14 +278,14 @@ def download_installer(url, dest_path, progress_cb=None, timeout=30,
                     raise ConnectionError(
                         f"incomplete installer download: received {done} of {total} bytes"
                     )
-        except BaseException:
+        except BaseException as exc:
             try:
                 if os.path.exists(dest_path):
                     os.remove(dest_path)
             except OSError:
                 pass
             if should_stop is not None and should_stop():
-                raise InterruptedError("cancelled")
+                raise InterruptedError("cancelled") from exc
             raise
     return dest_path
 
