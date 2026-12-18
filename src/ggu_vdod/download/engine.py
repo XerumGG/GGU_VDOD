@@ -39,7 +39,7 @@ from ..conversion.options import (
     CONTAINER_SUPPORTED_VIDEO_CODECS,
     FFmpegCustomAudioConvertPP, FFmpegCustomReencodePP, _extract_sidecar_stem,
     audio_conversion_args, clean_video_sidecars, output_template, valid_bitrate,
-    video_conversion_args, video_fallback_args,
+    video_conversion_args,
 )
 from ..core.archive_db import (
     ArchiveDB,
@@ -1133,6 +1133,8 @@ class YTDLPEventLogger:
     _PHASE_DIAGNOSTIC_PREFIXES = (
         "[merger]",
         "[ffmpeg]",
+        "[customreencode]",
+        "[customaudioconvert]",
         "[extractaudio]",
         "[metadata]",
         "[embedthumbnail]",
@@ -2817,19 +2819,16 @@ class DownloadEngine:
         # target (including OGG, WMA, and AIFF) is handled consistently.
         if is_audio:
             audio_args = audio_conversion_args(settings, target_ext)
+            raw_video_args = []
             video_args = []
         else:
-            video_args = video_conversion_args(settings, target_ext)
-            if force_reencode and not video_args:
-                video_args = list(video_fallback_args(target_ext))
+            raw_video_args = video_conversion_args(settings, target_ext)
+            video_args = list(raw_video_args)
             ydl_opts["merge_output_format"] = (
                 target_ext if target_ext in ("mp4", "mkv", "webm", "ogv", "flv", "avi", "mpeg", "mov", "m4v", "ts", "3gp") else "mkv"
             )
-            if not video_args and not trim_args:
-                # No custom re-encode or PP-level trim requested: let yt-dlp remux/recode directly.
-                ydl_opts["recode_video"] = target_ext
 
-        disk_state["needs_conversion"] = bool(is_audio or force_reencode or video_args or trim_args)
+        disk_state["needs_conversion"] = bool(is_audio or force_reencode or raw_video_args or trim_args)
         duplicate_policy = str(settings.get("duplicate_policy") or "skip").strip().lower()
         started_at = time.time()
         job_track_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -2839,13 +2838,24 @@ class DownloadEngine:
                 with _track_ytdlp_ffmpeg_processes(yt_dlp_mod, job_track_id, cancel_check=self.cancelled):
                     with yt_dlp_mod.YoutubeDL(ydl_opts) as ydl:
                         _attach_mp4_year_metadata_normalizer(ydl, target_ext)
+                        video_pp_added = False
+                        _add_pp = getattr(ydl, "add_post_processor", None)
                         if is_audio:
                             pp_kwargs = {"trim_args": trim_args} if trim_args else {}
                             audio_pp = FFmpegCustomAudioConvertPP(ydl, target_ext, audio_args, **pp_kwargs)
                             if force_reencode:
                                 audio_pp._is_passthrough = lambda *_args, **_kwargs: False
-                            ydl.add_post_processor(audio_pp)
-                        elif video_args or trim_args:
+                            if callable(_add_pp):
+                                _add_pp(audio_pp)
+                        else:
+                            video_codec_pref = str(settings.get("video_codec", "Auto") or "Auto").strip().lower()
+                            needs_video_pp = bool(
+                                video_args
+                                or trim_args
+                                or force_reencode
+                                or video_codec_pref not in ("", "auto")
+                                or target_ext != "mp4"
+                            )
                             pp_kwargs = _build_reencode_pp_kwargs(
                                 FFmpegCustomReencodePP,
                                 trim_args=trim_args,
@@ -2855,7 +2865,9 @@ class DownloadEngine:
                                 device_id=settings.get("converter_device"),
                                 ffmpeg_path=user_ffmpeg or target_ffmpeg_dir or "",
                             )
-                            ydl.add_post_processor(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
+                            if needs_video_pp and callable(_add_pp):
+                                _add_pp(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
+                                video_pp_added = True
 
                         can_pre_extract = callable(getattr(ydl, "prepare_filename", None))
                         if can_pre_extract:
@@ -2864,6 +2876,41 @@ class DownloadEngine:
                             if pause_event is not None and pause_event.is_set():
                                 raise _JobPaused("Download paused by user")
                             pre_info = ydl.extract_info(url, download=False)
+                            if not is_audio and isinstance(pre_info, dict):
+                                extract_codecs_fn = getattr(conversion_options, "_extract_codecs_from_info", None)
+                                pre_v, pre_a, pre_no_audio = (
+                                    extract_codecs_fn(pre_info)
+                                    if callable(extract_codecs_fn)
+                                    else ("", "", False)
+                                )
+                                supported_v = CONTAINER_SUPPORTED_VIDEO_CODECS.get(target_ext)
+                                supported_a = getattr(conversion_options, "CONTAINER_SUPPORTED_AUDIO_CODECS", {}).get(target_ext)
+                                v_merge_ok = (
+                                    (supported_v is None or len(supported_v) > 0)
+                                    and bool(pre_v)
+                                    and (supported_v is None or pre_v in supported_v)
+                                )
+                                a_merge_ok = (
+                                    pre_no_audio
+                                    or not pre_a
+                                    or supported_a is None
+                                    or pre_a in supported_a
+                                )
+                                if (
+                                    (target_ext not in {"mp4", "mkv"} and not (v_merge_ok and a_merge_ok))
+                                    or (
+                                        target_ext == "mp4"
+                                        and ((pre_v and not v_merge_ok) or (pre_a and not pre_no_audio and not a_merge_ok))
+                                    )
+                                ):
+                                    ydl_opts["merge_output_format"] = "mkv"
+                                    for attr_name in ("params", "options"):
+                                        container = getattr(ydl, attr_name, None)
+                                        if isinstance(container, dict):
+                                            container["merge_output_format"] = "mkv"
+                                    if not video_pp_added and callable(_add_pp):
+                                        _add_pp(FFmpegCustomReencodePP(ydl, target_ext, video_args, **pp_kwargs))
+                                        video_pp_added = True
                             playlist_items = _estimate_playlist_item_count(pre_info)
                             if playlist_items > 1:
                                 sleep_updates = self._pacer.get_ytdlp_sleep_opts(

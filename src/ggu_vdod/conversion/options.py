@@ -71,8 +71,8 @@ def audio_fallback_args(target_ext, output_format=""):
 # codec falls back to the container's default instead of failing inside FFmpeg.
 CONTAINER_SUPPORTED_VIDEO_CODECS = {
     "mp4": {"H.264", "H.265", "AV1"},
-    "m4v": {"H.264", "H.265", "AV1"},
-    "mov": {"H.264", "H.265", "AV1"},
+    "m4v": {"H.264", "H.265"},
+    "mov": {"H.264", "H.265"},
     "mkv": {"H.264", "H.265", "VP9", "AV1"},
     "webm": {"VP9", "AV1"},
     "ts": {"H.264", "H.265"},
@@ -80,7 +80,7 @@ CONTAINER_SUPPORTED_VIDEO_CODECS = {
     "avi": set(),
     "mpeg": set(),
     "ogv": set(),
-    "3gp": {"H.264"},
+    "3gp": set(),
 }
 
 CONTAINER_SUPPORTED_AUDIO_CODECS: dict[str, set[str]] = {
@@ -356,8 +356,12 @@ def audio_conversion_args(settings, target_ext):
 
 try:
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+    from yt_dlp.utils import PostProcessingError
 except ImportError:
     FFmpegPostProcessor = object
+
+    class PostProcessingError(RuntimeError):  # type: ignore[no-redef]
+        pass
 
 
 def _safe_replace_file(src, dst):
@@ -559,6 +563,10 @@ def build_gpu_reencode_args(
             # Drop software-only CRF/preset flags replaced by backend-specific flags.
             idx += 2
             continue
+        if tok == "-pix_fmt" and idx + 1 < len(base_args) and device.backend in {"qsv", "vaapi"}:
+            # QSV/VAAPI hardware pipelines manage surface pixel formats via hwaccel/hwupload.
+            idx += 2
+            continue
         hw_out.append(tok)
         idx += 1
 
@@ -662,6 +670,125 @@ def _extract_codecs_from_info(info: dict[str, Any] | None) -> tuple[str, str, bo
     return vcodec, acodec, audio_explicitly_none
 
 
+def _probe_output_stream_counts(filepath: str, ffmpeg_path: str = "") -> tuple[bool, int, int]:
+    """Probe *filepath* via ffprobe and return ``(probed_ok, video_count, audio_count)``."""
+    ffprobe_exe = get_ffprobe_binary_path(ffmpeg_path)
+    if not ffprobe_exe or not filepath or not os.path.isfile(filepath):
+        return False, 0, 0
+    cmd = [
+        ffprobe_exe,
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        str(filepath),
+    ]
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=creationflags,
+        )
+        if res.returncode != 0 or not (res.stdout or "").strip():
+            return False, 0, 0
+        payload = json.loads(res.stdout)
+        v_count = 0
+        a_count = 0
+        for stream in payload.get("streams") or []:
+            if not isinstance(stream, dict):
+                continue
+            ctype = str(stream.get("codec_type") or "").lower()
+            if ctype == "video":
+                disp = stream.get("disposition") or {}
+                if isinstance(disp, dict) and disp.get("attached_pic"):
+                    continue
+                v_count += 1
+            elif ctype == "audio":
+                a_count += 1
+        return True, v_count, a_count
+    except Exception:
+        return False, 0, 0
+
+
+def _verify_encoded_output_streams(
+    filepath: str,
+    *,
+    expect_audio: bool = False,
+    ffmpeg_path: str = "",
+) -> None:
+    """Verify converted video output contains >= 1 video stream (and audio if input had audio)."""
+    probed_ok, v_count, a_count = _probe_output_stream_counts(filepath, ffmpeg_path=ffmpeg_path)
+    if not probed_ok:
+        return
+    if v_count < 1 or (expect_audio and a_count < 1):
+        try:
+            os.remove(filepath)
+        except OSError:
+            pass
+        raise PostProcessingError(
+            f"Converted output '{os.path.basename(filepath)}' failed stream integrity check "
+            f"(video_streams={v_count}, audio_streams={a_count}, expect_audio={expect_audio})."
+        )
+
+
+def _apply_container_encode_profile(args: Sequence[str], target_ext: str, *, action: str) -> list[str]:
+    """Ensure container-specific muxer/stream-mapping/compatibility flags are present when needed."""
+    out = list(args)
+    ext = str(target_ext or "").strip().lower().lstrip(".")
+    if action == "skip":
+        return out
+
+    if ext == "ts":
+        if "-map" not in out:
+            out = ["-map", "0:v:0", "-map", "0:a:0?", *out]
+        if "-f" not in out:
+            out.extend(["-f", "mpegts"])
+        return out
+
+    if ext == "3gp" and action == "transcode":
+        sw_enc = _extract_flag_value(out, "-c:v", "-vcodec").strip().lower()
+        if sw_enc in {"libx264", "h264"}:
+            if "-profile:v" not in out:
+                out.extend(["-profile:v", "baseline", "-level", "3.0"])
+            if "-pix_fmt" not in out:
+                out.extend(["-pix_fmt", "yuv420p"])
+        if "-vf" not in out and "-filter:v" not in out:
+            out = _merge_vf_filter(out, "scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        if "-ac" not in out:
+            out.extend(["-ac", "2"])
+        if "-ar" not in out:
+            out.extend(["-ar", "44100"])
+        if "-b:a" not in out:
+            out.extend(["-b:a", "128k"])
+        if "-f" not in out:
+            out.extend(["-f", "3gp"])
+        return out
+
+    if ext in {"mov", "m4v"} and action == "transcode":
+        sw_enc = _extract_flag_value(out, "-c:v", "-vcodec").strip().lower()
+        if sw_enc in {"libx264", "libx265"} and "-pix_fmt" not in out:
+            out.extend(["-pix_fmt", "yuv420p"])
+        if "-f" not in out:
+            out.extend(["-f", "ipod" if ext == "m4v" else "mov"])
+        return out
+
+    if ext == "webm" and action in {"transcode", "video_copy_audio_encode"}:
+        if "-b:a" not in out and _extract_flag_value(out, "-c:a", "-acodec") == "libopus":
+            out.extend(["-b:a", "160k"])
+        if "-f" not in out:
+            out.extend(["-f", "webm"])
+        return out
+
+    return out
+
+
 class FFmpegCustomReencodePP(FFmpegPostProcessor):
     """Convert a video file locally with smart passthrough and GPU acceleration."""
 
@@ -705,6 +832,7 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
         self.last_used_gpu: bool = False
         self.last_encoder: str = ""
         self.last_mode: str = ""
+        self._last_expect_audio: bool = False
 
     def _resolve_ffmpeg_exe(self) -> str:
         """Resolve FFmpeg binary path from explicit path, yt-dlp location, bundled default, or PATH."""
@@ -773,38 +901,57 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
         source_ext: str,
     ) -> tuple[str, list[str]]:
         """Decide between skip, `-c copy` remux, `-c:v copy` audio-only encode, or full transcode."""
-        base_args = list(self.ffmpeg_args)
+        raw_args = list(self.ffmpeg_args)
+        base_args = raw_args or list(video_fallback_args(self.target_ext))
+        actual_vcodec, actual_acodec, audio_explicitly_none = self._inspect_source_codecs(filename, info)
+        self._last_expect_audio = bool(actual_acodec) and not audio_explicitly_none
+
         if self.force_reencode or self.trim_args:
-            return "transcode", base_args
+            return "transcode", _apply_container_encode_profile(base_args, self.target_ext, action="transcode")
 
         supported_video = CONTAINER_SUPPORTED_VIDEO_CODECS.get(self.target_ext)
         if supported_video is not None and len(supported_video) == 0:
-            # Legacy container (AVI/MPEG/OGV): always transcode to container's CPU codec.
-            return "transcode", base_args
+            # Legacy container (AVI/MPEG/OGV/3GP): always transcode to container's CPU codec.
+            return "transcode", _apply_container_encode_profile(base_args, self.target_ext, action="transcode")
 
-        has_video_filters = _has_any_flag(base_args, _VIDEO_FILTER_FLAGS)
-        has_audio_overrides = _has_any_flag(base_args, _AUDIO_OVERRIDE_FLAGS)
-        actual_vcodec, actual_acodec, audio_explicitly_none = self._inspect_source_codecs(filename, info)
+        has_video_filters = _has_any_flag(raw_args, _VIDEO_FILTER_FLAGS)
+        has_audio_overrides = _has_any_flag(raw_args, _AUDIO_OVERRIDE_FLAGS)
 
-        sw_enc = _extract_flag_value(base_args, "-c:v", "-vcodec").strip().lower()
+        sw_enc = _extract_flag_value(raw_args, "-c:v", "-vcodec").strip().lower()
         target_vcodec = self._target_video_codec()
+
+        if (
+            source_ext == self.target_ext
+            and not has_video_filters
+            and not has_audio_overrides
+            and not target_vcodec
+            and sw_enc in ("", "copy")
+            and (supported_video is None or len(supported_video) > 0)
+        ):
+            return "skip", []
 
         # If caller asked for -c:v copy (e.g. audio-only override) but actual vcodec is
         # known and incompatible with target_ext, upgrade to container fallback transcode.
         if sw_enc == "copy":
             if actual_vcodec and supported_video is not None and actual_vcodec not in supported_video:
                 fallback_v = video_fallback_args(self.target_ext)[1]
-                return "transcode", _replace_video_codec_arg(base_args, fallback_v)
+                return "transcode", _apply_container_encode_profile(
+                    _replace_video_codec_arg(base_args, fallback_v),
+                    self.target_ext,
+                    action="transcode",
+                )
             if has_audio_overrides or has_video_filters:
-                return "video_copy_audio_encode", base_args
+                return "video_copy_audio_encode", _apply_container_encode_profile(
+                    base_args, self.target_ext, action="video_copy_audio_encode"
+                )
 
         if has_video_filters or not actual_vcodec:
-            return "transcode", base_args
+            return "transcode", _apply_container_encode_profile(base_args, self.target_ext, action="transcode")
 
         vcodec_supported = supported_video is None or actual_vcodec in supported_video
         vcodec_matches_target = (not target_vcodec) or (actual_vcodec == target_vcodec)
         if not (vcodec_supported and vcodec_matches_target):
-            return "transcode", base_args
+            return "transcode", _apply_container_encode_profile(base_args, self.target_ext, action="transcode")
 
         # Video stream is already compatible and matches target codec -> never re-encode video!
         supported_audio = CONTAINER_SUPPORTED_AUDIO_CODECS.get(self.target_ext)
@@ -820,9 +967,13 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
         if not has_audio_overrides and audio_compatible:
             if source_ext == self.target_ext:
                 return "skip", []
-            return "remux_copy", ["-c", "copy"]
+            return "remux_copy", _apply_container_encode_profile(["-c", "copy"], self.target_ext, action="remux_copy")
 
-        return "video_copy_audio_encode", _replace_video_codec_arg(base_args, "copy")
+        return "video_copy_audio_encode", _apply_container_encode_profile(
+            _replace_video_codec_arg(base_args, "copy"),
+            self.target_ext,
+            action="video_copy_audio_encode",
+        )
 
     def _select_hardware_args(self, cpu_args: list[str]) -> tuple[list[str], list[str], str, ComputeDevice | None]:
         """Resolve and self-test a GPU encoder for *cpu_args*, returning CPU args on fallback."""
@@ -904,17 +1055,27 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
 
         if action == "skip":
             self.last_encoder = "copy"
-            self.to_screen(
-                f"[FFmpeg] Source already matches target {self.target_ext.upper()} codecs; skipping re-encode (0% transcode)."
+            msg = (
+                f"Smart passthrough: source already matches target {self.target_ext.upper()} codecs; "
+                "skipping re-encode (0% transcode)."
             )
+            logger.info(msg)
+            self.to_screen(f"[FFmpeg] {msg}")
             return [], info
 
         out_filename = _temp_conv_filename(dir_name, stem, self.target_ext)
         cpu_run_args = list(planned_args) + list(self.trim_args)
+        is_custom_runner = (
+            "run_ffmpeg" in self.__dict__
+            or "real_run_ffmpeg" in self.__dict__
+            or (type(self).run_ffmpeg is not FFmpegPostProcessor.run_ffmpeg)
+        )
 
         if action == "remux_copy":
             self.last_encoder = "copy"
-            self.to_screen(f"[FFmpeg] Smart passthrough: remuxing to {self.target_ext} with -c copy (no re-encode)...")
+            msg = f"Smart passthrough: remuxing to {self.target_ext} with -c copy (no re-encode)..."
+            logger.info(msg)
+            self.to_screen(f"[FFmpeg] {msg}")
             try:
                 self._invoke_ffmpeg(filename, out_filename, cpu_run_args)
             except Exception:
@@ -922,9 +1083,9 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
                 raise
         elif action == "video_copy_audio_encode":
             self.last_encoder = "copy"
-            self.to_screen(
-                f"[FFmpeg] Copying video stream (-c:v copy) and re-encoding audio to {self.target_ext}..."
-            )
+            msg = f"Copying video stream (-c:v copy) and re-encoding audio to {self.target_ext}..."
+            logger.info(msg)
+            self.to_screen(f"[FFmpeg] {msg}")
             try:
                 self._invoke_ffmpeg(filename, out_filename, cpu_run_args)
             except Exception:
@@ -938,7 +1099,9 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
                 self.last_used_gpu = True
                 self.last_encoder = hw_enc
                 label = device.display_label if device is not None else hw_enc
-                self.to_screen(f"[FFmpeg] Hardware re-encoding to {self.target_ext} using {hw_enc} ({label})...")
+                msg = f"Hardware re-encoding to {self.target_ext} using {hw_enc} ({label})..."
+                logger.info(msg)
+                self.to_screen(f"[FFmpeg] {msg}")
                 hw_failed_exc: Exception | None = None
                 try:
                     with _GPU_ENCODE_SEMAPHORE:
@@ -970,12 +1133,21 @@ class FFmpegCustomReencodePP(FFmpegPostProcessor):
                         raise
             else:
                 self.last_encoder = _extract_flag_value(cpu_run_args, "-c:v", "-vcodec")
-                self.to_screen(f"[FFmpeg] Re-encoding media to {self.target_ext} with custom parameters...")
+                msg = f"Re-encoding media to {self.target_ext} with custom parameters..."
+                logger.info(msg)
+                self.to_screen(f"[FFmpeg] {msg}")
                 try:
                     self._invoke_ffmpeg(filename, out_filename, cpu_run_args)
                 except Exception:
                     self._cleanup_partial(out_filename)
                     raise
+
+        if not is_custom_runner:
+            _verify_encoded_output_streams(
+                out_filename,
+                expect_audio=self._last_expect_audio,
+                ffmpeg_path=self._resolve_ffmpeg_exe(),
+            )
 
         final_filename = _available_final_path(dir_name, stem, self.target_ext, filename)
         _finalize_converted_output(filename, out_filename, final_filename, self.target_ext, info)
