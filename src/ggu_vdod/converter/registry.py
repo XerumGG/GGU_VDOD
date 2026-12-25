@@ -929,6 +929,7 @@ class FormatRegistry:
     def __init__(self, formats: Iterable[FileFormat] | None = None) -> None:
         self._formats: dict[str, FileFormat] = {}
         self._aliases: dict[str, str] = dict(_CANON_EXT_ALIASES)
+        self._version: int = 0
         source = DEFAULT_FORMATS if formats is None else formats
         for fmt in source:
             self.register(fmt)
@@ -953,6 +954,7 @@ class FormatRegistry:
         for alias in normalized.aliases:
             if alias and alias != ext:
                 self._aliases[alias] = ext
+        self._version += 1
 
     def resolve_alias(self, ext: str | None) -> str:
         if not ext:

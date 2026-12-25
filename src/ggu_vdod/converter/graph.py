@@ -41,6 +41,38 @@ _RICH_DOC_CATEGORIES = frozenset(
     }
 )
 
+# Pre-normalized per-node bitmask flags stored in compact integer-indexed arrays.
+_FLAG_NON_INTERMEDIATE = 1
+_FLAG_IMAGE = 2
+_FLAG_VIDEO = 4
+_FLAG_AUDIO = 8
+_FLAG_RICH_DOC = 16
+_FLAG_LOSSLESS = 32
+_FLAG_TXT = 64
+
+_CompactEdge = tuple[int, int, ModelConversionEdge, float, float, bool, str, bool]
+
+
+def _compute_node_flags(ext: str, fmt: Any | None) -> int:
+    """Compute static node bitmask flags once during graph index compilation."""
+    flags = _FLAG_TXT if ext == "txt" else 0
+    if fmt is None:
+        return flags
+    if getattr(fmt, "is_dead_end", False) or not getattr(fmt, "is_intermediate", True):
+        flags |= _FLAG_NON_INTERMEDIATE
+    cat = fmt.category
+    if cat == FormatCategory.IMAGE:
+        flags |= _FLAG_IMAGE
+    elif cat == FormatCategory.VIDEO:
+        flags |= _FLAG_VIDEO
+    elif cat == FormatCategory.AUDIO:
+        flags |= _FLAG_AUDIO
+    elif cat in _RICH_DOC_CATEGORIES:
+        flags |= _FLAG_RICH_DOC
+    if fmt.is_lossless:
+        flags |= _FLAG_LOSSLESS
+    return flags
+
 
 def normalize_ext(ext: str | None) -> str:
     """Normalize a file extension or format token to canonical uppercase without leading dots."""
@@ -88,9 +120,28 @@ class TraversionGraph:
         self._adj: dict[str, list[ModelConversionEdge]] = {}
         self._rev_adj: dict[str, list[ModelConversionEdge]] = {}
         self._dead_ends: set[tuple[str, str, str]] = set()
+        # Pre-normalized registry metadata and compact integer-ID adjacency structures.
+        self._aliases: dict[str, str] = {}
+        self._registry_formats: frozenset[str] = frozenset()
+        self._node_to_id: dict[str, int] = {}
+        self._id_to_ext: tuple[str, ...] = ()
+        self._node_flags: tuple[int, ...] = ()
+        self._fwd_adj_ids: tuple[tuple[_CompactEdge, ...], ...] = ()
+        self._rev_adj_ids: tuple[tuple[_CompactEdge, ...], ...] = ()
+        self._rev_adj_nowrap_ids: tuple[tuple[_CompactEdge, ...], ...] = ()
+        self._inf_template: list[float] = []
+        self._none_template: list[Any] = []
+        self._xyz_id: int = -1
+        self._stl_id: int = -1
+        self._block_xyz_to_stl: bool = False
+        self._synced_reg_obj: Any = self._registry
+        self._use_reg_version: bool = hasattr(self._registry, "_version")
+        self._synced_reg_version: int = self._registry._version if self._use_reg_version else 0
+        self._index_dirty: bool = True
         self._find_route_cached = functools.lru_cache(maxsize=4096)(self._find_route_impl)
         self._reachable_cached = functools.lru_cache(maxsize=512)(self._reachable_impl)
         self._reachable_routes_cached = functools.lru_cache(maxsize=256)(self._reachable_routes_impl)
+        self._rebuild_index()
 
     @property
     def registry(self) -> FormatRegistry:
@@ -105,25 +156,190 @@ class TraversionGraph:
         self._reachable_cached.cache_clear()
         self._reachable_routes_cached.cache_clear()
 
+    def _sync_registry_data(self) -> tuple[dict[str, Any], dict[str, str]]:
+        reg = self._registry
+        reg_formats = getattr(reg, "_formats", None)
+        reg_aliases = getattr(reg, "_aliases", None)
+        if isinstance(reg_formats, dict) and isinstance(reg_aliases, dict):
+            return reg_formats, reg_aliases
+        # Fallback for custom/mock registry objects without private dict attributes.
+        formats_map: dict[str, Any] = {}
+        aliases_map: dict[str, str] = {}
+        all_fmts = getattr(reg, "all_formats", None)
+        if callable(all_fmts):
+            for fmt in all_fmts():
+                ext = canon_ext(fmt.ext)
+                formats_map[ext] = fmt
+                for alias in getattr(fmt, "aliases", ()):
+                    cleaned = str(alias).strip().lstrip(".").lower()
+                    if cleaned and cleaned != ext:
+                        aliases_map[cleaned] = ext
+        return formats_map, aliases_map
+
+    def _rebuild_index(self) -> None:
+        """Pre-normalize aliases, node category/bridge flags, and integer-indexed adjacency lists."""
+        reg = self._registry
+        reg_ver = getattr(reg, "_version", 0)
+        reg_formats, reg_aliases = self._sync_registry_data()
+
+        self._aliases = dict(reg_aliases)
+        self._registry_formats = frozenset(reg_formats.keys())
+
+        node_to_id: dict[str, int] = {}
+        id_to_ext: list[str] = []
+        id_flags: list[int] = []
+
+        def _intern(ext: str) -> int:
+            nid = node_to_id.get(ext)
+            if nid is not None:
+                return nid
+            nid = len(id_to_ext)
+            node_to_id[ext] = nid
+            id_to_ext.append(ext)
+            id_flags.append(_compute_node_flags(ext, reg_formats.get(ext)))
+            return nid
+
+        for ext in self._adj:
+            _intern(ext)
+        for ext in self._rev_adj:
+            _intern(ext)
+
+        num_nodes = len(id_to_ext)
+        dead_ends = self._dead_ends
+        has_dead_ends = bool(dead_ends)
+        txt_id = node_to_id.get("txt", -1)
+
+        fwd_adj: list[tuple[_CompactEdge, ...]] = [()] * num_nodes
+        rev_adj_all: list[tuple[_CompactEdge, ...]] = [()] * num_nodes
+        rev_adj_nowrap: list[tuple[_CompactEdge, ...]] = [()] * num_nodes
+
+        for src_ext, edges in self._adj.items():
+            u_id = node_to_id[src_ext]
+            fwd_list: list[_CompactEdge] = []
+            for edge in edges:
+                hid_lower = edge.handler_id.strip().lower()
+                if has_dead_ends and (
+                    (edge.src, edge.dst, hid_lower) in dead_ends
+                    or (edge.src, edge.dst, "") in dead_ends
+                ):
+                    continue
+                v_id = node_to_id[edge.dst]
+                is_wrapper = edge.is_wrapper
+                base_eff = edge.cost + 4.0 if is_wrapper else edge.cost
+                bridge_add = (
+                    2.5
+                    if (not edge.is_lossless and not (id_flags[v_id] & _FLAG_LOSSLESS))
+                    else 0.0
+                )
+                fwd_list.append(
+                    (v_id, 1 << v_id, edge, base_eff, bridge_add, v_id == txt_id, hid_lower, is_wrapper)
+                )
+            if fwd_list:
+                fwd_adj[u_id] = tuple(fwd_list)
+
+        for dst_ext, edges in self._rev_adj.items():
+            u_id = node_to_id[dst_ext]
+            all_list: list[_CompactEdge] = []
+            nowrap_list: list[_CompactEdge] = []
+            for edge in edges:
+                hid_lower = edge.handler_id.strip().lower()
+                if has_dead_ends and (
+                    (edge.src, edge.dst, hid_lower) in dead_ends
+                    or (edge.src, edge.dst, "") in dead_ends
+                ):
+                    continue
+                v_id = node_to_id[edge.src]
+                is_wrapper = edge.is_wrapper
+                base_eff = edge.cost + 4.0 if is_wrapper else edge.cost
+                bridge_add = (
+                    2.5
+                    if (not edge.is_lossless and not (id_flags[v_id] & _FLAG_LOSSLESS))
+                    else 0.0
+                )
+                entry = (
+                    v_id,
+                    1 << v_id,
+                    edge,
+                    base_eff,
+                    bridge_add,
+                    v_id == txt_id,
+                    hid_lower,
+                    is_wrapper,
+                )
+                all_list.append(entry)
+                if not is_wrapper:
+                    nowrap_list.append(entry)
+            if all_list:
+                rev_adj_all[u_id] = tuple(all_list)
+            if nowrap_list:
+                rev_adj_nowrap[u_id] = tuple(nowrap_list)
+
+        self._node_to_id = node_to_id
+        self._id_to_ext = tuple(id_to_ext)
+        self._node_flags = tuple(id_flags)
+        self._fwd_adj_ids = tuple(fwd_adj)
+        self._rev_adj_ids = tuple(rev_adj_all)
+        self._rev_adj_nowrap_ids = tuple(rev_adj_nowrap)
+        self._inf_template = [math.inf] * num_nodes
+        self._none_template = [None] * num_nodes
+
+        xyz_id = node_to_id.get("xyz", -1)
+        stl_id = node_to_id.get("stl", -1)
+        self._xyz_id = xyz_id
+        self._stl_id = stl_id
+        self._block_xyz_to_stl = (
+            xyz_id >= 0
+            and stl_id >= 0
+            and not any(e.dst == "stl" for e in self._adj.get("xyz", ()))
+        )
+
+        if self._synced_reg_obj is not reg or self._synced_reg_version != reg_ver:
+            self._invalidate_caches()
+        self._synced_reg_obj = reg
+        self._use_reg_version = hasattr(reg, "_version")
+        self._synced_reg_version = reg._version if self._use_reg_version else 0
+        self._index_dirty = False
+
+    def _ensure_index(self) -> None:
+        reg = self._registry
+        if (
+            self._index_dirty
+            or self._synced_reg_obj is not reg
+            or (self._use_reg_version and reg._version != self._synced_reg_version)
+        ):
+            self._rebuild_index()
+
+    def _resolve_ext(self, ext: str | None) -> str:
+        if not ext:
+            return ""
+        cleaned = str(ext).strip().lstrip(".").lower()
+        if not cleaned:
+            return ""
+        return self._aliases.get(cleaned, cleaned)
+
     def clear(self) -> None:
         """Remove all registered edges and clear routing caches."""
         self._adj.clear()
         self._rev_adj.clear()
         self._dead_ends.clear()
+        self._index_dirty = True
         self._invalidate_caches()
 
     def add_dead_end(self, src_ext: str, dst_ext: str, handler_id: str = "") -> None:
         """Temporarily block a failed edge (or all handlers for src->dst when handler_id is empty)."""
-        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
-        dst = self._registry.resolve_alias(dst_ext) or canon_ext(dst_ext)
+        self._ensure_index()
+        src = self._resolve_ext(src_ext)
+        dst = self._resolve_ext(dst_ext)
         if src and dst:
             self._dead_ends.add((src, dst, (handler_id or "").strip().lower()))
+            self._index_dirty = True
             self._invalidate_caches()
 
     def clear_dead_ends(self) -> None:
         """Clear all recorded temporary dead-end hops."""
         if self._dead_ends:
             self._dead_ends.clear()
+            self._index_dirty = True
             self._invalidate_caches()
 
     def _is_dead_end_edge(self, edge: ModelConversionEdge) -> bool:
@@ -150,6 +366,7 @@ class TraversionGraph:
         )
         self._adj.setdefault(src, []).append(normalized)
         self._rev_adj.setdefault(dst, []).append(normalized)
+        self._index_dirty = True
         self._invalidate_caches()
 
     def add_edges(self, edges: Iterable[ModelConversionEdge]) -> None:
@@ -171,6 +388,7 @@ class TraversionGraph:
             )
             self._adj.setdefault(src, []).append(normalized)
             self._rev_adj.setdefault(dst, []).append(normalized)
+        self._rebuild_index()
         self._invalidate_caches()
 
     def edges_from(self, src_ext: str) -> tuple[ModelConversionEdge, ...]:
@@ -272,11 +490,26 @@ class TraversionGraph:
         max_hops: int | None = None,
     ) -> ModelConversionRoute | None:
         """Find the optimal conversion route using cached Bidirectional Dijkstra."""
-        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
-        dst = self._registry.resolve_alias(dst_ext) or canon_ext(dst_ext)
+        if not src_ext or not dst_ext:
+            return None
+        reg = self._registry
+        if (
+            self._index_dirty
+            or self._synced_reg_obj is not reg
+            or (self._use_reg_version and reg._version != self._synced_reg_version)
+        ):
+            self._rebuild_index()
+        aliases = self._aliases
+        node_to_id = self._node_to_id
+        src = aliases.get(src_ext)
+        if src is None:
+            src = src_ext if src_ext in node_to_id else self._resolve_ext(src_ext)
+        dst = aliases.get(dst_ext)
+        if dst is None:
+            dst = dst_ext if dst_ext in node_to_id else self._resolve_ext(dst_ext)
         if not src or not dst:
             return None
-        pref = (prefer_engine or "auto").strip().lower()
+        pref = "auto" if (not prefer_engine or prefer_engine == "auto") else prefer_engine.strip().lower()
         hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
         return self._find_route_cached(src, dst, pref, hops_limit)
 
@@ -287,6 +520,7 @@ class TraversionGraph:
         pref: str,
         max_hops: int,
     ) -> ModelConversionRoute | None:
+        self._ensure_index()
         if src == dst:
             self_edges = [e for e in self._adj.get(src, ()) if e.dst == dst]
             if self_edges:
@@ -304,7 +538,7 @@ class TraversionGraph:
                     edges=(best,),
                     total_cost=round(best.cost, 6),
                 )
-            if src in self._registry or src in self._adj or src in self._rev_adj:
+            if src in self._registry_formats or src in self._adj or src in self._rev_adj:
                 copy_edge = ModelConversionEdge(
                     src=src,
                     dst=dst,
@@ -322,70 +556,69 @@ class TraversionGraph:
                 )
             return None
 
-        if src not in self._adj or dst not in self._rev_adj:
+        node_to_id = self._node_to_id
+        src_id = node_to_id.get(src, -1)
+        dst_id = node_to_id.get(dst, -1)
+        if src_id < 0 or dst_id < 0:
             return None
 
-        if (
-            src == "xyz"
-            and dst == "stl"
-            and not any(e.dst == "stl" for e in self._adj.get("xyz", ()))
-        ):
+        fwd_adj = self._fwd_adj_ids
+        rev_adj_all = self._rev_adj_ids
+        if not fwd_adj[src_id] or not rev_adj_all[dst_id]:
             return None
 
-        src_cat = self._category_of(src)
-        dst_cat = self._category_of(dst)
+        if self._block_xyz_to_stl and src_id == self._xyz_id and dst_id == self._stl_id:
+            return None
 
-        # Bidirectional Dijkstra state:
-        # heap entries: (eff_cost, steps, real_cost, seq, node, edges_tuple, visited_frozenset)
+        rev_adj_nowrap = self._rev_adj_nowrap_ids
+        node_flags = self._node_flags
+        src_flags = node_flags[src_id]
+        dst_flags = node_flags[dst_id]
+        src_is_image = bool(src_flags & _FLAG_IMAGE)
+        dst_is_image = bool(dst_flags & _FLAG_IMAGE)
+        src_is_audio = bool(src_flags & _FLAG_AUDIO)
+        dst_is_audio = bool(dst_flags & _FLAG_AUDIO)
+
+        bridge_block_mask = _FLAG_NON_INTERMEDIATE
+        if not src_is_image and not dst_is_image:
+            bridge_block_mask |= _FLAG_IMAGE
+        if (src_is_image and dst_is_audio) or (src_is_audio and dst_is_image):
+            bridge_block_mask |= _FLAG_VIDEO
+        penalize_txt_bridge = bool((src_flags & _FLAG_RICH_DOC) and (dst_flags & _FLAG_RICH_DOC))
+        has_pref = bool(pref and pref != "auto")
+
+        heappop = heapq.heappop
+        heappush = heapq.heappush
+        src_bit = 1 << src_id
+        dst_bit = 1 << dst_id
+
+        # Bidirectional Dijkstra state using compact integer node IDs, flat arrays, and int bitmasks.
+        # Heap entries: (eff_cost, steps, real_cost, seq, node_id, edges_tuple, visited_mask)
         seq = 0
-        fwd_heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
-            (0.0, 0, 0.0, seq, src, (), frozenset({src}))
+        fwd_heap: list[tuple[float, int, float, int, int, tuple[ModelConversionEdge, ...], int]] = [
+            (0.0, 0, 0.0, seq, src_id, (), src_bit)
         ]
-        bwd_heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
-            (0.0, 0, 0.0, seq, dst, (), frozenset({dst}))
+        bwd_heap: list[tuple[float, int, float, int, int, tuple[ModelConversionEdge, ...], int]] = [
+            (0.0, 0, 0.0, seq, dst_id, (), dst_bit)
         ]
 
-        fwd_best: dict[str, float] = {src: 0.0}
-        bwd_best: dict[str, float] = {dst: 0.0}
-        fwd_states: dict[str, list[tuple[float, int, float, tuple[ModelConversionEdge, ...], frozenset[str]]]] = {
-            src: [(0.0, 0, 0.0, (), frozenset({src}))]
-        }
-        bwd_states: dict[str, list[tuple[float, int, float, tuple[ModelConversionEdge, ...], frozenset[str]]]] = {
-            dst: [(0.0, 0, 0.0, (), frozenset({dst}))]
-        }
+        fwd_best = self._inf_template.copy()
+        bwd_best = self._inf_template.copy()
+        fwd_best[src_id] = 0.0
+        bwd_best[dst_id] = 0.0
+        fwd_states: list[list[tuple[float, int, float, tuple[ModelConversionEdge, ...], int]] | None] = (
+            self._none_template.copy()
+        )
+        bwd_states: list[list[tuple[float, int, float, tuple[ModelConversionEdge, ...], int]] | None] = (
+            self._none_template.copy()
+        )
+        fwd_states[src_id] = [(0.0, 0, 0.0, (), src_bit)]
+        bwd_states[dst_id] = [(0.0, 0, 0.0, (), dst_bit)]
 
         best_mu = math.inf
         best_key: tuple[float, int, float] | None = None
         best_edges: tuple[ModelConversionEdge, ...] | None = None
         best_real_cost = 0.0
-
-        def _try_join(
-            node: str,
-            f_eff: float,
-            f_steps: int,
-            f_real: float,
-            f_edges: tuple[ModelConversionEdge, ...],
-            f_vis: frozenset[str],
-            b_eff: float,
-            b_steps: int,
-            b_real: float,
-            b_edges_rev: tuple[ModelConversionEdge, ...],
-            b_vis: frozenset[str],
-        ) -> None:
-            nonlocal best_mu, best_key, best_edges, best_real_cost
-            total_steps = f_steps + b_steps
-            if total_steps == 0 or total_steps > max_hops:
-                return
-            if not (f_vis - {node}).isdisjoint(b_vis - {node}):
-                return
-            total_eff = f_eff + b_eff
-            total_real = f_real + b_real
-            cand_key = (total_eff, total_steps, total_real)
-            if best_key is None or cand_key < best_key:
-                best_key = cand_key
-                best_mu = total_eff
-                best_edges = f_edges + tuple(reversed(b_edges_rev))
-                best_real_cost = total_real
 
         while fwd_heap or bwd_heap:
             if fwd_heap and bwd_heap:
@@ -402,126 +635,153 @@ class TraversionGraph:
                 expand_fwd = False
 
             if expand_fwd:
-                f_eff, f_steps, f_real, _, u, f_edges, f_vis = heapq.heappop(fwd_heap)
+                f_eff, f_steps, f_real, _, u_id, f_edges, f_vis = heappop(fwd_heap)
                 if f_eff > best_mu + 1e-9:
                     continue
-                if u in bwd_states:
-                    for b_eff, b_steps, b_real, b_edges_rev, b_vis in bwd_states[u]:
-                        _try_join(u, f_eff, f_steps, f_real, f_edges, f_vis, b_eff, b_steps, b_real, b_edges_rev, b_vis)
+                other_states = bwd_states[u_id]
+                if other_states is not None:
+                    u_bit = 1 << u_id
+                    for b_eff, b_steps, b_real, b_edges_rev, b_vis in other_states:
+                        total_steps = f_steps + b_steps
+                        if total_steps == 0 or total_steps > max_hops:
+                            continue
+                        if (f_vis & b_vis) != u_bit:
+                            continue
+                        total_eff = f_eff + b_eff
+                        total_real = f_real + b_real
+                        cand_key = (total_eff, total_steps, total_real)
+                        if best_key is None or cand_key < best_key:
+                            best_key = cand_key
+                            best_mu = total_eff
+                            best_edges = f_edges + b_edges_rev[::-1]
+                            best_real_cost = total_real
                 if f_steps >= max_hops:
                     continue
-                for edge in self._adj.get(u, ()):
-                    if self._is_dead_end_edge(edge):
+                next_steps = f_steps + 1
+                for v_id, v_bit, edge, base_eff, bridge_add, is_txt, hid_lower, is_wrapper in fwd_adj[u_id]:
+                    if f_vis & v_bit:
                         continue
-                    v = edge.dst
-                    if v in f_vis:
+                    is_bridge = v_id != dst_id
+                    if is_bridge and (is_wrapper or (node_flags[v_id] & bridge_block_mask)):
                         continue
-                    is_bridge = v != dst
-                    if edge.is_wrapper and is_bridge:
-                        continue
-                    if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
-                        continue
-                    step_eff = self._edge_effective_cost(
-                        edge,
-                        pref,
-                        src_cat=src_cat,
-                        dst_cat=dst_cat,
-                        bridge_ext=v if is_bridge else None,
-                    )
+                    step_eff = base_eff
+                    if has_pref and hid_lower != pref and pref not in hid_lower:
+                        step_eff += 100.0
+                    if is_bridge:
+                        if bridge_add:
+                            step_eff += bridge_add
+                        if penalize_txt_bridge and is_txt:
+                            step_eff += 50.0
                     next_eff = f_eff + step_eff
                     if next_eff > best_mu + 1e-9:
                         continue
-                    next_steps = f_steps + 1
-                    next_real = f_real + edge.cost
-                    next_edges = f_edges + (edge,)
-                    next_vis = f_vis | {v}
-                    prev_best = fwd_best.get(v)
-                    if prev_best is None or next_eff <= prev_best + 1e-9:
-                        if prev_best is None or next_eff < prev_best:
-                            fwd_best[v] = next_eff
-                        fwd_states.setdefault(v, []).append(
-                            (next_eff, next_steps, next_real, next_edges, next_vis)
-                        )
-                        if v in bwd_states:
-                            for b_eff, b_steps, b_real, b_edges_rev, b_vis in bwd_states[v]:
-                                _try_join(
-                                    v,
-                                    next_eff,
-                                    next_steps,
-                                    next_real,
-                                    next_edges,
-                                    next_vis,
-                                    b_eff,
-                                    b_steps,
-                                    b_real,
-                                    b_edges_rev,
-                                    b_vis,
-                                )
+                    prev_best = fwd_best[v_id]
+                    if next_eff <= prev_best + 1e-9:
+                        if next_eff < prev_best:
+                            fwd_best[v_id] = next_eff
+                        next_real = f_real + edge.cost
+                        next_edges = f_edges + (edge,)
+                        next_vis = f_vis | v_bit
+                        v_states = fwd_states[v_id]
+                        if v_states is None:
+                            fwd_states[v_id] = [(next_eff, next_steps, next_real, next_edges, next_vis)]
+                        else:
+                            v_states.append((next_eff, next_steps, next_real, next_edges, next_vis))
+                        other_v = bwd_states[v_id]
+                        if other_v is not None:
+                            for b_eff, b_steps, b_real, b_edges_rev, b_vis in other_v:
+                                total_steps = next_steps + b_steps
+                                if total_steps == 0 or total_steps > max_hops:
+                                    continue
+                                if (next_vis & b_vis) != v_bit:
+                                    continue
+                                total_eff = next_eff + b_eff
+                                total_real = next_real + b_real
+                                cand_key = (total_eff, total_steps, total_real)
+                                if best_key is None or cand_key < best_key:
+                                    best_key = cand_key
+                                    best_mu = total_eff
+                                    best_edges = next_edges + b_edges_rev[::-1]
+                                    best_real_cost = total_real
                         seq += 1
-                        heapq.heappush(
+                        heappush(
                             fwd_heap,
-                            (next_eff, next_steps, next_real, seq, v, next_edges, next_vis),
+                            (next_eff, next_steps, next_real, seq, v_id, next_edges, next_vis),
                         )
             else:
-                b_eff, b_steps, b_real, _, u, b_edges_rev, b_vis = heapq.heappop(bwd_heap)
+                b_eff, b_steps, b_real, _, u_id, b_edges_rev, b_vis = heappop(bwd_heap)
                 if b_eff > best_mu + 1e-9:
                     continue
-                if u in fwd_states:
-                    for f_eff, f_steps, f_real, f_edges, f_vis in fwd_states[u]:
-                        _try_join(u, f_eff, f_steps, f_real, f_edges, f_vis, b_eff, b_steps, b_real, b_edges_rev, b_vis)
+                other_states = fwd_states[u_id]
+                if other_states is not None:
+                    u_bit = 1 << u_id
+                    for f_eff, f_steps, f_real, f_edges, f_vis in other_states:
+                        total_steps = f_steps + b_steps
+                        if total_steps == 0 or total_steps > max_hops:
+                            continue
+                        if (f_vis & b_vis) != u_bit:
+                            continue
+                        total_eff = f_eff + b_eff
+                        total_real = f_real + b_real
+                        cand_key = (total_eff, total_steps, total_real)
+                        if best_key is None or cand_key < best_key:
+                            best_key = cand_key
+                            best_mu = total_eff
+                            best_edges = f_edges + b_edges_rev[::-1]
+                            best_real_cost = total_real
                 if b_steps >= max_hops:
                     continue
-                for edge in self._rev_adj.get(u, ()):
-                    if self._is_dead_end_edge(edge):
+                next_steps = b_steps + 1
+                rev_edges = rev_adj_nowrap[u_id] if b_steps > 0 else rev_adj_all[u_id]
+                for v_id, v_bit, edge, base_eff, bridge_add, is_txt, hid_lower, _ in rev_edges:
+                    if b_vis & v_bit:
                         continue
-                    v = edge.src
-                    if v in b_vis:
+                    is_bridge = v_id != src_id
+                    if is_bridge and (node_flags[v_id] & bridge_block_mask):
                         continue
-                    if edge.is_wrapper and b_steps > 0:
-                        continue
-                    is_bridge = v != src
-                    if is_bridge and self._is_destructive_bridge(src_cat, v, dst_cat):
-                        continue
-                    step_eff = self._edge_effective_cost(
-                        edge,
-                        pref,
-                        src_cat=src_cat,
-                        dst_cat=dst_cat,
-                        bridge_ext=v if is_bridge else None,
-                    )
+                    step_eff = base_eff
+                    if has_pref and hid_lower != pref and pref not in hid_lower:
+                        step_eff += 100.0
+                    if is_bridge:
+                        if bridge_add:
+                            step_eff += bridge_add
+                        if penalize_txt_bridge and is_txt:
+                            step_eff += 50.0
                     next_eff = b_eff + step_eff
                     if next_eff > best_mu + 1e-9:
                         continue
-                    next_steps = b_steps + 1
-                    next_real = b_real + edge.cost
-                    next_edges_rev = b_edges_rev + (edge,)
-                    next_vis = b_vis | {v}
-                    prev_best = bwd_best.get(v)
-                    if prev_best is None or next_eff <= prev_best + 1e-9:
-                        if prev_best is None or next_eff < prev_best:
-                            bwd_best[v] = next_eff
-                        bwd_states.setdefault(v, []).append(
-                            (next_eff, next_steps, next_real, next_edges_rev, next_vis)
-                        )
-                        if v in fwd_states:
-                            for f_eff, f_steps, f_real, f_edges, f_vis in fwd_states[v]:
-                                _try_join(
-                                    v,
-                                    f_eff,
-                                    f_steps,
-                                    f_real,
-                                    f_edges,
-                                    f_vis,
-                                    next_eff,
-                                    next_steps,
-                                    next_real,
-                                    next_edges_rev,
-                                    next_vis,
-                                )
+                    prev_best = bwd_best[v_id]
+                    if next_eff <= prev_best + 1e-9:
+                        if next_eff < prev_best:
+                            bwd_best[v_id] = next_eff
+                        next_real = b_real + edge.cost
+                        next_edges_rev = b_edges_rev + (edge,)
+                        next_vis = b_vis | v_bit
+                        v_states = bwd_states[v_id]
+                        if v_states is None:
+                            bwd_states[v_id] = [(next_eff, next_steps, next_real, next_edges_rev, next_vis)]
+                        else:
+                            v_states.append((next_eff, next_steps, next_real, next_edges_rev, next_vis))
+                        other_v = fwd_states[v_id]
+                        if other_v is not None:
+                            for f_eff, f_steps, f_real, f_edges, f_vis in other_v:
+                                total_steps = f_steps + next_steps
+                                if total_steps == 0 or total_steps > max_hops:
+                                    continue
+                                if (f_vis & next_vis) != v_bit:
+                                    continue
+                                total_eff = f_eff + next_eff
+                                total_real = f_real + next_real
+                                cand_key = (total_eff, total_steps, total_real)
+                                if best_key is None or cand_key < best_key:
+                                    best_key = cand_key
+                                    best_mu = total_eff
+                                    best_edges = f_edges + next_edges_rev[::-1]
+                                    best_real_cost = total_real
                         seq += 1
-                        heapq.heappush(
+                        heappush(
                             bwd_heap,
-                            (next_eff, next_steps, next_real, seq, v, next_edges_rev, next_vis),
+                            (next_eff, next_steps, next_real, seq, v_id, next_edges_rev, next_vis),
                         )
 
         if best_edges is None:
@@ -542,46 +802,65 @@ class TraversionGraph:
         include_wrappers: bool = True,
     ) -> frozenset[str]:
         """Return cached frozenset of all reachable target extensions from src_ext."""
-        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        self._ensure_index()
+        src = self._resolve_ext(src_ext)
         if not src:
             return frozenset()
         hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
         return self._reachable_cached(src, hops_limit, bool(include_wrappers))
 
     def _reachable_impl(self, src: str, max_hops: int, include_wrappers: bool) -> frozenset[str]:
+        self._ensure_index()
         reachable: set[str] = set()
-        if src in self._registry or src in self._adj or src in self._rev_adj:
+        if src in self._registry_formats or src in self._adj or src in self._rev_adj:
             reachable.add(src)
-        src_cat = self._category_of(src)
+        src_id = self._node_to_id.get(src, -1)
+        if src_id < 0:
+            return frozenset(reachable)
 
-        best_depth: dict[str, int] = {src: 0}
-        queue: list[tuple[int, str]] = [(0, src)]
+        fwd_adj = self._fwd_adj_ids
+        id_to_ext = self._id_to_ext
+        node_flags = self._node_flags
+        src_flags = node_flags[src_id]
+        src_is_image = bool(src_flags & _FLAG_IMAGE)
+        src_is_audio = bool(src_flags & _FLAG_AUDIO)
+
+        best_depth: dict[int, int] = {src_id: 0}
+        queue: list[tuple[int, int]] = [(0, src_id)]
         head = 0
         while head < len(queue):
-            depth, u = queue[head]
+            depth, u_id = queue[head]
             head += 1
             if depth >= max_hops:
                 continue
-            for edge in self._adj.get(u, ()):
-                if self._is_dead_end_edge(edge):
+            u_is_bridge = u_id != src_id
+            u_flags = node_flags[u_id]
+            if u_is_bridge and (u_flags & _FLAG_NON_INTERMEDIATE):
+                continue
+            u_is_image_block = u_is_bridge and not src_is_image and bool(u_flags & _FLAG_IMAGE)
+            u_is_video_check = u_is_bridge and bool(u_flags & _FLAG_VIDEO)
+            next_depth = depth + 1
+            for v_id, _, _, _, _, _, _, is_wrapper in fwd_adj[u_id]:
+                if is_wrapper and not include_wrappers:
                     continue
-                if edge.is_wrapper and not include_wrappers:
+                v_flags = node_flags[v_id]
+                if u_is_image_block and not (v_flags & _FLAG_IMAGE):
                     continue
-                v = edge.dst
-                v_cat = self._category_of(v)
-                if u != src and self._is_destructive_bridge(src_cat, u, v_cat):
+                if u_is_video_check and (
+                    (src_is_image and (v_flags & _FLAG_AUDIO))
+                    or (src_is_audio and (v_flags & _FLAG_IMAGE))
+                ):
                     continue
-                reachable.add(v)
-                if edge.is_wrapper or not self._can_be_intermediate(v):
+                reachable.add(id_to_ext[v_id])
+                if is_wrapper or (v_flags & _FLAG_NON_INTERMEDIATE):
                     # Terminal sink / non-intermediate format: reachable directly, do not expand past it.
                     continue
-                if src_cat != FormatCategory.IMAGE and v_cat == FormatCategory.IMAGE:
+                if not src_is_image and (v_flags & _FLAG_IMAGE):
                     continue
-                next_depth = depth + 1
-                prev = best_depth.get(v)
+                prev = best_depth.get(v_id)
                 if prev is None or next_depth < prev:
-                    best_depth[v] = next_depth
-                    queue.append((next_depth, v))
+                    best_depth[v_id] = next_depth
+                    queue.append((next_depth, v_id))
         return frozenset(reachable)
 
     def reachable_routes(
@@ -593,10 +872,11 @@ class TraversionGraph:
         include_wrappers: bool = True,
     ) -> dict[str, ModelConversionRoute]:
         """Return optimal route to every reachable target from src_ext via single-source Dijkstra."""
-        src = self._registry.resolve_alias(src_ext) or canon_ext(src_ext)
+        self._ensure_index()
+        src = self._resolve_ext(src_ext)
         if not src:
             return {}
-        pref = (prefer_engine or "auto").strip().lower()
+        pref = "auto" if (not prefer_engine or prefer_engine == "auto") else prefer_engine.strip().lower()
         hops_limit = self._max_hops if max_hops is None else max(1, int(max_hops))
         return dict(self._reachable_routes_cached(src, pref, hops_limit, bool(include_wrappers)))
 
@@ -607,83 +887,103 @@ class TraversionGraph:
         max_hops: int,
         include_wrappers: bool,
     ) -> tuple[tuple[str, ModelConversionRoute], ...]:
+        self._ensure_index()
         routes: dict[str, ModelConversionRoute] = {}
         self_route = self._find_route_impl(src, src, pref, max_hops)
         if self_route is not None:
             routes[src] = self_route
 
-        if src not in self._adj:
+        src_id = self._node_to_id.get(src, -1)
+        if src_id < 0:
+            return tuple(routes.items())
+        fwd_adj = self._fwd_adj_ids
+        if not fwd_adj[src_id]:
             return tuple(routes.items())
 
-        src_cat = self._category_of(src)
-        best_target_key: dict[str, tuple[float, int, float]] = {}
-        best_expand: dict[str, float] = {src: 0.0}
+        id_to_ext = self._id_to_ext
+        node_flags = self._node_flags
+        src_flags = node_flags[src_id]
+        src_is_image = bool(src_flags & _FLAG_IMAGE)
+        src_is_audio = bool(src_flags & _FLAG_AUDIO)
+        src_is_rich_doc = bool(src_flags & _FLAG_RICH_DOC)
+        has_pref = bool(pref and pref != "auto")
+        heappop = heapq.heappop
+        heappush = heapq.heappush
+        src_bit = 1 << src_id
+
+        best_target_key: list[tuple[float, int, float] | None] = self._none_template.copy()
+        best_expand = self._inf_template.copy()
+        best_expand[src_id] = 0.0
         seq = 0
-        heap: list[tuple[float, int, float, int, str, tuple[ModelConversionEdge, ...], frozenset[str]]] = [
-            (0.0, 0, 0.0, seq, src, (), frozenset({src}))
+        heap: list[tuple[float, int, float, int, int, tuple[ModelConversionEdge, ...], int]] = [
+            (0.0, 0, 0.0, seq, src_id, (), src_bit)
         ]
 
         while heap:
-            eff_cost, steps, real_cost, _, u, path_edges, visited = heapq.heappop(heap)
-            if eff_cost > best_expand.get(u, math.inf) + 1e-9:
+            eff_cost, steps, real_cost, _, u_id, path_edges, visited = heappop(heap)
+            if eff_cost > best_expand[u_id] + 1e-9:
                 continue
             if steps >= max_hops:
                 continue
+            u_is_bridge = u_id != src_id
+            u_flags = node_flags[u_id]
+            if u_is_bridge and (u_flags & _FLAG_NON_INTERMEDIATE):
+                continue
+            u_is_image_block = u_is_bridge and not src_is_image and bool(u_flags & _FLAG_IMAGE)
+            u_is_video_check = u_is_bridge and bool(u_flags & _FLAG_VIDEO)
+            cand_steps = steps + 1
 
-            for edge in self._adj.get(u, ()):
-                if self._is_dead_end_edge(edge):
+            for v_id, v_bit, edge, base_eff, bridge_add, is_txt, hid_lower, is_wrapper in fwd_adj[u_id]:
+                if is_wrapper and not include_wrappers:
                     continue
-                if edge.is_wrapper and not include_wrappers:
+                if visited & v_bit:
                     continue
-                v = edge.dst
-                if v in visited:
+                v_flags = node_flags[v_id]
+                if u_is_image_block and not (v_flags & _FLAG_IMAGE):
                     continue
-                dst_cat = self._category_of(v)
-                if u != src and self._is_destructive_bridge(src_cat, u, dst_cat):
+                if u_is_video_check and (
+                    (src_is_image and (v_flags & _FLAG_AUDIO))
+                    or (src_is_audio and (v_flags & _FLAG_IMAGE))
+                ):
                     continue
-                step_eff = self._edge_effective_cost(
-                    edge,
-                    pref,
-                    src_cat=src_cat,
-                    dst_cat=dst_cat,
-                    bridge_ext=None,
-                )
+                step_eff = base_eff
+                if has_pref and hid_lower != pref and pref not in hid_lower:
+                    step_eff += 100.0
                 cand_eff = eff_cost + step_eff
-                cand_steps = steps + 1
                 cand_real = real_cost + edge.cost
                 cand_edges = path_edges + (edge,)
                 cand_key = (cand_eff, cand_steps, cand_real)
 
-                prev_target = best_target_key.get(v)
+                prev_target = best_target_key[v_id]
                 if prev_target is None or cand_key < prev_target:
-                    best_target_key[v] = cand_key
-                    routes[v] = ModelConversionRoute(
+                    best_target_key[v_id] = cand_key
+                    v_ext = id_to_ext[v_id]
+                    routes[v_ext] = ModelConversionRoute(
                         src=src,
-                        dst=v,
+                        dst=v_ext,
                         edges=cand_edges,
                         total_cost=round(cand_real, 6),
                     )
 
-                if edge.is_wrapper or cand_steps >= max_hops:
+                if is_wrapper or cand_steps >= max_hops:
                     continue
-                if not self._can_be_intermediate(v):
+                if v_flags & _FLAG_NON_INTERMEDIATE:
                     continue
-                if src_cat != FormatCategory.IMAGE and dst_cat == FormatCategory.IMAGE:
+                if not src_is_image and (v_flags & _FLAG_IMAGE):
                     continue
 
-                bridge_eff = eff_cost + self._edge_effective_cost(
-                    edge,
-                    pref,
-                    src_cat=src_cat,
-                    dst_cat=dst_cat,
-                    bridge_ext=v,
-                )
-                if bridge_eff < best_expand.get(v, math.inf) - 1e-9:
-                    best_expand[v] = bridge_eff
+                bridge_step_eff = step_eff
+                if bridge_add:
+                    bridge_step_eff += bridge_add
+                if is_txt and src_is_rich_doc and (v_flags & _FLAG_RICH_DOC):
+                    bridge_step_eff += 50.0
+                bridge_eff = eff_cost + bridge_step_eff
+                if bridge_eff < best_expand[v_id] - 1e-9:
+                    best_expand[v_id] = bridge_eff
                     seq += 1
-                    heapq.heappush(
+                    heappush(
                         heap,
-                        (bridge_eff, cand_steps, cand_real, seq, v, cand_edges, visited | {v}),
+                        (bridge_eff, cand_steps, cand_real, seq, v_id, cand_edges, visited | v_bit),
                     )
 
         return tuple(routes.items())
