@@ -82,8 +82,18 @@ class PackagingAndVersionTests(unittest.TestCase):
             def __init__(self, scripts, **kwargs):
                 self.scripts = scripts
                 self.pure = []
-                self.binaries = kwargs.get("binaries", [])
+                self.binaries = list(kwargs.get("binaries", [])) + [
+                    ("PySide6\\plugins\\imageformats\\qpdf.dll", "fake/PySide6/plugins/imageformats/qpdf.dll", "BINARY"),
+                    ("PySide6\\Qt6Pdf.dll", "fake/PySide6/Qt6Pdf.dll", "BINARY"),
+                    ("PySide6\\plugins\\platforminputcontexts\\qtvirtualkeyboardplugin.dll", "fake/qtvkb.dll", "BINARY"),
+                    ("PySide6\\Qt6Quick.dll", "fake/PySide6/Qt6Quick.dll", "BINARY"),
+                    ("PySide6\\Qt6Qml.dll", "fake/PySide6/Qt6Qml.dll", "BINARY"),
+                    ("PySide6\\Qt6OpenGL.dll", "fake/PySide6/Qt6OpenGL.dll", "BINARY"),
+                    ("PySide6\\Qt6Core.dll", "fake/PySide6/Qt6Core.dll", "BINARY"),
+                    ("PySide6\\plugins\\iconengines\\qsvgicon.dll", "fake/qsvgicon.dll", "BINARY"),
+                ]
                 self.datas = kwargs.get("datas", [])
+                captured["analysis"] = self
                 captured["analysis_scripts"] = scripts
                 captured["analysis_kwargs"] = kwargs
 
@@ -99,7 +109,22 @@ class PackagingAndVersionTests(unittest.TestCase):
             return ("COLLECT", args, kwargs)
 
         fake_hooks = types.ModuleType("PyInstaller.utils.hooks")
-        fake_hooks.collect_all = lambda pkg: ([(f"{pkg}_data", pkg)], [], [pkg])
+        collected_pkgs: list[str] = []
+
+        def _fake_collect_all(pkg):
+            collected_pkgs.append(pkg)
+            if pkg == "qframelesswindow":
+                return (
+                    [
+                        ("qframelesswindow/__init__.py", "qframelesswindow"),
+                        ("qframelesswindow/webengine/__init__.py", "qframelesswindow/webengine"),
+                    ],
+                    [],
+                    ["qframelesswindow", "qframelesswindow.webengine", "qframelesswindow.windows"],
+                )
+            return ([(f"{pkg}_data", pkg)], [], [pkg])
+
+        fake_hooks.collect_all = _fake_collect_all
         fake_utils = types.ModuleType("PyInstaller.utils")
         fake_utils.hooks = fake_hooks
         fake_pyinstaller = types.ModuleType("PyInstaller")
@@ -132,8 +157,50 @@ class PackagingAndVersionTests(unittest.TestCase):
 
                 analysis_kwargs = captured["analysis_kwargs"]
                 self.assertEqual(analysis_kwargs["pathex"], ["src"])
+                self.assertNotIn("PySide6", collected_pkgs)
+                self.assertEqual(collected_pkgs, ["yt_dlp", "curl_cffi", "qframelesswindow"])
                 self.assertIn("ggu_vdod.ui.qt.update_banner", analysis_kwargs["hiddenimports"])
                 self.assertIn("ggu_vdod.download.model", analysis_kwargs["hiddenimports"])
+
+                # Targeted Qt modules (including QtXml used by qframelesswindow) must be listed,
+                # while unused heavy Qt modules and qframelesswindow.webengine must be excluded.
+                hidden = set(analysis_kwargs["hiddenimports"])
+                excludes = set(analysis_kwargs["excludes"])
+                for qt_mod in (
+                    "PySide6.QtCore",
+                    "PySide6.QtGui",
+                    "PySide6.QtWidgets",
+                    "PySide6.QtSvg",
+                    "PySide6.QtNetwork",
+                    "PySide6.QtXml",
+                    "shiboken6",
+                ):
+                    self.assertIn(qt_mod, hidden, f"Missing required Qt module: {qt_mod}")
+                self.assertNotIn("PySide6.QtPrintSupport", hidden)
+                self.assertNotIn("qframelesswindow.webengine", hidden)
+                self.assertFalse(
+                    any("webengine" in str(src).lower() or "webengine" in str(dest).lower()
+                        for src, dest in analysis_kwargs["datas"]),
+                    "qframelesswindow.webengine data must be filtered out",
+                )
+                for excluded_mod in (
+                    "qframelesswindow.webengine",
+                    "PySide6.QtWebEngineCore",
+                    "PySide6.QtWebEngineWidgets",
+                    "PySide6.QtWebEngineQuick",
+                    "PySide6.QtQuick",
+                    "PySide6.QtQml",
+                    "PySide6.Qt3DCore",
+                    "PySide6.Qt3DRender",
+                    "PySide6.QtPdf",
+                    "PySide6.QtPdfWidgets",
+                    "PySide6.QtCharts",
+                    "PySide6.QtDesigner",
+                    "PySide6.QtMultimedia",
+                    "PySide6.QtMultimediaWidgets",
+                    "PySide6.QtPrintSupport",
+                ):
+                    self.assertIn(excluded_mod, excludes, f"Missing exclusion: {excluded_mod}")
 
                 # Every converter module and every declared hiddenimport must be valid/present
                 conv_root = SOURCE_ROOT / "ggu_vdod" / "converter"
@@ -142,7 +209,6 @@ class PackagingAndVersionTests(unittest.TestCase):
                     rel = py_path.relative_to(SOURCE_ROOT).with_suffix("")
                     parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
                     conv_modules.append(".".join(parts))
-                hidden = set(analysis_kwargs["hiddenimports"])
                 missing_conv = [m for m in conv_modules if m not in hidden]
                 self.assertEqual(missing_conv, [], f"Converter modules missing from GGU_VDOD.spec: {missing_conv}")
 
@@ -155,9 +221,28 @@ class PackagingAndVersionTests(unittest.TestCase):
                 self.assertTrue(
                     any("locales" in src and dest == "ggu_vdod/locales" for src, dest in analysis_kwargs["datas"])
                 )
-                self.assertTrue(
-                    any(src.endswith("qjs.exe") and dest == "bin" for src, dest in analysis_kwargs["binaries"])
+                pruned_names = {Path(str(entry[0])).name.lower() for entry in captured["analysis"].binaries}
+                for unwanted_dll in (
+                    "qpdf.dll",
+                    "qt6pdf.dll",
+                    "qtvirtualkeyboardplugin.dll",
+                    "qt6quick.dll",
+                    "qt6qml.dll",
+                    "qt6opengl.dll",
+                ):
+                    self.assertNotIn(unwanted_dll, pruned_names)
+                self.assertIn("qt6core.dll", pruned_names)
+                self.assertIn("qsvgicon.dll", pruned_names)
+
+                self.assertFalse(
+                    any(Path(src).name.lower() == "qjs.exe" for src, _dest in analysis_kwargs["binaries"]),
+                    "GGU_VDOD.spec must not duplicate qjs.exe into _internal/bin",
                 )
+                build_script_text = (PROJECT_ROOT / "build_exe.ps1").read_text(encoding="utf-8")
+                workflow_text = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+                for marker in ("ffmpeg.exe", "ffprobe.exe", "qjs.exe"):
+                    self.assertIn(marker, build_script_text)
+                    self.assertIn(marker, workflow_text)
                 self.assertEqual(
                     captured["exe_kwargs"]["icon"],
                     str(tmp_root / "assets" / "branding" / "icon.ico"),
@@ -167,6 +252,7 @@ class PackagingAndVersionTests(unittest.TestCase):
                 (tmp_root / "assets" / "branding" / "icon.ico").unlink()
                 (tmp_root / "bin" / "qjs.exe").unlink()
                 captured.clear()
+                collected_pkgs.clear()
                 exec(compile(spec_text, str(spec_path), "exec"), {
                     "SPECPATH": str(tmp_root),
                     "Analysis": _StubAnalysis,

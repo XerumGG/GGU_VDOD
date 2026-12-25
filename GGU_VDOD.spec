@@ -80,8 +80,13 @@ hiddenimports = [
     'ggu_vdod.converter.handlers.presentation_handler',
     'ggu_vdod.converter.handlers.spreadsheet_handler',
     'ggu_vdod.converter.handlers.vector_handler',
+    'PySide6.QtCore',
+    'PySide6.QtGui',
+    'PySide6.QtWidgets',
     'PySide6.QtSvg',
-    'PySide6.QtPrintSupport',
+    'PySide6.QtNetwork',
+    'PySide6.QtXml',
+    'shiboken6',
     'markdown_it',
     'pygments',
     'pygments.lexers',
@@ -181,15 +186,90 @@ build_supabase_module = SPEC_ROOT / 'src' / 'ggu_vdod' / 'config' / '_build_supa
 if build_supabase_module.is_file():
     hiddenimports.append('ggu_vdod.config._build_supabase')
 
-for pkg in ('PySide6', 'yt_dlp', 'curl_cffi', 'qframelesswindow'):
+def _is_webengine_entry(src, dest=''):
+    src_parts = {part.lower() for part in Path(str(src)).parts}
+    dest_parts = {part.lower() for part in Path(str(dest)).parts}
+    return 'webengine' in src_parts or 'webengine' in dest_parts
+
+
+# Collect non-Qt packages that rely on dynamic imports/data files.
+# PySide6 is intentionally NOT passed to collect_all() to avoid bundling
+# unused heavy modules (QtWebEngine*, QtQuick, QtQml, Qt3D*, QtPdf*, etc.);
+# PyInstaller's built-in Qt6 hooks collect only the targeted modules listed in
+# hiddenimports and their runtime plugins (platforms, styles, imageformats,
+# iconengines, tls, networkinformation, platforminputcontexts, generic).
+for pkg in ('yt_dlp', 'curl_cffi', 'qframelesswindow'):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    if pkg == 'qframelesswindow':
+        pkg_datas = [(s, d) for s, d in pkg_datas if not _is_webengine_entry(s, d)]
+        pkg_binaries = [(s, d) for s, d in pkg_binaries if not _is_webengine_entry(s, d)]
+        pkg_hidden = [
+            h for h in pkg_hidden
+            if h != 'qframelesswindow.webengine' and not h.startswith('qframelesswindow.webengine.')
+        ]
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
 
-qjs_path = SPEC_ROOT / 'bin' / 'qjs.exe'
-if qjs_path.is_file():
-    binaries.append((str(qjs_path), 'bin'))
+# qjs.exe is intentionally NOT added to binaries here (which would place an
+# unreachable duplicate at _internal/bin/qjs.exe). build_exe.ps1 and
+# .github/workflows/release.yml copy a single qjs.exe into ffmpeg/qjs.exe,
+# which get_default_qjs_path() resolves in frozen builds.
+
+# Exclude unused heavy Qt modules (including transitive imports such as
+# qframelesswindow.webengine -> PySide6.QtWebEngineWidgets).
+excludes = [
+    'qframelesswindow.webengine',
+    'PySide6.QtWebEngineCore',
+    'PySide6.QtWebEngineWidgets',
+    'PySide6.QtWebEngineQuick',
+    'PySide6.QtWebChannel',
+    'PySide6.QtWebSockets',
+    'PySide6.QtWebView',
+    'PySide6.QtQuick',
+    'PySide6.QtQuick3D',
+    'PySide6.QtQuickControls2',
+    'PySide6.QtQuickWidgets',
+    'PySide6.QtQml',
+    'PySide6.Qt3DCore',
+    'PySide6.Qt3DRender',
+    'PySide6.Qt3DInput',
+    'PySide6.Qt3DLogic',
+    'PySide6.Qt3DExtras',
+    'PySide6.Qt3DAnimation',
+    'PySide6.QtPdf',
+    'PySide6.QtPdfWidgets',
+    'PySide6.QtCharts',
+    'PySide6.QtDataVisualization',
+    'PySide6.QtGraphs',
+    'PySide6.QtGraphsWidgets',
+    'PySide6.QtDesigner',
+    'PySide6.QtUiTools',
+    'PySide6.QtHelp',
+    'PySide6.QtMultimedia',
+    'PySide6.QtMultimediaWidgets',
+    'PySide6.QtSpatialAudio',
+    'PySide6.QtPrintSupport',
+    'PySide6.QtSql',
+    'PySide6.QtTest',
+    'PySide6.QtDBus',
+    'PySide6.QtBluetooth',
+    'PySide6.QtNfc',
+    'PySide6.QtPositioning',
+    'PySide6.QtLocation',
+    'PySide6.QtSensors',
+    'PySide6.QtSerialPort',
+    'PySide6.QtSerialBus',
+    'PySide6.QtRemoteObjects',
+    'PySide6.QtScxml',
+    'PySide6.QtStateMachine',
+    'PySide6.QtTextToSpeech',
+    'PySide6.QtAxContainer',
+    'PySide6.QtHttpServer',
+    'PySide6.QtOpenGL',
+    'PySide6.QtOpenGLWidgets',
+    'PySide6.QtSvgWidgets',
+]
 
 fonts_dir = SPEC_ROOT / 'assets' / 'fonts'
 if fonts_dir.is_dir():
@@ -216,10 +296,35 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
     optimize=0,
 )
+
+# Prune unused Qt plugins and their transitive DLLs pulled in automatically by
+# hook-PySide6.QtGui:
+#   - imageformats/qpdf.dll -> Qt6Pdf.dll (QPdfWriter lives in Qt6Gui; PDF read uses PyMuPDF/pypdf/pure Python)
+#   - platforminputcontexts/qtvirtualkeyboardplugin.dll -> Qt6VirtualKeyboard/Quick/Qml/OpenGL
+_PRUNED_QT_BINARIES = frozenset({
+    'qpdf.dll',
+    'qt6pdf.dll',
+    'qtvirtualkeyboardplugin.dll',
+    'qt6virtualkeyboard.dll',
+    'qt6quick.dll',
+    'qt6qml.dll',
+    'qt6qmlmodels.dll',
+    'qt6qmlmeta.dll',
+    'qt6qmlworkerscript.dll',
+    'qt6opengl.dll',
+})
+a.binaries = [
+    entry for entry in a.binaries
+    if not (
+        Path(str(entry[0])).name.lower() in _PRUNED_QT_BINARIES
+        and any('pyside6' in str(part).lower() for part in entry[:2])
+    )
+]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
