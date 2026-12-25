@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import threading
 import uuid
 
@@ -21,6 +22,133 @@ logger = logging.getLogger(__name__)
 
 _SVG_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _SVG_METADATA_RE = re.compile(r"<metadata\b[^>]*>.*?</metadata>", re.IGNORECASE | re.DOTALL)
+
+_JPEG_SOI = 0xD8
+_JPEG_EOI = 0xD9
+_JPEG_SOS = 0xDA
+_JPEG_TEM = 0x01
+_JPEG_APP1 = 0xE1
+_JPEG_COM = 0xFE
+_JPEG_STRIPPED_MARKERS = frozenset({_JPEG_APP1, _JPEG_COM})
+_JPEG_EXIF_HEADER = b"Exif\x00\x00"
+_JPEG_ORIENTATION_TAG = 0x0112
+
+
+def _extract_exif_orientation(payload: bytes) -> int:
+    """Return EXIF IFD0 Orientation (1..8) from an APP1 payload, or ``1`` if absent/invalid."""
+    if not payload.startswith(_JPEG_EXIF_HEADER):
+        return 1
+    tiff = payload[len(_JPEG_EXIF_HEADER):]
+    if len(tiff) < 8:
+        return 1
+    byte_order = tiff[:2]
+    if byte_order == b"II":
+        endian = "<"
+    elif byte_order == b"MM":
+        endian = ">"
+    else:
+        return 1
+    magic, ifd0_offset = struct.unpack_from(f"{endian}HI", tiff, 2)
+    if magic != 42 or ifd0_offset < 8 or ifd0_offset + 2 > len(tiff):
+        return 1
+    entry_count = struct.unpack_from(f"{endian}H", tiff, ifd0_offset)[0]
+    for i in range(entry_count):
+        entry_off = ifd0_offset + 2 + i * 12
+        if entry_off + 12 > len(tiff):
+            break
+        tag, field_type, count = struct.unpack_from(f"{endian}HHI", tiff, entry_off)
+        if tag == _JPEG_ORIENTATION_TAG:
+            if field_type == 3 and count == 1:
+                val = struct.unpack_from(f"{endian}H", tiff, entry_off + 8)[0]
+                return val if 1 <= val <= 8 else 1
+            return 1
+    return 1
+
+
+def _strip_jpeg_metadata_bytes(
+    data: bytes,
+    *,
+    preserve_orientation: bool = False,
+) -> bytes | None:
+    """Strip APP1 (EXIF/XMP) and COM markers from a JPEG byte stream without re-encoding.
+
+    Preserves APP0 (JFIF), APP2 (ICC), APP3-APP15, DQT, DHT, DRI, SOF, standalone
+    markers (TEM, RST0-RST7), fill bytes on kept segments, and byte-exact SOS header
+    plus entropy-coded scan data through EOI.
+
+    Returns ``None`` if the input is not a valid/complete JPEG (or, when
+    ``preserve_orientation=True``, carries a non-1 EXIF Orientation tag requiring
+    pixel transposition), allowing callers to fall back safely to Pillow.
+    """
+    n = len(data)
+    if n < 4 or data[0] != 0xFF or data[1] != _JPEG_SOI:
+        return None
+
+    chunks: list[bytes] = []
+    keep_start = 0
+    pos = 2
+
+    while pos < n:
+        if data[pos] != 0xFF:
+            return None
+        fill_start = pos
+        while pos < n and data[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return None
+        marker = data[pos]
+        pos += 1
+
+        # Byte stuffing (0xFF 0x00) or reserved markers without guaranteed 2-byte length
+        if marker == _JPEG_TEM or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == _JPEG_SOI or marker == _JPEG_EOI or marker == 0xC8 or marker < 0xC0:
+            return None
+
+        if pos + 2 > n:
+            return None
+        seg_len = (data[pos] << 8) | data[pos + 1]
+        if seg_len < 2:
+            return None
+        seg_end = pos + seg_len
+        if seg_end > n:
+            return None
+
+        if marker == _JPEG_SOS:
+            if data.rfind(b"\xff\xd9", seg_end) == -1:
+                return None
+            if not chunks:
+                return data
+            chunks.append(data[keep_start:])
+            return b"".join(chunks)
+
+        if marker in _JPEG_STRIPPED_MARKERS:
+            if preserve_orientation and marker == _JPEG_APP1:
+                if _extract_exif_orientation(data[pos + 2 : seg_end]) != 1:
+                    return None
+            if fill_start > keep_start:
+                chunks.append(data[keep_start:fill_start])
+            keep_start = seg_end
+
+        pos = seg_end
+
+    return None
+
+
+def _atomic_write_bytes(dst: Path, data: bytes) -> None:
+    """Atomically write *data* to *dst* via a same-directory ``.part`` file."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part_dst = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:6]}.part")
+    try:
+        part_dst.write_bytes(data)
+        os.replace(part_dst, dst)
+        part_dst = None
+    finally:
+        if part_dst is not None:
+            try:
+                part_dst.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _check_cancelled(cancel_event: threading.Event | None) -> None:
@@ -66,7 +194,12 @@ def strip_image_metadata(
     *,
     quality: int = 95,
 ) -> Path:
-    """Losslessly re-save a raster/SVG image without EXIF, GPS, XMP, or comment metadata.
+    """Losslessly strip EXIF, GPS, XMP, and comment metadata from a raster/SVG image.
+
+    For JPEG inputs without non-1 EXIF Orientation, strips APP1 (EXIF/XMP) and
+    COM markers directly at the byte level without decoding or re-encoding DCT
+    scan data. Falls back to Pillow for non-JPEG formats, rotated JPEGs needing
+    ``exif_transpose``, or malformed byte streams.
 
     Intermediates are staged inside ``get_cache_policy().get_temp_dir()`` so
     Private Mode leaves no trace in the persistent app cache directory.
@@ -87,6 +220,17 @@ def strip_image_metadata(
             shutil.copy2(src, part)
             os.replace(part, dst)
         return dst
+
+    if src_ext in {"jpg", "jpeg"} and dst_ext in {"jpg", "jpeg"}:
+        with src.open("rb") as fh:
+            raw_bytes = b"\xff\xd8" + fh.read() if fh.read(2) == b"\xff\xd8" else None
+        if raw_bytes is not None:
+            stripped = _strip_jpeg_metadata_bytes(raw_bytes, preserve_orientation=True)
+            if stripped is not None:
+                if stripped is raw_bytes and src.resolve() == dst.resolve():
+                    return dst
+                _atomic_write_bytes(dst, stripped)
+                return dst
 
     from PIL import Image, ImageOps, ImageSequence
 
