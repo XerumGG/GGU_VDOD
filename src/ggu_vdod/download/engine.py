@@ -1621,17 +1621,58 @@ class DownloadEngine:
             kwargs["timeout"] = timeout
         return probe_media_file(target, **kwargs)
 
+    @staticmethod
+    def _file_probe_signature(path: str) -> tuple[str, int, int, int] | None:
+        """Return a canonical (path, size, mtime_ns, inode) key for probe cache validation."""
+        if not path:
+            return None
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (
+            os.path.normcase(os.path.abspath(path)),
+            int(st.st_size),
+            int(st.st_mtime_ns),
+            int(st.st_ino),
+        )
+
+    def _take_verified_probe(self, final_file: str) -> dict | None:
+        """Consume thread-local verified probe metadata if it matches the current file stat."""
+        cached = getattr(self._tls, "_verified_probe", None)
+        self._tls._verified_probe = None
+        if not isinstance(cached, tuple) or len(cached) != 2:
+            return None
+        cached_sig, cached_probe = cached
+        if not isinstance(cached_probe, dict) or not cached_probe.get("success"):
+            return None
+        current_sig = self._file_probe_signature(final_file)
+        if current_sig is None or cached_sig != current_sig:
+            return None
+        return cached_probe
+
     def _verify_integrity(self, final_file, ffmpeg_path: str = ""):
         """Fail broken or placeholder outputs instead of reporting false success."""
+        self._tls._verified_probe = None
         if self.cancelled():
             raise DownloadCancelled("Download cancelled by user")
         if not final_file or not os.path.isfile(final_file):
             raise ValueError("media integrity check failed: output file was not created")
-        size = os.path.getsize(final_file)
+        try:
+            pre_stat = os.stat(final_file)
+        except OSError as exc:
+            raise ValueError("media integrity check failed: output file was not created") from exc
+        size = pre_stat.st_size
         if size < 32 * 1024:
             raise ValueError(
                 f"media integrity check failed: output is only {format_bytes(size)} - likely a broken placeholder"
             )
+        pre_sig = (
+            os.path.normcase(os.path.abspath(final_file)),
+            int(pre_stat.st_size),
+            int(pre_stat.st_mtime_ns),
+            int(pre_stat.st_ino),
+        )
         ffprobe_exe = self._resolve_ffprobe_path(ffmpeg_path)
         if ffprobe_exe:
             res = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe, timeout=20)
@@ -1642,6 +1683,11 @@ class DownloadEngine:
                 raise ValueError(f"media integrity check failed: {err_detail or 'ffprobe failed'}")
             if not res.get("is_healthy", True):
                 raise ValueError("media integrity check failed: ffprobe reports unhealthy streams")
+            post_sig = self._file_probe_signature(final_file)
+            if post_sig is not None and post_sig == pre_sig:
+                self._tls._verified_probe = (post_sig, res)
+            return res
+        return None
 
     @staticmethod
     def _resolve_final_file(info, output_dir, started_at, target_ext):
@@ -2499,6 +2545,7 @@ class DownloadEngine:
 
     def process_url(self, url, settings):
         """Download and post-process one URL with the given flat settings dict."""
+        self._tls._verified_probe = None
         output_dir = settings.get("output_dir") or get_default_output_dir()
         os.makedirs(output_dir, exist_ok=True)
         is_audio = settings.get("format") == "audio"
@@ -3167,6 +3214,7 @@ class DownloadEngine:
             paused_flag = True
             raise
         finally:
+            self._tls._verified_probe = None
             _clear_job_ffmpeg_pids(job_track_id)
             self._remove_active_stat(stats_key)
             if staged_cookie_path and os.path.isfile(staged_cookie_path):
@@ -3235,8 +3283,10 @@ class DownloadEngine:
         self._log(f"[FORMAT] Final container target: {target_ext.upper()}")
         if final_file and os.path.isfile(final_file):
             try:
-                ffprobe_exe = self._resolve_ffprobe_path(settings.get("ffmpeg_path", ""))
-                probe = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe)
+                probe = self._take_verified_probe(final_file)
+                if probe is None:
+                    ffprobe_exe = self._resolve_ffprobe_path(settings.get("ffmpeg_path", ""))
+                    probe = self._call_probe_media_file(final_file, ffprobe_path=ffprobe_exe)
                 if isinstance(probe, dict) and probe.get("success"):
                     v_streams = probe.get("video_streams") or []
                     a_streams = probe.get("audio_streams") or []
