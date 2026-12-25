@@ -693,6 +693,31 @@ _APPLYING_THEME_DEPTH = 0
 _THEME_APPLY_GENERATION = 0
 
 
+def is_applying_theme() -> bool:
+    """Return ``True`` while ``apply_theme`` is actively batching Qt theme updates."""
+    return _APPLYING_THEME_DEPTH > 0
+
+
+def set_stylesheet_if_changed(target, stylesheet: str) -> bool:
+    """Apply *stylesheet* to a QApplication or QWidget only when it actually differs."""
+    if target is None:
+        return False
+    try:
+        from shiboken6 import isValid as _is_qt_valid
+
+        if not _is_qt_valid(target):
+            return False
+    except Exception:
+        pass
+    qss = str(stylesheet or "")
+    current = target.property("_ggu_applied_qss")
+    if current == qss and target.styleSheet() == qss:
+        return False
+    target.setProperty("_ggu_applied_qss", qss)
+    target.setStyleSheet(qss)
+    return True
+
+
 def _theme_palette_signature(tokens: dict) -> str:
     return (
         f"{_THEME_APPLY_GENERATION}|{tokens['bg']}|{tokens['panel_bg']}|{tokens['surface_2']}|"
@@ -709,9 +734,9 @@ def _set_palette_if_needed(widget, palette: QPalette, sig: str) -> None:
     widget.setPalette(palette)
 
 
-def sync_widget_tree_palettes(root, theme_data=None) -> None:
+def sync_widget_tree_palettes(root, theme_data=None, *, _force: bool = False) -> None:
     """Propagate active theme palettes to hidden/popup widgets (combos, views, menus)."""
-    if root is None or _APPLYING_THEME_DEPTH > 0:
+    if root is None or (_APPLYING_THEME_DEPTH > 0 and not _force):
         return
 
     from PySide6.QtWidgets import (
@@ -2245,7 +2270,38 @@ def build_stylesheet(
         """
 
 
-def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
+def _refresh_widget_tree_theme(widget, colors: dict[str, str]) -> None:
+    """Invoke ``refresh_theme`` (or ``_apply_theme_styles``) once per theme-aware subtree."""
+    if widget is None:
+        return
+    refresh = getattr(widget, "refresh_theme", None)
+    if callable(refresh):
+        try:
+            refresh(colors)
+        except TypeError:
+            refresh()
+        return
+    apply_styles = getattr(widget, "_apply_theme_styles", None)
+    if callable(apply_styles):
+        try:
+            apply_styles(colors)
+        except TypeError:
+            apply_styles()
+        return
+    for child in widget.children():
+        if hasattr(child, "findChildren"):
+            _refresh_widget_tree_theme(child, colors)
+
+
+def apply_theme(
+    application,
+    theme=None,
+    base_font_size=BASE_FONT_SIZE,
+    *,
+    ui_family: str | None = None,
+    _refresh_widgets: bool = True,
+    _skip_refresh_widgets=(),
+):
     """Apply palette, flat minimal stylesheet, and bundled font policy."""
     ensure_app_fonts_loaded(application)
     tokens = theme_palette_tokens(theme)
@@ -2254,33 +2310,69 @@ def apply_theme(application, theme=None, base_font_size=BASE_FONT_SIZE):
     global _APPLYING_THEME_DEPTH, _THEME_APPLY_GENERATION
     palette = _build_theme_palette(tokens)
     _THEME_APPLY_GENERATION += 1
+
+    try:
+        from shiboken6 import isValid as _is_qt_valid
+    except Exception:
+        def _is_qt_valid(_obj) -> bool:
+            return True
+
+    top_widgets = [w for w in application.topLevelWidgets() if _is_qt_valid(w)]
+    saved_updates: list[tuple[object, bool]] = []
+    for top_widget in top_widgets:
+        if hasattr(top_widget, "updatesEnabled") and hasattr(top_widget, "setUpdatesEnabled"):
+            try:
+                was_enabled = bool(top_widget.updatesEnabled())
+                saved_updates.append((top_widget, was_enabled))
+                if was_enabled:
+                    top_widget.setUpdatesEnabled(False)
+            except RuntimeError:
+                pass
+
     _APPLYING_THEME_DEPTH += 1
     try:
-        application.setPalette(palette)
+        app_pal_sig = _theme_palette_signature(tokens).split("|", 1)[1]
+        if application.property("_ggu_app_palette_sig") != app_pal_sig:
+            application.setProperty("_ggu_app_palette_sig", app_pal_sig)
+            application.setPalette(palette)
         application.setProperty("ggu_theme", deepcopy(colors))
         _ensure_popup_sync_filter(application)
 
         fz = _font_size(base_font_size)
         font = application.font()
-        ui_family = get_ui_font_family(font.family())
+        resolved_ui_family = ui_family or get_ui_font_family(font.family())
         mono_family = get_mono_font_family()
-        font.setFamily(ui_family)
-        font.setPointSize(fz)
-        application.setFont(font)
+        if font.family() != resolved_ui_family or font.pointSize() != fz:
+            font.setFamily(resolved_ui_family)
+            font.setPointSize(fz)
+            application.setFont(font)
 
-        application.setStyleSheet(
-            build_stylesheet(
-                colors,
-                base_font_size=fz,
-                ui_family=ui_family,
-                mono_family=mono_family,
-            )
+        qss = build_stylesheet(
+            colors,
+            base_font_size=fz,
+            ui_family=resolved_ui_family,
+            mono_family=mono_family,
         )
+        set_stylesheet_if_changed(application, qss)
+
+        for top_widget in top_widgets:
+            if _is_qt_valid(top_widget):
+                sync_widget_tree_palettes(top_widget, colors, _force=True)
     finally:
         _APPLYING_THEME_DEPTH = max(0, _APPLYING_THEME_DEPTH - 1)
-
-    for top_widget in application.topLevelWidgets():
-        sync_widget_tree_palettes(top_widget, colors)
+        try:
+            if _refresh_widgets:
+                skip_ids = {id(w) for w in _skip_refresh_widgets}
+                for top_widget in top_widgets:
+                    if _is_qt_valid(top_widget) and id(top_widget) not in skip_ids:
+                        _refresh_widget_tree_theme(top_widget, colors)
+        finally:
+            for top_widget, was_enabled in saved_updates:
+                if was_enabled and _is_qt_valid(top_widget):
+                    try:
+                        top_widget.setUpdatesEnabled(True)
+                    except RuntimeError:
+                        pass
 
 
 def apply_dark_theme(application, base_font_size=BASE_FONT_SIZE):

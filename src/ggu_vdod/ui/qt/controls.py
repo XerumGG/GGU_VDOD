@@ -44,6 +44,7 @@ from .theme import (
     MIN_FONT_SIZE,
     _contrast_ratio,
     app_font_tokens,
+    is_applying_theme,
     normalize_theme,
     sync_widget_tree_palettes,
     theme_palette_tokens,
@@ -597,9 +598,13 @@ class NavigationRail(QFrame):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 
@@ -1164,9 +1169,13 @@ class AdvancedOptionsDrawer(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 
@@ -1323,10 +1332,14 @@ class QueueRestoreBanner(QFrame):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.FontChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+                QEvent.Type.FontChange,
+            )
         ):
             self.refresh_theme()
 

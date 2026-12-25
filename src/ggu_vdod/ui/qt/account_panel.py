@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from ...auth.manager import AuthManager
 from ...auth.sanitizer import sanitize_log_text
 from .icons import themed_icon
-from .theme import _blend_hex, normalize_theme, theme_palette_tokens
+from .theme import _blend_hex, is_applying_theme, normalize_theme, theme_palette_tokens
 
 try:
     from shiboken6 import isValid as _is_qt_valid
@@ -87,9 +87,13 @@ class AddCredentialDialog(QDialog):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self._apply_theme_styles()
 
@@ -169,9 +173,13 @@ class AccountSessionWidget(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self._apply_theme_styles()
 

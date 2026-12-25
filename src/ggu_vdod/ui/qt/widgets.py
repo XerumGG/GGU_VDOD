@@ -19,7 +19,13 @@ from shiboken6 import isValid as _is_qt_valid
 from ...core.formatting import format_rate
 from ...core.version import PACKAGE_VERSION, STATUS_BUILD_LABEL
 from ...services.i18n import i18n, t
-from .theme import app_font_tokens, get_mono_font_family, normalize_theme, theme_palette_tokens
+from .theme import (
+    app_font_tokens,
+    get_mono_font_family,
+    is_applying_theme,
+    normalize_theme,
+    theme_palette_tokens,
+)
 
 logger = logging.getLogger(__name__)
 _detached_workers: list = []
@@ -401,23 +407,30 @@ class TransferStatusBar(QFrame):
                 target.update()
         self._update_text()
 
+    def refresh_theme(self, theme=None):
+        """Refresh fonts and indicator styles for the active theme."""
+        _ = theme
+        if getattr(self, "_applying_theme", False):
+            return
+        self._applying_theme = True
+        try:
+            self._apply_metric_font()
+            self._apply_separator_style()
+            active_job = not _is_idle_status(getattr(self, "_last_status", "Ready")) or getattr(self, "_last_pct", 0) > 0
+            self._apply_status_dot_style(active_job=active_job)
+        finally:
+            self._applying_theme = False
+
     def changeEvent(self, event):
         super().changeEvent(event)
-        if getattr(self, "_applying_theme", False):
+        if is_applying_theme() or getattr(self, "_applying_theme", False):
             return
         if event is not None and event.type() in (
             QEvent.Type.PaletteChange,
             QEvent.Type.ApplicationPaletteChange,
             QEvent.Type.FontChange,
         ):
-            self._applying_theme = True
-            try:
-                self._apply_metric_font()
-                self._apply_separator_style()
-                active_job = not _is_idle_status(getattr(self, "_last_status", "Ready")) or getattr(self, "_last_pct", 0) > 0
-                self._apply_status_dot_style(active_job=active_job)
-            finally:
-                self._applying_theme = False
+            self.refresh_theme()
 
     def _disconnect_i18n(self, *_args):
         """Disconnect the global i18n signal when shutting down or destroyed."""

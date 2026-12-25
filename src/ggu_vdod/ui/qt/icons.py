@@ -227,24 +227,45 @@ THEME_ICON_KEYS: dict[str, str] = {
 }
 
 
+_BRANDING_DIR_CACHE: dict[tuple[bool, str, str, str], Path] = {}
+
+
+def _branding_dir_cache_key() -> tuple[bool, str, str, str]:
+    frozen = bool(getattr(sys, "frozen", False))
+    meipass = str(getattr(sys, "_MEIPASS", "") or "") if frozen else ""
+    executable = str(sys.executable or "") if frozen else ""
+    return (frozen, meipass, executable, str(get_app_dir()))
+
+
 def get_branding_dir() -> Path:
     """Resolve ``assets/branding`` in both source and frozen PyInstaller modes."""
+    key = _branding_dir_cache_key()
+    cached = _BRANDING_DIR_CACHE.get(key)
+    if cached is not None and cached.is_dir():
+        return cached
+
     candidates: list[Path] = []
-    if getattr(sys, "frozen", False):
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            candidates.append(Path(meipass) / "assets" / "branding")
-        exe_dir = Path(os.path.dirname(os.path.abspath(sys.executable)))
+    if key[0]:
+        if key[1]:
+            candidates.append(Path(key[1]) / "assets" / "branding")
+        exe_dir = Path(os.path.dirname(os.path.abspath(key[2])))
         candidates.append(exe_dir / "_internal" / "assets" / "branding")
         candidates.append(exe_dir / "assets" / "branding")
 
-    candidates.append(Path(get_app_dir()) / "assets" / "branding")
+    candidates.append(Path(key[3]) / "assets" / "branding")
     candidates.append(Path(__file__).resolve().parents[4] / "assets" / "branding")
 
     for candidate in candidates:
         if candidate.is_dir():
+            _BRANDING_DIR_CACHE[key] = candidate
             return candidate
     return candidates[0]
+
+
+@lru_cache(maxsize=256)
+def _get_asset_path_cached(branding_dir_str: str, segments: tuple[str, ...]) -> Path | None:
+    candidate = Path(branding_dir_str).joinpath(*segments)
+    return candidate if candidate.is_file() else None
 
 
 def get_asset_path(*parts: str) -> Path | None:
@@ -262,8 +283,8 @@ def get_asset_path(*parts: str) -> Path | None:
             segments.append(seg)
     if not segments:
         return None
-    candidate = get_branding_dir().joinpath(*segments)
-    return candidate if candidate.is_file() else None
+    branding_dir = get_branding_dir()
+    return _get_asset_path_cached(str(branding_dir), tuple(segments))
 
 
 def is_os_light_taskbar() -> bool:
@@ -348,12 +369,55 @@ def _apply_svg_replacements(
     return svg_text
 
 
+@lru_cache(maxsize=256)
+def _resolve_template_key_cached(branding_dir_str: str, norm_rel: str) -> str:
+    asset_path = get_asset_path(norm_rel)
+    if asset_path is not None:
+        return str(asset_path)
+    if norm_rel in _BUILTIN_SVG_TEMPLATES:
+        return f"builtin://{norm_rel}"
+    return ""
+
+
+def _resolve_template_key(norm_rel: str) -> str:
+    if not norm_rel:
+        return ""
+    return _resolve_template_key_cached(str(get_branding_dir()), norm_rel)
+
+
 @lru_cache(maxsize=128)
 def _read_svg_template_cached(path_str: str) -> str:
     if path_str.startswith("builtin://"):
         key = path_str[len("builtin://"):]
         return _BUILTIN_SVG_TEMPLATES[key]
     return Path(path_str).read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=256)
+def _template_used_tokens(path_str: str) -> tuple[str, ...]:
+    """Return the exact replacement tokens referenced by the SVG template."""
+    raw_svg = _read_svg_template_cached(path_str)
+    tokens: list[str] = []
+    if "currentColor" in raw_svg:
+        tokens.append("currentColor")
+    if "{{" in raw_svg:
+        import re as _re
+
+        for match in _re.findall(r"\{\{[A-Z0-9_]+\}\}", raw_svg):
+            if match not in tokens:
+                tokens.append(match)
+    return tuple(sorted(tokens))
+
+
+def _minimal_repl_key(
+    path_str: str,
+    replacements: dict[str, str],
+) -> tuple[tuple[str, str], ...]:
+    try:
+        used = _template_used_tokens(path_str)
+    except (OSError, UnicodeDecodeError):
+        return tuple(sorted(replacements.items()))
+    return tuple((tok, replacements[tok]) for tok in used if tok in replacements)
 
 
 @lru_cache(maxsize=512)
@@ -396,10 +460,75 @@ def _render_svg_pixmap_cached(
     return pixmap
 
 
+@lru_cache(maxsize=512)
+def _themed_icon_cached(
+    norm_rel: str,
+    template_key: str,
+    size: int,
+    repl_key: tuple[tuple[str, str], ...],
+) -> QIcon:
+    icon = QIcon()
+    for dpr in (1.0, 2.0):
+        try:
+            pm = _render_svg_pixmap_cached(
+                norm_rel,
+                template_key,
+                size,
+                size,
+                dpr,
+                repl_key,
+            )
+        except _SvgRenderFallback:
+            pm = _load_raster_pixmap(_raster_fallback_candidates(norm_rel, False), size, size, dpr)
+        if not pm.isNull():
+            icon.addPixmap(pm)
+    return icon
+
+
+@lru_cache(maxsize=256)
+def _themed_svg_qss_path_cached(
+    template_key: str,
+    stem: str,
+    repl_key: tuple[tuple[str, str], ...],
+) -> str:
+    try:
+        raw_svg = _read_svg_template_cached(template_key)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Failed to read SVG asset %s: %s", template_key, exc)
+        return ""
+    svg_text = _apply_svg_replacements(raw_svg, repl_key)
+    if not svg_text:
+        return ""
+
+    digest = hashlib.sha256(svg_text.encode("utf-8")).hexdigest()[:16]
+    out_dir = Path(tempfile.gettempdir()) / "ggu_vdod_qss_icons"
+    out_path = out_dir / f"{stem}_{digest}.svg"
+    try:
+        if not out_path.is_file():
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(svg_text, encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Failed to write themed QSS SVG %s: %s", out_path, exc)
+        return ""
+    return out_path.as_posix()
+
+
+_WINDOW_ICON_CACHE: dict[tuple[str, tuple[tuple[str, str], ...]], QIcon] = {}
+_TRAY_ICON_CACHE: dict[tuple[str, str, bool, tuple[tuple[str, str], ...]], QIcon] = {}
+
+
 def clear_icon_caches() -> None:
-    """Clear cached SVG templates and rendered pixmaps."""
+    """Clear cached branding paths, SVG templates, QSS paths, pixmaps, and icons."""
+    _BRANDING_DIR_CACHE.clear()
+    _get_asset_path_cached.cache_clear()
+    _resolve_template_key_cached.cache_clear()
     _read_svg_template_cached.cache_clear()
+    _template_used_tokens.cache_clear()
     _render_svg_pixmap_cached.cache_clear()
+    _themed_icon_cached.cache_clear()
+    _themed_svg_qss_path_cached.cache_clear()
+    _WINDOW_ICON_CACHE.clear()
+    _TRAY_ICON_CACHE.clear()
 
 
 def render_svg_string(
@@ -411,16 +540,13 @@ def render_svg_string(
 ) -> str:
     """Load an SVG under ``assets/branding`` and apply theme token replacements."""
     norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
-    asset_path = get_asset_path(rel_path)
-    if asset_path is not None:
-        try:
-            svg_text = _read_svg_template_cached(str(asset_path))
-        except (OSError, UnicodeDecodeError) as exc:
-            logger.warning("Failed to read SVG asset %s: %s", asset_path, exc)
-            return ""
-    elif norm_rel in _BUILTIN_SVG_TEMPLATES:
-        svg_text = _read_svg_template_cached(f"builtin://{norm_rel}")
-    else:
+    template_key = _resolve_template_key(norm_rel)
+    if not template_key:
+        return ""
+    try:
+        svg_text = _read_svg_template_cached(template_key)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Failed to read SVG asset %s: %s", template_key, exc)
         return ""
 
     replacements = theme_svg_replacements(theme, color=color, light_taskbar=light_taskbar)
@@ -484,19 +610,14 @@ def render_svg_pixmap(
 
     if QSvgRenderer is not None:
         norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
-        asset_path = get_asset_path(rel_path)
-        template_key = (
-            str(asset_path)
-            if asset_path is not None
-            else (f"builtin://{norm_rel}" if norm_rel in _BUILTIN_SVG_TEMPLATES else "")
-        )
+        template_key = _resolve_template_key(norm_rel)
         if template_key:
             replacements = theme_svg_replacements(
                 theme,
                 color=color,
                 light_taskbar=resolved_light,
             )
-            repl_key = tuple(sorted(replacements.items()))
+            repl_key = _minimal_repl_key(template_key, replacements)
             try:
                 cached = _render_svg_pixmap_cached(
                     norm_rel,
@@ -541,21 +662,13 @@ def themed_svg_qss_path(
     rel_path, stem = _resolve_icon_rel_path(name)
     if not rel_path:
         return ""
-    svg_text = render_svg_string(rel_path, theme=theme, color=color)
-    if not svg_text:
+    norm_rel = rel_path.replace("\\", "/").strip("/")
+    template_key = _resolve_template_key(norm_rel)
+    if not template_key:
         return ""
-
-    digest = hashlib.sha256(svg_text.encode("utf-8")).hexdigest()[:16]
-    out_dir = Path(tempfile.gettempdir()) / "ggu_vdod_qss_icons"
-    out_path = out_dir / f"{stem}_{digest}.svg"
-    try:
-        if not out_path.is_file():
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(svg_text, encoding="utf-8")
-    except OSError as exc:
-        logger.warning("Failed to write themed QSS SVG %s: %s", out_path, exc)
-        return ""
-    return out_path.as_posix()
+    replacements = theme_svg_replacements(theme, color=color, light_taskbar=False)
+    repl_key = _minimal_repl_key(template_key, replacements)
+    return _themed_svg_qss_path_cached(template_key, stem, repl_key)
 
 
 def themed_icon(
@@ -569,13 +682,25 @@ def themed_icon(
     rel_path, _stem = _resolve_icon_rel_path(icon_name)
     if not rel_path:
         return QIcon()
+    target_size = max(1, int(size))
+    norm_rel = rel_path.replace("\\", "/").strip("/")
+    if QSvgRenderer is not None:
+        template_key = _resolve_template_key(norm_rel)
+        if template_key:
+            replacements = theme_svg_replacements(
+                theme,
+                color=color,
+                light_taskbar=False,
+            )
+            repl_key = _minimal_repl_key(template_key, replacements)
+            return QIcon(_themed_icon_cached(norm_rel, template_key, target_size, repl_key))
 
     icon = QIcon()
     for dpr in (1.0, 2.0):
         pm = render_svg_pixmap(
             rel_path,
-            size,
-            size,
+            target_size,
+            target_size,
             theme=theme,
             color=color,
             light_taskbar=False,
@@ -588,15 +713,30 @@ def themed_icon(
 
 def app_window_icon(theme=None) -> QIcon:
     """Return a multi-size application ``QIcon`` with ``icon.ico``/PNG fallbacks."""
-    icon = QIcon()
-    if QSvgRenderer is not None and get_asset_path("svg", "app_logo.svg") is not None:
-        for sz in _WINDOW_ICON_SIZES:
-            pm = render_svg_pixmap("svg/app_logo.svg", sz, sz, theme=theme, dpr=1.0)
-            if not pm.isNull():
-                icon.addPixmap(pm)
-    if not icon.isNull():
-        return icon
+    if QSvgRenderer is not None:
+        template_key = _resolve_template_key("svg/app_logo.svg")
+        if template_key and not template_key.startswith("builtin://"):
+            replacements = theme_svg_replacements(theme, light_taskbar=False)
+            repl_key = _minimal_repl_key(template_key, replacements)
+            cache_key = (template_key, repl_key)
+            cached = _WINDOW_ICON_CACHE.get(cache_key)
+            if cached is not None:
+                return QIcon(cached)
+            icon = QIcon()
+            for sz in _WINDOW_ICON_SIZES:
+                try:
+                    pm = _render_svg_pixmap_cached("svg/app_logo.svg", template_key, sz, sz, 1.0, repl_key)
+                    if not pm.isNull():
+                        icon.addPixmap(pm)
+                except _SvgRenderFallback:
+                    pass
+            if not icon.isNull():
+                if len(_WINDOW_ICON_CACHE) >= 32:
+                    _WINDOW_ICON_CACHE.clear()
+                _WINDOW_ICON_CACHE[cache_key] = icon
+                return QIcon(icon)
 
+    icon = QIcon()
     ico_path = get_asset_path("icon.ico")
     if ico_path is not None:
         ico_icon = QIcon(str(ico_path))
@@ -664,22 +804,30 @@ def tray_status_icon(
     resolved_light = is_os_light_taskbar() if light_taskbar is None else bool(light_taskbar)
     rel_path = f"svg/tray_{normalized}.svg"
 
-    icon = QIcon()
-    if QSvgRenderer is not None and get_asset_path(rel_path) is not None:
-        for sz in _TRAY_ICON_SIZES:
-            pm = render_svg_pixmap(
-                rel_path,
-                sz,
-                sz,
-                theme=theme,
-                light_taskbar=resolved_light,
-                dpr=1.0,
-            )
-            if not pm.isNull():
-                icon.addPixmap(pm)
-    if not icon.isNull():
-        return icon
+    if QSvgRenderer is not None:
+        template_key = _resolve_template_key(rel_path)
+        if template_key and not template_key.startswith("builtin://"):
+            replacements = theme_svg_replacements(theme, light_taskbar=resolved_light)
+            repl_key = _minimal_repl_key(template_key, replacements)
+            cache_key = (normalized, template_key, resolved_light, repl_key)
+            cached = _TRAY_ICON_CACHE.get(cache_key)
+            if cached is not None:
+                return QIcon(cached)
+            icon = QIcon()
+            for sz in _TRAY_ICON_SIZES:
+                try:
+                    pm = _render_svg_pixmap_cached(rel_path, template_key, sz, sz, 1.0, repl_key)
+                    if not pm.isNull():
+                        icon.addPixmap(pm)
+                except _SvgRenderFallback:
+                    pass
+            if not icon.isNull():
+                if len(_TRAY_ICON_CACHE) >= 64:
+                    _TRAY_ICON_CACHE.clear()
+                _TRAY_ICON_CACHE[cache_key] = icon
+                return QIcon(icon)
 
+    icon = QIcon()
     candidates = _raster_fallback_candidates(rel_path, resolved_light)
     for sz in _TRAY_ICON_SIZES:
         pm = _load_raster_pixmap(candidates, sz, sz, 1.0)

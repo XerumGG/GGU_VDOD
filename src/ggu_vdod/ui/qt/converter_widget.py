@@ -99,6 +99,7 @@ from .queue_log_panel import QueueAndLogPanel
 from .theme import (
     app_font_tokens,
     get_mono_font_family,
+    is_applying_theme,
     normalize_theme,
     sync_widget_tree_palettes,
     theme_palette_tokens,
@@ -1097,6 +1098,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._device_pool = QThreadPool(self)
         self._device_pool.setMaxThreadCount(1)
         self._device_cancel_event = threading.Event()
+        self._device_probe_gen = 0
         self._detected_devices: tuple[ComputeDevice, ...] = get_cached_compute_devices()
         self._devices_probed: bool = bool(self._detected_devices)
         self._selected_device_id: str = "auto"
@@ -1894,26 +1896,43 @@ class ConverterWorkspaceWidget(QWidget):
     # --- Async GPU/CPU Device Detection & Combo Wiring ---
 
     def _start_device_probe(self) -> None:
+        self._device_cancel_event.set()
+        self._device_cancel_event = threading.Event()
+        self._device_probe_gen += 1
+        probe_gen = self._device_probe_gen
         runnable = DeviceDetectRunnable(
             ffmpeg_path=get_default_ffmpeg_path() or "",
             force_refresh=False,
             cancel_event=self._device_cancel_event,
             parent=self,
         )
-        runnable.signals.ready.connect(self._on_devices_detected)
-        runnable.signals.failed.connect(self._on_device_detect_failed)
+        runnable.signals.ready.connect(
+            lambda devices, g=probe_gen: self._on_devices_detected(devices, _probe_gen=g)
+        )
+        runnable.signals.failed.connect(
+            lambda err, g=probe_gen: self._on_device_detect_failed(err, _probe_gen=g)
+        )
         self._device_pool.start(runnable)
 
-    def _on_devices_detected(self, devices: object) -> None:
+    def _on_devices_detected(self, devices: object, *, _probe_gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
+        if _probe_gen is not None:
+            if _probe_gen != self._device_probe_gen:
+                return
+        else:
+            # Direct caller override: invalidate and cancel any in-flight probe.
+            self._device_probe_gen += 1
+            self._device_cancel_event.set()
         self._detected_devices = tuple(devices) if isinstance(devices, (list, tuple)) else ()
         self._devices_probed = True
         self._populate_device_combo()
         self._update_route_and_actions()
 
-    def _on_device_detect_failed(self, err: str) -> None:
+    def _on_device_detect_failed(self, err: str, *, _probe_gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
+            return
+        if _probe_gen is not None and _probe_gen != self._device_probe_gen:
             return
         logger.debug("Async compute device probe failed: %s", err)
         self._devices_probed = True
@@ -3232,9 +3251,13 @@ class ConverterWorkspaceWidget(QWidget):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 

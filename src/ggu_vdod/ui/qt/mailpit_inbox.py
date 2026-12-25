@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from ...auth.mailpit import MailpitClient, is_staging_domain
 from ...auth.manager import extract_domain
 from .icons import themed_icon
-from .theme import _blend_hex, app_font_tokens, normalize_theme, theme_palette_tokens
+from .theme import _blend_hex, app_font_tokens, is_applying_theme, normalize_theme, theme_palette_tokens
 from .widgets import detach_running_worker
 
 try:
@@ -144,9 +144,13 @@ class MailpitTestInboxWidget(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self._apply_theme_styles()
 

@@ -78,7 +78,6 @@ from ...core.constants import (
 )
 from ...core.ingest import extract_urls_from_file, extract_urls_from_text
 from ...core.pacing import normalize_batch_pacing
-from ...core.plan_preview import build_download_plan
 from ...core.playlist_filter import normalize_shorts_filter
 from ...core.power_actions import (
     execute_power_action,
@@ -102,16 +101,11 @@ from ...core.url_utils import detect_platform_label, normalize_and_dedupe_urls
 from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...download.model import DownloadJob, JobStatus
 from ...preview.metadata import download_thumbnail_bytes
-from ...preview.service import fetch_preview
 from ...services.cookies import inspect_netscape_cookie_file
-from .account_panel import AccountSessionWidget
 from .account_popover import AccountPopover, UpgradeOrSignInDialog
 from ...auth.models import AccountTier, GateDecision
 from ...auth.service import get_auth_service
 from .clipboard_watcher import SmartClipboardWatcher
-from .command_palette import CommandPalette
-from .converter_widget import ConverterWorkspaceWidget
-from .images_widget import ImagesWorkspaceWidget
 from .queue_log_panel import QueueAndLogPanel
 from .controls import (
     AdvancedOptionsDrawer,
@@ -122,7 +116,6 @@ from .controls import (
     _escape_qt_amp,
 )
 from .frameless import CustomTitleBar, FramelessMainWindow
-from .mailpit_inbox import MailpitTestInboxWidget
 from .playlist_picker_dialog import PlaylistPickerDialog
 from .dialogs import (
     AboutDialog, BatchRecoveryDialog, DeepMediaInspectorDialog, DownloadPlanDialog,
@@ -136,7 +129,7 @@ from ...services.power import SleepInhibitor
 from .icons import app_window_icon, media_placeholder_pixmap, themed_icon, tray_status_icon
 from .theme import (
     BASE_FONT_SIZE, THEME_PRESETS, _contrast_ratio, apply_theme, build_incognito_theme,
-    normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
+    normalize_theme, set_stylesheet_if_changed, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
@@ -255,6 +248,8 @@ class PreviewWorker(QThread):
         from ...auth.sanitizer import sanitize_log_text
 
         try:
+            from ...preview.service import fetch_preview
+
             preview = fetch_preview(self.url, self.browser, self.cookies_file, self.proxy)
             if not isinstance(preview, dict) or not preview:
                 raise RuntimeError("Preview extractor returned no metadata.")
@@ -397,11 +392,20 @@ class FormatListWorker(QThread):
 
 
 
-from ...download.engine import (
-    DownloadEngine,
-    expand_playlist_urls,
-    kill_own_ffmpeg_children as _kill_own_ffmpeg_children,
-)
+def _kill_own_ffmpeg_children():
+    """Lazily invoke ``download.engine.kill_own_ffmpeg_children`` without startup/close import cost."""
+    if "ggu_vdod.download.engine" not in sys.modules:
+        return None
+    from ...download.engine import kill_own_ffmpeg_children
+
+    return kill_own_ffmpeg_children()
+
+
+def expand_playlist_urls(*args, **kwargs):
+    """Lazily invoke ``download.engine.expand_playlist_urls`` without startup import cost."""
+    from ...download.engine import expand_playlist_urls as _expand_playlist_urls
+
+    return _expand_playlist_urls(*args, **kwargs)
 
 
 class QtDownloadWorker(QThread):
@@ -453,6 +457,8 @@ class QtDownloadWorker(QThread):
             worker.queue_snapshot_updated.emit(snap_list)
             if worker._caller_on_queue_snapshot is not None:
                 worker._caller_on_queue_snapshot(jobs)
+
+        from ...download.engine import DownloadEngine
 
         class _Engine(DownloadEngine):
             def _on_item_started(self, url, index, total):
@@ -958,6 +964,13 @@ class QtMainWindow(FramelessMainWindow):
         self._background_tasks_paused = False
         self._deferred_update_check = False
         self._theme_transition_overlay = None
+        self._account_widget = None
+        self._test_inbox_widget = None
+        self._converter_widget = None
+        self._images_widget = None
+        self._lazy_placeholders: dict[int, QWidget] = {}
+        self._dirty_theme_pages: set[int] = set()
+        self._dirty_locale_pages: set[int] = set()
         self._build_account_header_pill()
         self._build_private_mode_header_button()
 
@@ -1099,10 +1112,12 @@ class QtMainWindow(FramelessMainWindow):
         pop = getattr(self, "_account_popover", None)
         if pop is not None and pop.isVisible():
             pop.refresh_from_service()
-        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "sync_auth_tier"):
-            self.converter_widget.sync_auth_tier()
-        if hasattr(self, "images_widget") and hasattr(self.images_widget, "sync_auth_tier"):
-            self.images_widget.sync_auth_tier()
+        conv = getattr(self, "_converter_widget", None)
+        if conv is not None and hasattr(conv, "sync_auth_tier"):
+            conv.sync_auth_tier()
+        imgs = getattr(self, "_images_widget", None)
+        if imgs is not None and hasattr(imgs, "sync_auth_tier"):
+            imgs.sync_auth_tier()
 
     def _refresh_account_pill_theme(self, theme=None) -> None:
         rail = getattr(self, "nav_rail", None)
@@ -1368,10 +1383,12 @@ class QtMainWindow(FramelessMainWindow):
             self._update_dock_counts()
             self._private_queue_urls.clear()
 
-        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "clear_private_session_state"):
-            self.converter_widget.clear_private_session_state()
-        if hasattr(self, "images_widget") and hasattr(self.images_widget, "clear_private_session_state"):
-            self.images_widget.clear_private_session_state()
+        conv = getattr(self, "_converter_widget", None)
+        if conv is not None and hasattr(conv, "clear_private_session_state"):
+            conv.clear_private_session_state()
+        imgs = getattr(self, "_images_widget", None)
+        if imgs is not None and hasattr(imgs, "clear_private_session_state"):
+            imgs.clear_private_session_state()
 
     def _sync_private_mode_ui(self, theme=None) -> None:
         is_private = self._is_private_mode()
@@ -1422,7 +1439,8 @@ class QtMainWindow(FramelessMainWindow):
                 btn.setMinimumSize(0, 28)
                 btn.setMaximumSize(16777215, 28)
                 btn.setFixedHeight(28)
-                btn.setStyleSheet(
+                set_stylesheet_if_changed(
+                    btn,
                     "QToolButton#PrivateModePillBtn {"
                     " background: rgba(155, 123, 255, 0.22); color: #F3E8FF;"
                     " border: 1px solid #9B7BFF; border-radius: 7px;"
@@ -1446,7 +1464,8 @@ class QtMainWindow(FramelessMainWindow):
                 btn.setText("")
                 btn.setIcon(themed_icon("incognito", theme=resolved, color=fg, size=16))
                 btn.setFixedSize(32, 28)
-                btn.setStyleSheet(
+                set_stylesheet_if_changed(
+                    btn,
                     f"QToolButton#PrivateModePillBtn {{"
                     f" background: {bg}; color: {fg};"
                     f" border: 1px solid {border_col}; border-radius: 7px;"
@@ -1893,16 +1912,13 @@ class QtMainWindow(FramelessMainWindow):
         layout.addLayout(top_bento_row, 1)
         self.content_scroll.setWidget(scroll_content)
 
-        # Stacked pages + compatibility tab adapter
-        self.account_widget = AccountSessionWidget(self)
-        self.test_inbox_widget = MailpitTestInboxWidget(self)
-        self.converter_widget = ConverterWorkspaceWidget(self)
-        self.images_widget = ImagesWorkspaceWidget(self)
+        # Stacked pages + lazy placeholders (indices 1..4 mount on first visit/access)
         self.page_stack.addWidget(self.content_scroll)
-        self.page_stack.addWidget(self.account_widget)
-        self.page_stack.addWidget(self.test_inbox_widget)
-        self.page_stack.addWidget(self.converter_widget)
-        self.page_stack.addWidget(self.images_widget)
+        for idx in (1, 2, 3, 4):
+            placeholder = QWidget(self.page_stack)
+            placeholder.setObjectName(f"LazyPagePlaceholder_{idx}")
+            self._lazy_placeholders[idx] = placeholder
+            self.page_stack.addWidget(placeholder)
 
         self.main_tab_widget = _PageStackTabAdapter(self, self.page_stack, self.nav_rail)
         self.main_tab_widget.setTabText(0, t("nav.home", "Downloader Queue"))
@@ -1910,14 +1926,6 @@ class QtMainWindow(FramelessMainWindow):
         self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
         self.main_tab_widget.setTabText(3, t("nav.converter", "Converter"))
         self.main_tab_widget.setTabText(4, t("nav.images", "Images"))
-
-        self.account_widget.session_count_changed.connect(self.nav_rail.set_session_count)
-        self.test_inbox_widget.server_status_changed.connect(self.nav_rail.set_mailpit_online)
-        self.converter_widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
-        self.converter_widget.device_changed.connect(self._on_converter_device_changed)
-        self.images_widget.discovered_count_changed.connect(self.nav_rail.set_images_count)
-        if hasattr(self.account_widget, "table"):
-            self.nav_rail.set_session_count(self.account_widget.table.rowCount())
 
         # 32px Status Bar
         self.transfer_status = TransferStatusBar(self)
@@ -3252,8 +3260,8 @@ class QtMainWindow(FramelessMainWindow):
             self.split_chapters_check.setChecked(bool(self._config.get("split_chapters", False)))
             self.force_reencode_check.setChecked(bool(self._config.get("force_reencode", False)))
             self.clean_sidecars_check.setChecked(self._config.get("clean_sidecars", True))
-            if hasattr(self, "converter_widget"):
-                self.converter_widget.set_selected_device_id(
+            if self._converter_widget is not None:
+                self._converter_widget.set_selected_device_id(
                     self._config.get("converter_device", "auto")
                 )
         finally:
@@ -3390,16 +3398,24 @@ class QtMainWindow(FramelessMainWindow):
         dot = getattr(self, "_ffmpeg_status_dot", None)
         if ready:
             self.ffmpeg_status_label.setText(f"{t('drawer.ffmpeg_using', 'Using FFmpeg')}: {path}")
-            self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['success']}; font-weight: 500;")
+            set_stylesheet_if_changed(
+                self.ffmpeg_status_label, f"color: {tokens['success']}; font-weight: 500;"
+            )
             if dot is not None:
-                dot.setStyleSheet(f"background: {tokens['success']}; border-radius: 4px; border: none;")
+                set_stylesheet_if_changed(
+                    dot, f"background: {tokens['success']}; border-radius: 4px; border: none;"
+                )
         else:
             self.ffmpeg_status_label.setText(
                 f"{t('drawer.ffmpeg_missing', 'FFmpeg not detected')} — system PATH will be used."
             )
-            self.ffmpeg_status_label.setStyleSheet(f"color: {tokens['warning']}; font-weight: 500;")
+            set_stylesheet_if_changed(
+                self.ffmpeg_status_label, f"color: {tokens['warning']}; font-weight: 500;"
+            )
             if dot is not None:
-                dot.setStyleSheet(f"background: {tokens['warning']}; border-radius: 4px; border: none;")
+                set_stylesheet_if_changed(
+                    dot, f"background: {tokens['warning']}; border-radius: 4px; border: none;"
+                )
         if hasattr(self, "nav_rail"):
             self.nav_rail.set_ffmpeg_ready(ready)
 
@@ -3590,8 +3606,8 @@ class QtMainWindow(FramelessMainWindow):
             "filename_pattern": self.pattern_input.text().strip(),
             "clean_sidecars": self.clean_sidecars_check.isChecked(),
             "converter_device": (
-                self.converter_widget.selected_device_id()
-                if hasattr(self, "converter_widget")
+                self._converter_widget.selected_device_id()
+                if self._converter_widget is not None
                 else str(self._config.get("converter_device", "auto") or "auto")
             ),
             "key_bindings": dict(self._config.get("key_bindings", DEFAULT_KEY_BINDINGS)),
@@ -3732,8 +3748,8 @@ class QtMainWindow(FramelessMainWindow):
         # Never switch active tab away from Images while user is on Images tab
         on_images_tab = (
             hasattr(self, "page_stack")
-            and hasattr(self, "images_widget")
-            and self.page_stack.currentWidget() is self.images_widget
+            and self._images_widget is not None
+            and self.page_stack.currentWidget() is self._images_widget
         )
         if not on_images_tab:
             self.set_active_page(0)
@@ -3802,6 +3818,151 @@ class QtMainWindow(FramelessMainWindow):
     def _scaled_font_size(self):
         return self._clamp_font_size(round(self.base_font_size * self.zoom_percent / 100.0))
 
+    def _replace_lazy_page(self, index: int, widget: QWidget) -> None:
+        old = self.page_stack.widget(index)
+        if old is widget:
+            return
+        was_current = self.page_stack.currentIndex() == index
+        self.page_stack.insertWidget(index, widget)
+        if old is not None:
+            self.page_stack.removeWidget(old)
+            old.deleteLater()
+        self._lazy_placeholders.pop(index, None)
+        if was_current:
+            self.page_stack.setCurrentIndex(index)
+
+    def _apply_mounted_page_state(self, index: int, widget: QWidget) -> None:
+        active_theme = self._active_theme_colors()
+        self._set_widget_private_mode(widget, self._is_private_mode())
+        app = QApplication.instance()
+        if app is not None:
+            widget.setLayoutDirection(app.layoutDirection())
+        if hasattr(widget, "retranslate_ui"):
+            widget.retranslate_ui()
+        if hasattr(widget, "refresh_theme"):
+            widget.refresh_theme(active_theme)
+        sync_widget_tree_palettes(widget, active_theme)
+        self._dirty_theme_pages.discard(index)
+        self._dirty_locale_pages.discard(index)
+
+    def _flush_dirty_page_state(self, index: int, widget: QWidget) -> None:
+        if index in self._dirty_locale_pages:
+            self._dirty_locale_pages.discard(index)
+            app = QApplication.instance()
+            if app is not None:
+                widget.setLayoutDirection(app.layoutDirection())
+            if hasattr(widget, "retranslate_ui"):
+                widget.retranslate_ui()
+        if index in self._dirty_theme_pages:
+            self._dirty_theme_pages.discard(index)
+            active_theme = self._active_theme_colors()
+            self._set_widget_private_mode(widget, self._is_private_mode())
+            if hasattr(widget, "refresh_theme"):
+                widget.refresh_theme(active_theme)
+            sync_widget_tree_palettes(widget, active_theme)
+
+    def _mounted_lazy_pages(self) -> tuple[tuple[int, QWidget | None], ...]:
+        return (
+            (1, self._account_widget),
+            (2, self._test_inbox_widget),
+            (3, self._converter_widget),
+            (4, self._images_widget),
+        )
+
+    def _ensure_account_widget(self):
+        if self._account_widget is None:
+            from .account_panel import AccountSessionWidget
+
+            widget = AccountSessionWidget(self)
+            self._account_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(1, widget)
+            if hasattr(self, "nav_rail"):
+                widget.session_count_changed.connect(self.nav_rail.set_session_count)
+                if hasattr(widget, "table"):
+                    self.nav_rail.set_session_count(widget.table.rowCount())
+            self._apply_mounted_page_state(1, widget)
+        else:
+            self._flush_dirty_page_state(1, self._account_widget)
+        return self._account_widget
+
+    def _ensure_test_inbox_widget(self):
+        if self._test_inbox_widget is None:
+            from .mailpit_inbox import MailpitTestInboxWidget
+
+            widget = MailpitTestInboxWidget(self)
+            self._test_inbox_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(2, widget)
+            if hasattr(self, "nav_rail"):
+                widget.server_status_changed.connect(self.nav_rail.set_mailpit_online)
+            self._apply_mounted_page_state(2, widget)
+        else:
+            self._flush_dirty_page_state(2, self._test_inbox_widget)
+        return self._test_inbox_widget
+
+    def _ensure_converter_widget(self):
+        if self._converter_widget is None:
+            from .converter_widget import ConverterWorkspaceWidget
+
+            widget = ConverterWorkspaceWidget(self)
+            self._converter_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(3, widget)
+            if hasattr(self, "nav_rail"):
+                widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
+            widget.device_changed.connect(self._on_converter_device_changed)
+            widget.set_selected_device_id(self._config.get("converter_device", "auto"))
+            if hasattr(widget, "sync_auth_tier"):
+                widget.sync_auth_tier()
+            self._apply_mounted_page_state(3, widget)
+        else:
+            self._flush_dirty_page_state(3, self._converter_widget)
+        return self._converter_widget
+
+    def _ensure_images_widget(self):
+        if self._images_widget is None:
+            from .images_widget import ImagesWorkspaceWidget
+
+            widget = ImagesWorkspaceWidget(self)
+            self._images_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(4, widget)
+            if hasattr(self, "nav_rail"):
+                widget.discovered_count_changed.connect(self.nav_rail.set_images_count)
+            if hasattr(widget, "sync_auth_tier"):
+                widget.sync_auth_tier()
+            self._apply_mounted_page_state(4, widget)
+        else:
+            self._flush_dirty_page_state(4, self._images_widget)
+        return self._images_widget
+
+    def _ensure_page_widget(self, idx: int) -> None:
+        if idx == 1:
+            self._ensure_account_widget()
+        elif idx == 2:
+            self._ensure_test_inbox_widget()
+        elif idx == 3:
+            self._ensure_converter_widget()
+        elif idx == 4:
+            self._ensure_images_widget()
+
+    @property
+    def account_widget(self):
+        return self._ensure_account_widget()
+
+    @property
+    def test_inbox_widget(self):
+        return self._ensure_test_inbox_widget()
+
+    @property
+    def converter_widget(self):
+        return self._ensure_converter_widget()
+
+    @property
+    def images_widget(self):
+        return self._ensure_images_widget()
+
     def set_active_page(self, page_or_index):
         """Switch the stacked workspace page and keep NavigationRail synced."""
         if not hasattr(self, "page_stack"):
@@ -3816,6 +3977,7 @@ class QtMainWindow(FramelessMainWindow):
         if count <= 0:
             return
         idx = max(0, min(count - 1, idx))
+        self._ensure_page_widget(idx)
         if self.page_stack.currentIndex() != idx:
             self.page_stack.setCurrentIndex(idx)
         if hasattr(self, "nav_rail"):
@@ -4470,6 +4632,8 @@ class QtMainWindow(FramelessMainWindow):
         pill = getattr(self, "plan_pill_btn", None)
         if pill is None:
             return
+        from ...core.plan_preview import build_download_plan
+
         plan = build_download_plan(
             self._settings_from_ui(),
             preview_meta=self._current_preview_meta(),
@@ -4746,6 +4910,8 @@ class QtMainWindow(FramelessMainWindow):
             handler()
 
     def _show_command_palette(self) -> None:
+        from .command_palette import CommandPalette
+
         dlg = CommandPalette(
             self._build_command_palette_items(),
             on_execute=self._execute_command_palette_item,
@@ -4899,6 +5065,8 @@ class QtMainWindow(FramelessMainWindow):
 
         if hasattr(self, "title_bar"):
             self.title_bar.refresh_theme(resolved_theme)
+        if hasattr(self, "update_banner") and hasattr(self.update_banner, "refresh_theme"):
+            self.update_banner.refresh_theme(resolved_theme)
         if hasattr(self, "nav_rail"):
             self.nav_rail.refresh_theme(resolved_theme)
         if hasattr(self, "advanced_drawer"):
@@ -4907,10 +5075,18 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_restore_banner.refresh_theme(resolved_theme)
         if hasattr(self, "queue_log_panel"):
             self.queue_log_panel.refresh_theme(resolved_theme)
-        if hasattr(self, "converter_widget"):
-            self.converter_widget.refresh_theme(resolved_theme)
-        if hasattr(self, "images_widget"):
-            self.images_widget.refresh_theme(resolved_theme)
+        if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "refresh_theme"):
+            self.transfer_status.refresh_theme(resolved_theme)
+        current_idx = self.page_stack.currentIndex() if hasattr(self, "page_stack") else 0
+        for page_idx, page_widget in self._mounted_lazy_pages():
+            if page_widget is None:
+                continue
+            if page_idx == current_idx:
+                if hasattr(page_widget, "refresh_theme"):
+                    page_widget.refresh_theme(resolved_theme)
+                self._dirty_theme_pages.discard(page_idx)
+            else:
+                self._dirty_theme_pages.add(page_idx)
         self._refresh_private_mode_theme(resolved_theme)
         self._sync_quality_combo_badges(resolved_theme)
 
@@ -4919,7 +5095,7 @@ class QtMainWindow(FramelessMainWindow):
         )
         mode_frame = getattr(self, "_mode_switch_frame", None)
         if mode_frame is not None:
-            mode_frame.setStyleSheet(f"QFrame#{mode_frame.objectName()} {{ {seg_qss} }}")
+            set_stylesheet_if_changed(mode_frame, f"QFrame#{mode_frame.objectName()} {{ {seg_qss} }}")
 
         retry_has_failed = (
             hasattr(self, "queue_retry_btn")
@@ -5021,39 +5197,59 @@ class QtMainWindow(FramelessMainWindow):
             if not tray_menu_icon.isNull():
                 self.minimize_to_tray_menu_act.setIcon(tray_menu_icon)
 
+    def refresh_theme(self, theme=None) -> None:
+        """Refresh window icons and visible child widgets without re-entering apply_theme."""
+        base_theme = normalize_theme(self._config.get("theme_colors") if theme is None else theme)
+        resolved = (
+            build_incognito_theme(base_theme)
+            if (theme is None and self._is_private_mode())
+            else base_theme
+        )
+        self._refresh_themed_icons(resolved)
+        if hasattr(self, "title_bar"):
+            self.title_bar.set_current_theme_name(
+                theme_name(normalize_theme(self._config.get("theme_colors")))
+            )
+        if getattr(self, "_showing_preview_placeholder", False) and hasattr(self, "preview_image"):
+            target = self._target_preview_size()
+            self.preview_image.setFixedSize(target)
+            self.preview_image.setPixmap(
+                media_placeholder_pixmap(target.width(), target.height(), theme=resolved)
+            )
+            self.preview_image.setText("")
+        self._refresh_tray_appearance(resolved)
+        if hasattr(self, "clipboard_watcher"):
+            self.clipboard_watcher.refresh_theme(resolved)
+        if hasattr(self, "ffmpeg_status_label"):
+            self._update_ffmpeg_status_label()
+        self._refresh_queue_status_colors()
+
     def _apply_ui_theme(self):
         """Apply the saved colors and one proportional font scale to all Qt widgets."""
         app = QApplication.instance()
         if not app:
             return
         scaled_size = self._scaled_font_size()
-        font = QFont(self.font_family, scaled_size)
-        app.setFont(font)
         base_theme = normalize_theme(self._config.get("theme_colors"))
         theme = build_incognito_theme(base_theme) if self._is_private_mode() else base_theme
-        apply_theme(app, theme, base_font_size=scaled_size)
-        self.setFont(app.font())
-        self._refresh_themed_icons(theme)
-        if hasattr(self, "title_bar"):
-            self.title_bar.set_current_theme_name(theme_name(base_theme))
-        if getattr(self, "_showing_preview_placeholder", False) and hasattr(self, "preview_image"):
-            target = self._target_preview_size()
-            self.preview_image.setFixedSize(target)
-            self.preview_image.setPixmap(
-                media_placeholder_pixmap(target.width(), target.height(), theme=theme)
+        was_updates_enabled = self.updatesEnabled()
+        if was_updates_enabled:
+            self.setUpdatesEnabled(False)
+        try:
+            apply_theme(
+                app,
+                theme,
+                base_font_size=scaled_size,
+                ui_family=self.font_family,
+                _skip_refresh_widgets=(self,),
             )
-            self.preview_image.setText("")
-        self._refresh_tray_appearance(theme)
-        if hasattr(self, "clipboard_watcher"):
-            self.clipboard_watcher.refresh_theme(theme)
-        if hasattr(self, "ffmpeg_status_label"):
-            self._update_ffmpeg_status_label()
-        if hasattr(self, "converter_widget"):
-            self.converter_widget.refresh_theme(theme)
-        if hasattr(self, "images_widget"):
-            self.images_widget.refresh_theme(theme)
-        self._refresh_queue_status_colors()
-        sync_widget_tree_palettes(self, theme)
+            app_font = app.font()
+            if self.font().family() != app_font.family() or self.font().pointSize() != app_font.pointSize():
+                self.setFont(app_font)
+            self.refresh_theme(theme)
+        finally:
+            if was_updates_enabled:
+                self.setUpdatesEnabled(True)
 
     def _apply_key_bindings(self, bindings):
         sequence_map = {
@@ -5173,10 +5369,10 @@ class QtMainWindow(FramelessMainWindow):
 
     def _new_link_list(self):
         current = self.page_stack.currentWidget() if hasattr(self, "page_stack") else None
-        if current is getattr(self, "images_widget", None):
-            self.images_widget.clear_workspace()
-        elif current is getattr(self, "converter_widget", None):
-            self.converter_widget.clear_workspace()
+        if self._images_widget is not None and current is self._images_widget:
+            self._images_widget.clear_workspace()
+        elif self._converter_widget is not None and current is self._converter_widget:
+            self._converter_widget.clear_workspace()
         else:
             if hasattr(self, "_preview_timer"):
                 self._preview_timer.stop()
@@ -7548,8 +7744,7 @@ class QtMainWindow(FramelessMainWindow):
         elif result == ErrorAlertDialog.RESULT_CHANGE_DIR:
             self._choose_output_folder()
         elif result == ErrorAlertDialog.RESULT_AUTH_SETUP:
-            if hasattr(self, "account_widget"):
-                self.set_active_page(self.account_widget)
+            self.set_active_page(1)
         elif result == ErrorAlertDialog.RESULT_FFMPEG_BROWSE:
             if hasattr(self, "advanced_drawer"):
                 self.advanced_drawer.open_drawer(tab_index=2)
@@ -7640,7 +7835,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("account_widget", "test_inbox_widget", "converter_widget", "images_widget", "transfer_status", "_account_popover"):
+        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "transfer_status", "_account_popover"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
@@ -8594,10 +8789,19 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "queue_restore_banner") and hasattr(self.queue_restore_banner, "retranslate_ui"):
             self.queue_restore_banner.retranslate_ui()
 
-        if hasattr(self, "converter_widget") and hasattr(self.converter_widget, "retranslate_ui"):
-            self.converter_widget.retranslate_ui()
-        if hasattr(self, "images_widget") and hasattr(self.images_widget, "retranslate_ui"):
-            self.images_widget.retranslate_ui()
+        current_idx = self.page_stack.currentIndex() if hasattr(self, "page_stack") else 0
+        app_dir = QApplication.instance().layoutDirection() if QApplication.instance() is not None else None
+        for page_idx, page_widget in self._mounted_lazy_pages():
+            if page_widget is None:
+                continue
+            if page_idx == current_idx:
+                if app_dir is not None:
+                    page_widget.setLayoutDirection(app_dir)
+                if hasattr(page_widget, "retranslate_ui"):
+                    page_widget.retranslate_ui()
+                self._dirty_locale_pages.discard(page_idx)
+            else:
+                self._dirty_locale_pages.add(page_idx)
 
         # Navigation Rail & Adapter Tabs
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):

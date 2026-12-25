@@ -74,6 +74,7 @@ from .theme import (
     _blend_hex,
     _contrast_ratio,
     app_font_tokens,
+    is_applying_theme,
     normalize_theme,
     sync_widget_tree_palettes,
     theme_palette_tokens,
@@ -784,9 +785,13 @@ class _ImageZoomDialog(QDialog):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 
@@ -2609,9 +2614,13 @@ class ImagesWorkspaceWidget(QWidget):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 

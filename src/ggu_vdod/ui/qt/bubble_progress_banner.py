@@ -37,6 +37,7 @@ from .icons import themed_icon
 from .theme import (
     MIN_FONT_SIZE,
     app_font_tokens,
+    is_applying_theme,
     normalize_theme,
     theme_palette_tokens,
 )
@@ -397,9 +398,13 @@ class BubbleProgressBanner(QFrame):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 

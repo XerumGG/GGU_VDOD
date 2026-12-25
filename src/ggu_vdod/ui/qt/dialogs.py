@@ -26,13 +26,12 @@ from ...core.constants import (
     SCROLL_SPEED_MAX, SCROLL_SPEED_MIN, UPDATE_COMPONENTS, clamp_scroll_speed,
 )
 from ...core.error_diagnostics import TechnicalDetails, diagnose_error
-from ...core.plan_preview import DownloadPlan, build_download_plan
 from ...core.power_actions import execute_power_action, normalize_post_queue_action
 from ...core.version import DEVELOPMENT_BUILD_LABEL, PACKAGE_VERSION
 from .icons import app_logo_pixmap, app_window_icon, themed_icon
 from .theme import (
-    THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, get_mono_font_family, is_valid_theme_color,
-    normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
+    THEME_COLOR_FIELDS, THEME_PRESETS, app_font_tokens, get_mono_font_family, is_applying_theme,
+    is_valid_theme_color, normalize_theme, sync_widget_tree_palettes, theme_name, theme_palette_tokens,
 )
 from .widgets import detach_running_worker
 
@@ -92,6 +91,8 @@ def _set_label_themed_icon(
 
 
 def _is_theme_change_event(event) -> bool:
+    if is_applying_theme():
+        return False
     return event is not None and event.type() in (
         QEvent.Type.PaletteChange,
         QEvent.Type.ApplicationPaletteChange,
@@ -3449,11 +3450,12 @@ class DownloadPlanDialog(QDialog):
 
     def __init__(self, config: dict | None, preview_meta: dict | None = None, parent=None):
         super().__init__(parent)
+        from ...core.plan_preview import build_download_plan
         from ...services.i18n import t
 
         self._config = dict(config or {})
         self._preview_meta = dict(preview_meta) if isinstance(preview_meta, dict) else None
-        self._plan: DownloadPlan = build_download_plan(
+        self._plan = build_download_plan(
             self._config,
             self._preview_meta,
             include_secrets=False,
@@ -3466,7 +3468,7 @@ class DownloadPlanDialog(QDialog):
         self._build_ui()
 
     @property
-    def current_plan(self) -> DownloadPlan:
+    def current_plan(self):
         """Return the currently rendered DownloadPlan snapshot."""
         return self._plan
 
@@ -3608,6 +3610,8 @@ class DownloadPlanDialog(QDialog):
         self.redacted_badge.setVisible(bool(self._plan.has_redacted_secrets))
 
     def _on_include_secrets_toggled(self, checked: bool):
+        from ...core.plan_preview import build_download_plan
+
         self._plan = build_download_plan(
             self._config,
             self._preview_meta,

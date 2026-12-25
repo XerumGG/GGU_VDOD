@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPropertyAnimation, QRect, Q
 from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QLabel, QVBoxLayout, QWidget
 
-from .theme import theme_palette_tokens
+from .theme import is_applying_theme, theme_palette_tokens
 
 
 class SmoothAnimatedToolTip(QFrame):
@@ -102,7 +102,8 @@ class SmoothAnimatedToolTip(QFrame):
     def changeEvent(self, event):
         super().changeEvent(event)
         if (
-            not getattr(self, "_applying_theme", False)
+            not is_applying_theme()
+            and not getattr(self, "_applying_theme", False)
             and event is not None
             and event.type() in (
                 QEvent.Type.PaletteChange,

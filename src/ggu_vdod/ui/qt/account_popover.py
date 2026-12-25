@@ -29,6 +29,7 @@ from .icons import themed_icon
 from .theme import (
     _blend_hex,
     app_font_tokens,
+    is_applying_theme,
     normalize_theme,
     sync_widget_tree_palettes,
     theme_palette_tokens,
@@ -309,11 +310,18 @@ class UpgradeOrSignInDialog(QDialog):
         finally:
             self._applying_theme = False
 
+    def refresh_theme(self, theme=None) -> None:
+        self.apply_theme(theme)
+
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.apply_theme()
 
@@ -791,11 +799,18 @@ class AccountPopover(QFrame):
         finally:
             self._applying_theme = False
 
+    def refresh_theme(self, theme=None) -> None:
+        self.apply_theme(theme)
+
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.apply_theme()
 

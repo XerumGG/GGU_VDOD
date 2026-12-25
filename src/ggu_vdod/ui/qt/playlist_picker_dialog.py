@@ -39,6 +39,7 @@ from ...services.i18n import t
 from .theme import (
     app_font_tokens,
     get_mono_font_family,
+    is_applying_theme,
     normalize_theme,
     sync_widget_tree_palettes,
     theme_palette_tokens,
@@ -630,9 +631,13 @@ class PlaylistPickerDialog(QDialog):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self._apply_theme_styles()
 

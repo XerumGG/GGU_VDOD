@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from ...auth.sanitizer import sanitize_log_text
 from ...services.i18n import i18n, t
 from .icons import themed_icon
+from .theme import is_applying_theme
 
 
 def _escape_qt_amp(text: str) -> str:
@@ -227,10 +228,14 @@ class UpdateBanner(QFrame):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.FontChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+                QEvent.Type.FontChange,
+            )
         ):
             self._apply_theme_styles()
 

@@ -25,7 +25,7 @@ from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from qframelesswindow.utils import toggleMaxState
 
 from .icons import app_logo_pixmap, themed_icon
-from .theme import THEME_PRESETS, normalize_theme, sync_widget_tree_palettes, theme_palette_tokens
+from .theme import THEME_PRESETS, is_applying_theme, normalize_theme, sync_widget_tree_palettes, theme_palette_tokens
 
 if sys.platform == "win32":
     from ctypes.wintypes import MSG
@@ -215,9 +215,13 @@ class CustomTitleBar(TitleBarBase):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
+        if (
+            not is_applying_theme()
+            and event is not None
+            and event.type() in (
+                QEvent.Type.PaletteChange,
+                QEvent.Type.ApplicationPaletteChange,
+            )
         ):
             self.refresh_theme()
 
