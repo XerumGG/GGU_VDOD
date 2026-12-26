@@ -162,7 +162,7 @@ def test_verify_encoded_output_streams_deletes_zero_video_output(tmp_path):
     proc_result = MagicMock(returncode=0, stdout=payload, stderr=b"")
 
     with (
-        patch("ggu_vdod.config.paths.get_default_ffprobe_path", return_value=str(fake_ffprobe)),
+        patch("ggu_vdod.services.probe.get_default_ffprobe_path", return_value=str(fake_ffprobe)),
         patch("ggu_vdod.conversion.options.subprocess.run", return_value=proc_result),
     ):
         with pytest.raises(PostProcessingError, match="video_streams=0"):
