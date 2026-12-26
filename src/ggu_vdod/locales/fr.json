@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#142 Version de développement : v0.5.0",
+    "dev_build": "#154 Version de développement : v0.5.0",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
