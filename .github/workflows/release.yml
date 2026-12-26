@@ -123,6 +123,9 @@ jobs:
           PYTHONPATH: src
         run: python -m pytest tests -q
 
+      - name: Prepare public sign-in configuration
+        run: python scripts/prepare_release_config.py
+
       - name: Build GGU_VDOD app folder
         run: pyinstaller --clean -y GGU_VDOD.spec
 

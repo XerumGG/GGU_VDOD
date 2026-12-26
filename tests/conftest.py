@@ -1,6 +1,22 @@
 """Global pytest fixtures ensuring tests never read or mutate live user config/data."""
 
+import os
+
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _retain_qt_application():
+    """Keep the Qt application alive across function-scoped widget fixtures.
+
+    Qt does not support repeatedly destroying and recreating QApplication in one
+    process. A strong session reference also keeps cached Qt resources valid.
+    """
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    application = QApplication.instance() or QApplication([])
+    yield application
 
 
 @pytest.fixture(autouse=True)
