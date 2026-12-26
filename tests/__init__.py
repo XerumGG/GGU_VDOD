@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 def _cleanup_qt_widgets(delete_tooltip=False):
     try:
+        from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QApplication
         from ggu_vdod.ui.qt.tooltip import SmoothAnimatedToolTip
     except Exception:
@@ -24,13 +25,24 @@ def _cleanup_qt_widgets(delete_tooltip=False):
             if type(widget).__name__ == "SmoothAnimatedToolTip" and not delete_tooltip:
                 widget.hide()
                 continue
-            widget.close()
+            try:
+                app.removeEventFilter(widget)
+            except RuntimeError:
+                pass
+            force_close = getattr(widget, "force_close", None)
+            if callable(force_close):
+                force_close()
+            else:
+                widget.close()
             widget.deleteLater()
         except RuntimeError:
             pass
     if delete_tooltip:
         SmoothAnimatedToolTip._instance = None
+    deferred = int(QEvent.Type.DeferredDelete)
+    app.sendPostedEvents(None, deferred)
     app.processEvents()
+    app.sendPostedEvents(None, deferred)
     app.processEvents()
 
 

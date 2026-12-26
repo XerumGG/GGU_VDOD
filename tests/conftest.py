@@ -44,5 +44,11 @@ def _isolate_default_appdata(monkeypatch, tmp_path):
     reset_auth_service_for_tests(unlocked=True)
     reset_domain_pacer()
     yield
+    try:
+        from tests import _cleanup_qt_widgets
+
+        _cleanup_qt_widgets(delete_tooltip=False)
+    except Exception:
+        pass
     reset_domain_pacer()
     reset_auth_service_for_tests(unlocked=True)

@@ -7804,6 +7804,10 @@ class QtMainWindow(FramelessMainWindow):
 
         app = QApplication.instance()
         if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except RuntimeError:
+                pass
             saved = getattr(self, "_saved_quit_on_last_window_closed", None)
             if saved is not None:
                 app.setQuitOnLastWindowClosed(bool(saved))

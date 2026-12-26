@@ -397,6 +397,7 @@ class SmartClipboardWatcher(QObject):
         self._debounce_timer.setInterval(max(50, int(debounce_ms)))
         self._debounce_timer.timeout.connect(self._process_clipboard)
 
+        self._owns_toast = toast is None
         self.toast = toast if toast is not None else ClipboardQuickQueueToast()
         self.toast.queue_requested.connect(self.queue_requested.emit)
         self.toast.download_requested.connect(self.download_requested.emit)
@@ -513,3 +514,5 @@ class SmartClipboardWatcher(QObject):
         if _is_qt_valid(self.toast):
             self.toast.stop()
             self.toast.close()
+            if getattr(self, "_owns_toast", False):
+                self.toast.deleteLater()
