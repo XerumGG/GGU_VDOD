@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Media Downloader & Converter",
-    "dev_build": "#160 Development build : v0.5.0",
+    "dev_build": "#161 Development build : v0.5.1",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
