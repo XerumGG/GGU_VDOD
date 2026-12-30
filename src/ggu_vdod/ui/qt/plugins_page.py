@@ -7,8 +7,16 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics, QPainter, QPixmap, QTextLayout
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QDesktopServices,
+    QFontMetrics,
+    QPainter,
+    QPixmap,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,6 +28,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
@@ -27,6 +36,9 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyleOptionButton,
+    QStylePainter,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -92,6 +104,15 @@ _STAGE_KEYS: dict[str, tuple[str, str]] = {
     "failed": ("plugins.stage_failed", "Install failed"),
 }
 
+_CATEGORY_KEYS: dict[str, tuple[str, str]] = {
+    "media": ("plugins.cat_media", "Media"),
+    "documents": ("plugins.cat_documents", "Documents"),
+    "network": ("plugins.cat_network", "Network"),
+    "tools": ("plugins.cat_tools", "Tools"),
+    "utilities": ("plugins.cat_utilities", "Utilities"),
+    "general": ("plugins.cat_general", "General"),
+}
+
 
 def format_bytes_human(num_bytes: int | float) -> str:
     """Format byte counts concisely for cards and storage tables."""
@@ -155,7 +176,56 @@ def _stage_label(stage: str) -> str:
 
 
 def _category_label(category: str) -> str:
-    return str(category or "").strip().replace("_", " ").title() or "General"
+    norm = str(category or "").strip().lower() or "general"
+    entry = _CATEGORY_KEYS.get(norm)
+    if entry is not None:
+        return t(entry[0], entry[1])
+    return norm.replace("_", " ").title() or t("plugins.cat_general", "General")
+
+
+def _format_progress_stage(progress: PluginInstallProgress | None) -> str:
+    if progress is None:
+        return _stage_label("resolving")
+    stage_txt = _stage_label(progress.stage)
+    if progress.stage == "downloading_deps" and progress.dep_progress is not None:
+        return f"{stage_txt} ({progress.dep_progress.dep_id})"
+    return stage_txt
+
+
+def _compute_progress_pct(progress: PluginInstallProgress | None) -> float | None:
+    """Return 0..100 progress percentage, or None when indeterminate."""
+    if progress is None:
+        return None
+    if progress.total_bytes > 0 and progress.downloaded_bytes >= 0:
+        return max(0.0, min(100.0, 100.0 * progress.downloaded_bytes / progress.total_bytes))
+    if progress.stage == "ready":
+        return 100.0
+    if progress.stage in ("verifying_plugin", "activating"):
+        return 92.0
+    return None
+
+
+def _compute_installed_size_bytes(
+    manifest: PluginManifest,
+    record: InstalledPluginRecord | None,
+) -> int:
+    """Compute installed plugin size on disk (falling back to manifest.size_bytes)."""
+    if record is not None and record.install_path:
+        root = Path(record.install_path)
+        if root.is_dir():
+            total = 0
+            try:
+                for path in root.rglob("*"):
+                    if path.is_file() and not path.is_symlink():
+                        try:
+                            total += path.stat().st_size
+                        except OSError:
+                            continue
+                if total > 0:
+                    return total
+            except OSError:
+                pass
+    return max(0, int(manifest.size_bytes or 0))
 
 
 def _resolve_plugin_icon_pixmap(
@@ -214,17 +284,180 @@ def _resolve_plugin_icon_pixmap(
     return fallback
 
 
-class _TwoLineElidedLabel(QLabel):
-    """Multi-line label clamped to exactly 2 lines with trailing ellipsis and RTL support."""
+class _SingleLineElidedLabel(QLabel):
+    """Single-line label that elides overflow without expanding minimumSizeHint."""
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self._full_text = str(text or "")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._update_fixed_height()
+        self.setMinimumWidth(0)
 
     def setText(self, text: str) -> None:
         self._full_text = str(text or "")
+        super().setText(self._full_text)
+        self.setToolTip(self._full_text)
+        self.update()
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, max(16, hint.height()))
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(min(hint.width(), 220), max(16, hint.height()))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        rect = self.contentsRect()
+        avail_w = max(8, rect.width())
+        fm = QFontMetrics(self.font())
+        is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        elided = fm.elidedText(self._full_text, Qt.TextElideMode.ElideRight, avail_w)
+        align = (Qt.AlignmentFlag.AlignRight if is_rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
+        painter.drawText(rect, int(align), elided)
+
+
+class _ElidedLinkButton(QPushButton):
+    """Flat link button that elides long URLs visually without pushing parent card width."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, max(20, hint.height()))
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(min(hint.width(), 280), max(20, hint.height()))
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        icon_extra = (self.iconSize().width() + 8) if not self.icon().isNull() else 0
+        avail_w = max(24, self.contentsRect().width() - icon_extra - 4)
+        opt.text = QFontMetrics(self.font()).elidedText(
+            self.text(), Qt.TextElideMode.ElideMiddle, avail_w
+        )
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, opt)
+
+
+class _FlowLayout(QLayout):
+    """Wrapping flow layout for capability pills with RTL mirroring support."""
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 6):
+        super().__init__(parent)
+        self.setContentsMargins(margin, margin, margin, margin)
+        self._spacing = max(0, int(spacing))
+        self._items: list = []
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        if eff.width() <= 0:
+            eff.setWidth(200)
+        is_rtl = (
+            self.parentWidget() is not None
+            and self.parentWidget().layoutDirection() == Qt.LayoutDirection.RightToLeft
+        )
+        rows: list[list[tuple[object, QSize]]] = []
+        cur_row: list[tuple[object, QSize]] = []
+        cur_w = 0
+        for item in self._items:
+            sz = item.sizeHint()
+            next_w = sz.width() if not cur_row else cur_w + self._spacing + sz.width()
+            if cur_row and next_w > eff.width():
+                rows.append(cur_row)
+                cur_row = [(item, sz)]
+                cur_w = sz.width()
+            else:
+                cur_row.append((item, sz))
+                cur_w = next_w
+        if cur_row:
+            rows.append(cur_row)
+
+        y = eff.y()
+        for row in rows:
+            row_h = max(sz.height() for _, sz in row)
+            if not test_only:
+                if is_rtl:
+                    x = eff.right() + 1
+                    for item, sz in row:
+                        x -= sz.width()
+                        item.setGeometry(QRect(QPoint(x, y), sz))
+                        x -= self._spacing
+                else:
+                    x = eff.x()
+                    for item, sz in row:
+                        item.setGeometry(QRect(QPoint(x, y), sz))
+                        x += sz.width() + self._spacing
+            y += row_h + self._spacing
+        total_h = (y - self._spacing - rect.y() + m.bottom()) if rows else (m.top() + m.bottom())
+        return max(0, total_h)
+
+
+class _TwoLineElidedLabel(QLabel):
+    """Multi-line label clamped to exactly 2 lines with trailing ellipsis and RTL support."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._full_text = self._normalize(text)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        self._update_fixed_height()
+
+    @staticmethod
+    def _normalize(text: str) -> str:
+        return " ".join(str(text or "").splitlines()).strip()
+
+    def setText(self, text: str) -> None:
+        self._full_text = self._normalize(text)
         super().setText(self._full_text)
         self.setToolTip(self._full_text)
         self._update_fixed_height()
@@ -232,6 +465,12 @@ class _TwoLineElidedLabel(QLabel):
 
     def fullText(self) -> str:
         return self._full_text
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.height())
+
+    def sizeHint(self) -> QSize:
+        return QSize(200, self.height())
 
     def _update_fixed_height(self) -> None:
         fm = QFontMetrics(self.font())
@@ -256,6 +495,10 @@ class _TwoLineElidedLabel(QLabel):
         align = (Qt.AlignmentFlag.AlignRight if is_rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignTop
 
         layout = QTextLayout(self._full_text, self.font())
+        opt = QTextOption()
+        opt.setTextDirection(self.layoutDirection())
+        opt.setAlignment(align)
+        layout.setTextOption(opt)
         layout.beginLayout()
         line1 = layout.createLine()
         lines: list[str] = []
@@ -432,9 +675,8 @@ class PluginCard(QFrame):
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header_row.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.title_label = QLabel(self)
+        self.title_label = _SingleLineElidedLabel("", self)
         self.title_label.setObjectName("PluginCardTitle")
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header_row.addWidget(self.title_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.status_pill = QLabel(self)
@@ -444,7 +686,7 @@ class PluginCard(QFrame):
         root.addLayout(header_row)
 
         # Metadata line: Category · Surface · Version / Net size
-        self.meta_label = QLabel(self)
+        self.meta_label = _SingleLineElidedLabel("", self)
         self.meta_label.setObjectName("PluginCardMeta")
         root.addWidget(self.meta_label)
 
@@ -631,25 +873,11 @@ class PluginCard(QFrame):
                 self.install_btn.setEnabled(not self._is_installed)
 
     def update_install_progress(self, progress: PluginInstallProgress | None) -> None:
-        if progress is None:
-            self.install_stage_label.setText(_stage_label("resolving"))
-            self.install_progress.setRange(0, 0)
-            return
-        stage_txt = _stage_label(progress.stage)
-        if progress.stage == "downloading_deps" and progress.dep_progress is not None:
-            stage_txt = f"{stage_txt} ({progress.dep_progress.dep_id})"
-        self.install_stage_label.setText(stage_txt)
-
-        if progress.total_bytes > 0 and progress.downloaded_bytes >= 0:
-            pct = int(max(0, min(100, round(100.0 * progress.downloaded_bytes / progress.total_bytes))))
+        self.install_stage_label.setText(_format_progress_stage(progress))
+        pct = _compute_progress_pct(progress)
+        if pct is not None:
             self.install_progress.setRange(0, 100)
-            self.install_progress.setValue(pct)
-        elif progress.stage in ("ready",):
-            self.install_progress.setRange(0, 100)
-            self.install_progress.setValue(100)
-        elif progress.stage in ("verifying_plugin", "activating"):
-            self.install_progress.setRange(0, 100)
-            self.install_progress.setValue(92)
+            self.install_progress.setValue(int(round(pct)))
         else:
             self.install_progress.setRange(0, 0)
 
@@ -692,6 +920,7 @@ class PluginsPage(QWidget):
         self._explore_cards: dict[str, PluginCard] = {}
         self._install_workers: dict[str, PluginInstallWorker] = {}
         self._last_progress: dict[str, PluginInstallProgress] = {}
+        self._last_install_errors: dict[str, str] = {}
         self._grid_columns: int = 2
         self._applying_theme = False
         self._i18n_connected = False
@@ -931,11 +1160,15 @@ class PluginsPage(QWidget):
         title_pill_row.setSpacing(8)
         self.details_title_label = QLabel("", hero)
         self.details_title_label.setObjectName("sectionTitle")
+        self.details_title_label.setWordWrap(True)
+        self.details_title_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         self.details_tier_pill = QLabel("", hero)
         self.details_tier_pill.setObjectName("PluginPill")
-        title_pill_row.addWidget(self.details_title_label)
-        title_pill_row.addWidget(self.details_tier_pill)
-        title_pill_row.addStretch(1)
+        self.details_tier_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        title_pill_row.addWidget(self.details_title_label, 1)
+        title_pill_row.addWidget(self.details_tier_pill, 0, Qt.AlignmentFlag.AlignTop)
         hero_title_col.addLayout(title_pill_row)
 
         self.details_meta_label = QLabel("", hero)
@@ -943,11 +1176,10 @@ class PluginsPage(QWidget):
         self.details_meta_label.setWordWrap(True)
         hero_title_col.addWidget(self.details_meta_label)
 
-        self.details_repo_btn = QPushButton("", hero)
+        self.details_repo_btn = _ElidedLinkButton("", hero)
         self.details_repo_btn.setObjectName("PluginsRepoBtn")
         self.details_repo_btn.setFlat(True)
         self.details_repo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.details_repo_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.details_repo_btn.clicked.connect(self._open_details_repo)
         hero_title_col.addWidget(self.details_repo_btn)
 
@@ -1069,9 +1301,7 @@ class PluginsPage(QWidget):
 
         self.details_caps_container = QWidget(cap_card)
         self.details_caps_container.setStyleSheet("background: transparent;")
-        self.details_caps_layout = QHBoxLayout(self.details_caps_container)
-        self.details_caps_layout.setContentsMargins(0, 0, 0, 0)
-        self.details_caps_layout.setSpacing(6)
+        self.details_caps_layout = _FlowLayout(self.details_caps_container, margin=0, spacing=6)
         cap_vbox.addWidget(self.details_caps_container)
         body_vbox.addWidget(cap_card)
 
@@ -1200,7 +1430,13 @@ class PluginsPage(QWidget):
             if card is None:
                 card = self._create_card("installed")
                 self._installed_cards[rec.id] = card
-            card.bind(manifest, record=rec, is_installed=True, net_size_bytes=0, theme=resolved_theme)
+            card.bind(
+                manifest,
+                record=rec,
+                is_installed=True,
+                net_size_bytes=_compute_installed_size_bytes(manifest, rec),
+                theme=resolved_theme,
+            )
 
         for stale_id in list(self._installed_cards.keys()):
             if stale_id not in valid_installed_ids:
@@ -1375,13 +1611,39 @@ class PluginsPage(QWidget):
     def _toggle_plugin(self, plugin_id: str, enabled: bool) -> None:
         try:
             if enabled:
-                self._host.activate(plugin_id)
+                ok = self._host.activate(plugin_id)
+                if not ok:
+                    rec = self._host.get_record(plugin_id)
+                    if rec is not None and rec.last_error:
+                        first_line = str(rec.last_error).splitlines()[0]
+                        self._set_feedback(first_line)
+                else:
+                    self._set_feedback("")
             else:
                 self._host.deactivate(plugin_id)
         except Exception as exc:
             self._set_feedback(str(exc))
         self.refresh_data()
         self.plugins_mutated.emit()
+
+    def _emit_active_install_status(self, plugin_id: str, progress: PluginInstallProgress | None) -> None:
+        manifest = self._host.get_manifest(plugin_id)
+        display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
+        pct = _compute_progress_pct(progress)
+        stage_text = _format_progress_stage(progress)
+        status_text = t("plugins.status_installing", "Installing {name}: {stage}").format(
+            name=display_name,
+            stage=stage_text,
+        )
+        self.install_status_changed.emit(status_text, float(pct if pct is not None else 0.0), True)
+
+    def _emit_post_completion_status(self, final_text: str, final_pct: float) -> None:
+        """Keep status bar active if other plugin installs are still running."""
+        if self._install_workers:
+            remaining_id = next(iter(self._install_workers.keys()))
+            self._emit_active_install_status(remaining_id, self._last_progress.get(remaining_id))
+            return
+        self.install_status_changed.emit(final_text, final_pct, False)
 
     def start_install(self, plugin_id: str) -> None:
         if not plugin_id:
@@ -1390,8 +1652,7 @@ class PluginsPage(QWidget):
         if existing is not None and existing.isRunning():
             return
 
-        manifest = self._host.get_manifest(plugin_id)
-        display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
+        self._last_install_errors.pop(plugin_id, None)
 
         worker = PluginInstallWorker(self._host, plugin_id, auto_enable=True, parent=self)
         worker.progress_updated.connect(self._on_install_progress)
@@ -1405,17 +1666,10 @@ class PluginsPage(QWidget):
         if explore_card is not None:
             explore_card.set_installing(True, self._last_progress[plugin_id])
         if self._current_details_id == plugin_id and self.view_stack.currentIndex() == 1:
-            self._sync_details_install_ui(plugin_id)
+            self._populate_details(plugin_id)
 
         self.active_installs_changed.emit(self.active_install_count())
-        self.install_status_changed.emit(
-            t("plugins.status_installing", "Installing {name}: {stage}").format(
-                name=display_name,
-                stage=_stage_label("resolving"),
-            ),
-            0.0,
-            True,
-        )
+        self._emit_active_install_status(plugin_id, self._last_progress[plugin_id])
         worker.start()
 
     def cancel_install(self, plugin_id: str) -> None:
@@ -1431,26 +1685,7 @@ class PluginsPage(QWidget):
         if self._current_details_id == plugin_id and self.view_stack.currentIndex() == 1:
             self._sync_details_install_ui(plugin_id)
 
-        manifest = self._host.get_manifest(plugin_id)
-        display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
-        pct = 0.0
-        if progress.total_bytes > 0:
-            pct = max(0.0, min(100.0, 100.0 * progress.downloaded_bytes / progress.total_bytes))
-        elif progress.stage == "verifying_plugin":
-            pct = 90.0
-        elif progress.stage == "activating":
-            pct = 95.0
-        elif progress.stage == "ready":
-            pct = 100.0
-
-        self.install_status_changed.emit(
-            t("plugins.status_installing", "Installing {name}: {stage}").format(
-                name=display_name,
-                stage=_stage_label(progress.stage),
-            ),
-            pct,
-            True,
-        )
+        self._emit_active_install_status(plugin_id, progress)
 
     def _cleanup_install_worker(self, plugin_id: str) -> None:
         worker = self._install_workers.pop(plugin_id, None)
@@ -1462,40 +1697,40 @@ class PluginsPage(QWidget):
         self.active_installs_changed.emit(self.active_install_count())
 
     def _on_install_succeeded(self, plugin_id: str, _record: Any) -> None:
+        self._last_install_errors.pop(plugin_id, None)
         self._cleanup_install_worker(plugin_id)
         manifest = self._host.get_manifest(plugin_id)
         display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
         self.refresh_data()
         self.plugins_mutated.emit()
-        self.install_status_changed.emit(
+        self._emit_post_completion_status(
             t("plugins.status_installed", "Installed {name}").format(name=display_name),
             100.0,
-            False,
         )
 
     def _on_install_cancelled(self, plugin_id: str) -> None:
+        self._last_install_errors.pop(plugin_id, None)
         self._cleanup_install_worker(plugin_id)
         manifest = self._host.get_manifest(plugin_id)
         display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
         self.refresh_data()
-        self.install_status_changed.emit(
+        self._emit_post_completion_status(
             t("plugins.status_install_cancelled", "Installation cancelled: {name}").format(
                 name=display_name
             ),
             0.0,
-            False,
         )
 
     def _on_install_failed(self, plugin_id: str, error_msg: str) -> None:
+        self._last_install_errors[plugin_id] = str(error_msg or "")
         self._cleanup_install_worker(plugin_id)
         manifest = self._host.get_manifest(plugin_id)
         display_name = _localized_manifest_field(manifest, "name") if manifest else plugin_id
         self._set_feedback(f"{display_name}: {error_msg}")
         self.refresh_data()
-        self.install_status_changed.emit(
+        self._emit_post_completion_status(
             t("plugins.status_install_failed", "Failed to install {name}").format(name=display_name),
             0.0,
-            False,
         )
 
     def _confirm_remove_plugin(self, plugin_id: str, display_name: str) -> tuple[bool, bool]:
@@ -1563,6 +1798,8 @@ class PluginsPage(QWidget):
     def show_grid(self) -> None:
         self._current_details_id = None
         self.view_stack.setCurrentIndex(0)
+        if self._compute_grid_columns() != self._grid_columns:
+            self._apply_filters_and_layout()
 
     def _populate_details(self, plugin_id: str) -> None:
         manifest = self._host.get_manifest(plugin_id)
@@ -1602,9 +1839,15 @@ class PluginsPage(QWidget):
             self.details_tier_pill.style().polish(self.details_tier_pill)
 
         version_str = record.version if record is not None else manifest.version
+        tier_label = (
+            t("plugins.pill_official", "Official")
+            if manifest.tier == "official"
+            else t("plugins.pill_community", "Community")
+        )
         meta_parts = [
             f"{t('plugins.details_version', 'Version')}: v{version_str}",
             f"{t('plugins.details_author', 'Author')}: {manifest.author}",
+            f"{t('plugins.details_tier', 'Tier')}: {tier_label}",
             f"{t('plugins.details_category', 'Category')}: {_category_label(manifest.category)}",
             f"{t('plugins.details_surface', 'Surface')}: {_surface_label(manifest.surface)}",
         ]
@@ -1617,12 +1860,16 @@ class PluginsPage(QWidget):
         else:
             self.details_repo_btn.setVisible(False)
 
-        # Error Banner
-        if record is not None and record.last_error:
-            err_text = str(record.last_error)
-            first_line = err_text.splitlines()[0] if err_text.splitlines() else err_text
+        # Error Banner (shows runtime record.last_error or transient install failure)
+        active_error = (
+            str(record.last_error)
+            if (record is not None and record.last_error)
+            else self._last_install_errors.get(plugin_id, "")
+        )
+        if active_error:
+            first_line = active_error.splitlines()[0] if active_error.splitlines() else active_error
             self.details_error_summary.setText(first_line)
-            self.details_error_trace.setPlainText(err_text)
+            self.details_error_trace.setPlainText(active_error)
             self.details_error_trace.setVisible(self._details_trace_expanded)
             self.details_error_toggle_btn.setText(
                 t("plugins.details_hide_traceback", "Hide details")
@@ -1647,7 +1894,6 @@ class PluginsPage(QWidget):
                 pill = QLabel(_capability_label(cap), self.details_caps_container)
                 pill.setObjectName("CapabilityPill")
                 self.details_caps_layout.addWidget(pill)
-            self.details_caps_layout.addStretch(1)
         else:
             empty_cap = QLabel(
                 t("plugins.details_no_capabilities", "No special capabilities declared."),
@@ -1655,7 +1901,6 @@ class PluginsPage(QWidget):
             )
             empty_cap.setObjectName("muted")
             self.details_caps_layout.addWidget(empty_cap)
-            self.details_caps_layout.addStretch(1)
 
         # Dependencies Breakdown (read-only)
         while self.details_deps_layout.count():
@@ -1738,17 +1983,13 @@ class PluginsPage(QWidget):
 
         if installing:
             prog = self._last_progress.get(plugin_id)
-            if prog is None:
-                self.details_progress_label.setText(_stage_label("resolving"))
-                self.details_progress_bar.setRange(0, 0)
+            self.details_progress_label.setText(_format_progress_stage(prog))
+            pct = _compute_progress_pct(prog)
+            if pct is not None:
+                self.details_progress_bar.setRange(0, 100)
+                self.details_progress_bar.setValue(int(round(pct)))
             else:
-                self.details_progress_label.setText(_stage_label(prog.stage))
-                if prog.total_bytes > 0:
-                    pct = int(max(0, min(100, round(100.0 * prog.downloaded_bytes / prog.total_bytes))))
-                    self.details_progress_bar.setRange(0, 100)
-                    self.details_progress_bar.setValue(pct)
-                else:
-                    self.details_progress_bar.setRange(0, 0)
+                self.details_progress_bar.setRange(0, 0)
 
     def _toggle_details_error_trace(self) -> None:
         self._details_trace_expanded = not self._details_trace_expanded
@@ -1806,8 +2047,10 @@ class PluginsPage(QWidget):
             self.details_repo_btn.setIcon(
                 themed_icon("external_link", theme=resolved_theme, color=tokens["link"], size=14)
             )
+            is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            repo_align = "right" if is_rtl else "left"
             self.details_repo_btn.setStyleSheet(
-                f"QPushButton#PluginsRepoBtn {{ color: {tokens['link']}; text-align: left; padding: 2px 0; border: none; background: transparent; }}"
+                f"QPushButton#PluginsRepoBtn {{ color: {tokens['link']}; text-align: {repo_align}; padding: 2px 0; border: none; background: transparent; }}"
                 f"QPushButton#PluginsRepoBtn:hover {{ text-decoration: underline; }}"
             )
             self.details_error_icon.setPixmap(
@@ -1858,7 +2101,8 @@ class PluginsPage(QWidget):
     def shutdown(self) -> None:
         """Cancel and cleanly detach any background install workers before window close."""
         self._disconnect_i18n()
-        for worker in list(self._install_workers.values()):
+        workers = list(self._install_workers.values())
+        for worker in workers:
             try:
                 worker.progress_updated.disconnect()
                 worker.install_succeeded.disconnect()
@@ -1867,14 +2111,17 @@ class PluginsPage(QWidget):
             except (RuntimeError, TypeError):
                 pass
             worker.cancel()
+        for worker in workers:
             detach_running_worker(worker, grace_ms=1000)
         self._install_workers.clear()
+        self._last_progress.clear()
 
 
 class StorageDependenciesWidget(QWidget):
     """Compact Layer B Storage & Dependencies manager embedded inside Advanced drawer."""
 
     updates_checked = Signal(int)
+    deps_mutated = Signal()
 
     def __init__(self, dep_manager: DependencyManager, parent=None):
         super().__init__(parent)
@@ -2019,7 +2266,14 @@ class StorageDependenciesWidget(QWidget):
         return count
 
     def clean_unused(self) -> int:
-        cleaned = self._deps.sweep_stale()
+        orphan_ids = [rec.id for rec in self._deps.list_installed() if not rec.dependents]
+        removed_orphans: list[str] = []
+        if orphan_ids:
+            removed_orphans = self._deps.release(
+                "__cleanup__", dep_ids=orphan_ids, remove_orphans=True
+            )
+        cleaned_stale = self._deps.sweep_stale()
+        cleaned = len(removed_orphans) + cleaned_stale
         self.refresh()
         if cleaned > 0:
             self.status_lbl.setText(
@@ -2027,12 +2281,17 @@ class StorageDependenciesWidget(QWidget):
                     count=cleaned
                 )
             )
+            self.deps_mutated.emit()
         else:
             self.status_lbl.setText(
                 t("plugins.storage_nothing_to_clean", "No stale dependency files to clean.")
             )
         self.status_lbl.setVisible(True)
         return cleaned
+
+    def shutdown(self) -> None:
+        """Disconnect i18n listeners cleanly before window teardown."""
+        self._disconnect_i18n()
 
     def refresh_theme(self, theme=None) -> None:
         if getattr(self, "_applying_theme", False) or not _is_qt_valid(self):

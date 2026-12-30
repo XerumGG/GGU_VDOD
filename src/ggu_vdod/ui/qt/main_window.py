@@ -2788,6 +2788,7 @@ class QtMainWindow(FramelessMainWindow):
             parent=self.storage_deps_box,
         )
         self.storage_deps_widget.updates_checked.connect(self._on_dep_updates_checked)
+        self.storage_deps_widget.deps_mutated.connect(self._on_deps_mutated)
         storage_deps_layout.addWidget(self.storage_deps_widget)
         ffmpeg_vbox.addWidget(self.storage_deps_box)
 
@@ -3613,7 +3614,7 @@ class QtMainWindow(FramelessMainWindow):
             return
         if hasattr(self, "transfer_status"):
             self.transfer_status.set_transfer_state(
-                status=status_text if active or status_text else "Ready",
+                status=status_text if active or status_text else t("home.status_idle", "Ready"),
                 download_rate="0 B/s",
                 upload_rate="0 B/s",
                 transferred="0 B",
@@ -3632,6 +3633,10 @@ class QtMainWindow(FramelessMainWindow):
     def _on_plugins_mutated(self) -> None:
         if hasattr(self, "storage_deps_widget"):
             self.storage_deps_widget.refresh()
+
+    def _on_deps_mutated(self) -> None:
+        if self._plugins_widget is not None:
+            self._plugins_widget.refresh_data()
 
     def _ensure_page_widget(self, idx: int) -> None:
         if idx == 1:
@@ -7478,7 +7483,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "_plugins_widget", "transfer_status"):
+        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "_plugins_widget", "storage_deps_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()

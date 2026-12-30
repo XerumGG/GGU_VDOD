@@ -831,3 +831,432 @@ def test_zero_emojis_in_plugins_ui_and_all_11_locales():
         assert set(data["plugins"].keys()) == set(en_plugins.keys()), f"Key mismatch in {loc_path.name}"
         for k, val in data["plugins"].items():
             assert not contains_emoji(val), f"Emoji found in {loc_path.name}: plugins.{k} = {val!r}"
+
+
+def test_concurrent_multi_plugin_installs_preserve_active_status_bar(qt_app, tmp_path):
+    """Concurrent installs must keep status bar active and badge accurate until ALL installs complete."""
+    gate_second = threading.Event()
+    plugin_source = (
+        "from ggu_vdod.core.plugins.sdk import AmebaPlugin\n"
+        "class MockPlugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def on_deactivate(self): pass\n"
+    )
+    m1_dict = {
+        "id": "community.fast_one",
+        "name": "Fast Plugin",
+        "version": "1.0.0",
+        "author": "Dev",
+        "tier": "community",
+        "category": "tools",
+        "surface": "extension",
+        "description": "Installs immediately.",
+        "icon": "puzzle.svg",
+        "runtime": "python_sdk",
+        "entry": "plugin_mod:MockPlugin",
+        "min_host_version": "0.5.0",
+    }
+    m2_dict = {
+        "id": "ameba.slow_two",
+        "name": "Slow Plugin",
+        "version": "1.0.0",
+        "author": "AMEBA Studio",
+        "tier": "official",
+        "category": "network",
+        "surface": "background_service",
+        "description": "Blocks on second gate so fast plugin completes first.",
+        "icon": "ggu_vpn.svg",
+        "runtime": "python_sdk",
+        "entry": "plugin_mod:MockPlugin",
+        "min_host_version": "0.5.0",
+    }
+    z1, sha1 = _make_plugin_zip("community.fast_one", m1_dict, plugin_source)
+    z2, sha2 = _make_plugin_zip("ameba.slow_two", m2_dict, plugin_source)
+    m1_dict.update({"download_url": "https://mock.local/fast.zip", "sha256": sha1, "size_bytes": len(z1)})
+    m2_dict.update({"download_url": "https://mock.local/slow.zip", "sha256": sha2, "size_bytes": len(z2)})
+
+    class _GatedStream(httpx.SyncByteStream):
+        def __init__(self, payload: bytes, gate: threading.Event | None = None) -> None:
+            self._payload = payload
+            self._gate = gate
+
+        def __iter__(self):
+            if self._gate is not None:
+                self._gate.wait(timeout=5.0)
+            yield self._payload
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == m1_dict["download_url"]:
+            return httpx.Response(200, headers={"Content-Length": str(len(z1))}, stream=_GatedStream(z1))
+        if str(req.url) == m2_dict["download_url"]:
+            return httpx.Response(200, headers={"Content-Length": str(len(z2))}, stream=_GatedStream(z2, gate_second))
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_handler)
+    deps_dir = tmp_path / "deps"
+    plugins_root = tmp_path / "plugins_root"
+    dep_mgr = DependencyManager(base_dir=deps_dir, catalog=DepCatalog.from_specs([], cache_dir=deps_dir), transport=transport)
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([PluginManifest.from_dict(m1_dict), PluginManifest.from_dict(m2_dict)], cache_dir=plugins_root),
+        dep_manager=dep_mgr,
+        transport=transport,
+    )
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        dep_manager=dep_mgr,
+        plugin_host=host,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        win.nav_rail.plugins_btn.click()
+        qt_app.processEvents()
+        page = win.plugins_page
+        page.explore_tab_btn.click()
+        qt_app.processEvents()
+
+        status_log: list[tuple[str, float, bool]] = []
+        page.install_status_changed.connect(lambda s, p, a: status_log.append((s, p, a)))
+
+        # Start slow plugin first (blocks on gate_second), then fast plugin (finishes immediately)
+        page.start_install("ameba.slow_two")
+        page.start_install("community.fast_one")
+        qt_app.processEvents()
+        assert win.nav_rail.plugins_badge.isVisible() is True
+        assert win.nav_rail.plugins_badge.text() == "2"
+
+        # Wait for fast plugin to finish while slow plugin is still running
+        assert _wait_until(
+            qt_app,
+            lambda: host.get_record("community.fast_one") is not None and page.active_install_count() == 1,
+            timeout_s=5.0,
+        )
+        # Status bar must NOT have flipped to active=False while slow_two is still installing!
+        assert status_log[-1][2] is True
+        assert "Slow Plugin" in status_log[-1][0]
+        assert win.nav_rail.plugins_badge.isVisible() is True
+        assert win.nav_rail.plugins_badge.text() == "1"
+
+        # Release second plugin and wait for complete finish
+        gate_second.set()
+        assert _wait_until(
+            qt_app,
+            lambda: host.get_record("ameba.slow_two") is not None and page.active_install_count() == 0,
+            timeout_s=5.0,
+        )
+        assert status_log[-1][2] is False
+        assert win.nav_rail.plugins_badge.isVisible() is False
+    finally:
+        gate_second.set()
+        _cleanup_window(win, qt_app)
+        host.close()
+        dep_mgr.close()
+
+
+def test_failed_dep_install_surfaces_error_on_details_and_resets_cleanly(qt_app, tmp_path):
+    """HTTP 500 on required_deps during install from Details shows error banner and resets UI."""
+    dep_spec = DepSpec(
+        id="broken-dep",
+        name="Broken Dep",
+        version="1.0.0",
+        update_policy="rolling",
+        url="https://mock.local/deps/broken-dep.zip",
+        sha256="0" * 64,
+        size_bytes=1024,
+        extract="zip",
+        binaries={"broken-dep": "broken.exe"},
+    )
+    plugin_source = (
+        "from ggu_vdod.core.plugins.sdk import AmebaPlugin\n"
+        "class MockPlugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def on_deactivate(self): pass\n"
+    )
+    manifest_dict = {
+        "id": "community.needs_broken_dep",
+        "name": "Dep Dependent Plugin",
+        "version": "1.0.0",
+        "author": "Dev",
+        "tier": "community",
+        "category": "tools",
+        "surface": "extension",
+        "description": "Requires a dependency that returns HTTP 500.",
+        "icon": "puzzle.svg",
+        "runtime": "python_sdk",
+        "entry": "plugin_mod:MockPlugin",
+        "min_host_version": "0.5.0",
+        "required_deps": {"broken-dep": ">=1.0.0"},
+    }
+    pzip, psha = _make_plugin_zip("community.needs_broken_dep", manifest_dict, plugin_source)
+    manifest_dict.update({"download_url": "https://mock.local/p.zip", "sha256": psha, "size_bytes": len(pzip)})
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == manifest_dict["download_url"]:
+            return httpx.Response(200, headers={"Content-Length": str(len(pzip))}, content=pzip)
+        if str(req.url) == dep_spec.url:
+            return httpx.Response(500)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_handler)
+    deps_dir = tmp_path / "deps"
+    plugins_root = tmp_path / "plugins_root"
+    dep_mgr = DependencyManager(base_dir=deps_dir, catalog=DepCatalog.from_specs([dep_spec], cache_dir=deps_dir), transport=transport)
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([PluginManifest.from_dict(manifest_dict)], cache_dir=plugins_root),
+        dep_manager=dep_mgr,
+        transport=transport,
+    )
+    page = PluginsPage(host, dep_mgr)
+    page.show()
+    qt_app.processEvents()
+    try:
+        page.set_active_tab("explore")
+        page.open_details("community.needs_broken_dep")
+        qt_app.processEvents()
+        assert page.details_error_banner.isVisible() is False
+
+        page.details_install_btn.click()
+        assert _wait_until(qt_app, lambda: page.active_install_count() == 0 and page.details_error_banner.isVisible(), timeout_s=5.0)
+        assert host.get_record("community.needs_broken_dep") is None
+        assert page.details_install_btn.isVisible() is True
+        assert page.details_cancel_btn.isVisible() is False
+        assert page.details_error_banner.isVisible() is True
+        assert "500" in page.details_error_trace.toPlainText() or "failed" in page.details_error_trace.toPlainText().lower()
+
+        # Explore card also cleanly reset out of progress footer
+        card = page.explore_cards["community.needs_broken_dep"]
+        assert card.footer_stack.currentIndex() == 0
+        assert card.install_btn.isEnabled() is True
+    finally:
+        page.shutdown()
+        page.close()
+        host.close()
+        dep_mgr.close()
+
+
+def test_narrow_window_long_titles_and_wrapping_capabilities_no_overflow(qt_app, tmp_path):
+    """Long titles/descriptions/URLs and 5 capability pills must not push Details Install button off-screen."""
+    deps_dir = tmp_path / "deps"
+    plugins_root = tmp_path / "plugins_root"
+    dep_mgr = DependencyManager(base_dir=deps_dir, catalog=DepCatalog.from_specs([], cache_dir=deps_dir))
+    long_manifest = PluginManifest(
+        id="community.ultra_long",
+        name="Ultra Super Mega Extremely Long Plugin Title That Never Ends In Any Language",
+        version="1.0.0",
+        author="Community Developer",
+        tier="community",
+        category="documents",
+        surface="background_service",
+        description="Line one\nLine two with a very long description that should wrap cleanly to two lines and never blow up minimumSizeHint.",
+        icon="pdf_toolkit.svg",
+        runtime="python_sdk",
+        entry="mod:Plugin",
+        min_host_version="0.5.0",
+        capabilities=["filesystem", "network", "subprocess", "global_hotkey", "elevated_helper"],
+        repo_url="https://github.com/ameba-studio/very-long-repository-name-for-narrow-window-eliding-check",
+    )
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([long_manifest], cache_dir=plugins_root),
+        dep_manager=dep_mgr,
+    )
+    page = PluginsPage(host, dep_mgr)
+    page.resize(580, 700)
+    page.show()
+    page.set_active_tab("explore")
+    qt_app.processEvents()
+    try:
+        card = page.explore_cards["community.ultra_long"]
+        assert card.minimumSizeHint().width() <= 350
+
+        page.open_details("community.ultra_long")
+        qt_app.processEvents()
+        # Tier must always appear in Details metadata
+        assert "Tier:" in page.details_meta_label.text()
+        # Details Install button must stay strictly inside page width (never pushed off-screen!)
+        install_right = page.details_install_btn.mapTo(page, page.details_install_btn.rect().bottomRight()).x()
+        assert install_right <= page.width()
+        # Resize wider while in Details, then go Back — grid must reflow columns cleanly
+        page.resize(1100, 700)
+        qt_app.processEvents()
+        page.back_btn.click()
+        qt_app.processEvents()
+        assert page._grid_columns == 3
+    finally:
+        page.shutdown()
+        page.close()
+        host.close()
+        dep_mgr.close()
+
+
+def test_storage_clean_unused_removes_orphaned_deps_and_refreshes_plugins_page(qt_app, tmp_path):
+    """Clean Unused removes zero-dependent orphan deps (not just staging files) and refreshes PluginsPage."""
+    dep_mgr, host, _meta = _build_isolated_host_and_deps(tmp_path)
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        dep_manager=dep_mgr,
+        plugin_host=host,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        # Install alpha_tools (acquires demo-tool), then remove it WITHOUT removing orphan deps
+        host.install("community.alpha_tools", auto_enable=True)
+        assert dep_mgr.is_installed("demo-tool", ">=1.0.0") is True
+        host.remove("community.alpha_tools", remove_orphan_deps=False)
+        assert dep_mgr.is_installed("demo-tool", ">=1.0.0") is True
+
+        # Open PluginsPage Details for alpha_tools — demo-tool is currently Installed
+        win.nav_rail.plugins_btn.click()
+        qt_app.processEvents()
+        page = win.plugins_page
+        page.open_details("community.alpha_tools")
+        qt_app.processEvents()
+
+        panel: StorageDependenciesWidget = win.storage_deps_widget
+        panel.refresh()
+        qt_app.processEvents()
+        assert panel.deps_table.rowCount() == 1
+        assert panel.deps_table.item(0, 3).text() == "Unused"
+
+        # Click Clean Unused -> removes orphan demo-tool, drops disk usage to 0 B, refreshes PluginsPage
+        panel.clean_unused_btn.click()
+        qt_app.processEvents()
+        assert dep_mgr.is_installed("demo-tool") is False
+        assert panel.deps_table.rowCount() == 0
+        assert "0 B" in panel.disk_usage_lbl.text()
+
+        # Details view on PluginsPage refreshed automatically: demo-tool now shows "Will download"
+        dep_texts = []
+        for i in range(page.details_deps_layout.count()):
+            w = page.details_deps_layout.itemAt(i).widget()
+            if w is not None:
+                dep_texts.append(" ".join(lbl.text() for lbl in w.findChildren(type(page.details_title_label))))
+        joined = " | ".join(dep_texts)
+        assert "demo-tool" in joined and "Will download" in joined
+    finally:
+        _cleanup_window(win, qt_app)
+        host.close()
+        dep_mgr.close()
+
+
+def test_installed_tab_sort_by_size_and_localized_categories(qt_app, tmp_path):
+    """Sort: Size orders Installed plugins by size and category labels localize cleanly in Arabic."""
+    deps_dir = tmp_path / "deps"
+    plugins_root = tmp_path / "plugins_root"
+    dep_mgr = DependencyManager(base_dir=deps_dir, catalog=DepCatalog.from_specs([], cache_dir=deps_dir))
+
+    big_manifest = PluginManifest(
+        id="ameba.alpha_big",
+        name="Alpha Big",
+        version="1.0.0",
+        author="AMEBA Studio",
+        tier="official",
+        category="documents",
+        surface="workspace_tab",
+        description="Large plugin.",
+        icon="file_text.svg",
+        runtime="python_sdk",
+        entry="m:Big",
+        min_host_version="0.5.0",
+        size_bytes=50 * 1024 * 1024,
+        builtin=True,
+    )
+    small_manifest = PluginManifest(
+        id="ameba.zeta_small",
+        name="Zeta Small",
+        version="1.0.0",
+        author="AMEBA Studio",
+        tier="official",
+        category="network",
+        surface="extension",
+        description="Tiny plugin.",
+        icon="shield.svg",
+        runtime="python_sdk",
+        entry="m:Small",
+        min_host_version="0.5.0",
+        size_bytes=128 * 1024,
+        builtin=True,
+    )
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([big_manifest, small_manifest], cache_dir=plugins_root),
+        dep_manager=dep_mgr,
+    )
+    host.register_builtin(big_manifest, _FakeBuiltinPlugin, auto_enable=True)
+    host.register_builtin(small_manifest, _FakeBuiltinPlugin, auto_enable=True)
+
+    page = PluginsPage(host, dep_mgr)
+    page.show()
+    qt_app.processEvents()
+    try:
+        size_idx = page.sort_combo.findData("size")
+        assert size_idx >= 0
+        page.sort_combo.setCurrentIndex(size_idx)
+        qt_app.processEvents()
+        ordered_ids = [
+            page._grid_layout.itemAt(i).widget().plugin_id
+            for i in range(page._grid_layout.count())
+            if page._grid_layout.itemAt(i) is not None and page._grid_layout.itemAt(i).widget() is not None
+        ]
+        # Zeta Small (128 KB) must sort before Alpha Big (50 MB) when sorted by Size
+        assert ordered_ids.index("ameba.zeta_small") < ordered_ids.index("ameba.alpha_big")
+
+        # Switch to Arabic and confirm category labels localize
+        i18n.set_language("ar", save_pref=False)
+        page.retranslate_ui()
+        qt_app.processEvents()
+        doc_idx = page.category_combo.findData("documents")
+        assert doc_idx >= 0
+        assert page.category_combo.itemText(doc_idx) == "المستندات"
+    finally:
+        i18n.set_language("en", save_pref=False)
+        page.shutdown()
+        page.close()
+        host.close()
+        dep_mgr.close()
+
+
+def test_close_window_mid_blocked_install_shuts_down_cleanly(qt_app, tmp_path):
+    """Closing MainWindow while an install worker is blocked on I/O detaches safely without crashing."""
+    gate = threading.Event()
+    dep_mgr, host, _meta = _build_isolated_host_and_deps(tmp_path, download_gate=gate)
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        dep_manager=dep_mgr,
+        plugin_host=host,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        win.nav_rail.plugins_btn.click()
+        qt_app.processEvents()
+        page = win.plugins_page
+        page.explore_tab_btn.click()
+        qt_app.processEvents()
+
+        page.start_install("community.alpha_tools")
+        qt_app.processEvents()
+        assert page.active_install_count() == 1
+
+        # Close MainWindow while worker is blocked on gate (unblock gate shortly after so thread exits)
+        threading.Timer(0.15, gate.set).start()
+        _cleanup_window(win, qt_app)
+        assert page.active_install_count() == 0
+    finally:
+        gate.set()
+        host.close()
+        dep_mgr.close()

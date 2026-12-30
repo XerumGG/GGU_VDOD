@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - メディアダウンローダー＆コンバーター",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "インストール済みの依存関係はすべて最新です。",
     "storage_updates_available": "{count} 件の更新があります: {names}",
     "storage_cleaned": "{count} 件の不要な依存関係項目を削除しました。",
-    "storage_nothing_to_clean": "削除対象の古い依存関係ファイルはありません。"
+    "storage_nothing_to_clean": "削除対象の古い依存関係ファイルはありません。",
+    "cat_media": "メディア",
+    "cat_documents": "ドキュメント",
+    "cat_network": "ネットワーク",
+    "cat_tools": "ツール",
+    "cat_utilities": "ユーティリティ",
+    "cat_general": "一般"
   }
 }

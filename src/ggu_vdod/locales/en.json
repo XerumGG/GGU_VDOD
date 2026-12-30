@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Media Downloader & Converter",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "All installed dependencies are up to date.",
     "storage_updates_available": "{count} update(s) available: {names}",
     "storage_cleaned": "Cleaned {count} stale dependency item(s).",
-    "storage_nothing_to_clean": "No stale dependency files to clean."
+    "storage_nothing_to_clean": "No stale dependency files to clean.",
+    "cat_media": "Media",
+    "cat_documents": "Documents",
+    "cat_network": "Network",
+    "cat_tools": "Tools",
+    "cat_utilities": "Utilities",
+    "cat_general": "General"
   }
 }

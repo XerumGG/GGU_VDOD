@@ -162,8 +162,8 @@ def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
         # Bottom status bar
         bar = win.transfer_status
         assert bar.height() == 32
-        assert STATUS_BUILD_LABEL == "#162 dev build v0.5.2"
-        assert bar.version_label.text() == "#162 dev build v0.5.2"
+        assert STATUS_BUILD_LABEL == "#163 dev build v0.5.3"
+        assert bar.version_label.text() == "#163 dev build v0.5.3"
         assert bar.progress.minimumWidth() >= 240
         assert bar.progress.width() >= 240
         assert not hasattr(win, "private_mode_indicator")

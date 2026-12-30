@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "جميع التبعيات المثبّتة محدثة.",
     "storage_updates_available": "تتوفر {count} تحديثات: {names}",
     "storage_cleaned": "تم تنظيف {count} عنصر تبعيات قديم.",
-    "storage_nothing_to_clean": "لا توجد ملفات تبعيات قديمة للتنظيف."
+    "storage_nothing_to_clean": "لا توجد ملفات تبعيات قديمة للتنظيف.",
+    "cat_media": "الوسائط",
+    "cat_documents": "المستندات",
+    "cat_network": "الشبكة",
+    "cat_tools": "الأدوات",
+    "cat_utilities": "أدوات مساعدة",
+    "cat_general": "عام"
   }
 }

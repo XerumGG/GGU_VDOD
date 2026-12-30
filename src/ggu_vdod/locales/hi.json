@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "सभी इंस्टॉल डिपेंडेंसी अद्यतित हैं।",
     "storage_updates_available": "{count} अपडेट उपलब्ध: {names}",
     "storage_cleaned": "{count} पुराने डिपेंडेंसी आइटम साफ़ किए गए।",
-    "storage_nothing_to_clean": "साफ़ करने के लिए कोई पुरानी डिपेंडेंसी फ़ाइल नहीं है।"
+    "storage_nothing_to_clean": "साफ़ करने के लिए कोई पुरानी डिपेंडेंसी फ़ाइल नहीं है।",
+    "cat_media": "मीडिया",
+    "cat_documents": "दस्तावेज़",
+    "cat_network": "नेटवर्क",
+    "cat_tools": "टूल्स",
+    "cat_utilities": "यूटिलिटीज़",
+    "cat_general": "सामान्य"
   }
 }

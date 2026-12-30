@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Descargador y Convertidor de Medios",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "Todas las dependencias instaladas están actualizadas.",
     "storage_updates_available": "{count} actualización(es) disponible(s): {names}",
     "storage_cleaned": "Se limpiaron {count} elemento(s) obsoleto(s).",
-    "storage_nothing_to_clean": "No hay archivos obsoletos de dependencias para limpiar."
+    "storage_nothing_to_clean": "No hay archivos obsoletos de dependencias para limpiar.",
+    "cat_media": "Multimedia",
+    "cat_documents": "Documentos",
+    "cat_network": "Red",
+    "cat_tools": "Herramientas",
+    "cat_utilities": "Utilidades",
+    "cat_general": "General"
   }
 }

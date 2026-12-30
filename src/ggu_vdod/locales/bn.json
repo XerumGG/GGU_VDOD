@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "সব ইনস্টল করা ডিপেন্ডেন্সি হালনাগাদ আছে।",
     "storage_updates_available": "{count}টি আপডেট পাওয়া গেছে: {names}",
     "storage_cleaned": "{count}টি পুরোনো ডিপেন্ডেন্সি আইটেম পরিষ্কার করা হয়েছে।",
-    "storage_nothing_to_clean": "পরিষ্কার করার মতো কোনো পুরোনো ফাইল নেই।"
+    "storage_nothing_to_clean": "পরিষ্কার করার মতো কোনো পুরোনো ফাইল নেই।",
+    "cat_media": "মিডিয়া",
+    "cat_documents": "নথি",
+    "cat_network": "নেটওয়ার্ক",
+    "cat_tools": "সরঞ্জাম",
+    "cat_utilities": "ইউটিলিটি",
+    "cat_general": "সাধারণ"
   }
 }

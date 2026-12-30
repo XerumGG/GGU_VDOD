@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - 媒体下载与转换器",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "所有已安装的依赖项均为最新版本。",
     "storage_updates_available": "有 {count} 项可用更新：{names}",
     "storage_cleaned": "已清理 {count} 个过期依赖项。",
-    "storage_nothing_to_clean": "没有需要清理的过期依赖文件。"
+    "storage_nothing_to_clean": "没有需要清理的过期依赖文件。",
+    "cat_media": "媒体",
+    "cat_documents": "文档",
+    "cat_network": "网络",
+    "cat_tools": "工具",
+    "cat_utilities": "实用工具",
+    "cat_general": "通用"
   }
 }

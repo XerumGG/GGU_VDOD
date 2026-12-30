@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "Toutes les dépendances installées sont à jour.",
     "storage_updates_available": "{count} mise(s) à jour disponible(s) : {names}",
     "storage_cleaned": "{count} élément(s) obsolète(s) nettoyé(s).",
-    "storage_nothing_to_clean": "Aucun fichier de dépendance obsolète à nettoyer."
+    "storage_nothing_to_clean": "Aucun fichier de dépendance obsolète à nettoyer.",
+    "cat_media": "Médias",
+    "cat_documents": "Documents",
+    "cat_network": "Réseau",
+    "cat_tools": "Outils",
+    "cat_utilities": "Utilitaires",
+    "cat_general": "Général"
   }
 }

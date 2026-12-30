@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Загрузчик и конвертер медиа",
-    "dev_build": "#162 Development build : v0.5.2",
+    "dev_build": "#163 Development build : v0.5.3",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -824,6 +824,12 @@
     "storage_up_to_date": "Все установленные зависимости актуальны.",
     "storage_updates_available": "Доступно обновлений ({count}): {names}",
     "storage_cleaned": "Очищено устаревших элементов: {count}.",
-    "storage_nothing_to_clean": "Нет устаревших файлов зависимостей для очистки."
+    "storage_nothing_to_clean": "Нет устаревших файлов зависимостей для очистки.",
+    "cat_media": "Медиа",
+    "cat_documents": "Документы",
+    "cat_network": "Сеть",
+    "cat_tools": "Инструменты",
+    "cat_utilities": "Утилиты",
+    "cat_general": "Общие"
   }
 }
