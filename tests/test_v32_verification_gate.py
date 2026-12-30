@@ -9,11 +9,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from PySide6.QtCore import QEasingCurve, QEvent, QRect, QSize, Qt, QVariantAnimation
-from PySide6.QtGui import QImage, QKeyEvent, QPainter
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QGraphicsBlurEffect,
-    QStyleOptionViewItem,
     QSystemTrayIcon,
 )
 
@@ -80,7 +78,7 @@ def _cleanup_window(win, qt_app):
     qt_app.processEvents()
 
 
-def test_center_on_screen_and_guest_continuation_centering(qt_app, tmp_path):
+def test_center_on_screen_and_88pct_clamping(qt_app, tmp_path):
     win = _make_isolated_window(qt_app, tmp_path)
     try:
         win.move(25, 25)
@@ -111,110 +109,8 @@ def test_center_on_screen_and_guest_continuation_centering(qt_app, tmp_path):
         clamped_frame = win.frameGeometry()
         assert abs(clamped_frame.center().x() - mock_avail.center().x()) <= 1
         assert abs(clamped_frame.center().y() - mock_avail.center().y()) <= 1
-
-        # Move off-center, show overlay, and click "Continue as Guest" -> re-centers cleanly
-        win.move(avail.left() + 10, avail.top() + 10)
-        win.show_auth_overlay()
-        qt_app.processEvents()
-        gate = win._auth_overlay_gate
-        assert gate is not None
-        assert gate.guest_btn.text() == "Continue as Guest"
-        gate.guest_btn.click()
-        qt_app.processEvents()
-
-        frame_after = win.frameGeometry()
-        assert abs(frame_after.center().x() - avail.center().x()) <= 2
-        assert abs(frame_after.center().y() - avail.center().y()) <= 2
     finally:
         _cleanup_window(win, qt_app)
-
-
-def test_first_launch_unauthenticated_blurred_main_window_and_paused_watchers(qt_app, tmp_path):
-    from ggu_vdod.auth.models import AuthState
-    from ggu_vdod.auth.service import reset_auth_service_for_tests
-    from ggu_vdod.auth.token_store import TokenStore
-    from ggu_vdod.ui.qt import application as app_mod
-    from ggu_vdod.ui.qt.auth_gate_window import AuthGateWindow
-    from ggu_vdod.ui.qt.main_window import QtMainWindow
-
-    store = TokenStore(vault_path=tmp_path / "auth_session.dpapi")
-    svc = reset_auth_service_for_tests(unlocked=False, token_store=store)
-    cfg_dir = tmp_path / "startup_cfg"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-
-    real_windows: list[QtMainWindow] = []
-    orig_main_cls = QtMainWindow
-
-    def _create_win(*_a, **_kw):
-        from ggu_vdod.config import manager
-
-        cfg_sub = tmp_path / "GGU_VDOD"
-        cfg_sub.mkdir(parents=True, exist_ok=True)
-        cfg_file = cfg_sub / "config.json"
-        hist_file = cfg_sub / "history.json"
-        isolated_mgr = manager.SettingsManager()
-        with patch.dict(os.environ, {"LOCALAPPDATA": str(tmp_path)}), \
-                patch("ggu_vdod.config.paths.get_config_dir", return_value=str(cfg_sub)), \
-                patch("ggu_vdod.config.paths.CONFIG_DIR", str(cfg_sub)), \
-                patch("ggu_vdod.config.paths.CONFIG_FILE", str(cfg_file)), \
-                patch("ggu_vdod.config.store.CONFIG_DIR", str(cfg_sub)), \
-                patch("ggu_vdod.config.store.CONFIG_FILE", str(cfg_file)), \
-                patch("ggu_vdod.config.store.HISTORY_FILE", str(hist_file)), \
-                patch("ggu_vdod.config.manager.settings_manager", isolated_mgr), \
-                patch("ggu_vdod.ui.qt.main_window.settings_manager", isolated_mgr), \
-                patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False), \
-                patch.object(orig_main_cls, "_run_scheduled_update_check", lambda _self: None):
-            w = orig_main_cls(
-                settings={"clipboard_watcher_enabled": True, "last_update_check": 0},
-                persist_settings=False,
-            )
-            timer = getattr(w, "_scheduled_update_timer", None)
-            if timer is not None:
-                timer.stop()
-            real_windows.append(w)
-            return w
-
-    def _fake_exec():
-        assert len(real_windows) == 1
-        w = real_windows[0]
-        # Full centered QtMainWindow with >= 24px blur over centralWidget & title_bar
-        assert w.isVisible() is True
-        central_eff = w.centralWidget().graphicsEffect()
-        tb_eff = w.title_bar.graphicsEffect()
-        assert isinstance(central_eff, QGraphicsBlurEffect)
-        assert central_eff.blurRadius() >= 24
-        assert isinstance(tb_eff, QGraphicsBlurEffect)
-        assert tb_eff.blurRadius() >= 24
-        assert w._auth_blur_overlay is not None
-        assert w._auth_blur_overlay.isVisible() is True
-        assert isinstance(w._auth_overlay_gate, AuthGateWindow)
-
-        # Background watchers paused while unauthenticated
-        assert w._background_tasks_paused is True
-        assert w.clipboard_watcher.is_enabled() is False
-
-        # Clicking "Continue as Guest" dismisses blur and resumes watchers
-        assert w._auth_overlay_gate.guest_btn.text() == "Continue as Guest"
-        w._auth_overlay_gate.guest_btn.click()
-        qt_app.processEvents()
-
-        assert w.centralWidget().graphicsEffect() is None
-        assert w.title_bar.graphicsEffect() is None
-        assert w._auth_blur_overlay is None
-        assert w._background_tasks_paused is False
-        assert w.clipboard_watcher.is_enabled() is True
-        return 0
-
-    with patch("ggu_vdod.ui.qt.main_window.QtMainWindow", side_effect=_create_win), \
-            patch.object(qt_app, "exec", side_effect=_fake_exec):
-        rc = app_mod.run_qt_application(["--config-dir", str(cfg_dir), "--multi-instance"])
-    try:
-        assert rc == 0
-        assert svc.state == AuthState.GUEST
-    finally:
-        for w in real_windows:
-            _cleanup_window(w, qt_app)
-        reset_auth_service_for_tests()
 
 
 def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
@@ -227,9 +123,12 @@ def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
         qt_app.processEvents()
 
         rail = win.nav_rail
-        # Bottom-left sidebar: Settings (advanced_btn) directly above Account (account_btn)
-        assert rail.advanced_btn.y() < rail.account_btn.y()
-        assert rail.layout().indexOf(rail.advanced_btn) < rail.layout().indexOf(rail.account_btn)
+        # Bottom-left sidebar: Settings (advanced_btn) sits cleanly at the bottom with no account button
+        assert not hasattr(rail, "account_btn")
+        assert not hasattr(win, "account_pill_btn")
+        assert rail.layout().itemAt(rail.layout().count() - 1).widget() is rail.advanced_btn
+        for btn in (rail.downloader_btn, rail.images_btn, rail.sessions_btn, rail.converter_btn):
+            assert btn.y() < rail.advanced_btn.y()
         # Zero ready dots in sidebar
         assert not hasattr(rail, "ffmpeg_dot")
         assert not hasattr(rail, "ffmpeg_label")
@@ -246,7 +145,6 @@ def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
         assert rail.inbox_btn.isVisible() is False
 
         # Icon-only Incognito top-bar toggle
-        assert win.account_pill_btn is None
         assert win.private_mode_btn.text() == ""
         assert win.private_mode_btn.size() == QSize(32, 28)
         assert not win.private_mode_btn.icon().isNull()
@@ -541,7 +439,7 @@ def test_images_enter_key_artstation_json_loading_http_error_and_engine_labels(q
 
 
 def test_zero_magenta_anywhere_in_src_and_radial_incognito_transition(qt_app, tmp_path):
-    from ggu_vdod.ui.qt.main_window import RadialThemeTransitionOverlay, _QualityBadgeDelegate
+    from ggu_vdod.ui.qt.main_window import RadialThemeTransitionOverlay
 
     # 1. Zero #d900ff occurrences anywhere in src/ggu_vdod/
     hits: list[str] = []
@@ -553,31 +451,12 @@ def test_zero_magenta_anywhere_in_src_and_radial_incognito_transition(qt_app, tm
             hits.append(str(path.relative_to(PROJECT_ROOT)))
     assert hits == [], f"Forbidden #d900ff found in: {hits}"
 
-    # 2. Quality delegate renders 1 icon + view >= 220 + RadialThemeTransitionOverlay on Incognito toggle
+    # 2. RadialThemeTransitionOverlay spawns on Incognito toggle with zero purple banner
     win = _make_isolated_window(qt_app, tmp_path)
     try:
         win.resize(1280, 780)
         win.show()
         qt_app.processEvents()
-
-        assert isinstance(win.quality_combo.itemDelegate(), _QualityBadgeDelegate)
-        assert win.quality_combo.view().minimumWidth() >= 220
-        for i in range(win.quality_combo.count()):
-            assert win.quality_combo.itemIcon(i).isNull()
-
-        # Paint check on gated row
-        delegate = win.quality_combo.itemDelegate()
-        idx_4k = win.quality_combo.findText("2160p (4K)")
-        model_idx = win.quality_combo.model().index(idx_4k, 0)
-        img = QImage(240, 32, QImage.Format.Format_ARGB32)
-        img.fill(0)
-        painter = QPainter(img)
-        try:
-            opt = QStyleOptionViewItem()
-            opt.rect = QRect(0, 0, 240, 32)
-            delegate.paint(painter, opt, model_idx)
-        finally:
-            painter.end()
 
         # Incognito transition spawns RadialThemeTransitionOverlay and zero purple banner
         assert not hasattr(win, "private_mode_indicator")

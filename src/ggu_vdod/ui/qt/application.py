@@ -217,12 +217,6 @@ def _sweep_orphan_private_dirs_safely() -> None:
 
 
 def _cleanup_cache_policy_safely() -> None:
-    try:
-        from ...auth.service import get_auth_service
-
-        get_auth_service().clear_private_session_state()
-    except Exception:
-        pass
     policy = _resolve_cache_policy()
     if policy is None:
         return
@@ -281,15 +275,9 @@ def run_qt_application(
             _cleanup_cache_policy_safely()
             return 0
 
-    from ...auth.models import AuthState
-    from ...auth.service import get_auth_service
-
-    auth_service = get_auth_service()
-
     pending_urls = list(cli_urls)
     state_holder: dict[str, object] = {
         "main_window": None,
-        "gate_window": None,
         "initial_launch": True,
     }
 
@@ -309,65 +297,12 @@ def run_qt_application(
             win = state_holder["main_window"]
             if win is not None:
                 win.bring_to_front()
-                return
-            gate = state_holder["gate_window"]
-            if gate is not None:
-                gate.showNormal()
-                gate.raise_()
-                gate.activateWindow()
 
         guard.urls_received.connect(_on_guard_urls)
         guard.focus_requested.connect(_on_guard_focus)
 
-    def _close_gate_safely() -> None:
-        gate = state_holder["gate_window"]
-        state_holder["gate_window"] = None
-        if gate is not None:
-            try:
-                gate.close()
-                gate.deleteLater()
-            except Exception:
-                pass
-
-    def _close_main_safely() -> None:
-        win = state_holder["main_window"]
-        state_holder["main_window"] = None
-        if win is not None:
-            try:
-                win._force_quit = True
-            except Exception:
-                pass
-            try:
-                win.close()
-                win.deleteLater()
-            except Exception:
-                pass
-
-    def _open_auth_gate(*, for_sign_in: bool = False) -> None:
-        _ = for_sign_in
-        win = state_holder["main_window"]
-        if win is None:
-            _open_main_window(show_auth_overlay=True)
-            return
-        if hasattr(win, "show_auth_overlay"):
-            win.show_auth_overlay(auth_service=auth_service)
-
-    def _on_sign_out_requested() -> None:
-        auth_service.sign_out()
-        _open_auth_gate(for_sign_in=False)
-
-    def _on_sign_in_requested() -> None:
-        _open_auth_gate(for_sign_in=True)
-
-    def _on_session_expired(_reason: str) -> None:
+    def _open_main_window() -> None:
         if state_holder["main_window"] is not None:
-            _open_auth_gate(for_sign_in=False)
-
-    def _open_main_window(*, show_auth_overlay: bool = False) -> None:
-        if state_holder["main_window"] is not None:
-            _close_gate_safely()
-            if show_auth_overlay and hasattr(state_holder["main_window"], "show_auth_overlay"):
-                state_holder["main_window"].show_auth_overlay(auth_service=auth_service)
             return
 
         from .main_window import QtMainWindow
@@ -377,10 +312,6 @@ def run_qt_application(
         try:
             window = QtMainWindow()
             state_holder["main_window"] = window
-            if hasattr(window, "sign_out_requested"):
-                window.sign_out_requested.connect(_on_sign_out_requested)
-            if hasattr(window, "sign_in_requested"):
-                window.sign_in_requested.connect(_on_sign_in_requested)
 
             if hasattr(window, "center_on_screen"):
                 window.center_on_screen()
@@ -388,7 +319,7 @@ def run_qt_application(
             is_initial = bool(state_holder["initial_launch"])
             state_holder["initial_launch"] = False
 
-            if is_initial and getattr(parsed_args, "minimized", False) and not show_auth_overlay:
+            if is_initial and getattr(parsed_args, "minimized", False):
                 if hasattr(window, "start_minimized_to_tray"):
                     window.start_minimized_to_tray()
                 elif hasattr(window, "can_hide_to_tray") and window.can_hide_to_tray():
@@ -398,27 +329,14 @@ def run_qt_application(
             else:
                 window.show()
 
-            if show_auth_overlay and hasattr(window, "show_auth_overlay"):
-                window.show_auth_overlay(auth_service=auth_service)
-
             if pending_urls:
                 to_enqueue = list(pending_urls)
                 pending_urls.clear()
                 window.enqueue_external_urls(to_enqueue)
-
-            _close_gate_safely()
         finally:
             application.setQuitOnLastWindowClosed(prev_quit)
 
-    if hasattr(auth_service, "session_expired"):
-        try:
-            auth_service.session_expired.connect(_on_session_expired)
-        except Exception:
-            pass
-
-    auth_service.try_restore_session()
-    is_authed = auth_service.state in (AuthState.SIGNED_IN, AuthState.OFFLINE_GRACE, AuthState.GUEST)
-    _open_main_window(show_auth_overlay=not is_authed)
+    _open_main_window()
 
     try:
         return application.exec()

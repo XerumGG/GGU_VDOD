@@ -988,12 +988,6 @@ def build_stylesheet(
             color: {text};
         }}
 
-        QDialog#UpgradeOrSignInDialog {{
-            background: {panel_bg};
-            border: 1px solid {border_strong};
-            border-radius: 14px;
-        }}
-
         QFrame#QueueLogDivider {{
             background: {border};
             border: none;

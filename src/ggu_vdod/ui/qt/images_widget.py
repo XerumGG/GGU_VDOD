@@ -1592,14 +1592,12 @@ class ImagesWorkspaceWidget(QWidget):
         self.strip_exif_lbl = QLabel(card)
         self.strip_exif_toggle = AnimatedToggleSwitch("", card)
         self.strip_exif_toggle.setChecked(False)
-        self.strip_exif_toggle.toggled.connect(self._on_strip_exif_toggled)
         self.strip_exif_toggle.toggled.connect(self._update_options_summary)
         grid.addLayout(_toggle_row(self.strip_exif_lbl, self.strip_exif_toggle), 4, 0, 1, 2)
 
         self.dedupe_lbl = QLabel(card)
         self.dedupe_toggle = AnimatedToggleSwitch("", card)
         self.dedupe_toggle.setChecked(True)
-        self.dedupe_toggle.toggled.connect(self._on_dedupe_toggled)
         grid.addLayout(_toggle_row(self.dedupe_lbl, self.dedupe_toggle), 5, 0, 1, 2)
 
         vbox.addLayout(grid)
@@ -1821,61 +1819,6 @@ class ImagesWorkspaceWidget(QWidget):
             dedupe_sha256=bool(self.dedupe_toggle.isChecked()),
         )
 
-    def _prompt_gate_decision(self, decision) -> bool:
-        if decision.allowed:
-            return True
-        win = self.window()
-        if win is not None and hasattr(win, "_check_gate_or_prompt"):
-            return win._check_gate_or_prompt(decision)
-        from .account_popover import UpgradeOrSignInDialog
-
-        UpgradeOrSignInDialog(decision, self).exec()
-        return False
-
-    def sync_auth_tier(self) -> None:
-        """Disable EXIF strip / SHA-256 toggles by default when Anonymous."""
-        try:
-            from ...auth.models import AccountTier
-            from ...auth.service import get_auth_service
-
-            if get_auth_service().tier == AccountTier.ANONYMOUS:
-                with QSignalBlocker(self.strip_exif_toggle):
-                    self.strip_exif_toggle.setChecked(False)
-                with QSignalBlocker(self.dedupe_toggle):
-                    self.dedupe_toggle.setChecked(False)
-                self._update_options_summary()
-        except Exception:
-            pass
-
-    def _on_strip_exif_toggled(self, checked: bool) -> None:
-        if not checked:
-            return
-        try:
-            from ...auth.service import get_auth_service
-
-            dec = get_auth_service().entitlements.check_feature("exif_strip")
-            if not dec.allowed:
-                with QSignalBlocker(self.strip_exif_toggle):
-                    self.strip_exif_toggle.setChecked(False)
-                self._update_options_summary()
-                self._prompt_gate_decision(dec)
-        except Exception:
-            pass
-
-    def _on_dedupe_toggled(self, checked: bool) -> None:
-        if not checked:
-            return
-        try:
-            from ...auth.service import get_auth_service
-
-            dec = get_auth_service().entitlements.check_feature("sha256_dedupe")
-            if not dec.allowed:
-                with QSignalBlocker(self.dedupe_toggle):
-                    self.dedupe_toggle.setChecked(False)
-                self._prompt_gate_decision(dec)
-        except Exception:
-            pass
-
     def _on_url_text_changed(self) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
@@ -1902,16 +1845,6 @@ class ImagesWorkspaceWidget(QWidget):
         if not urls:
             self._append_log("[Images] No valid HTTP/HTTPS URLs to scan.")
             return
-        try:
-            from ...auth.service import get_auth_service
-
-            min_res = str(self.min_res_combo.currentData() or "any") if hasattr(self, "min_res_combo") else "any"
-            dec = get_auth_service().entitlements.check_image_scan(min_res)
-            if not dec.allowed:
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            pass
 
         self._scan_cancel_event.set()
         self._scan_cancel_event = threading.Event()
@@ -1940,17 +1873,9 @@ class ImagesWorkspaceWidget(QWidget):
             return
         self._is_scanning = False
         self._scan_error_reason = ""
-        capped_assets = list(assets or [])
-        try:
-            from ...auth.service import get_auth_service
-
-            cap = get_auth_service().entitlements.effective_limits()["max_images_per_scan"]
-            if cap > 0 and len(capped_assets) > cap:
-                capped_assets = capped_assets[:cap]
-        except Exception:
-            pass
-        self.set_discovered_assets(capped_assets, tier_label=tier_label)
-        self._append_log(f"[Images] Discovered {len(capped_assets)} asset(s) ({tier_label or 'ready'}).")
+        discovered_assets = list(assets or [])
+        self.set_discovered_assets(discovered_assets, tier_label=tier_label)
+        self._append_log(f"[Images] Discovered {len(discovered_assets)} asset(s) ({tier_label or 'ready'}).")
 
     def _on_scan_failed(self, err: str, *, gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -2253,22 +2178,6 @@ class ImagesWorkspaceWidget(QWidget):
             return
 
         options = self._build_options_from_ui()
-        svc = None
-        try:
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            dec = svc.entitlements.check_image_download(
-                count=len(chosen),
-                strip_exif=bool(options.strip_exif),
-                dedupe_sha256=bool(options.dedupe_sha256),
-                min_resolution=str(options.min_resolution or "any"),
-            )
-            if not dec.allowed:
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            svc = None
         self._download_cancel_event = threading.Event()
         self._paused = False
         self.pause_btn.setEnabled(True)
@@ -2297,11 +2206,6 @@ class ImagesWorkspaceWidget(QWidget):
         self._download_worker = worker
         self._download_active = True
         worker.start()
-        if svc is not None:
-            try:
-                svc.consume_quota("images", len(chosen))
-            except Exception as q_exc:
-                logger.debug("Image quota consume skipped: %s", q_exc)
 
     def _upsert_queue_row(self, asset: object) -> int:
         key = _asset_key(asset)

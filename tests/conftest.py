@@ -38,10 +38,8 @@ def _isolate_default_appdata(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "_ACTIVE_CONFIG_DIR", None)
     monkeypatch.setattr(paths, "_ACTIVE_PROFILE", "")
 
-    from ggu_vdod.auth.service import reset_auth_service_for_tests
     from ggu_vdod.core.pacing import reset_domain_pacer
 
-    reset_auth_service_for_tests(unlocked=True)
     reset_domain_pacer()
     yield
     try:
@@ -51,4 +49,3 @@ def _isolate_default_appdata(monkeypatch, tmp_path):
     except Exception:
         pass
     reset_domain_pacer()
-    reset_auth_service_for_tests(unlocked=True)

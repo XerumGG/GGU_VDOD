@@ -240,7 +240,6 @@ class NavigationRail(QFrame):
 
     page_selected = Signal(int)
     advanced_requested = Signal()
-    account_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -258,9 +257,6 @@ class NavigationRail(QFrame):
         self._image_engine_gallery_dl = False
         self._image_engine_http2 = True
         self._image_engine_status_text = ""
-        self._account_label = ""
-        self._account_tier = "anonymous"
-        self._account_tooltip = ""
         self._applying_theme = False
         self._i18n_connected = False
 
@@ -403,12 +399,6 @@ class NavigationRail(QFrame):
         self.advanced_btn.clicked.connect(self.advanced_requested.emit)
         root.addWidget(self.advanced_btn)
 
-        # Account / Profile avatar button directly below Settings at the very bottom
-        self.account_btn, _acc_inner = self._make_nav_button(None)
-        self.account_btn.setObjectName("SidebarAccountBtn")
-        self.account_btn.clicked.connect(self.account_requested.emit)
-        root.addWidget(self.account_btn)
-
         self._nav_buttons = (
             self.downloader_btn,
             self.images_btn,
@@ -535,14 +525,6 @@ class NavigationRail(QFrame):
             self._image_engine_http2 = bool(http2)
             self._image_engine_status_text = ""
 
-    def set_account_status(self, label: str, *, tier: str = "anonymous", tooltip: str = "") -> None:
-        """Update bottom-left Account / Profile button label, tier icon, and tooltip."""
-        self._account_label = str(label or "").strip()
-        self._account_tier = str(tier or "anonymous").strip().lower()
-        self._account_tooltip = str(tooltip or "").strip()
-        self._apply_button_labels()
-        self.refresh_theme()
-
     def _update_badges(self) -> None:
         compact = self._compact
         self.queue_badge.setText(str(self._queue_count))
@@ -570,7 +552,6 @@ class NavigationRail(QFrame):
         conv_text = t("nav.converter", "Converter")
         inbox_text = t("nav.test_inbox", "Test Inbox")
         adv_text = t("nav.advanced_options", "Advanced")
-        acc_text = self._account_label or t("ameba_auth.sign_in_pill", "Sign In")
 
         pairs = (
             (self.downloader_btn, dl_text),
@@ -583,9 +564,6 @@ class NavigationRail(QFrame):
         for btn, label in pairs:
             btn.setToolTip(label)
             btn.setText("" if self._compact else f"  {label}")
-        if hasattr(self, "account_btn"):
-            self.account_btn.setToolTip(self._account_tooltip or acc_text)
-            self.account_btn.setText("" if self._compact else f"  {acc_text}")
 
     def retranslate_ui(self) -> None:
         if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "workspace_header", None)):
@@ -655,10 +633,6 @@ class NavigationRail(QFrame):
                 (self.advanced_btn, "settings"),
             ):
                 btn.setIcon(themed_icon(icon_name, theme=active_theme, color=tokens["text"], size=18))
-            if hasattr(self, "account_btn"):
-                acc_icon = "pro_star" if self._account_tier == "pro" else "account_badge"
-                acc_color = tokens["accent"] if self._account_tier == "pro" else tokens["text"]
-                self.account_btn.setIcon(themed_icon(acc_icon, theme=active_theme, color=acc_color, size=18))
         finally:
             self._applying_theme = False
 
