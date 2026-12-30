@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "deps": {
+    "ffmpeg": {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "version": "7.1.1",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2025-03-31-12-56/ffmpeg-n7.1.1-win64-gpl-7.1.zip",
+      "sha256": "",
+      "size_bytes": 136314880,
+      "extract": "zip",
+      "binaries": {
+        "ffmpeg": "bin/ffmpeg.exe",
+        "ffprobe": "bin/ffprobe.exe"
+      }
+    },
+    "yt-dlp": {
+      "id": "yt-dlp",
+      "name": "yt-dlp",
+      "version": "2026.08.19",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe",
+      "sha256": "",
+      "size_bytes": 18874368,
+      "extract": "single_exe",
+      "binaries": {
+        "yt-dlp": "yt-dlp.exe"
+      }
+    },
+    "qjs": {
+      "id": "qjs",
+      "name": "QuickJS",
+      "version": "2025.04.26",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/bellard/quickjs/releases/download/2025-04-26/quickjs-win-x86_64-2025-04-26.zip",
+      "sha256": "",
+      "size_bytes": 1048576,
+      "extract": "zip",
+      "binaries": {
+        "qjs": "qjs.exe"
+      }
+    },
+    "gallery-dl": {
+      "id": "gallery-dl",
+      "name": "gallery-dl",
+      "version": "1.28.0",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/mikf/gallery-dl/releases/download/v1.28.0/gallery-dl.exe",
+      "sha256": "",
+      "size_bytes": 20971520,
+      "extract": "single_exe",
+      "binaries": {
+        "gallery-dl": "gallery-dl.exe"
+      }
+    },
+    "pandoc": {
+      "id": "pandoc",
+      "name": "Pandoc",
+      "version": "3.6.4",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-windows-x86_64.zip",
+      "sha256": "",
+      "size_bytes": 38797312,
+      "extract": "zip",
+      "binaries": {
+        "pandoc": "pandoc.exe"
+      }
+    },
+    "typst": {
+      "id": "typst",
+      "name": "Typst",
+      "version": "0.13.1",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/typst/typst/releases/download/v0.13.1/typst-x86_64-pc-windows-msvc.zip",
+      "sha256": "",
+      "size_bytes": 18874368,
+      "extract": "zip",
+      "binaries": {
+        "typst": "typst.exe"
+      }
+    },
+    "wireguard": {
+      "id": "wireguard",
+      "name": "WireGuard",
+      "version": "0.5.3",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.zip",
+      "sha256": "",
+      "size_bytes": 4194304,
+      "extract": "zip",
+      "binaries": {
+        "wireguard": "wireguard.exe",
+        "wg": "wg.exe"
+      }
+    },
+    "wstunnel": {
+      "id": "wstunnel",
+      "name": "wstunnel",
+      "version": "10.1.7",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/erebe/wstunnel/releases/download/v10.1.7/wstunnel_10.1.7_windows_amd64.zip",
+      "sha256": "",
+      "size_bytes": 7340032,
+      "extract": "zip",
+      "binaries": {
+        "wstunnel": "wstunnel.exe"
+      }
+    },
+    "udpspeeder": {
+      "id": "udpspeeder",
+      "name": "UDPspeeder",
+      "version": "2023.02.06",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/wangyu-/UDPspeeder/releases/download/20230206.0/speederv2_windows.zip",
+      "sha256": "",
+      "size_bytes": 1048576,
+      "extract": "zip",
+      "binaries": {
+        "udpspeeder": "speederv2.exe"
+      }
+    }
+  }
+}
