@@ -253,6 +253,8 @@ class NavigationRail(QFrame):
         self._converter_count = 0
         self._mailpit_online = False
         self._advanced_override_count = 0
+        self._plugins_installing_count = 0
+        self._plugins_update_count = 0
         self._ffmpeg_ready = False
         self._image_engine_gallery_dl = False
         self._image_engine_http2 = True
@@ -384,6 +386,13 @@ class NavigationRail(QFrame):
 
         root.addStretch(1)
 
+        # Pinned + Plugins entry directly above the bottom divider (above Advanced)
+        self.plugins_btn, plugins_inner = self._make_nav_button(5)
+        self.plugins_btn.setObjectName("SidebarPluginsBtn")
+        self.plugins_badge = self._make_badge_pill()
+        plugins_inner.addWidget(self.plugins_badge)
+        root.addWidget(self.plugins_btn)
+
         # Footer divider
         self._footer_sep = QFrame(self)
         self._footer_sep.setFixedHeight(1)
@@ -405,6 +414,7 @@ class NavigationRail(QFrame):
             self.sessions_btn,
             self.inbox_btn,
             self.converter_btn,
+            self.plugins_btn,
         )
         self._nav_button_map = {
             0: self.downloader_btn,
@@ -412,6 +422,7 @@ class NavigationRail(QFrame):
             2: self.inbox_btn,
             3: self.converter_btn,
             4: self.images_btn,
+            5: self.plugins_btn,
         }
         self.set_active_index(0)
         self._sync_developer_visibility()
@@ -503,6 +514,18 @@ class NavigationRail(QFrame):
         self._advanced_override_count = max(0, int(count))
         self._update_badges()
 
+    def set_plugins_status(
+        self,
+        *,
+        installing: int | None = None,
+        updates: int | None = None,
+    ) -> None:
+        if installing is not None:
+            self._plugins_installing_count = max(0, int(installing))
+        if updates is not None:
+            self._plugins_update_count = max(0, int(updates))
+        self._update_badges()
+
     def set_ffmpeg_ready(self, ready: bool) -> None:
         self._ffmpeg_ready = bool(ready)
 
@@ -542,6 +565,14 @@ class NavigationRail(QFrame):
         self.advanced_badge.setText(str(self._advanced_override_count))
         self.advanced_badge.setVisible(not compact and self._advanced_override_count > 0)
 
+        plugins_count = (
+            self._plugins_installing_count
+            if self._plugins_installing_count > 0
+            else self._plugins_update_count
+        )
+        self.plugins_badge.setText(str(plugins_count))
+        self.plugins_badge.setVisible(not compact and plugins_count > 0)
+
         show_dev = os.environ.get("AMEBA_DEV_UI", "").strip() == "1"
         self.mailpit_dot.setVisible(show_dev and not compact)
 
@@ -551,6 +582,7 @@ class NavigationRail(QFrame):
         sess_text = t("nav.sessions", "Sessions")
         conv_text = t("nav.converter", "Converter")
         inbox_text = t("nav.test_inbox", "Test Inbox")
+        plugins_text = t("plugins.nav_label", "Plugins")
         adv_text = t("nav.advanced_options", "Advanced")
 
         pairs = (
@@ -559,6 +591,7 @@ class NavigationRail(QFrame):
             (self.sessions_btn, sess_text),
             (self.converter_btn, conv_text),
             (self.inbox_btn, inbox_text),
+            (self.plugins_btn, plugins_text),
             (self.advanced_btn, adv_text),
         )
         for btn, label in pairs:
@@ -617,6 +650,8 @@ class NavigationRail(QFrame):
                 badge.setStyleSheet(neutral_badge_qss)
             self.advanced_badge.setFont(badge_font)
             self.advanced_badge.setStyleSheet(accent_badge_qss)
+            self.plugins_badge.setFont(badge_font)
+            self.plugins_badge.setStyleSheet(accent_badge_qss)
 
             mailpit_color = tokens["success"] if self._mailpit_online else tokens["subtle"]
             self.mailpit_dot.setStyleSheet(f"background: {mailpit_color}; border-radius: 4px; border: none;")
@@ -630,6 +665,7 @@ class NavigationRail(QFrame):
                 (self.sessions_btn, "account"),
                 (self.converter_btn, "convert"),
                 (self.inbox_btn, "mail"),
+                (self.plugins_btn, "plus"),
                 (self.advanced_btn, "settings"),
             ):
                 btn.setIcon(themed_icon(icon_name, theme=active_theme, color=tokens["text"], size=18))

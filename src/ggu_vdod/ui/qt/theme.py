@@ -2261,6 +2261,167 @@ def build_stylesheet(
             font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
             font-size: {fz_sm}pt;
         }}
+
+        /* --- Plugins Page (Windhawk-style) & Storage/Dependencies --- */
+        QFrame#PluginsHeaderBar {{
+            background: {panel_bg};
+            border: 1px solid {border};
+            border-radius: 10px;
+        }}
+
+        QFrame#PluginsTabBar {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 2px;
+        }}
+
+        QFrame#PluginCard {{
+            background: {panel_bg};
+            border: 1px solid {border};
+            border-radius: 10px;
+        }}
+
+        QFrame#PluginCard:hover {{
+            border-color: {border_strong};
+        }}
+
+        QFrame#PluginDetailsCard {{
+            background: {panel_bg};
+            border: 1px solid {border};
+            border-radius: 10px;
+        }}
+
+        QLabel#PluginCardTitle {{
+            color: {text};
+            font-weight: 700;
+            font-size: {fz_md}pt;
+            background: transparent;
+        }}
+
+        QLabel#PluginCardMeta {{
+            color: {muted};
+            font-size: {fz_sm}pt;
+            background: transparent;
+        }}
+
+        QLabel#PluginCardDesc {{
+            color: {text};
+            font-size: {fz_sm}pt;
+            background: transparent;
+        }}
+
+        QLabel#PluginPill {{
+            border-radius: 9px;
+            padding: 2px 8px;
+            font-size: {fz_sm}pt;
+            font-weight: 600;
+            border: 1px solid {border};
+            background: {surface_2};
+            color: {text};
+        }}
+
+        QLabel#PluginPill[pillKind="official"] {{
+            background: {accent_soft};
+            border: 1px solid {accent_border};
+            color: {text};
+        }}
+
+        QLabel#PluginPill[pillKind="community"] {{
+            background: {surface_2};
+            border: 1px solid {border_strong};
+            color: {muted};
+        }}
+
+        QLabel#PluginPill[pillKind="builtin"] {{
+            background: {surface_2};
+            border: 1px solid {border};
+            color: {text};
+        }}
+
+        QLabel#PluginPill[pillKind="installed"] {{
+            background: {remux_bg};
+            border: 1px solid {remux_border};
+            color: {remux_fg};
+        }}
+
+        QLabel#PluginPill[pillKind="danger"] {{
+            background: {danger_bg};
+            border: 1px solid {danger_border};
+            color: {danger};
+        }}
+
+        QLabel#PluginPill[pillKind="warning"] {{
+            background: {transcode_bg};
+            border: 1px solid {transcode_border};
+            color: {transcode_fg};
+        }}
+
+        QLabel#CapabilityPill {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 6px;
+            padding: 3px 8px;
+            color: {text};
+            font-size: {fz_sm}pt;
+            font-weight: 500;
+        }}
+
+        QFrame#PluginErrorBanner {{
+            background: {danger_bg};
+            border: 1px solid {danger_border};
+            border-radius: 8px;
+        }}
+
+        QLabel#PluginErrorTitle {{
+            color: {danger};
+            font-weight: 700;
+            background: transparent;
+        }}
+
+        QPlainTextEdit#PluginErrorTrace {{
+            background: {log_bg};
+            color: {text};
+            border: 1px solid {danger_border};
+            border-radius: 6px;
+            font-family: "{resolved_mono_family}", "Cascadia Mono", Consolas, monospace;
+            font-size: {fz_sm}pt;
+        }}
+
+        QProgressBar#PluginInstallProgress {{
+            background: {surface_2};
+            border: 1px solid {border};
+            border-radius: 3px;
+            min-height: 6px;
+            max-height: 6px;
+        }}
+
+        QProgressBar#PluginInstallProgress::chunk {{
+            background: {accent};
+            border-radius: 3px;
+        }}
+
+        QPushButton#PluginDangerBtn {{
+            background: {danger_bg};
+            color: {danger};
+            border: 1px solid {danger_border};
+            border-radius: 8px;
+            padding: 5px 12px;
+            font-weight: 600;
+        }}
+
+        QPushButton#PluginDangerBtn:hover {{
+            background: {danger_hover_bg};
+        }}
+
+        QTableWidget#StorageDepsTable {{
+            background: {log_bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: 8px;
+            gridline-color: {border};
+            font-size: {fz_sm}pt;
+        }}
         """
 
 

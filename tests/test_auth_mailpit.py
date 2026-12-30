@@ -235,7 +235,8 @@ class MailpitIntegrationTests(unittest.TestCase):
                 self.assertTrue(hasattr(window, "test_inbox_widget"))
                 self.assertTrue(hasattr(window, "converter_widget"))
                 self.assertTrue(hasattr(window, "images_widget"))
-                self.assertEqual(window.main_tab_widget.count(), 5)
+                self.assertTrue(hasattr(window, "plugins_widget"))
+                self.assertEqual(window.main_tab_widget.count(), 6)
             finally:
                 _close_qt_widget(window)
 

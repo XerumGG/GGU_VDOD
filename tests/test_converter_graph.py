@@ -508,7 +508,7 @@ def test_converter_ui_themes_contrast_navigation_cache_and_queue(qt_app, isolate
         rail._sync_developer_visibility()
         qt_app.processEvents()
         assert rail.inbox_btn.isVisible() is False
-        assert win.main_tab_widget.count() == 5
+        assert win.main_tab_widget.count() == 6
         rail.converter_btn.click()
         qt_app.processEvents()
         assert win.page_stack.currentIndex() == 3

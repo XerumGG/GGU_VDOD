@@ -64,6 +64,8 @@ from ...config.store import (
 )
 from ...core.archive_db import ArchiveDB
 from ...core.command_search import CommandItem
+from ...core.deps import DependencyManager
+from ...core.plugins import PluginCatalog, PluginHost, PluginStateStore
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
@@ -128,8 +130,21 @@ from .theme import (
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
+from .plugins_page import PluginsPage, StorageDependenciesWidget
 
 logger = logging.getLogger(__name__)
+
+
+def _default_plugins_root_dir() -> Path:
+    env_override = os.environ.get("AMEBA_PLUGINS_DIR", "").strip()
+    if env_override:
+        return Path(env_override)
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "AMEBA_Studio"
+        return Path.home() / "AppData" / "Local" / "AMEBA_Studio"
+    return Path.home() / ".local" / "share" / "AMEBA_Studio"
 
 
 def _resolve_cache_policy():
@@ -767,7 +782,16 @@ class RadialThemeTransitionOverlay(QWidget):
 class QtMainWindow(FramelessMainWindow):
     """Production PySide6 MainWindow for GGU_VDOD with frameless single-viewport workspace."""
 
-    def __init__(self, settings=None, persist_settings=True):
+    def __init__(
+        self,
+        settings=None,
+        persist_settings=True,
+        *,
+        deps_base_dir: Path | str | None = None,
+        plugins_base_dir: Path | str | None = None,
+        dep_manager: DependencyManager | None = None,
+        plugin_host: PluginHost | None = None,
+    ):
         super().__init__()
         self.settings_manager = settings_manager
         if settings is None:
@@ -775,6 +799,38 @@ class QtMainWindow(FramelessMainWindow):
         else:
             self._config = dict(settings)
         self._persist_settings = persist_settings
+        self._owns_dep_manager = dep_manager is None
+        self._owns_plugin_host = plugin_host is None
+        if dep_manager is not None:
+            self.dep_manager = dep_manager
+        else:
+            resolved_deps_dir = deps_base_dir
+            if resolved_deps_dir is None:
+                env_deps = os.environ.get("AMEBA_DEPS_DIR", "").strip()
+                if env_deps:
+                    resolved_deps_dir = Path(env_deps)
+            self.dep_manager = DependencyManager(base_dir=resolved_deps_dir)
+        try:
+            self.dep_manager.sweep_stale()
+        except Exception as exc:
+            logger.debug("Startup dep_manager.sweep_stale() failed: %s", exc)
+
+        if plugin_host is not None:
+            self.plugin_host = plugin_host
+        else:
+            plugins_root = (
+                Path(plugins_base_dir)
+                if plugins_base_dir is not None
+                else _default_plugins_root_dir()
+            )
+            self.plugin_host = PluginHost(
+                plugins_dir=plugins_root / "plugins",
+                plugin_data_dir=plugins_root / "plugin_data",
+                state_store=PluginStateStore.for_base_dir(plugins_root),
+                catalog=PluginCatalog(cache_dir=plugins_root),
+                dep_manager=self.dep_manager,
+                locale_getter=lambda: i18n.get_active_language(),
+            )
         self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
         self._cache_policy_connected = False
         self._private_mode_active = self._is_private_mode()
@@ -893,6 +949,7 @@ class QtMainWindow(FramelessMainWindow):
         self._test_inbox_widget = None
         self._converter_widget = None
         self._images_widget = None
+        self._plugins_widget = None
         self._lazy_placeholders: dict[int, QWidget] = {}
         self._dirty_theme_pages: set[int] = set()
         self._dirty_locale_pages: set[int] = set()
@@ -1557,9 +1614,9 @@ class QtMainWindow(FramelessMainWindow):
         layout.addLayout(top_bento_row, 1)
         self.content_scroll.setWidget(scroll_content)
 
-        # Stacked pages + lazy placeholders (indices 1..4 mount on first visit/access)
+        # Stacked pages + lazy placeholders (indices 1..5 mount on first visit/access)
         self.page_stack.addWidget(self.content_scroll)
-        for idx in (1, 2, 3, 4):
+        for idx in (1, 2, 3, 4, 5):
             placeholder = QWidget(self.page_stack)
             placeholder.setObjectName(f"LazyPagePlaceholder_{idx}")
             self._lazy_placeholders[idx] = placeholder
@@ -1571,6 +1628,7 @@ class QtMainWindow(FramelessMainWindow):
         self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
         self.main_tab_widget.setTabText(3, t("nav.converter", "Converter"))
         self.main_tab_widget.setTabText(4, t("nav.images", "Images"))
+        self.main_tab_widget.setTabText(5, t("plugins.nav_label", "Plugins"))
 
         # 32px Status Bar
         self.transfer_status = TransferStatusBar(self)
@@ -2719,6 +2777,20 @@ class QtMainWindow(FramelessMainWindow):
         lib_layout.addWidget(self.check_library_btn, 0, Qt.AlignmentFlag.AlignLeft)
         ffmpeg_vbox.addWidget(self.lib_box)
 
+        self.storage_deps_box = QGroupBox(
+            _escape_qt_amp(t("plugins.storage_deps_title", "Storage & Dependencies"))
+        )
+        storage_deps_layout = QVBoxLayout(self.storage_deps_box)
+        storage_deps_layout.setContentsMargins(16, 18, 16, 16)
+        storage_deps_layout.setSpacing(8)
+        self.storage_deps_widget = StorageDependenciesWidget(
+            self.dep_manager,
+            parent=self.storage_deps_box,
+        )
+        self.storage_deps_widget.updates_checked.connect(self._on_dep_updates_checked)
+        storage_deps_layout.addWidget(self.storage_deps_widget)
+        ffmpeg_vbox.addWidget(self.storage_deps_box)
+
         return auth_page, convert_page, ffmpeg_page
 
     def _connect_ui(self):
@@ -3455,6 +3527,7 @@ class QtMainWindow(FramelessMainWindow):
             (2, self._test_inbox_widget),
             (3, self._converter_widget),
             (4, self._images_widget),
+            (5, self._plugins_widget),
         )
 
     def _ensure_account_widget(self):
@@ -3521,6 +3594,45 @@ class QtMainWindow(FramelessMainWindow):
             self._flush_dirty_page_state(4, self._images_widget)
         return self._images_widget
 
+    def _ensure_plugins_widget(self):
+        if self._plugins_widget is None:
+            widget = PluginsPage(self.plugin_host, self.dep_manager, parent=self)
+            self._plugins_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(5, widget)
+            widget.install_status_changed.connect(self._on_plugin_install_status_changed)
+            widget.active_installs_changed.connect(self._on_plugin_active_installs_changed)
+            widget.plugins_mutated.connect(self._on_plugins_mutated)
+            self._apply_mounted_page_state(5, widget)
+        else:
+            self._flush_dirty_page_state(5, self._plugins_widget)
+        return self._plugins_widget
+
+    def _on_plugin_install_status_changed(self, status_text: str, progress_pct: float, active: bool) -> None:
+        if self._download_worker is not None and self._download_worker.isRunning():
+            return
+        if hasattr(self, "transfer_status"):
+            self.transfer_status.set_transfer_state(
+                status=status_text if active or status_text else "Ready",
+                download_rate="0 B/s",
+                upload_rate="0 B/s",
+                transferred="0 B",
+                eta="—",
+                progress=progress_pct,
+            )
+
+    def _on_plugin_active_installs_changed(self, count: int) -> None:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_plugins_status(installing=count)
+
+    def _on_dep_updates_checked(self, count: int) -> None:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_plugins_status(updates=count)
+
+    def _on_plugins_mutated(self) -> None:
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
+
     def _ensure_page_widget(self, idx: int) -> None:
         if idx == 1:
             self._ensure_account_widget()
@@ -3530,6 +3642,8 @@ class QtMainWindow(FramelessMainWindow):
             self._ensure_converter_widget()
         elif idx == 4:
             self._ensure_images_widget()
+        elif idx == 5:
+            self._ensure_plugins_widget()
 
     @property
     def account_widget(self):
@@ -3546,6 +3660,14 @@ class QtMainWindow(FramelessMainWindow):
     @property
     def images_widget(self):
         return self._ensure_images_widget()
+
+    @property
+    def plugins_widget(self):
+        return self._ensure_plugins_widget()
+
+    @property
+    def plugins_page(self):
+        return self._ensure_plugins_widget()
 
     def set_active_page(self, page_or_index):
         """Switch the stacked workspace page and keep NavigationRail synced."""
@@ -3702,6 +3824,8 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "advanced_toggle") and not self.advanced_toggle.isChecked():
             with QSignalBlocker(self.advanced_toggle):
                 self.advanced_toggle.setChecked(True)
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
 
     def _on_advanced_drawer_closed(self):
         if hasattr(self, "advanced_toggle") and self.advanced_toggle.isChecked():
@@ -4634,6 +4758,8 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_log_panel.refresh_theme(resolved_theme)
         if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "refresh_theme"):
             self.transfer_status.refresh_theme(resolved_theme)
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh_theme(resolved_theme)
         current_idx = self.page_stack.currentIndex() if hasattr(self, "page_stack") else 0
         for page_idx, page_widget in self._mounted_lazy_pages():
             if page_widget is None:
@@ -4695,7 +4821,7 @@ class QtMainWindow(FramelessMainWindow):
         self._update_batch_nav_icons(resolved_theme)
 
         if hasattr(self, "main_tab_widget"):
-            tab_icons = ("download", "account", "mail", "convert", "images")
+            tab_icons = ("download", "account", "mail", "convert", "images", "plus")
             for idx, icon_name in enumerate(tab_icons):
                 if idx < self.main_tab_widget.count():
                     self.main_tab_widget.setTabIcon(
@@ -7352,7 +7478,7 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "transfer_status"):
+        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "_plugins_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
@@ -7408,6 +7534,17 @@ class QtMainWindow(FramelessMainWindow):
                 db.close()
             except Exception as exc:
                 logger.debug("Failed closing archive DB during close: %s", exc)
+
+        if getattr(self, "_owns_plugin_host", False) and getattr(self, "plugin_host", None) is not None:
+            try:
+                self.plugin_host.close()
+            except Exception as exc:
+                logger.debug("Failed closing plugin host during close: %s", exc)
+        if getattr(self, "_owns_dep_manager", False) and getattr(self, "dep_manager", None) is not None:
+            try:
+                self.dep_manager.close()
+            except Exception as exc:
+                logger.debug("Failed closing dependency manager during close: %s", exc)
 
         try:
             self._sleep_inhibitor.release_all()
@@ -8319,6 +8456,14 @@ class QtMainWindow(FramelessMainWindow):
                 self.main_tab_widget.setTabText(3, self._tab_label(t("nav.converter", "Converter")))
             if self.main_tab_widget.count() > 4:
                 self.main_tab_widget.setTabText(4, self._tab_label(t("nav.images", "Images")))
+            if self.main_tab_widget.count() > 5:
+                self.main_tab_widget.setTabText(5, self._tab_label(t("plugins.nav_label", "Plugins")))
+        if hasattr(self, "storage_deps_box"):
+            self.storage_deps_box.setTitle(
+                _escape_qt_amp(t("plugins.storage_deps_title", "Storage & Dependencies"))
+            )
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.retranslate_ui()
 
         # System Tray Menu & Tooltip
         if hasattr(self, "_tray_cancel_act"):

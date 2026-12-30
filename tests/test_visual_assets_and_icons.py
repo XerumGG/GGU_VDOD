@@ -29,6 +29,7 @@ BRANDING_DIR = PROJECT_ROOT / "assets" / "branding"
 EXPECTED_ICON_NAMES = (
     "account",
     "alert",
+    "arrow_left",
     "audio",
     "cancel",
     "check",
@@ -42,22 +43,33 @@ EXPECTED_ICON_NAMES = (
     "download",
     "exit",
     "external_link",
+    "file_text",
+    "film",
+    "filter",
     "folder",
     "font",
     "globe",
+    "hard_drive",
     "help",
     "history",
     "image",
+    "info",
     "keyboard",
     "library",
     "mail",
+    "package",
     "paste",
     "pause",
+    "plus",
     "preview",
+    "puzzle",
     "redo",
+    "refresh",
     "restart",
+    "search",
     "select_all",
     "settings",
+    "shield",
     "theme",
     "trash",
     "undo",
@@ -105,7 +117,7 @@ def qt_app():
 def test_all_58_branding_assets_present_and_pack_removed():
     assert not (PROJECT_ROOT / "GGU_VDOD_visual_asset_pack").exists()
     assert (BRANDING_DIR / "README.md").is_file()
-    assert len(EXPECTED_ICON_NAMES) == 39
+    assert len(EXPECTED_ICON_NAMES) == 51
 
     for name in EXPECTED_ROOT_ASSETS:
         assert (BRANDING_DIR / name).is_file(), f"Missing root branding asset: {name}"
@@ -117,7 +129,7 @@ def test_all_58_branding_assets_present_and_pack_removed():
         assert (BRANDING_DIR / "web" / name).is_file(), f"Missing web asset: {name}"
 
     non_readme = [p for p in BRANDING_DIR.rglob("*") if p.is_file() and p.name != "README.md"]
-    assert len(non_readme) == 58
+    assert len(non_readme) == 70
 
 
 def test_branding_dir_resolution_source_and_frozen(tmp_path):
