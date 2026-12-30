@@ -13,8 +13,20 @@ from ggu_vdod.core.deps.models import DepProgress
 from ggu_vdod.core.plugins.models import (
     CommandEntry,
     PluginConstraintError,
+    PluginError,
     PluginManifest,
 )
+
+
+class _LinkedCancelEvent(threading.Event):
+    """Read-only cancel event that reports set when any linked event is set."""
+
+    def __init__(self, *events: threading.Event | None) -> None:
+        super().__init__()
+        self._events = tuple(ev for ev in events if ev is not None)
+
+    def is_set(self) -> bool:
+        return super().is_set() or any(ev.is_set() for ev in self._events)
 
 
 class ScopedDepsClient:
@@ -55,7 +67,15 @@ class ScopedDepsClient:
                 f"optional_deps for plugin '{self._plugin_id}'"
             )
         constraint = self._manifest.optional_deps[dep_id]
-        effective_cancel = cancel_event if cancel_event is not None else self._default_cancel_event
+        if cancel_event is not None and self._default_cancel_event is not None:
+            effective_cancel: threading.Event | None = _LinkedCancelEvent(
+                self._default_cancel_event,
+                cancel_event,
+            )
+        else:
+            effective_cancel = (
+                cancel_event if cancel_event is not None else self._default_cancel_event
+            )
         acquired = self._dep_manager.acquire(
             self._plugin_id,
             {dep_id: constraint},
@@ -75,11 +95,13 @@ class ScopedCommandRegistry:
         register_fn: Callable[[CommandEntry], None],
         unregister_fn: Callable[[str, str], bool],
         clear_fn: Callable[[str], None],
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self._plugin_id = plugin_id
         self._register_fn = register_fn
         self._unregister_fn = unregister_fn
         self._clear_fn = clear_fn
+        self._cancel_event = cancel_event
 
     def register(
         self,
@@ -90,6 +112,10 @@ class ScopedCommandRegistry:
         shortcut: str | None = None,
     ) -> CommandEntry:
         """Register a command scoped to this plugin."""
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            raise PluginError(
+                f"Cannot register command '{cmd_id}' on deactivated plugin '{self._plugin_id}'"
+            )
         if not isinstance(cmd_id, str) or not cmd_id.strip():
             raise ValueError("Command 'cmd_id' must be a non-empty string")
         if not isinstance(title, str) or not title.strip():
@@ -178,17 +204,28 @@ class PluginContext:
         self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
         self._cleanup_lock = threading.Lock()
         self._cleanup_hooks: list[Callable[[], None]] = []
+        self._cleaned_up = False
 
     def on_cleanup(self, fn: Callable[[], None]) -> None:
         """Register a teardown hook guaranteed to run when the plugin deactivates."""
         if not callable(fn):
             raise TypeError("Cleanup hook must be callable")
+        run_now = False
         with self._cleanup_lock:
-            self._cleanup_hooks.append(fn)
+            if self._cleaned_up:
+                run_now = True
+            else:
+                self._cleanup_hooks.append(fn)
+        if run_now:
+            try:
+                fn()
+            except Exception:
+                pass
 
     def run_cleanup(self) -> list[Exception]:
         """Execute all registered cleanup hooks in LIFO order, isolating failures."""
         with self._cleanup_lock:
+            self._cleaned_up = True
             hooks = list(reversed(self._cleanup_hooks))
             self._cleanup_hooks.clear()
         errors: list[Exception] = []

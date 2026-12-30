@@ -23,6 +23,7 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from ggu_vdod.core.deps import (  # noqa: E402
+    DepCancelledError,
     DepCatalog,
     DepNotFoundError,
     DepSpec,
@@ -1252,6 +1253,382 @@ def test_restart_persistence_sideload_errors_and_observer_isolation(tmp_path: Pa
     assert activation_results == {"acme.persist": True}
     assert host2.is_active("acme.persist")
     assert [m.id for m in host2.get_sidebar_tabs()] == ["acme.persist"]
+
+
+def test_manifest_rejects_trailing_newlines_dots_and_invalid_multi_clause_deps() -> None:
+    for bad_id in ("acme.foo\n", "acme.foo.", "acme.bar\r\n"):
+        with pytest.raises(PluginManifestError):
+            parse_manifest(_base_manifest_dict(id=bad_id))
+
+    for bad_entry in ("plugin:TestPlugin\n", "plugin\n:TestPlugin"):
+        with pytest.raises(PluginManifestError):
+            parse_manifest(_base_manifest_dict(entry=bad_entry))
+
+    # Multi-clause constraints must validate EVERY clause (no short-circuit bypass).
+    for bad_constraint in (
+        ">=2.0.0,totally_invalid_junk",
+        ">=2.0.0,",
+        ",>=2.0.0",
+        "==9.9.9,<=not_a_ver",
+    ):
+        with pytest.raises(PluginManifestError):
+            parse_manifest(_base_manifest_dict(required_deps={"ffmpeg": bad_constraint}))
+        with pytest.raises(PluginManifestError):
+            parse_manifest(_base_manifest_dict(optional_deps={"pandoc": bad_constraint}))
+
+
+def test_on_uninstall_lazy_relative_import_and_namespace_module_spec(tmp_path: Path) -> None:
+    manifest_dict = _base_manifest_dict(
+        id="acme.spec_uninst",
+        name="Spec and Uninstall Test",
+        entry="pkg.main:SpecPlugin",
+    )
+    archive = _make_zip(
+        {
+            "plugin.json": json.dumps(manifest_dict),
+            "icon.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
+            "pkg/__init__.py": "",
+            "pkg/helper.py": "VALUE = 'helper-ok'\n",
+            "pkg/cleanup_helper.py": (
+                "def mark_uninstalled(data_dir):\n"
+                "    (data_dir / 'lazy_uninstalled.txt').write_text('done', encoding='utf-8')\n"
+            ),
+            "pkg/main.py": (
+                "import importlib.resources\n"
+                "import importlib.util\n"
+                "from ggu_vdod.core.plugins import AmebaPlugin\n"
+                "class SpecPlugin(AmebaPlugin):\n"
+                "    def on_activate(self, ctx):\n"
+                "        self.ctx = ctx\n"
+                "        top_pkg = __package__.split('.', 1)[0]\n"
+                "        svg = (importlib.resources.files(top_pkg) / 'icon.svg').read_text(encoding='utf-8')\n"
+                "        assert '<svg' in svg\n"
+                "        assert importlib.util.find_spec(__package__ + '.helper') is not None\n"
+                "    def on_deactivate(self):\n"
+                "        pass\n"
+                "    def on_uninstall(self):\n"
+                "        from .cleanup_helper import mark_uninstalled\n"
+                "        mark_uninstalled(self.ctx.data_dir)\n"
+            ),
+        }
+    )
+    manifest_dict["download_url"] = f"{BASE_URL}/spec_uninst.zip"
+    manifest_dict["sha256"] = _sha256(archive)
+    manifest_dict["size_bytes"] = len(archive)
+    manifest = parse_manifest(manifest_dict)
+
+    host, _, _ = _make_host(
+        tmp_path,
+        plugin_manifests=[manifest],
+        url_map={manifest.download_url: archive},
+    )
+    errors: list[tuple[str, dict[str, Any]]] = []
+    host.subscribe(lambda ev, pid, data: errors.append((pid, data)) if ev == "error" else None)
+
+    rec = host.install("acme.spec_uninst")
+    assert rec.enabled is True
+    assert rec.last_error is None
+
+    # Removing an active plugin keeps its package namespace intact through on_uninstall()
+    # and purges it immediately afterwards.
+    host.remove("acme.spec_uninst", delete_user_data=False)
+    assert errors == []
+    assert (
+        tmp_path / "plugin_data" / "acme.spec_uninst" / "lazy_uninstalled.txt"
+    ).read_text(encoding="utf-8") == "done"
+    assert not any(
+        mod.startswith("_ameba_plugin_acme_spec_uninst_") for mod in sys.modules
+    )
+
+
+def test_locked_file_update_is_non_destructive_and_wraps_plugin_error(tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Win32 mandatory file lock behavior is Windows-specific")
+
+    code = (
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class TestPlugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def on_deactivate(self): pass\n"
+    )
+    m_v1, z_v1 = _make_plugin_package(
+        "acme.locked",
+        code,
+        version="1.0.0",
+        extra_files={"z_locked.bin": b"v1-payload"},
+    )
+    m_v2, z_v2 = _make_plugin_package(
+        "acme.locked",
+        code,
+        version="2.0.0",
+        extra_files={"z_locked.bin": b"v2-payload"},
+    )
+    host, _, _ = _make_host(
+        tmp_path,
+        plugin_manifests=[m_v1],
+        url_map={m_v1.download_url: z_v1, m_v2.download_url: z_v2},
+    )
+    host.install("acme.locked")
+    plugin_dir = tmp_path / "plugins" / "acme.locked"
+    host._catalog = PluginCatalog.from_manifests([m_v2])
+
+    with open(plugin_dir / "z_locked.bin", "rb"):
+        with pytest.raises(PluginError, match="Failed to prepare"):
+            host.install("acme.locked")
+
+    # v1 files must remain completely intact and .staging must not leak backup dirs.
+    assert (plugin_dir / "plugin.json").is_file()
+    assert (plugin_dir / "plugin.py").is_file()
+    assert (plugin_dir / "icon.svg").is_file()
+    assert (plugin_dir / "z_locked.bin").read_bytes() == b"v1-payload"
+    staging_dir = tmp_path / "plugins" / ".staging"
+    assert list(staging_dir.iterdir()) == []
+
+
+def test_concurrent_same_plugin_install_and_remove_serialized(tmp_path: Path) -> None:
+    code = (
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class TestPlugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx):\n"
+        "        ctx.commands.register('race.cmd', 'Race', lambda: 'ok')\n"
+        "    def on_deactivate(self): pass\n"
+    )
+    m_race, z_race = _make_plugin_package("acme.race", code)
+    host, _, _ = _make_host(
+        tmp_path,
+        plugin_manifests=[m_race],
+        url_map={m_race.download_url: z_race},
+    )
+
+    in_swap = 0
+    max_concurrent_swaps = 0
+    swap_guard = threading.Lock()
+    orig_swap = host._swap_into_place
+
+    def _instrumented_swap(src: Path, dst: Path) -> None:
+        nonlocal in_swap, max_concurrent_swaps
+        with swap_guard:
+            in_swap += 1
+            max_concurrent_swaps = max(max_concurrent_swaps, in_swap)
+        try:
+            orig_swap(src, dst)
+        finally:
+            with swap_guard:
+                in_swap -= 1
+
+    host._swap_into_place = _instrumented_swap  # type: ignore[method-assign]
+
+    errors: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            for _ in range(3):
+                host.install("acme.race")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert max_concurrent_swaps == 1
+    assert host.is_active("acme.race")
+
+
+def test_sideload_rollback_on_dep_failure_and_obsolete_dep_cleanup(tmp_path: Path) -> None:
+    dep_a, dep_a_zip = _make_dep_spec("dep-a", "1.0.0")
+    dep_b, dep_b_zip = _make_dep_spec("dep-b", "1.0.0")
+
+    host, dep_mgr, _ = _make_host(
+        tmp_path,
+        dep_specs=[dep_a, dep_b],
+        url_map={dep_a.url: dep_a_zip, dep_b.url: dep_b_zip},
+    )
+
+    dev_dir = tmp_path / "dev_plugin"
+    dev_dir.mkdir()
+    (dev_dir / "icon.svg").write_text("<svg/>", encoding="utf-8")
+    (dev_dir / "plugin.py").write_text(
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class DevP(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def on_deactivate(self): pass\n",
+        encoding="utf-8",
+    )
+
+    # 1. Partial dep failure rolls back newly acquired dep-a
+    (dev_dir / "plugin.json").write_text(
+        json.dumps(
+            _base_manifest_dict(
+                id="dev.rollback",
+                entry="plugin:DevP",
+                required_deps={"dep-a": ">=1.0.0", "dep-missing": ">=1.0.0"},
+            )
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(DepNotFoundError):
+        host.sideload(dev_dir)
+    assert not dep_mgr.is_installed("dep-a")
+    assert host.get_record("dev.rollback") is None
+
+    # 2. Successful sideload with dep-a, then re-sideload switching to dep-b releases dep-a
+    (dev_dir / "plugin.json").write_text(
+        json.dumps(
+            _base_manifest_dict(
+                id="dev.rollback",
+                version="1.0.0",
+                entry="plugin:DevP",
+                required_deps={"dep-a": ">=1.0.0"},
+            )
+        ),
+        encoding="utf-8",
+    )
+    host.sideload(dev_dir)
+    assert dep_mgr.is_installed("dep-a")
+
+    (dev_dir / "plugin.json").write_text(
+        json.dumps(
+            _base_manifest_dict(
+                id="dev.rollback",
+                version="2.0.0",
+                entry="plugin:DevP",
+                required_deps={"dep-b": ">=1.0.0"},
+            )
+        ),
+        encoding="utf-8",
+    )
+    host.sideload(dev_dir)
+    assert not dep_mgr.is_installed("dep-a")
+    assert dep_mgr.is_installed("dep-b")
+
+
+def test_builtin_install_outside_catalog_rollback_and_failed_activation_stage(tmp_path: Path) -> None:
+    dep_ok, dep_ok_zip = _make_dep_spec("dep-ok", "1.0.0")
+    host, dep_mgr, _ = _make_host(
+        tmp_path,
+        plugin_manifests=[],
+        dep_specs=[dep_ok],
+        url_map={dep_ok.url: dep_ok_zip},
+    )
+
+    class BrokenBuiltin(AmebaPlugin):
+        def on_activate(self, ctx: PluginContext) -> None:
+            raise RuntimeError("broken builtin init")
+
+        def on_deactivate(self) -> None:
+            pass
+
+    # Built-in registered outside catalog still installs via host.install()
+    bm = parse_manifest(
+        _base_manifest_dict(
+            id="ameba.custom_builtin",
+            builtin=True,
+            required_deps={"dep-ok": ">=1.0.0"},
+        )
+    )
+    host.register_builtin(bm, BrokenBuiltin, auto_enable=False)
+    stages: list[tuple[str, str | None]] = []
+    rec = host.install(
+        "ameba.custom_builtin",
+        progress_cb=lambda p: stages.append((p.stage, p.error)),
+    )
+    assert dep_mgr.is_installed("dep-ok")
+    assert rec.enabled is False
+    assert rec.last_error is not None and "broken builtin init" in rec.last_error
+    assert stages[-1][0] == "failed"
+    assert stages[-1][1] is not None and "broken builtin init" in stages[-1][1]
+
+    # Built-in dep acquisition failure rolls back partial deps
+    bm_fail = parse_manifest(
+        _base_manifest_dict(
+            id="ameba.partial_builtin",
+            builtin=True,
+            required_deps={"dep-ok": ">=1.0.0", "dep-missing": ">=1.0.0"},
+        )
+    )
+    dep_mgr.release("ameba.custom_builtin", remove_orphans=True)
+    assert not dep_mgr.is_installed("dep-ok")
+    host.register_builtin(bm_fail, BrokenBuiltin, auto_enable=False)
+    with pytest.raises(DepNotFoundError):
+        host.install("ameba.partial_builtin")
+    assert not dep_mgr.is_installed("dep-ok")
+
+    # Catalog built-in not registered via register_builtin() gives a clear PluginError
+    bundled_host, _, _ = _make_host(tmp_path / "bundled_check")
+    with pytest.raises(PluginError, match="not registered"):
+        bundled_host.install("ameba.downloader")
+
+
+def test_stale_context_guards_and_corrupt_local_manifest_not_masked(tmp_path: Path) -> None:
+    pandoc_spec, pandoc_zip = _make_dep_spec("pandoc", "3.6.4")
+    captured: list[PluginContext] = []
+
+    class CtxPlugin(AmebaPlugin):
+        def on_activate(self, ctx: PluginContext) -> None:
+            captured.append(ctx)
+
+        def on_deactivate(self) -> None:
+            pass
+
+    manifest = parse_manifest(
+        _base_manifest_dict(
+            id="ameba.stale_ctx",
+            builtin=True,
+            optional_deps={"pandoc": ">=3.0"},
+        )
+    )
+    host, dep_mgr, _ = _make_host(
+        tmp_path,
+        plugin_manifests=[manifest],
+        dep_specs=[pandoc_spec],
+        url_map={pandoc_spec.url: pandoc_zip},
+    )
+    host.register_builtin(manifest, CtxPlugin)
+    stale_ctx = captured[0]
+
+    host.deactivate("ameba.stale_ctx")
+
+    # Stale context cannot inject ghost commands after deactivation
+    with pytest.raises(PluginError, match="deactivated"):
+        stale_ctx.commands.register("ghost.cmd", "Ghost", lambda: None)
+    assert host.list_active_commands() == []
+
+    # Stale context cannot bypass ctx.cancel_event by passing a fresh cancel_event
+    with pytest.raises(DepCancelledError):
+        stale_ctx.deps.ensure_optional("pandoc", cancel_event=threading.Event())
+    assert not dep_mgr.is_installed("pandoc")
+
+    # Late on_cleanup() hook registered after deactivation executes immediately
+    late_ran = []
+    stale_ctx.on_cleanup(lambda: late_ran.append(True))
+    assert late_ran == [True]
+
+    # Corrupt local plugin.json is NOT silently masked by catalog fallback
+    code = (
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class TestPlugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def on_deactivate(self): pass\n"
+    )
+    m_local, z_local = _make_plugin_package("acme.corrupt_local", code)
+    host2, _, _ = _make_host(
+        tmp_path / "corrupt_case",
+        plugin_manifests=[m_local],
+        url_map={m_local.download_url: z_local},
+    )
+    host2.install("acme.corrupt_local")
+    host2.deactivate("acme.corrupt_local")
+    host2._loaded_manifests.pop("acme.corrupt_local", None)
+    (tmp_path / "corrupt_case" / "plugins" / "acme.corrupt_local" / "plugin.json").write_text(
+        "{not valid json",
+        encoding="utf-8",
+    )
+    assert host2.get_manifest("acme.corrupt_local") is None
+    assert host2.activate("acme.corrupt_local") is False
 
 
 def test_core_package_has_zero_pyside6_imports() -> None:

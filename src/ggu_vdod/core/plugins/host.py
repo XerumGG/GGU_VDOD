@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import importlib
+import importlib.machinery
 import json
 import os
 import re
@@ -197,6 +199,7 @@ class PluginHost:
         self._chunk_size = chunk_size
 
         self._lock = threading.RLock()
+        self._plugin_locks: dict[str, threading.RLock] = {}
         self._builtins: dict[str, tuple[PluginManifest, Callable[[], AmebaPlugin]]] = {}
         self._loaded_manifests: dict[str, PluginManifest] = {}
         self._active_instances: dict[str, AmebaPlugin] = {}
@@ -231,6 +234,14 @@ class PluginHost:
                     follow_redirects=True,
                 )
             return self._owned_http_client
+
+    def _get_plugin_lock(self, plugin_id: str) -> threading.RLock:
+        with self._lock:
+            lock = self._plugin_locks.get(plugin_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._plugin_locks[plugin_id] = lock
+            return lock
 
     # ------------------------------------------------------------------
     # Observer helpers
@@ -344,6 +355,7 @@ class PluginHost:
             register_fn=self._register_command,
             unregister_fn=self._unregister_command,
             clear_fn=self._clear_plugin_commands,
+            cancel_event=cancel_event,
         )
         scoped_i18n = ScopedTranslator(
             i18n_table=manifest.i18n,
@@ -399,10 +411,26 @@ class PluginHost:
         safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", manifest.id)
         ns_name = f"_ameba_plugin_{safe_id}_g{gen}"
 
+        ns_spec = importlib.machinery.ModuleSpec(
+            ns_name,
+            loader=None,
+            is_package=True,
+        )
+        ns_spec.submodule_search_locations = [str(resolved_dir)]
+        ns_loader_cls = getattr(importlib.machinery, "NamespaceLoader", None)
+        if ns_loader_cls is not None:
+            ns_spec.loader = ns_loader_cls(
+                ns_name,
+                [str(resolved_dir)],
+                lambda _name, _path, _spec=ns_spec: _spec,
+            )
         ns_pkg = types.ModuleType(ns_name)
-        ns_pkg.__path__ = [str(resolved_dir)]
+        ns_pkg.__spec__ = ns_spec
+        ns_pkg.__path__ = list(ns_spec.submodule_search_locations)
         ns_pkg.__package__ = ns_name
-        ns_pkg.__file__ = str(resolved_dir / "__init__.py")
+        init_py = resolved_dir / "__init__.py"
+        if init_py.is_file():
+            ns_pkg.__file__ = str(init_py)
         sys.modules[ns_name] = ns_pkg
 
         with self._lock:
@@ -584,6 +612,16 @@ class PluginHost:
                 return entries[0]
         return extract_dir
 
+    @staticmethod
+    def _move_dir(source_dir: Path, dest_dir: Path) -> None:
+        try:
+            os.rename(source_dir, dest_dir)
+        except OSError as exc:
+            if exc.errno == errno.EXDEV:
+                shutil.move(str(source_dir), str(dest_dir))
+            else:
+                raise
+
     def _swap_into_place(self, source_dir: Path, dest_dir: Path) -> None:
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
         backup_dir: Path | None = None
@@ -591,20 +629,20 @@ class PluginHost:
             backup_dir = self._staging_dir / f".backup-{dest_dir.name}-{uuid.uuid4().hex}"
             self._staging_dir.mkdir(parents=True, exist_ok=True)
             try:
-                os.rename(dest_dir, backup_dir)
-            except OSError:
-                shutil.move(str(dest_dir), str(backup_dir))
+                self._move_dir(dest_dir, backup_dir)
+            except OSError as exc:
+                _safe_rmtree(backup_dir)
+                raise PluginError(
+                    f"Failed to prepare existing plugin directory '{dest_dir}' for update: {exc}"
+                ) from exc
         try:
-            try:
-                os.rename(source_dir, dest_dir)
-            except OSError:
-                shutil.move(str(source_dir), str(dest_dir))
+            self._move_dir(source_dir, dest_dir)
         except OSError as exc:
             if backup_dir is not None and backup_dir.exists():
                 try:
-                    os.rename(backup_dir, dest_dir)
+                    self._move_dir(backup_dir, dest_dir)
                 except OSError:
-                    shutil.move(str(backup_dir), str(dest_dir))
+                    pass
             raise PluginError(
                 f"Failed to move extracted plugin into '{dest_dir}': {exc}"
             ) from exc
@@ -642,50 +680,51 @@ class PluginHost:
         builtin_manifest = dataclasses.replace(validated, builtin=True)
         self._validate_host_compatibility(builtin_manifest)
 
-        with self._lock:
-            self._builtins[builtin_manifest.id] = (builtin_manifest, factory)
-            self._loaded_manifests[builtin_manifest.id] = builtin_manifest
+        with self._get_plugin_lock(builtin_manifest.id):
+            with self._lock:
+                self._builtins[builtin_manifest.id] = (builtin_manifest, factory)
+                self._loaded_manifests[builtin_manifest.id] = builtin_manifest
 
-        now = _utc_now_iso()
-        should_activate = False
+            now = _utc_now_iso()
+            should_activate = False
 
-        def _upsert_builtin(records: dict[str, InstalledPluginRecord]) -> InstalledPluginRecord:
-            nonlocal should_activate
-            existing = records.get(builtin_manifest.id)
-            if existing is None:
-                rec = InstalledPluginRecord(
-                    id=builtin_manifest.id,
-                    version=builtin_manifest.version,
-                    enabled=bool(auto_enable),
-                    builtin=True,
-                    sideloaded=False,
-                    install_path=None,
-                    active_optional_deps=[],
-                    last_error=None,
-                    installed_at=now,
-                    updated_at=now,
-                )
-                records[builtin_manifest.id] = rec
-                should_activate = bool(auto_enable)
-                return rec
+            def _upsert_builtin(records: dict[str, InstalledPluginRecord]) -> InstalledPluginRecord:
+                nonlocal should_activate
+                existing = records.get(builtin_manifest.id)
+                if existing is None:
+                    rec = InstalledPluginRecord(
+                        id=builtin_manifest.id,
+                        version=builtin_manifest.version,
+                        enabled=bool(auto_enable),
+                        builtin=True,
+                        sideloaded=False,
+                        install_path=None,
+                        active_optional_deps=[],
+                        last_error=None,
+                        installed_at=now,
+                        updated_at=now,
+                    )
+                    records[builtin_manifest.id] = rec
+                    should_activate = bool(auto_enable)
+                    return rec
 
-            existing.version = builtin_manifest.version
-            existing.builtin = True
-            existing.sideloaded = False
-            existing.install_path = None
-            existing.updated_at = now
-            should_activate = existing.enabled
-            return existing
+                existing.version = builtin_manifest.version
+                existing.builtin = True
+                existing.sideloaded = False
+                existing.install_path = None
+                existing.updated_at = now
+                should_activate = existing.enabled
+                return existing
 
-        record = self._state.mutate(_upsert_builtin)
-        self._ensure_tab_order_contains(builtin_manifest.id, builtin_manifest)
+            record = self._state.mutate(_upsert_builtin)
+            self._ensure_tab_order_contains(builtin_manifest.id, builtin_manifest)
 
-        if should_activate:
-            self.activate(builtin_manifest.id)
-            refreshed = self._state.get(builtin_manifest.id)
-            if refreshed is not None:
-                record = refreshed
-        return record
+            if should_activate:
+                self.activate(builtin_manifest.id)
+                refreshed = self._state.get(builtin_manifest.id)
+                if refreshed is not None:
+                    record = refreshed
+            return record
 
     def install(
         self,
@@ -695,6 +734,22 @@ class PluginHost:
         auto_enable: bool = True,
     ) -> InstalledPluginRecord:
         """Install (or update/reinstall) a Layer A plugin from catalog and acquire its B-deps."""
+        with self._get_plugin_lock(plugin_id):
+            return self._install_locked(
+                plugin_id,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+                auto_enable=auto_enable,
+            )
+
+    def _install_locked(
+        self,
+        plugin_id: str,
+        *,
+        progress_cb: Callable[[PluginInstallProgress], None] | None,
+        cancel_event: threading.Event | None,
+        auto_enable: bool,
+    ) -> InstalledPluginRecord:
         self._emit_progress(
             progress_cb,
             PluginInstallProgress(plugin_id=plugin_id, stage="resolving"),
@@ -711,6 +766,27 @@ class PluginHost:
             )
             raise PluginCancelledError(f"Installation of plugin '{plugin_id}' cancelled")
 
+        with self._lock:
+            builtin_entry = self._builtins.get(plugin_id)
+
+        if builtin_entry is not None:
+            builtin_manifest = builtin_entry[0]
+            try:
+                builtin_manifest = validate_manifest(builtin_manifest)
+                self._validate_host_compatibility(builtin_manifest)
+            except Exception as exc:
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(plugin_id=plugin_id, stage="failed", error=str(exc)),
+                )
+                raise
+            return self._install_builtin_deps(
+                builtin_manifest,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+                auto_enable=auto_enable,
+            )
+
         manifest = self._catalog.get(plugin_id)
         if manifest is None:
             err_msg = f"Plugin '{plugin_id}' not found in catalog"
@@ -723,24 +799,16 @@ class PluginHost:
         try:
             manifest = validate_manifest(manifest)
             self._validate_host_compatibility(manifest)
+            if manifest.builtin:
+                raise PluginError(
+                    f"Built-in plugin '{plugin_id}' is not registered on this host"
+                )
         except Exception as exc:
             self._emit_progress(
                 progress_cb,
                 PluginInstallProgress(plugin_id=plugin_id, stage="failed", error=str(exc)),
             )
             raise
-
-        # Built-in registered plugin: acquire deps and toggle on without zip download.
-        with self._lock:
-            is_registered_builtin = plugin_id in self._builtins
-
-        if is_registered_builtin:
-            return self._install_builtin_deps(
-                manifest,
-                progress_cb=progress_cb,
-                cancel_event=cancel_event,
-                auto_enable=auto_enable,
-            )
 
         existing_record = self._state.get(plugin_id)
         was_installed = existing_record is not None
@@ -936,6 +1004,19 @@ class PluginHost:
         auto_enable: bool,
     ) -> InstalledPluginRecord:
         plugin_id = manifest.id
+        prev_held_deps = {
+            rec.id for rec in self._deps.list_installed() if plugin_id in rec.dependents
+        }
+
+        def _rollback_newly_acquired_deps() -> None:
+            newly_added = [
+                rec.id
+                for rec in self._deps.list_installed()
+                if plugin_id in rec.dependents and rec.id not in prev_held_deps
+            ]
+            if newly_added:
+                self._deps.release(plugin_id, dep_ids=newly_added, remove_orphans=True)
+
         if manifest.required_deps:
             def _on_dep_progress(dp: DepProgress) -> None:
                 self._emit_progress(
@@ -962,6 +1043,7 @@ class PluginHost:
                     cancel_event=cancel_event,
                 )
             except DepCancelledError as exc:
+                _rollback_newly_acquired_deps()
                 self._emit_progress(
                     progress_cb,
                     PluginInstallProgress(
@@ -972,6 +1054,7 @@ class PluginHost:
                 )
                 raise PluginCancelledError(str(exc)) from exc
             except Exception as exc:
+                _rollback_newly_acquired_deps()
                 self._emit_progress(
                     progress_cb,
                     PluginInstallProgress(
@@ -987,7 +1070,24 @@ class PluginHost:
                 progress_cb,
                 PluginInstallProgress(plugin_id=plugin_id, stage="activating"),
             )
-            self.activate(plugin_id)
+            activated = self.activate(plugin_id)
+            rec = self._state.get(plugin_id)
+            assert rec is not None
+            if activated:
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(plugin_id=plugin_id, stage="ready"),
+                )
+            else:
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(
+                        plugin_id=plugin_id,
+                        stage="failed",
+                        error=rec.last_error,
+                    ),
+                )
+            return rec
 
         rec = self._state.get(plugin_id)
         assert rec is not None
@@ -1017,126 +1117,155 @@ class PluginHost:
         self._validate_host_compatibility(manifest)
         manifest = dataclasses.replace(manifest, builtin=False)
 
-        with self._lock:
-            if manifest.id in self._builtins:
-                raise PluginError(
-                    f"Cannot sideload over built-in plugin '{manifest.id}'"
-                )
+        with self._get_plugin_lock(manifest.id):
+            with self._lock:
+                if manifest.id in self._builtins:
+                    raise PluginError(
+                        f"Cannot sideload over built-in plugin '{manifest.id}'"
+                    )
 
-        existing = self._state.get(manifest.id)
-        if existing is not None and existing.builtin:
-            raise PluginError(f"Cannot sideload over built-in plugin '{manifest.id}'")
+            existing = self._state.get(manifest.id)
+            if existing is not None and existing.builtin:
+                raise PluginError(f"Cannot sideload over built-in plugin '{manifest.id}'")
 
-        if manifest.required_deps:
-            self._deps.acquire(manifest.id, manifest.required_deps)
+            prev_manifest = self.get_manifest(manifest.id) if existing is not None else None
+            prev_held_deps = {
+                rec.id for rec in self._deps.list_installed() if manifest.id in rec.dependents
+            }
 
-        if manifest.id in self._active_instances:
-            self.deactivate(manifest.id)
-
-        now = _utc_now_iso()
-        record = InstalledPluginRecord(
-            id=manifest.id,
-            version=manifest.version,
-            enabled=False,
-            builtin=False,
-            sideloaded=True,
-            install_path=str(folder),
-            active_optional_deps=(
-                [
-                    d
-                    for d in existing.active_optional_deps
-                    if d in manifest.optional_deps
+            def _rollback_newly_acquired_deps() -> None:
+                newly_added = [
+                    rec.id
+                    for rec in self._deps.list_installed()
+                    if manifest.id in rec.dependents and rec.id not in prev_held_deps
                 ]
-                if existing is not None
-                else []
-            ),
-            last_error=None,
-            installed_at=(
-                existing.installed_at
-                if existing is not None and existing.installed_at
-                else now
-            ),
-            updated_at=now,
-        )
-        self._state.upsert(record)
-        with self._lock:
-            self._loaded_manifests[manifest.id] = manifest
-        self._ensure_tab_order_contains(manifest.id, manifest)
+                if newly_added:
+                    self._deps.release(manifest.id, dep_ids=newly_added, remove_orphans=True)
 
-        if auto_enable:
-            self.activate(manifest.id)
-            refreshed = self._state.get(manifest.id)
-            if refreshed is not None:
-                record = refreshed
+            try:
+                if manifest.required_deps:
+                    self._deps.acquire(manifest.id, manifest.required_deps)
 
-        self._emit("sideloaded", manifest.id, {"path": str(folder), "version": record.version})
-        return record
+                if manifest.id in self._active_instances:
+                    self.deactivate(manifest.id)
+
+                now = _utc_now_iso()
+                prev_optional = (
+                    list(existing.active_optional_deps) if existing is not None else []
+                )
+                kept_optional = [
+                    d for d in prev_optional if d in manifest.optional_deps
+                ]
+                record = InstalledPluginRecord(
+                    id=manifest.id,
+                    version=manifest.version,
+                    enabled=False,
+                    builtin=False,
+                    sideloaded=True,
+                    install_path=str(folder),
+                    active_optional_deps=kept_optional,
+                    last_error=None,
+                    installed_at=(
+                        existing.installed_at
+                        if existing is not None and existing.installed_at
+                        else now
+                    ),
+                    updated_at=now,
+                )
+                self._state.upsert(record)
+                with self._lock:
+                    self._loaded_manifests[manifest.id] = manifest
+                self._ensure_tab_order_contains(manifest.id, manifest)
+
+                if prev_manifest is not None:
+                    prev_deps = set(prev_manifest.required_deps) | set(prev_optional)
+                    current_deps = set(manifest.required_deps) | set(kept_optional)
+                    obsolete = sorted(prev_deps - current_deps)
+                    if obsolete:
+                        self._deps.release(manifest.id, dep_ids=obsolete, remove_orphans=True)
+            except Exception:
+                _rollback_newly_acquired_deps()
+                raise
+
+            if auto_enable:
+                self.activate(manifest.id)
+                refreshed = self._state.get(manifest.id)
+                if refreshed is not None:
+                    record = refreshed
+
+            self._emit(
+                "sideloaded",
+                manifest.id,
+                {"path": str(folder), "version": record.version},
+            )
+            return record
 
     def activate(self, plugin_id: str) -> bool:
         """Load and activate an installed plugin with full crash containment."""
-        record = self._state.get(plugin_id)
-        if record is None:
-            raise PluginNotFoundError(f"Plugin '{plugin_id}' is not installed")
+        with self._get_plugin_lock(plugin_id):
+            record = self._state.get(plugin_id)
+            if record is None:
+                raise PluginNotFoundError(f"Plugin '{plugin_id}' is not installed")
 
-        with self._lock:
-            if plugin_id in self._active_instances:
-                if not record.enabled:
-                    record.enabled = True
-                    record.updated_at = _utc_now_iso()
-                    self._state.upsert(record)
-                return True
-
-        manifest = self.get_manifest(plugin_id)
-        if manifest is None:
-            error_msg = f"Manifest for installed plugin '{plugin_id}' could not be loaded"
-            self._record_activation_failure(plugin_id, error_msg)
-            return False
-
-        self._validate_host_compatibility(manifest)
-
-        ctx = self._build_context(manifest)
-        try:
             with self._lock:
-                builtin_entry = self._builtins.get(plugin_id)
+                if plugin_id in self._active_instances:
+                    if not record.enabled:
+                        record.enabled = True
+                        record.updated_at = _utc_now_iso()
+                        self._state.upsert(record)
+                    return True
 
-            if builtin_entry is not None:
-                _, factory = builtin_entry
-                instance = factory()
-            else:
-                if not record.install_path:
-                    raise PluginActivationError(
-                        f"Installed plugin '{plugin_id}' has no install_path"
-                    )
-                instance = self._instantiate_from_disk(manifest, Path(record.install_path))
+            manifest = self.get_manifest(plugin_id)
+            if manifest is None:
+                error_msg = f"Manifest for installed plugin '{plugin_id}' could not be loaded"
+                self._record_activation_failure(plugin_id, error_msg)
+                return False
 
-            instance.on_activate(ctx)
-        except Exception as exc:
-            error_msg = f"{type(exc).__name__}: {exc}"
-            ctx.cancel_event.set()
-            ctx.run_cleanup()
-            self._clear_plugin_commands(plugin_id)
-            if plugin_id not in self._builtins:
-                self._purge_plugin_modules(plugin_id)
-            self._record_activation_failure(plugin_id, error_msg)
-            return False
+            self._validate_host_compatibility(manifest)
 
-        with self._lock:
-            self._active_instances[plugin_id] = instance
-            self._active_contexts[plugin_id] = ctx
-            self._loaded_manifests[plugin_id] = manifest
+            ctx = self._build_context(manifest)
+            try:
+                with self._lock:
+                    builtin_entry = self._builtins.get(plugin_id)
 
-        def _mark_enabled(records: dict[str, InstalledPluginRecord]) -> None:
-            rec = records.get(plugin_id)
-            if rec is None:
-                return
-            rec.enabled = True
-            rec.last_error = None
-            rec.updated_at = _utc_now_iso()
+                if builtin_entry is not None:
+                    _, factory = builtin_entry
+                    instance = factory()
+                else:
+                    if not record.install_path:
+                        raise PluginActivationError(
+                            f"Installed plugin '{plugin_id}' has no install_path"
+                        )
+                    instance = self._instantiate_from_disk(manifest, Path(record.install_path))
 
-        self._state.mutate(_mark_enabled)
-        self._ensure_tab_order_contains(plugin_id, manifest)
-        self._emit("activated", plugin_id, {"version": manifest.version})
-        return True
+                instance.on_activate(ctx)
+            except Exception as exc:
+                error_msg = f"{type(exc).__name__}: {exc}"
+                ctx.cancel_event.set()
+                ctx.run_cleanup()
+                self._clear_plugin_commands(plugin_id)
+                if plugin_id not in self._builtins:
+                    self._purge_plugin_modules(plugin_id)
+                self._record_activation_failure(plugin_id, error_msg)
+                return False
+
+            with self._lock:
+                self._active_instances[plugin_id] = instance
+                self._active_contexts[plugin_id] = ctx
+                self._loaded_manifests[plugin_id] = manifest
+
+            def _mark_enabled(records: dict[str, InstalledPluginRecord]) -> None:
+                rec = records.get(plugin_id)
+                if rec is None:
+                    return
+                rec.enabled = True
+                rec.last_error = None
+                rec.updated_at = _utc_now_iso()
+
+            self._state.mutate(_mark_enabled)
+            self._ensure_tab_order_contains(plugin_id, manifest)
+            self._emit("activated", plugin_id, {"version": manifest.version})
+            return True
 
     def _record_activation_failure(self, plugin_id: str, error_msg: str) -> None:
         def _mark_failed(records: dict[str, InstalledPluginRecord]) -> None:
@@ -1152,6 +1281,10 @@ class PluginHost:
 
     def deactivate(self, plugin_id: str) -> bool:
         """Hot-toggle a plugin off, cancelling tasks, running cleanup hooks, and clearing commands."""
+        with self._get_plugin_lock(plugin_id):
+            return self._deactivate_locked(plugin_id, purge_modules=True)
+
+    def _deactivate_locked(self, plugin_id: str, *, purge_modules: bool) -> bool:
         record = self._state.get(plugin_id)
         if record is None:
             raise PluginNotFoundError(f"Plugin '{plugin_id}' is not installed")
@@ -1176,7 +1309,7 @@ class PluginHost:
             ctx.run_cleanup()
 
         self._clear_plugin_commands(plugin_id)
-        if not is_builtin:
+        if purge_modules and not is_builtin:
             self._purge_plugin_modules(plugin_id)
 
         def _mark_disabled(records: dict[str, InstalledPluginRecord]) -> None:
@@ -1197,39 +1330,40 @@ class PluginHost:
 
     def get_or_create_widget(self, plugin_id: str) -> Any:
         """Lazily instantiate and cache a ``workspace_tab`` plugin's widget (crash-contained)."""
-        with self._lock:
-            if plugin_id in self._widget_cache:
-                return self._widget_cache[plugin_id]
-            instance = self._active_instances.get(plugin_id)
-            ctx = self._active_contexts.get(plugin_id)
-
-        if instance is None or ctx is None:
-            return None
-
-        manifest = self.get_manifest(plugin_id)
-        if manifest is None or manifest.surface != "workspace_tab":
-            return None
-
-        try:
-            widget = instance.create_widget(ctx)
-        except Exception as exc:
-            error_msg = f"{type(exc).__name__}: {exc}"
-
-            def _mark_widget_error(records: dict[str, InstalledPluginRecord]) -> None:
-                rec = records.get(plugin_id)
-                if rec is not None:
-                    rec.last_error = error_msg
-                    rec.updated_at = _utc_now_iso()
-
-            self._state.mutate(_mark_widget_error)
-            self._emit("error", plugin_id, {"phase": "create_widget", "error": error_msg})
-            return None
-
-        if widget is not None:
+        with self._get_plugin_lock(plugin_id):
             with self._lock:
-                if plugin_id in self._active_instances:
-                    self._widget_cache[plugin_id] = widget
-        return widget
+                if plugin_id in self._widget_cache:
+                    return self._widget_cache[plugin_id]
+                instance = self._active_instances.get(plugin_id)
+                ctx = self._active_contexts.get(plugin_id)
+
+            if instance is None or ctx is None:
+                return None
+
+            manifest = self.get_manifest(plugin_id)
+            if manifest is None or manifest.surface != "workspace_tab":
+                return None
+
+            try:
+                widget = instance.create_widget(ctx)
+            except Exception as exc:
+                error_msg = f"{type(exc).__name__}: {exc}"
+
+                def _mark_widget_error(records: dict[str, InstalledPluginRecord]) -> None:
+                    rec = records.get(plugin_id)
+                    if rec is not None:
+                        rec.last_error = error_msg
+                        rec.updated_at = _utc_now_iso()
+
+                self._state.mutate(_mark_widget_error)
+                self._emit("error", plugin_id, {"phase": "create_widget", "error": error_msg})
+                return None
+
+            if widget is not None:
+                with self._lock:
+                    if plugin_id in self._active_instances:
+                        self._widget_cache[plugin_id] = widget
+            return widget
 
     def remove(
         self,
@@ -1238,87 +1372,88 @@ class PluginHost:
         delete_user_data: bool = False,
     ) -> list[str]:
         """Uninstall a non-builtin plugin, releasing required + optional Layer B deps."""
-        record = self._state.get(plugin_id)
-        if record is None:
-            raise PluginNotFoundError(f"Plugin '{plugin_id}' is not installed")
+        with self._get_plugin_lock(plugin_id):
+            record = self._state.get(plugin_id)
+            if record is None:
+                raise PluginNotFoundError(f"Plugin '{plugin_id}' is not installed")
 
-        with self._lock:
-            is_builtin = record.builtin or plugin_id in self._builtins
-            active_instance = self._active_instances.get(plugin_id)
+            with self._lock:
+                is_builtin = record.builtin or plugin_id in self._builtins
+                active_instance = self._active_instances.get(plugin_id)
 
-        if is_builtin:
-            raise PluginError(
-                f"Built-in plugin '{plugin_id}' cannot be removed; deactivate it instead"
+            if is_builtin:
+                raise PluginError(
+                    f"Built-in plugin '{plugin_id}' cannot be removed; deactivate it instead"
+                )
+
+            manifest = self.get_manifest(plugin_id)
+            uninstall_instance = active_instance
+
+            if active_instance is not None or record.enabled:
+                # Keep loaded modules intact until on_uninstall() finishes so
+                # lazy relative imports inside on_uninstall() continue to work.
+                self._deactivate_locked(plugin_id, purge_modules=False)
+
+            try:
+                if (
+                    uninstall_instance is None
+                    and manifest is not None
+                    and record.install_path
+                    and Path(record.install_path).is_dir()
+                ):
+                    try:
+                        uninstall_instance = self._instantiate_from_disk(
+                            manifest,
+                            Path(record.install_path),
+                        )
+                    except Exception:
+                        uninstall_instance = None
+
+                if uninstall_instance is not None:
+                    try:
+                        uninstall_hook = getattr(uninstall_instance, "on_uninstall", None)
+                        if callable(uninstall_hook):
+                            uninstall_hook()
+                    except Exception as exc:
+                        self._emit(
+                            "error",
+                            plugin_id,
+                            {"phase": "uninstall", "error": f"{type(exc).__name__}: {exc}"},
+                        )
+            finally:
+                self._purge_plugin_modules(plugin_id)
+
+            # Delete plugin code dir only for managed installs (never developer sideload folders).
+            if not record.sideloaded:
+                install_dir = self._plugin_install_path(plugin_id)
+                _safe_rmtree(install_dir)
+
+            # Release all Layer B dependencies referenced by this plugin (required + active_optional).
+            removed_orphans = self._deps.release(
+                plugin_id,
+                dep_ids=None,
+                remove_orphans=remove_orphan_deps,
             )
 
-        manifest = self.get_manifest(plugin_id)
-        uninstall_instance = active_instance
+            # Preserve <plugin_data_dir>/<plugin_id>/ unless explicitly requested.
+            if delete_user_data:
+                data_dir = self._plugin_data_path(plugin_id)
+                _safe_rmtree(data_dir)
 
-        if active_instance is not None or record.enabled:
-            self.deactivate(plugin_id)
+            self._state.delete(plugin_id)
+            with self._lock:
+                self._loaded_manifests.pop(plugin_id, None)
+                self._widget_cache.pop(plugin_id, None)
 
-        loaded_for_uninstall = False
-        if (
-            uninstall_instance is None
-            and manifest is not None
-            and record.install_path
-            and Path(record.install_path).is_dir()
-        ):
-            try:
-                uninstall_instance = self._instantiate_from_disk(
-                    manifest,
-                    Path(record.install_path),
-                )
-                loaded_for_uninstall = True
-            except Exception:
-                uninstall_instance = None
-
-        if uninstall_instance is not None:
-            try:
-                uninstall_hook = getattr(uninstall_instance, "on_uninstall", None)
-                if callable(uninstall_hook):
-                    uninstall_hook()
-            except Exception as exc:
-                self._emit(
-                    "error",
-                    plugin_id,
-                    {"phase": "uninstall", "error": f"{type(exc).__name__}: {exc}"},
-                )
-            finally:
-                if loaded_for_uninstall:
-                    self._purge_plugin_modules(plugin_id)
-
-        # Delete plugin code dir only for managed installs (never developer sideload folders).
-        if not record.sideloaded:
-            install_dir = self._plugin_install_path(plugin_id)
-            _safe_rmtree(install_dir)
-
-        # Release all Layer B dependencies referenced by this plugin (required + active_optional).
-        removed_orphans = self._deps.release(
-            plugin_id,
-            dep_ids=None,
-            remove_orphans=remove_orphan_deps,
-        )
-
-        # Preserve <plugin_data_dir>/<plugin_id>/ unless explicitly requested.
-        if delete_user_data:
-            data_dir = self._plugin_data_path(plugin_id)
-            _safe_rmtree(data_dir)
-
-        self._state.delete(plugin_id)
-        with self._lock:
-            self._loaded_manifests.pop(plugin_id, None)
-            self._widget_cache.pop(plugin_id, None)
-
-        self._emit(
-            "removed",
-            plugin_id,
-            {
-                "removed_orphan_deps": list(removed_orphans),
-                "deleted_user_data": bool(delete_user_data),
-            },
-        )
-        return removed_orphans
+            self._emit(
+                "removed",
+                plugin_id,
+                {
+                    "removed_orphan_deps": list(removed_orphans),
+                    "deleted_user_data": bool(delete_user_data),
+                },
+            )
+            return removed_orphans
 
     def activate_enabled(self) -> dict[str, bool]:
         """Activate all installed plugins whose persisted ``enabled`` flag is True."""
@@ -1374,11 +1509,10 @@ class PluginHost:
                 try:
                     loaded = load_manifest_file(manifest_path)
                 except PluginManifestError:
-                    loaded = None
-                if loaded is not None:
-                    with self._lock:
-                        self._loaded_manifests[plugin_id] = loaded
-                    return loaded
+                    return None
+                with self._lock:
+                    self._loaded_manifests[plugin_id] = loaded
+                return loaded
 
         return self._catalog.get(plugin_id)
 

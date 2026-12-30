@@ -76,13 +76,13 @@ def contains_emoji(text: str) -> bool:
 
 def validate_plugin_id(plugin_id: Any) -> str:
     """Validate and return a plugin identifier."""
-    if not isinstance(plugin_id, str) or not PLUGIN_ID_RE.match(plugin_id):
+    if not isinstance(plugin_id, str) or not PLUGIN_ID_RE.fullmatch(plugin_id):
         raise PluginManifestError(
             f"Invalid plugin id {plugin_id!r}; must match {PLUGIN_ID_RE.pattern}"
         )
-    if ".." in plugin_id:
+    if ".." in plugin_id or plugin_id.endswith("."):
         raise PluginManifestError(
-            f"Invalid plugin id {plugin_id!r}; must not contain '..'"
+            f"Invalid plugin id {plugin_id!r}; must not contain '..' or end with '.'"
         )
     return plugin_id
 
@@ -121,7 +121,7 @@ def validate_entry(entry: Any) -> tuple[str, str]:
             f"Invalid entry {entry!r}; expected 'module:ClassName'"
         )
     module_path, symbol_name = entry.split(":", 1)
-    if not _ENTRY_MODULE_RE.match(module_path):
+    if not _ENTRY_MODULE_RE.fullmatch(module_path):
         raise PluginManifestError(
             f"Invalid module path {module_path!r} in entry {entry!r}"
         )
@@ -129,7 +129,7 @@ def validate_entry(entry: Any) -> tuple[str, str]:
         raise PluginManifestError(
             f"Module path {module_path!r} in entry {entry!r} contains a Python keyword"
         )
-    if not _ENTRY_SYMBOL_RE.match(symbol_name) or keyword.iskeyword(symbol_name):
+    if not _ENTRY_SYMBOL_RE.fullmatch(symbol_name) or keyword.iskeyword(symbol_name):
         raise PluginManifestError(
             f"Invalid symbol name {symbol_name!r} in entry {entry!r}"
         )
@@ -159,13 +159,21 @@ def _validate_dep_map(raw: Any, field_name: str, plugin_id: str) -> dict[str, st
             raise PluginManifestError(
                 f"Constraint for dep {dep_id!r} in '{field_name}' must be a string"
             )
-        try:
-            satisfies("1.0.0", constraint)
-        except ValueError as exc:
-            raise PluginManifestError(
-                f"Invalid version constraint {constraint!r} for dep {dep_id!r} "
-                f"in '{field_name}': {exc}"
-            ) from exc
+        stripped = constraint.strip()
+        if stripped and stripped != "*":
+            for clause in stripped.split(","):
+                if not clause.strip():
+                    raise PluginManifestError(
+                        f"Empty clause in version constraint {constraint!r} for dep {dep_id!r} "
+                        f"in '{field_name}'"
+                    )
+                try:
+                    satisfies("1.0.0", clause)
+                except ValueError as exc:
+                    raise PluginManifestError(
+                        f"Invalid version constraint {constraint!r} for dep {dep_id!r} "
+                        f"in '{field_name}': {exc}"
+                    ) from exc
         validated[dep_id] = constraint
     return validated
 
@@ -316,7 +324,7 @@ def parse_manifest(data: dict[str, Any]) -> PluginManifest:
     sha256: str | None = None
     if isinstance(raw_sha, str) and raw_sha.strip():
         sha_clean = raw_sha.strip().lower()
-        if not _SHA256_RE.match(sha_clean):
+        if not _SHA256_RE.fullmatch(sha_clean):
             raise PluginManifestError(
                 f"Manifest 'sha256' for {plugin_id!r} must be a 64-character hex digest"
             )
