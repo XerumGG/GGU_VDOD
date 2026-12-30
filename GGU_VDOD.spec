@@ -5,7 +5,11 @@ from PyInstaller.utils.hooks import collect_all
 
 SPEC_ROOT = Path(SPECPATH) if 'SPECPATH' in globals() else Path('.').resolve()
 
-datas = [('src/ggu_vdod/locales/*.json', 'ggu_vdod/locales')]
+datas = [
+    ('src/ggu_vdod/locales/*.json', 'ggu_vdod/locales'),
+    ('src/ggu_vdod/core/deps/bundled_deps_catalog.json', 'ggu_vdod/core/deps'),
+    ('src/ggu_vdod/core/plugins/bundled_plugins_catalog.json', 'ggu_vdod/core/plugins'),
+]
 binaries = []
 hiddenimports = [
     'PySide6',
@@ -45,6 +49,19 @@ hiddenimports = [
     'ggu_vdod.core.presets',
     'ggu_vdod.core.url_utils',
     'ggu_vdod.core.version',
+    'ggu_vdod.core.deps',
+    'ggu_vdod.core.deps.catalog',
+    'ggu_vdod.core.deps.manager',
+    'ggu_vdod.core.deps.models',
+    'ggu_vdod.core.deps.state',
+    'ggu_vdod.core.deps.versioning',
+    'ggu_vdod.core.plugins',
+    'ggu_vdod.core.plugins.catalog',
+    'ggu_vdod.core.plugins.host',
+    'ggu_vdod.core.plugins.manifest',
+    'ggu_vdod.core.plugins.models',
+    'ggu_vdod.core.plugins.sdk',
+    'ggu_vdod.core.plugins.state',
     'ggu_vdod.config',
     'ggu_vdod.config.manager',
     'ggu_vdod.config.paths',
@@ -165,6 +182,7 @@ hiddenimports = [
     'ggu_vdod.ui.qt.mailpit_inbox',
     'ggu_vdod.ui.qt.main_window',
     'ggu_vdod.ui.qt.playlist_picker_dialog',
+    'ggu_vdod.ui.qt.plugins_page',
     'ggu_vdod.ui.qt.queue_log_panel',
     'ggu_vdod.ui.qt.theme',
     'ggu_vdod.ui.qt.tooltip',

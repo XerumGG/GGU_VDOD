@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - 媒体下载与转换器",
-    "dev_build": "#163 Development build : v0.5.3",
+    "dev_build": "#164 Development build : v0.5.4",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {

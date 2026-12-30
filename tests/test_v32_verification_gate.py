@@ -114,6 +114,7 @@ def test_center_on_screen_and_88pct_clamping(qt_app, tmp_path):
 
 
 def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
+    from ggu_vdod.core import version as version_mod
     from ggu_vdod.core.version import STATUS_BUILD_LABEL
 
     win = _make_isolated_window(qt_app, tmp_path)
@@ -162,8 +163,9 @@ def test_shell_sidebar_order_titlebar_and_status_bar(qt_app, tmp_path):
         # Bottom status bar
         bar = win.transfer_status
         assert bar.height() == 32
-        assert STATUS_BUILD_LABEL == "#163 dev build v0.5.3"
-        assert bar.version_label.text() == "#163 dev build v0.5.3"
+        expected_status_label = f"#{version_mod.BUILD:03d} dev build v{version_mod.PACKAGE_VERSION}"
+        assert STATUS_BUILD_LABEL == expected_status_label
+        assert bar.version_label.text() == STATUS_BUILD_LABEL
         assert bar.progress.minimumWidth() >= 240
         assert bar.progress.width() >= 240
         assert not hasattr(win, "private_mode_indicator")

@@ -70,6 +70,11 @@ class PackagingAndVersionTests(unittest.TestCase):
             "yt_dlp",
             "curl_cffi",
             "ggu_vdod.ui.qt.update_banner",
+            "ggu_vdod.ui.qt.plugins_page",
+            "ggu_vdod.core.deps",
+            "ggu_vdod.core.plugins",
+            "bundled_deps_catalog.json",
+            "bundled_plugins_catalog.json",
             "ggu_vdod.download.model",
             "assets",
             "icon.ico",
@@ -160,6 +165,7 @@ class PackagingAndVersionTests(unittest.TestCase):
                 self.assertNotIn("PySide6", collected_pkgs)
                 self.assertEqual(collected_pkgs, ["yt_dlp", "curl_cffi", "qframelesswindow"])
                 self.assertIn("ggu_vdod.ui.qt.update_banner", analysis_kwargs["hiddenimports"])
+                self.assertIn("ggu_vdod.ui.qt.plugins_page", analysis_kwargs["hiddenimports"])
                 self.assertIn("ggu_vdod.download.model", analysis_kwargs["hiddenimports"])
 
                 # Targeted Qt modules (including QtXml used by qframelesswindow) must be listed,
@@ -202,15 +208,23 @@ class PackagingAndVersionTests(unittest.TestCase):
                 ):
                     self.assertIn(excluded_mod, excludes, f"Missing exclusion: {excluded_mod}")
 
-                # Every converter module and every declared hiddenimport must be valid/present
-                conv_root = SOURCE_ROOT / "ggu_vdod" / "converter"
-                conv_modules = []
-                for py_path in sorted(conv_root.rglob("*.py")):
-                    rel = py_path.relative_to(SOURCE_ROOT).with_suffix("")
-                    parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
-                    conv_modules.append(".".join(parts))
-                missing_conv = [m for m in conv_modules if m not in hidden]
-                self.assertEqual(missing_conv, [], f"Converter modules missing from GGU_VDOD.spec: {missing_conv}")
+                # Every converter, deps, and plugins module and every declared hiddenimport must be valid/present
+                for pkg_name, pkg_root in (
+                    ("converter", SOURCE_ROOT / "ggu_vdod" / "converter"),
+                    ("core.deps", SOURCE_ROOT / "ggu_vdod" / "core" / "deps"),
+                    ("core.plugins", SOURCE_ROOT / "ggu_vdod" / "core" / "plugins"),
+                ):
+                    pkg_modules = []
+                    for py_path in sorted(pkg_root.rglob("*.py")):
+                        rel = py_path.relative_to(SOURCE_ROOT).with_suffix("")
+                        parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
+                        pkg_modules.append(".".join(parts))
+                    missing_pkg = [m for m in pkg_modules if m not in hidden]
+                    self.assertEqual(
+                        missing_pkg,
+                        [],
+                        f"{pkg_name} modules missing from GGU_VDOD.spec: {missing_pkg}",
+                    )
 
                 missing_specs = [
                     m for m in analysis_kwargs["hiddenimports"]
@@ -221,6 +235,19 @@ class PackagingAndVersionTests(unittest.TestCase):
                 self.assertTrue(
                     any("locales" in src and dest == "ggu_vdod/locales" for src, dest in analysis_kwargs["datas"])
                 )
+                for expected_src, expected_dest in (
+                    ("src/ggu_vdod/core/deps/bundled_deps_catalog.json", "ggu_vdod/core/deps"),
+                    ("src/ggu_vdod/core/plugins/bundled_plugins_catalog.json", "ggu_vdod/core/plugins"),
+                ):
+                    self.assertTrue(
+                        (PROJECT_ROOT / expected_src).is_file(),
+                        f"Expected bundled catalog file does not exist: {expected_src}",
+                    )
+                    self.assertIn(
+                        (expected_src, expected_dest),
+                        analysis_kwargs["datas"],
+                        f"Missing bundled catalog data entry in GGU_VDOD.spec: {(expected_src, expected_dest)}",
+                    )
                 pruned_names = {Path(str(entry[0])).name.lower() for entry in captured["analysis"].binaries}
                 for unwanted_dll in (
                     "qpdf.dll",
