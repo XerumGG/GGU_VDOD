@@ -1,0 +1,390 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+
+use serde::{Deserialize, Serialize};
+
+use crate::buffer::DecodedImage;
+use crate::decoders::{decode_file, DecodeOptions};
+use crate::error::ViewerError;
+use crate::ops::TransformState;
+use crate::sniff::ImageFormat;
+
+/// Default decoded-image LRU memory budget: 512 MiB.
+pub const DEFAULT_CACHE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
+
+/// Stable identifier for an open viewer tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabId(pub u64);
+
+/// RGBA channel isolation view mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChannelMode {
+    #[default]
+    Rgba,
+    Rgb,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    Luminance,
+}
+
+/// HDR tonemapping operator for `Rgba32F` buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TonemapMode {
+    #[default]
+    Aces,
+    Reinhard,
+    AgX,
+    LinearClamp,
+}
+
+/// Canvas backdrop pattern behind transparent images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BackdropMode {
+    #[default]
+    CheckerDark,
+    CheckerLight,
+    SolidBlack,
+    SolidWhite,
+    SolidGray,
+}
+
+/// Lightweight per-tab metadata (~200 bytes) allowing 1,000+ open tabs with negligible RAM.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabMeta {
+    pub id: TabId,
+    pub path: PathBuf,
+    pub title: String,
+    pub format: ImageFormat,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub channel: ChannelMode,
+    pub exposure: f32,
+    pub gamma: f32,
+    pub tonemap: TonemapMode,
+    pub frame: usize,
+    pub page: usize,
+    pub active_layer: Option<String>,
+    pub backdrop: BackdropMode,
+    pub pixel_art_lock: bool,
+    pub transform: TransformState,
+}
+
+impl TabMeta {
+    pub fn new(id: TabId, path: PathBuf, format: ImageFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            format,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::CheckerDark,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+        }
+    }
+}
+
+struct CacheEntry {
+    image: Arc<DecodedImage>,
+    bytes: usize,
+}
+
+/// Byte-budgeted LRU cache for decoded images across open tabs.
+/// Evicts the least-recently-used *inactive* tabs whenever total bytes exceed `budget_bytes`.
+pub struct DecodedImageCache {
+    budget_bytes: usize,
+    total_bytes: usize,
+    active_tab: Option<TabId>,
+    entries: HashMap<TabId, CacheEntry>,
+    /// Front = least recently used, Back = most recently used.
+    lru: VecDeque<TabId>,
+}
+
+impl DecodedImageCache {
+    pub fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            total_bytes: 0,
+            active_tab: None,
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+        }
+    }
+
+    pub fn with_default_budget() -> Self {
+        Self::new(DEFAULT_CACHE_BUDGET_BYTES)
+    }
+
+    pub fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    pub fn set_budget_bytes(&mut self, budget_bytes: usize) {
+        self.budget_bytes = budget_bytes;
+        self.evict_to_budget();
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn set_active_tab(&mut self, tab: Option<TabId>) {
+        self.active_tab = tab;
+        if let Some(id) = tab {
+            if self.entries.contains_key(&id) {
+                self.touch_lru(id);
+            }
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<TabId> {
+        self.active_tab
+    }
+
+    pub fn contains(&self, id: TabId) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    pub fn get(&mut self, id: TabId) -> Option<Arc<DecodedImage>> {
+        if let Some(entry) = self.entries.get(&id) {
+            let img = Arc::clone(&entry.image);
+            self.touch_lru(id);
+            Some(img)
+        } else {
+            None
+        }
+    }
+
+    pub fn insert(&mut self, id: TabId, image: Arc<DecodedImage>) {
+        let bytes = image.byte_size();
+        if let Some(old) = self.entries.remove(&id) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            self.remove_from_lru(id);
+        }
+        self.entries.insert(id, CacheEntry { image, bytes });
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.lru.push_back(id);
+        self.evict_to_budget();
+    }
+
+    pub fn remove(&mut self, id: TabId) -> Option<Arc<DecodedImage>> {
+        let entry = self.entries.remove(&id)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+        self.remove_from_lru(id);
+        Some(entry.image)
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.lru.clear();
+        self.total_bytes = 0;
+    }
+
+    /// Evict least-recently-used inactive tabs until `total_bytes <= budget_bytes`
+    /// (or only the active tab remains).
+    pub fn evict_to_budget(&mut self) -> Vec<TabId> {
+        let mut evicted = Vec::new();
+        while self.total_bytes > self.budget_bytes {
+            let victim_pos = self.lru.iter().position(|&id| Some(id) != self.active_tab);
+            let Some(pos) = victim_pos else {
+                break;
+            };
+            if let Some(victim_id) = self.lru.remove(pos) {
+                if let Some(entry) = self.entries.remove(&victim_id) {
+                    self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+                    evicted.push(victim_id);
+                }
+            }
+        }
+        evicted
+    }
+
+    fn touch_lru(&mut self, id: TabId) {
+        self.remove_from_lru(id);
+        self.lru.push_back(id);
+    }
+
+    fn remove_from_lru(&mut self, id: TabId) {
+        if let Some(pos) = self.lru.iter().position(|&x| x == id) {
+            self.lru.remove(pos);
+        }
+    }
+}
+
+/// Completed background decode notification from [`DecodeScheduler`].
+#[derive(Debug)]
+pub struct DecodeEvent {
+    pub tab_id: TabId,
+    pub request_id: u64,
+    pub is_prefetch: bool,
+    pub result: std::result::Result<Arc<DecodedImage>, ViewerError>,
+}
+
+/// Background `rayon`-powered decode scheduler with monotonic `request_id` cancellation
+/// and priority ordering (`active` first, then `active ± 1`, `active ± 2`).
+pub struct DecodeScheduler {
+    generation: Arc<AtomicU64>,
+    tx: mpsc::Sender<DecodeEvent>,
+    rx: mpsc::Receiver<DecodeEvent>,
+}
+
+impl Default for DecodeScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DecodeScheduler {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+            tx,
+            rx,
+        }
+    }
+
+    /// Current monotonic request generation ID.
+    pub fn current_request_id(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Cancel all in-flight jobs from previous generations.
+    pub fn cancel_pending(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Schedule decoding for the active tab (highest priority) plus up to `active ± 2` neighbors
+    /// from `tabs` that are not already cached. Any older pending batch is cancelled via monotonic
+    /// `request_id`.
+    pub fn schedule_window(
+        &self,
+        tabs: &[TabMeta],
+        active_index: usize,
+        cache: &DecodedImageCache,
+        base_options: DecodeOptions,
+    ) -> u64 {
+        let req_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if active_index >= tabs.len() {
+            return req_id;
+        }
+
+        // Build priority order: active, +1, -1, +2, -2
+        let mut order: Vec<(usize, bool)> = Vec::with_capacity(5);
+        order.push((active_index, false));
+        for delta in [1isize, -1, 2, -2] {
+            let idx = active_index as isize + delta;
+            if idx >= 0 && (idx as usize) < tabs.len() {
+                order.push((idx as usize, true));
+            }
+        }
+
+        let jobs: Vec<(TabId, PathBuf, DecodeOptions, bool)> = order
+            .into_iter()
+            .filter_map(|(idx, is_prefetch)| {
+                let meta = &tabs[idx];
+                if cache.contains(meta.id) {
+                    return None;
+                }
+                let mut opts = base_options.clone();
+                opts.page_index = meta.page;
+                opts.layer_name = meta.active_layer.clone();
+                Some((meta.id, meta.path.clone(), opts, is_prefetch))
+            })
+            .collect();
+
+        if jobs.is_empty() {
+            return req_id;
+        }
+
+        let gen_ref = Arc::clone(&self.generation);
+        let tx = self.tx.clone();
+
+        // Spawn active tab immediately on rayon; spawn prefetch neighbors after checking cancellation.
+        let mut iter = jobs.into_iter();
+        if let Some((tab_id, path, opts, is_prefetch)) = iter.next() {
+            let gen_active = Arc::clone(&gen_ref);
+            let tx_active = tx.clone();
+            rayon::spawn(move || {
+                if gen_active.load(Ordering::SeqCst) != req_id {
+                    return;
+                }
+                let res = decode_file(&path, &opts).map(Arc::new);
+                if gen_active.load(Ordering::SeqCst) != req_id {
+                    return;
+                }
+                let _ = tx_active.send(DecodeEvent {
+                    tab_id,
+                    request_id: req_id,
+                    is_prefetch,
+                    result: res,
+                });
+            });
+        }
+
+        let remaining: Vec<_> = iter.collect();
+        if !remaining.is_empty() {
+            rayon::spawn(move || {
+                for (tab_id, path, opts, is_prefetch) in remaining {
+                    if gen_ref.load(Ordering::SeqCst) != req_id {
+                        return;
+                    }
+                    let res = decode_file(&path, &opts).map(Arc::new);
+                    if gen_ref.load(Ordering::SeqCst) != req_id {
+                        return;
+                    }
+                    let _ = tx.send(DecodeEvent {
+                        tab_id,
+                        request_id: req_id,
+                        is_prefetch,
+                        result: res,
+                    });
+                }
+            });
+        }
+
+        req_id
+    }
+
+    /// Non-blocking drain of all completed decode events (discarding stale `request_id` events).
+    pub fn drain_events(&self) -> Vec<DecodeEvent> {
+        let current = self.current_request_id();
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            if ev.request_id == current {
+                out.push(ev);
+            }
+        }
+        out
+    }
+
+    /// Blocking receive of the next decode event (useful in tests or synchronous callers).
+    pub fn recv_event(&self) -> Option<DecodeEvent> {
+        self.rx.recv().ok()
+    }
+}
