@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "Instalar {dep}",
     "optional_dep_installing": "Instalando {dep}...",
     "optional_dep_installed": "{dep} instalado y listo.",
-    "optional_dep_failed": "Error al instalar {dep}: {error}"
+    "optional_dep_failed": "Error al instalar {dep}: {error}",
+    "open_in_viewer": "Abrir en GGU Viewer"
   },
   "history": {
     "title": "Historial de Descargas Locales",
@@ -553,7 +554,8 @@
     "ctx_retry": "Reintentar",
     "ctx_copy_url": "Copiar URL",
     "ctx_remove": "Quitar de la cola",
-    "ctx_open_folder": "Abrir carpeta de destino"
+    "ctx_open_folder": "Abrir carpeta de destino",
+    "ctx_open_in_viewer": "Abrir en GGU Viewer"
   },
   "clipboard": {
     "queue_btn": "A la cola",
@@ -745,7 +747,8 @@
     "scan_error_title": "No se pudieron cargar las imágenes",
     "scan_error_generic": "No se pudieron extraer imágenes de la URL proporcionada.",
     "tab_queue_base": "Cola de descargas",
-    "tab_log_base": "Flujo de registro"
+    "tab_log_base": "Flujo de registro",
+    "open_in_viewer": "Abrir en GGU Viewer"
   },
   "plugins": {
     "nav_label": "Complementos",

@@ -1126,9 +1126,10 @@ class ConverterWorkspaceWidget(QWidget):
     device_changed = Signal(str)
     optional_dep_installed = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None, *, plugin_ctx=None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, plugin_ctx=None, plugin_host=None) -> None:
         super().__init__(parent)
         self._plugin_ctx = plugin_ctx
+        self._plugin_host = plugin_host
         self._optional_dep_id: str | None = None
         self._optional_dep_worker: _OptionalDepInstallWorker | None = None
         self._shutting_down = False
@@ -1354,6 +1355,7 @@ class ConverterWorkspaceWidget(QWidget):
                             break
                 self._job_rows = reindexed
                 self._update_bottom_tab_counts()
+                self.refresh_viewer_integration()
             self._private_job_ids.clear()
 
         if self._pre_private_log_text is not None:
@@ -1779,6 +1781,9 @@ class ConverterWorkspaceWidget(QWidget):
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(5, 96)
         header.sectionResized.connect(self._on_queue_section_resized)
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self.queue_table.itemSelectionChanged.connect(self.refresh_viewer_integration)
 
         qp_layout.addWidget(self.queue_table, 1)
 
@@ -1789,6 +1794,15 @@ class ConverterWorkspaceWidget(QWidget):
             log_label=t("converter.tab_log_base", "Engine Log"),
             log_object_name="ConverterLogBox",
         )
+
+        self.open_in_viewer_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.open_in_viewer_btn.setObjectName("ConverterOpenInViewerBtn")
+        self.open_in_viewer_btn.setAutoDefault(False)
+        self.open_in_viewer_btn.setDefault(False)
+        self.open_in_viewer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_in_viewer_btn.setEnabled(False)
+        self.open_in_viewer_btn.hide()
+        self.open_in_viewer_btn.clicked.connect(self._open_selected_job_in_viewer)
 
         self.open_output_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
         self.open_output_btn.setObjectName("ConverterCompactBtn")
@@ -1804,6 +1818,7 @@ class ConverterWorkspaceWidget(QWidget):
         self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
 
+        self.queue_log_panel.add_queue_toolbar_widget(self.open_in_viewer_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.open_output_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
         self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
@@ -2766,6 +2781,118 @@ class ConverterWorkspaceWidget(QWidget):
         if hasattr(self, "optional_dep_banner") and _is_qt_valid(self.optional_dep_banner):
             self._update_route_and_actions()
 
+    def set_plugin_host(self, plugin_host) -> None:
+        """Attach (or detach) the active ``PluginHost`` for optional GGU Viewer integration."""
+        self._plugin_host = plugin_host
+        self.refresh_viewer_integration()
+
+    def _resolve_plugin_host(self):
+        if self._plugin_host is not None:
+            return self._plugin_host
+        win = self.window()
+        return getattr(win, "plugin_host", None) if win is not None else None
+
+    def _find_file_viewer_command(self):
+        host = self._resolve_plugin_host()
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _job_for_queue_row(self, row_idx: int) -> ConversionJob | None:
+        for jid, mapped_row in self._job_rows.items():
+            if mapped_row == row_idx:
+                return self._jobs_by_id.get(jid)
+        return None
+
+    def _selected_or_latest_completed_output(self) -> Path | None:
+        if hasattr(self, "queue_table") and _is_qt_valid(self.queue_table):
+            cur_row = self.queue_table.currentRow()
+            if cur_row >= 0:
+                job = self._job_for_queue_row(cur_row)
+                if job is not None and job.status == "completed" and job.dst_path.exists():
+                    return job.dst_path
+            for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
+                job = self._job_for_queue_row(row_idx)
+                if job is not None and job.status == "completed" and job.dst_path.exists():
+                    return job.dst_path
+        return None
+
+    def refresh_viewer_integration(self) -> None:
+        """Show/enable the optional Open in GGU Viewer toolbar action when available."""
+        btn = getattr(self, "open_in_viewer_btn", None)
+        if btn is None or not _is_qt_valid(btn):
+            return
+        cmd = self._find_file_viewer_command()
+        if cmd is None:
+            btn.hide()
+            btn.setEnabled(False)
+            return
+        btn.show()
+        btn.setEnabled(self._selected_or_latest_completed_output() is not None)
+
+    def _open_path_in_viewer(self, path: Path | str | None) -> bool:
+        if path is None:
+            return False
+        target = Path(path)
+        if not target.exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(str(target)))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
+
+    def _open_selected_job_in_viewer(self) -> bool:
+        return self._open_path_in_viewer(self._selected_or_latest_completed_output())
+
+    def _build_queue_context_menu(self, row_idx: int):
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        job = self._job_for_queue_row(row_idx)
+        ready = bool(job is not None and job.status == "completed" and job.dst_path.exists())
+
+        act_reveal = menu.addAction(t("converter.reveal", "Reveal"))
+        act_reveal.setEnabled(ready)
+        if job is not None:
+            act_reveal.triggered.connect(
+                lambda _c=False, jid=job.job_id: self._reveal_job_output(jid)
+            )
+
+        actions: dict[str, object] = {"reveal": act_reveal}
+        if self._find_file_viewer_command() is not None:
+            act_viewer = menu.addAction(t("converter.open_in_viewer", "Open in GGU Viewer"))
+            act_viewer.setEnabled(ready)
+            if job is not None:
+                act_viewer.triggered.connect(
+                    lambda _c=False, p=job.dst_path: self._open_path_in_viewer(p)
+                )
+            actions["open_in_viewer"] = act_viewer
+
+        menu._queue_actions = actions  # type: ignore[attr-defined]
+        resolved, _ = self._active_theme_and_tokens()
+        sync_widget_tree_palettes(menu, resolved)
+        return menu
+
+    def _show_queue_context_menu(self, pos) -> None:
+        if not hasattr(self, "queue_table") or not _is_qt_valid(self.queue_table):
+            return
+        idx = self.queue_table.indexAt(pos)
+        row_idx = idx.row() if idx.isValid() else self.queue_table.currentRow()
+        if row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return
+        menu = self._build_queue_context_menu(row_idx)
+        menu.exec(self.queue_table.viewport().mapToGlobal(pos))
+
     def _detect_missing_optional_dep(
         self,
         src_ext: str,
@@ -3104,6 +3231,7 @@ class ConverterWorkspaceWidget(QWidget):
             options={"ffmpeg_path": get_default_ffmpeg_path() or ""},
         )
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
         return jobs
 
     def _append_job_row(self, job: ConversionJob) -> None:
@@ -3259,6 +3387,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._append_log(
                 f"[Done] {job.src_path.name} -> {job.dst_path.name} ({job.elapsed_sec:.2f}s)"
             )
+        self.refresh_viewer_integration()
 
     def _on_queue_finished(self) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -3333,6 +3462,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._job_progress_bars = new_bars
             self._jobs_by_id = new_jobs
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
     def clear_workspace(self) -> None:
         """Reset staged files, quick preview, queue, and engine log cleanly (Ctrl+N)."""
@@ -3440,6 +3570,10 @@ class ConverterWorkspaceWidget(QWidget):
             self.cancel_btn.setIcon(
                 themed_icon("cancel", theme=resolved, color=tokens["text"], size=15)
             )
+            if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+                self.open_in_viewer_btn.setIcon(
+                    themed_icon("preview", theme=resolved, color=tokens["text"], size=14)
+                )
             self.open_output_btn.setIcon(
                 themed_icon("folder", theme=resolved, color=tokens["text"], size=14)
             )
@@ -3553,6 +3687,8 @@ class ConverterWorkspaceWidget(QWidget):
             t("converter.resume", "Resume") if self._paused else t("converter.pause", "Pause")
         )
         self.cancel_btn.setText(t("converter.cancel", "Cancel"))
+        if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+            self.open_in_viewer_btn.setText(t("converter.open_in_viewer", "Open in GGU Viewer"))
         self.open_output_btn.setText(t("converter.open_folder", "Open Folder"))
         self.clear_queue_btn.setText(t("converter.clear_short", "Clear"))
         self.queue_table.setHorizontalHeaderLabels([
@@ -3574,6 +3710,7 @@ class ConverterWorkspaceWidget(QWidget):
             self.queue_log_panel.set_tab_labels(q_lbl, l_lbl)
             self.queue_log_panel.retranslate_ui()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
         self.route_banner.retranslate_ui()
         self._refresh_target_grid()
         self._update_route_and_actions()

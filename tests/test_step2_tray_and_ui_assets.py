@@ -172,7 +172,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert "[?]" not in window.complex_help_btn.text()
         assert window.complex_help_btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
 
-        assert window.main_tab_widget.count() == 6
+        assert window.main_tab_widget.count() == 7
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
             tab_text = window.main_tab_widget.tabText(idx)

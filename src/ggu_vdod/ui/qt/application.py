@@ -276,12 +276,14 @@ def run_qt_application(
             return 0
 
     pending_urls = list(cli_urls)
+    pending_converter_paths: list[str] = []
     state_holder: dict[str, object] = {
         "main_window": None,
         "initial_launch": True,
     }
 
     if guard is not None:
+        application.setProperty("ameba_ipc_pipe", guard.full_server_name)
         application.aboutToQuit.connect(guard.close)
 
         def _on_guard_urls(urls):
@@ -293,12 +295,22 @@ def run_qt_application(
                     if u and u not in pending_urls:
                         pending_urls.append(u)
 
+        def _on_guard_open_in_converter(paths):
+            win = state_holder["main_window"]
+            if win is not None and hasattr(win, "open_paths_in_converter"):
+                win.open_paths_in_converter(paths)
+            else:
+                for p in paths or ():
+                    if p and p not in pending_converter_paths:
+                        pending_converter_paths.append(p)
+
         def _on_guard_focus():
             win = state_holder["main_window"]
             if win is not None:
                 win.bring_to_front()
 
         guard.urls_received.connect(_on_guard_urls)
+        guard.open_in_converter_requested.connect(_on_guard_open_in_converter)
         guard.focus_requested.connect(_on_guard_focus)
 
     def _open_main_window() -> None:
@@ -311,6 +323,8 @@ def run_qt_application(
         application.setQuitOnLastWindowClosed(False)
         try:
             window = QtMainWindow()
+            if guard is not None and hasattr(window, "set_ameba_ipc_pipe"):
+                window.set_ameba_ipc_pipe(guard.full_server_name)
             state_holder["main_window"] = window
 
             if hasattr(window, "center_on_screen"):
@@ -333,6 +347,10 @@ def run_qt_application(
                 to_enqueue = list(pending_urls)
                 pending_urls.clear()
                 window.enqueue_external_urls(to_enqueue)
+            if pending_converter_paths and hasattr(window, "open_paths_in_converter"):
+                to_convert = list(pending_converter_paths)
+                pending_converter_paths.clear()
+                window.open_paths_in_converter(to_convert)
         finally:
             application.setQuitOnLastWindowClosed(prev_quit)
 

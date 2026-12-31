@@ -832,8 +832,12 @@ class QtMainWindow(FramelessMainWindow):
         bundled_plugins_dir: Path | str | None = None,
         dep_manager: DependencyManager | None = None,
         plugin_host: PluginHost | None = None,
+        ameba_ipc_pipe: str | None = None,
     ):
         super().__init__()
+        self._ameba_ipc_pipe: str | None = (
+            str(ameba_ipc_pipe).strip() or None if ameba_ipc_pipe else None
+        )
         self.settings_manager = settings_manager
         if settings is None:
             self._config = settings_manager.snapshot()
@@ -932,6 +936,7 @@ class QtMainWindow(FramelessMainWindow):
         self._error_overflow_notified = False
         self._queue_rows = {}
         self._queue_job_ids = {}
+        self._queue_final_files: dict[str, str] = {}
         self._active_queue_url = ""
         self._queue_paused = False
         self._last_run_cancelled = False
@@ -3659,7 +3664,11 @@ class QtMainWindow(FramelessMainWindow):
             from .converter_widget import ConverterWorkspaceWidget
 
             conv_ctx = self.plugin_host.get_active_context("ameba.converter")
-            widget = ConverterWorkspaceWidget(self, plugin_ctx=conv_ctx)
+            widget = ConverterWorkspaceWidget(
+                self,
+                plugin_ctx=conv_ctx,
+                plugin_host=self.plugin_host,
+            )
             self._converter_widget = widget
             if hasattr(self, "page_stack"):
                 self._replace_lazy_page(3, widget)
@@ -3669,10 +3678,12 @@ class QtMainWindow(FramelessMainWindow):
             widget.optional_dep_installed.connect(lambda _dep: self._on_deps_mutated())
             widget.set_selected_device_id(self._config.get("converter_device", "auto"))
             self._apply_mounted_page_state(3, widget)
+            widget.refresh_viewer_integration()
         else:
             self._converter_widget.set_plugin_context(
                 self.plugin_host.get_active_context("ameba.converter")
             )
+            self._converter_widget.set_plugin_host(self.plugin_host)
             self._flush_dirty_page_state(3, self._converter_widget)
         return self._converter_widget
 
@@ -3680,14 +3691,16 @@ class QtMainWindow(FramelessMainWindow):
         if self._images_widget is None:
             from .images_widget import ImagesWorkspaceWidget
 
-            widget = ImagesWorkspaceWidget(self)
+            widget = ImagesWorkspaceWidget(self, plugin_host=self.plugin_host)
             self._images_widget = widget
             if hasattr(self, "page_stack"):
                 self._replace_lazy_page(4, widget)
             if hasattr(self, "nav_rail"):
                 widget.discovered_count_changed.connect(self.nav_rail.set_images_count)
             self._apply_mounted_page_state(4, widget)
+            widget.refresh_viewer_integration()
         else:
+            self._images_widget.set_plugin_host(self.plugin_host)
             self._flush_dirty_page_state(4, self._images_widget)
         return self._images_widget
 
@@ -3779,6 +3792,10 @@ class QtMainWindow(FramelessMainWindow):
             active_palette = getattr(self, "_active_command_palette", None)
             if active_palette is not None and _is_qt_valid(active_palette):
                 active_palette.set_commands(self._build_command_palette_items())
+            if self._converter_widget is not None and _is_qt_valid(self._converter_widget):
+                self._converter_widget.refresh_viewer_integration()
+            if self._images_widget is not None and _is_qt_valid(self._images_widget):
+                self._images_widget.refresh_viewer_integration()
 
     def _bind_core_plugin_instances(self) -> None:
         """Bind host navigation/widget callbacks to active core built-in plugin wrappers."""
@@ -3807,6 +3824,18 @@ class QtMainWindow(FramelessMainWindow):
             self._converter_widget.set_plugin_context(
                 self.plugin_host.get_active_context("ameba.converter")
             )
+            self._converter_widget.refresh_viewer_integration()
+        if self._images_widget is not None and _is_qt_valid(self._images_widget):
+            self._images_widget.refresh_viewer_integration()
+        fv_inst = self.plugin_host.get_active_instance("ameba.file_viewer")
+        if fv_inst is not None and hasattr(fv_inst, "bind_host"):
+            try:
+                fv_inst.bind_host(
+                    theme_getter=self._active_theme_colors,
+                    ameba_ipc_getter=self.get_ameba_ipc_pipe,
+                )
+            except Exception as exc:
+                logger.debug("Failed binding host callbacks for ameba.file_viewer: %s", exc)
 
     def _resolve_dynamic_plugin_icon(self, manifest: PluginManifest) -> tuple[Path | None, str]:
         icon_path: Path | None = None
@@ -3922,24 +3951,30 @@ class QtMainWindow(FramelessMainWindow):
                 placeholder.setObjectName(f"DynamicPluginPlaceholder_{pid}")
                 page_idx = self.page_stack.addWidget(placeholder)
                 self._dynamic_plugin_pages[pid] = placeholder
-                self.nav_rail.add_plugin_tab(
+                btn = self.nav_rail.add_plugin_tab(
                     pid,
                     page_idx,
                     title,
                     icon_path=icon_path,
                     icon_name=fallback_icon,
                 )
+                if hasattr(self, "main_tab_widget"):
+                    self.main_tab_widget.setTabText(page_idx, title)
+                    self.main_tab_widget.setTabIcon(page_idx, btn.icon())
             else:
                 widget = self._dynamic_plugin_pages[pid]
                 page_idx = self.page_stack.indexOf(widget)
                 if page_idx >= 0:
-                    self.nav_rail.add_plugin_tab(
+                    btn = self.nav_rail.add_plugin_tab(
                         pid,
                         page_idx,
                         title,
                         icon_path=icon_path,
                         icon_name=fallback_icon,
                     )
+                    if hasattr(self, "main_tab_widget"):
+                        self.main_tab_widget.setTabText(page_idx, title)
+                        self.main_tab_widget.setTabIcon(page_idx, btn.icon())
 
         self.nav_rail.reorder_plugin_tabs([m.id for m in desired_dynamic])
 
@@ -6326,6 +6361,7 @@ class QtMainWindow(FramelessMainWindow):
             )
         self._queue_rows = {}
         self._queue_job_ids = {}
+        self._queue_final_files = {}
         self._active_queue_url = ""
         self._queue_paused = False
         self.queue_table.setRowCount(0)
@@ -7114,7 +7150,7 @@ class QtMainWindow(FramelessMainWindow):
         act_open_folder = menu.addAction(t("queue.ctx_open_folder", "Open Save Folder"))
         act_open_folder.triggered.connect(lambda _checked=False, r=row: self._open_queue_row_folder(r))
 
-        menu._queue_actions = {  # type: ignore[attr-defined]
+        queue_actions = {
             "pause": act_pause,
             "resume": act_resume,
             "move_to_top": act_move_top,
@@ -7123,6 +7159,26 @@ class QtMainWindow(FramelessMainWindow):
             "remove": act_remove,
             "open_folder": act_open_folder,
         }
+
+        if self._find_file_viewer_command() is not None:
+            is_completed = (
+                role in ("completed", "done")
+                or text.startswith("completed")
+                or text.startswith("done")
+            )
+            final_file = self._row_final_file(row)
+            act_open_viewer = menu.addAction(
+                t("queue.ctx_open_in_viewer", "Open in GGU Viewer")
+            )
+            act_open_viewer.setEnabled(
+                bool(is_completed and final_file and Path(final_file).exists())
+            )
+            act_open_viewer.triggered.connect(
+                lambda _checked=False, r=row: self._open_queue_row_in_viewer(r)
+            )
+            queue_actions["open_in_viewer"] = act_open_viewer
+
+        menu._queue_actions = queue_actions  # type: ignore[attr-defined]
         sync_widget_tree_palettes(menu, self._config.get("theme_colors"))
         return menu
 
@@ -7239,6 +7295,44 @@ class QtMainWindow(FramelessMainWindow):
 
     def _open_queue_row_folder(self, _row: int) -> None:
         self._open_output_folder()
+
+    def _find_file_viewer_command(self):
+        host = getattr(self, "plugin_host", None)
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _row_final_file(self, row: int) -> str:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return ""
+        title_item = self.queue_table.item(row, 1)
+        if title_item is not None:
+            stored = str(title_item.data(Qt.ItemDataRole.UserRole + 2) or "").strip()
+            if stored:
+                return stored
+        url = self._row_url(row)
+        if url:
+            return str(getattr(self, "_queue_final_files", {}).get(url, "") or "").strip()
+        return ""
+
+    def _open_queue_row_in_viewer(self, row: int) -> bool:
+        final_file = self._row_final_file(row)
+        if not final_file or not Path(final_file).exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(final_file))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
 
     # ---- Batch import / export ------------------------------------------------
 
@@ -7475,6 +7569,43 @@ class QtMainWindow(FramelessMainWindow):
             self._schedule_preview()
         self.bring_to_front()
         return added
+
+    def set_ameba_ipc_pipe(self, pipe_name: str | None) -> None:
+        """Store the active SingleInstanceGuard IPC pipe/socket endpoint."""
+        self._ameba_ipc_pipe = str(pipe_name).strip() or None if pipe_name else None
+
+    def get_ameba_ipc_pipe(self) -> str | None:
+        """Return the active AMEBA Studio IPC pipe/socket endpoint, if listening."""
+        if self._ameba_ipc_pipe:
+            return self._ameba_ipc_pipe
+        app = QApplication.instance()
+        if app is not None:
+            raw = app.property("ameba_ipc_pipe")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+        return None
+
+    def open_paths_in_converter(self, paths: list[str] | tuple[str, ...]) -> bool:
+        """Handle inbound ``open_in_converter`` IPC requests cleanly (degrades if Converter disabled)."""
+        host = getattr(self, "plugin_host", None)
+        if host is not None:
+            conv_rec = host.get_record("ameba.converter")
+            if conv_rec is not None and not host.is_active("ameba.converter"):
+                return False
+        existing_paths: list[Path] = []
+        for raw in paths or ():
+            cleaned = str(raw or "").strip()
+            if not cleaned:
+                continue
+            candidate = Path(cleaned)
+            if candidate.exists():
+                existing_paths.append(candidate)
+        if not existing_paths:
+            return False
+        self.set_active_page(3)
+        self.converter_widget.stage_files(existing_paths)
+        self.bring_to_front()
+        return True
 
     def _import_links_from_file(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -7859,6 +7990,13 @@ class QtMainWindow(FramelessMainWindow):
         title = str(payload.get("title") or "")
         output_dir = str(payload.get("output_dir") or "")
         final_file = str(payload.get("final_file") or "")
+        if succeeded and final_file:
+            self._queue_final_files[url] = final_file
+            row = self._queue_row_for_url(url)
+            if row is not None and hasattr(self, "queue_table"):
+                title_item = self.queue_table.item(row, 1)
+                if title_item is not None:
+                    title_item.setData(Qt.ItemDataRole.UserRole + 2, final_file)
         if succeeded:
             history_status = "Skipped" if payload.get("skipped") else "Completed"
         else:

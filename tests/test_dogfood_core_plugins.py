@@ -297,6 +297,9 @@ def test_builtin_hot_toggle_active_tab_fallback_and_persistence(qt_app, tmp_path
         win.plugin_host.deactivate("ameba.images")
         qt_app.processEvents()
         assert win.nav_rail.images_btn.isHidden() is True
+        if win.plugin_host.is_active("ameba.file_viewer"):
+            win.plugin_host.deactivate("ameba.file_viewer")
+            qt_app.processEvents()
         assert win.page_stack.currentIndex() == 1  # Sessions fallback when no workspace_tab remains
     finally:
         _cleanup_window(win, qt_app)
@@ -1012,6 +1015,8 @@ def test_none_widget_with_all_builtins_disabled_no_recursion_and_crash_notice(
     host.deactivate("ameba.downloader")
     host.deactivate("ameba.images")
     host.deactivate("ameba.converter")
+    if host.is_active("ameba.file_viewer"):
+        host.deactivate("ameba.file_viewer")
 
     # Startup fallback must NOT raise RecursionError; auto-disables null_tab and falls back to Sessions (1)
     win = QtMainWindow(

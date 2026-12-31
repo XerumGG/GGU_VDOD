@@ -297,6 +297,10 @@ if plugins_dir.is_dir():
         ):
             datas.append((str(plugin_file), plugin_file.parent.relative_to(SPEC_ROOT).as_posix()))
 
+ggu_viewer_exe = SPEC_ROOT / 'viewer-rs' / 'target' / 'release' / 'GGU_Viewer.exe'
+if ggu_viewer_exe.is_file():
+    binaries.append((str(ggu_viewer_exe), '.'))
+
 icon_path = branding_dir / 'icon.ico'
 exe_icon = str(icon_path) if icon_path.is_file() else None
 

@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "Install {dep}",
     "optional_dep_installing": "Installing {dep}...",
     "optional_dep_installed": "{dep} installed and ready.",
-    "optional_dep_failed": "Failed to install {dep}: {error}"
+    "optional_dep_failed": "Failed to install {dep}: {error}",
+    "open_in_viewer": "Open in GGU Viewer"
   },
   "history": {
     "title": "Local Download History",
@@ -553,7 +554,8 @@
     "ctx_retry": "Retry",
     "ctx_copy_url": "Copy URL",
     "ctx_remove": "Remove from Queue",
-    "ctx_open_folder": "Open Save Folder"
+    "ctx_open_folder": "Open Save Folder",
+    "ctx_open_in_viewer": "Open in GGU Viewer"
   },
   "clipboard": {
     "queue_btn": "Queue",
@@ -745,7 +747,8 @@
     "scan_error_title": "Unable to load images",
     "scan_error_generic": "Failed to extract images from the provided URL.",
     "tab_queue_base": "Download Queue",
-    "tab_log_base": "Log Stream"
+    "tab_log_base": "Log Stream",
+    "open_in_viewer": "Open in GGU Viewer"
   },
   "plugins": {
     "nav_label": "Plugins",

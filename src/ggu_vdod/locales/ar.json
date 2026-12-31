@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "تثبيت {dep}",
     "optional_dep_installing": "جارٍ تثبيت {dep}...",
     "optional_dep_installed": "تم تثبيت {dep} وأصبح جاهزاً.",
-    "optional_dep_failed": "فشل تثبيت {dep}: {error}"
+    "optional_dep_failed": "فشل تثبيت {dep}: {error}",
+    "open_in_viewer": "فتح في عارض GGU"
   },
   "history": {
     "title": "سجل التنزيلات المحلي",
@@ -553,7 +554,8 @@
     "ctx_retry": "إعادة المحاولة",
     "ctx_copy_url": "نسخ الرابط",
     "ctx_remove": "إزالة من القائمة",
-    "ctx_open_folder": "فتح مجلد الحفظ"
+    "ctx_open_folder": "فتح مجلد الحفظ",
+    "ctx_open_in_viewer": "فتح في عارض GGU"
   },
   "clipboard": {
     "queue_btn": "إضافة للقائمة",
@@ -745,7 +747,8 @@
     "scan_error_title": "تعذر تحميل الصور",
     "scan_error_generic": "فشل استخراج الصور من الرابط المحدد.",
     "tab_queue_base": "قائمة التنزيل",
-    "tab_log_base": "سجل العمليات"
+    "tab_log_base": "سجل العمليات",
+    "open_in_viewer": "فتح في عارض GGU"
   },
   "plugins": {
     "nav_label": "الإضافات",

@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "{dep} をインストール",
     "optional_dep_installing": "{dep} をインストール中...",
     "optional_dep_installed": "{dep} のインストールが完了しました。",
-    "optional_dep_failed": "{dep} のインストールに失敗しました: {error}"
+    "optional_dep_failed": "{dep} のインストールに失敗しました: {error}",
+    "open_in_viewer": "GGU Viewer で開く"
   },
   "history": {
     "title": "ローカルダウンロード履歴",
@@ -553,7 +554,8 @@
     "ctx_retry": "再試行",
     "ctx_copy_url": "URLをコピー",
     "ctx_remove": "キューから削除",
-    "ctx_open_folder": "保存フォルダを開く"
+    "ctx_open_folder": "保存フォルダを開く",
+    "ctx_open_in_viewer": "GGU Viewer で開く"
   },
   "clipboard": {
     "queue_btn": "キューに追加",
@@ -745,7 +747,8 @@
     "scan_error_title": "画像を読み込めません",
     "scan_error_generic": "指定された URL から画像を抽出できませんでした。",
     "tab_queue_base": "ダウンロードキュー",
-    "tab_log_base": "ログストリーム"
+    "tab_log_base": "ログストリーム",
+    "open_in_viewer": "GGU Viewer で開く"
   },
   "plugins": {
     "nav_label": "プラグイン",

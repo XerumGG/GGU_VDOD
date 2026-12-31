@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -502,12 +503,120 @@ class DependencyManager:
                 f"Failed to place single executable for '{spec.id}': {exc}"
             ) from exc
 
+    @staticmethod
+    def _find_bsdtar() -> str | None:
+        if sys.platform == "win32":
+            sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+            win_tar = Path(sys_root) / "System32" / "tar.exe"
+            if win_tar.is_file():
+                return str(win_tar)
+        return shutil.which("tar")
+
+    def _extract_7z(self, part_path: Path, extract_dir: Path) -> None:
+        tar_exe = self._find_bsdtar()
+        if not tar_exe:
+            raise DepExtractionError(
+                "No tar executable found to extract .7z archive"
+            )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        try:
+            verbose = subprocess.run(
+                [tar_exe, "-tvf", str(part_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+                timeout=60,
+            )
+            listing = subprocess.run(
+                [tar_exe, "-tf", str(part_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+                timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DepExtractionError(f"Failed to inspect .7z archive: {exc}") from exc
+
+        if verbose.returncode != 0:
+            raise DepExtractionError(
+                f"Failed to inspect .7z archive: {verbose.stderr.strip() or verbose.stdout.strip()}"
+            )
+        if listing.returncode != 0:
+            raise DepExtractionError(
+                f"Failed to list .7z archive: {listing.stderr.strip() or listing.stdout.strip()}"
+            )
+
+        verbose_lines = [ln for ln in verbose.stdout.splitlines() if ln.strip()]
+        name_lines = [ln for ln in listing.stdout.splitlines() if ln.strip()]
+        if not name_lines or len(verbose_lines) != len(name_lines):
+            raise DepExtractionError(
+                "Unsafe or empty .7z archive listing (entry count mismatch)"
+            )
+
+        for vline, member_name in zip(verbose_lines, name_lines, strict=True):
+            mode_ch = vline[0]
+            if mode_ch == "l":
+                raise DepExtractionError(
+                    f"Symlink member rejected in .7z: {member_name!r}"
+                )
+            if mode_ch == "h":
+                raise DepExtractionError(
+                    f"Hardlink member rejected in .7z: {member_name!r}"
+                )
+            if mode_ch not in ("-", "d"):
+                raise DepExtractionError(
+                    f"Unsupported member type {mode_ch!r} rejected in .7z: {member_name!r}"
+                )
+            _validate_relative_path(
+                member_name,
+                extract_dir,
+                allow_dir=(mode_ch == "d"),
+            )
+
+        try:
+            proc = subprocess.run(
+                [tar_exe, "-xf", str(part_path), "-C", str(extract_dir)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+                timeout=180,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DepExtractionError(f"Failed to extract .7z archive: {exc}") from exc
+
+        if proc.returncode != 0:
+            raise DepExtractionError(
+                f"Failed to extract .7z archive: {proc.stderr.strip() or proc.stdout.strip()}"
+            )
+
+        resolved_root = extract_dir.resolve()
+        for root, dirs, files in os.walk(resolved_root, followlinks=False):
+            root_path = Path(root)
+            for entry in (*dirs, *files):
+                candidate = root_path / entry
+                if candidate.is_symlink():
+                    raise DepExtractionError(
+                        f"Symlink extracted from .7z archive rejected: {candidate}"
+                    )
+                if not candidate.resolve().is_relative_to(resolved_root):
+                    raise DepExtractionError(
+                        f"Extracted .7z entry escapes destination root: {candidate}"
+                    )
+
     def _extract_archive(self, spec: DepSpec, part_path: Path, extract_dir: Path) -> None:
         extract_dir.mkdir(parents=True, exist_ok=True)
         if spec.extract == "zip":
             self._extract_zip(part_path, extract_dir)
         elif spec.extract == "tar.gz":
             self._extract_tar_gz(part_path, extract_dir)
+        elif spec.extract == "7z":
+            self._extract_7z(part_path, extract_dir)
         elif spec.extract == "single_exe":
             self._extract_single_exe(spec, part_path, extract_dir)
         else:

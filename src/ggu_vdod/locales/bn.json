@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "{dep} ইনস্টল করুন",
     "optional_dep_installing": "{dep} ইনস্টল হচ্ছে...",
     "optional_dep_installed": "{dep} ইনস্টল এবং প্রস্তুত।",
-    "optional_dep_failed": "{dep} ইনস্টল করতে ব্যর্থ: {error}"
+    "optional_dep_failed": "{dep} ইনস্টল করতে ব্যর্থ: {error}",
+    "open_in_viewer": "GGU ভিউয়ারে খুলুন"
   },
   "history": {
     "title": "লোকাল ডাউনলোড হিস্ট্রি",
@@ -553,7 +554,8 @@
     "ctx_retry": "পুনরায় চেষ্টা",
     "ctx_copy_url": "URL কপি করুন",
     "ctx_remove": "সারি থেকে সরান",
-    "ctx_open_folder": "সংরক্ষণ ফোল্ডার খুলুন"
+    "ctx_open_folder": "সংরক্ষণ ফোল্ডার খুলুন",
+    "ctx_open_in_viewer": "GGU ভিউয়ারে খুলুন"
   },
   "clipboard": {
     "queue_btn": "কিউ করুন",
@@ -745,7 +747,8 @@
     "scan_error_title": "ছবি লোড করা যায়নি",
     "scan_error_generic": "প্রদত্ত URL থেকে ছবি এক্সট্র্যাক্ট করা যায়নি।",
     "tab_queue_base": "ডাউনলোড কিউ",
-    "tab_log_base": "লগ স্ট্রিম"
+    "tab_log_base": "লগ স্ট্রিম",
+    "open_in_viewer": "GGU ভিউয়ারে খুলুন"
   },
   "plugins": {
     "nav_label": "প্লাগইন",

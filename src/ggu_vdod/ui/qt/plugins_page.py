@@ -84,6 +84,8 @@ _PLUGIN_ICON_ALIASES: dict[str, str] = {
     "ameba.gif_studio": "film",
     "ggu_vpn": "shield",
     "ameba.ggu_vpn": "shield",
+    "file_viewer": "preview",
+    "ameba.file_viewer": "preview",
 }
 
 _CAPABILITY_KEYS: dict[str, tuple[str, str]] = {

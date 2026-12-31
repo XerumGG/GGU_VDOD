@@ -1077,3 +1077,80 @@ def test_dep_state_store_atomic_round_trip(tmp_path: Path) -> None:
     state_path.write_text(json.dumps({"schema_version": 99, "deps": {}}), encoding="utf-8")
     with pytest.raises(ValueError):
         store.load()
+
+
+def test_imagemagick_bundled_spec_and_7z_extraction_security(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    catalog = DepCatalog(cache_dir=None, catalog_url=None)
+    im = catalog.get("imagemagick")
+    assert im is not None
+    assert im.extract == "7z"
+    assert satisfies(im.version, ">=7.0")
+    assert len(im.sha256) == 64
+    assert im.size_bytes > 0
+    assert im.url.startswith("https://github.com/ImageMagick/ImageMagick/releases/download/")
+    assert im.binaries["magick"] == "magick.exe"
+
+    fake_7z = tmp_path / "sample.7z"
+    fake_7z.write_bytes(b"7z-dummy")
+    extract_dir = tmp_path / "extract"
+    extract_dir.mkdir()
+
+    def _run_stub(verbose_out: str, list_out: str, extract_calls: list[list[str]]):
+        def _fake_run(cmd, **_kwargs):
+            if "-tvf" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=verbose_out, stderr="")
+            if "-tf" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=list_out, stderr="")
+            extract_calls.append(list(cmd))
+            (extract_dir / "magick.exe").write_bytes(b"MZ")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return _fake_run
+
+    with DependencyManager(base_dir=tmp_path / "deps", catalog=DepCatalog.from_specs([])) as mgr:
+        monkeypatch.setattr(mgr, "_find_bsdtar", lambda: "tar.exe")
+
+        # Traversal rejected before extraction
+        calls: list[list[str]] = []
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            _run_stub("-rw-r--r-- 0 0 0 10 Dec 26 02:00 ../../evil.exe\n", "../../evil.exe\n", calls),
+        )
+        with pytest.raises(DepExtractionError, match="Path traversal"):
+            mgr._extract_7z(fake_7z, extract_dir)
+        assert calls == []
+
+        # Symlink rejected before extraction
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            _run_stub("lrwxrwxrwx 0 0 0 10 Dec 26 02:00 link.exe -> evil.exe\n", "link.exe\n", calls),
+        )
+        with pytest.raises(DepExtractionError, match="Symlink"):
+            mgr._extract_7z(fake_7z, extract_dir)
+        assert calls == []
+
+        # Hardlink rejected before extraction
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            _run_stub("hrwxr-xr-x 0 0 0 0 Dec 26 02:00 hl.exe link to magick.exe\n", "hl.exe\n", calls),
+        )
+        with pytest.raises(DepExtractionError, match="Hardlink"):
+            mgr._extract_7z(fake_7z, extract_dir)
+        assert calls == []
+
+        # Safe regular file extracts cleanly
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            _run_stub("-rw-r--r-- 0 0 0 10 Dec 26 02:00 magick.exe\n", "magick.exe\n", calls),
+        )
+        mgr._extract_7z(fake_7z, extract_dir)
+        assert len(calls) == 1
+        assert (extract_dir / "magick.exe").is_file()

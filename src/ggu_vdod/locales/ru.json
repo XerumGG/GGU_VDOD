@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "Установить {dep}",
     "optional_dep_installing": "Установка {dep}...",
     "optional_dep_installed": "{dep} установлен и готов к работе.",
-    "optional_dep_failed": "Не удалось установить {dep}: {error}"
+    "optional_dep_failed": "Не удалось установить {dep}: {error}",
+    "open_in_viewer": "Открыть в GGU Viewer"
   },
   "history": {
     "title": "История локальных загрузок",
@@ -553,7 +554,8 @@
     "ctx_retry": "Повторить",
     "ctx_copy_url": "Копировать URL",
     "ctx_remove": "Удалить из очереди",
-    "ctx_open_folder": "Открыть папку сохранения"
+    "ctx_open_folder": "Открыть папку сохранения",
+    "ctx_open_in_viewer": "Открыть в GGU Viewer"
   },
   "clipboard": {
     "queue_btn": "В очередь",
@@ -745,7 +747,8 @@
     "scan_error_title": "Не удалось загрузить изображения",
     "scan_error_generic": "Не удалось извлечь изображения по указанному URL.",
     "tab_queue_base": "Очередь загрузки",
-    "tab_log_base": "Поток журнала"
+    "tab_log_base": "Поток журнала",
+    "open_in_viewer": "Открыть в GGU Viewer"
   },
   "plugins": {
     "nav_label": "Плагины",

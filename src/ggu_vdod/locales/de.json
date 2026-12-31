@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "{dep} installieren",
     "optional_dep_installing": "{dep} wird installiert...",
     "optional_dep_installed": "{dep} installiert und bereit.",
-    "optional_dep_failed": "Installation von {dep} fehlgeschlagen: {error}"
+    "optional_dep_failed": "Installation von {dep} fehlgeschlagen: {error}",
+    "open_in_viewer": "In GGU Viewer öffnen"
   },
   "history": {
     "title": "Lokaler Download-Verlauf",
@@ -553,7 +554,8 @@
     "ctx_retry": "Wiederholen",
     "ctx_copy_url": "URL kopieren",
     "ctx_remove": "Aus Warteschlange entfernen",
-    "ctx_open_folder": "Zielordner öffnen"
+    "ctx_open_folder": "Zielordner öffnen",
+    "ctx_open_in_viewer": "In GGU Viewer öffnen"
   },
   "clipboard": {
     "queue_btn": "Warteschlange",
@@ -745,7 +747,8 @@
     "scan_error_title": "Bilder konnten nicht geladen werden",
     "scan_error_generic": "Bilder konnten nicht von der angegebenen URL extrahiert werden.",
     "tab_queue_base": "Download-Warteschlange",
-    "tab_log_base": "Log-Stream"
+    "tab_log_base": "Log-Stream",
+    "open_in_viewer": "In GGU Viewer öffnen"
   },
   "plugins": {
     "nav_label": "Plugins",

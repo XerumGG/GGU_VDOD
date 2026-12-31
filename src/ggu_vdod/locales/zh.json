@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "安装 {dep}",
     "optional_dep_installing": "正在安装 {dep}...",
     "optional_dep_installed": "{dep} 已安装并就绪。",
-    "optional_dep_failed": "安装 {dep} 失败：{error}"
+    "optional_dep_failed": "安装 {dep} 失败：{error}",
+    "open_in_viewer": "在 GGU Viewer 中打开"
   },
   "history": {
     "title": "本地下载历史记录",
@@ -553,7 +554,8 @@
     "ctx_retry": "重试",
     "ctx_copy_url": "复制链接",
     "ctx_remove": "从队列移除",
-    "ctx_open_folder": "打开保存文件夹"
+    "ctx_open_folder": "打开保存文件夹",
+    "ctx_open_in_viewer": "在 GGU Viewer 中打开"
   },
   "clipboard": {
     "queue_btn": "加入队列",
@@ -745,7 +747,8 @@
     "scan_error_title": "无法加载图片",
     "scan_error_generic": "无法从提供的 URL 提取图片。",
     "tab_queue_base": "下载队列",
-    "tab_log_base": "日志流"
+    "tab_log_base": "日志流",
+    "open_in_viewer": "在 GGU Viewer 中打开"
   },
   "plugins": {
     "nav_label": "插件",

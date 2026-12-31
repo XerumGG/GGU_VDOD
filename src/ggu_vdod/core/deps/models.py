@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 UpdatePolicy = Literal["rolling", "pinned"]
-ExtractFormat = Literal["zip", "tar.gz", "single_exe"]
+ExtractFormat = Literal["zip", "tar.gz", "single_exe", "7z"]
 DepStage = Literal[
     "queued",
     "downloading",
@@ -18,7 +18,7 @@ DepStage = Literal[
 ]
 
 VALID_UPDATE_POLICIES: tuple[UpdatePolicy, ...] = ("rolling", "pinned")
-VALID_EXTRACT_FORMATS: tuple[ExtractFormat, ...] = ("zip", "tar.gz", "single_exe")
+VALID_EXTRACT_FORMATS: tuple[ExtractFormat, ...] = ("zip", "tar.gz", "single_exe", "7z")
 
 
 class DepError(Exception):

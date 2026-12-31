@@ -128,6 +128,21 @@
       "binaries": {
         "udpspeeder": "speederv2.exe"
       }
+    },
+    "imagemagick": {
+      "id": "imagemagick",
+      "name": "ImageMagick",
+      "version": "7.1.2.39",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-HDRI-x64.7z",
+      "sha256": "5b7190371cac57d7670bab39b2b7b346149e918e86462519fcc0f1e1f917a895",
+      "size_bytes": 12370200,
+      "extract": "7z",
+      "binaries": {
+        "magick": "magick.exe",
+        "imagemagick": "magick.exe"
+      }
     }
   }
 }

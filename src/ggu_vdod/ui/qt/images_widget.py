@@ -1108,8 +1108,9 @@ class ImagesWorkspaceWidget(QWidget):
 
     discovered_count_changed = Signal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, plugin_host=None) -> None:
         super().__init__(parent)
+        self._plugin_host = plugin_host
         self._shutting_down = False
         self._applying_theme = False
         self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
@@ -1685,6 +1686,9 @@ class ImagesWorkspaceWidget(QWidget):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(6, 92)
         header.sectionResized.connect(self._on_queue_section_resized)
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self.queue_table.itemSelectionChanged.connect(self.refresh_viewer_integration)
 
         self.queue_empty_overlay = QWidget(queue_page)
         self.queue_empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1715,12 +1719,22 @@ class ImagesWorkspaceWidget(QWidget):
             log_label=t("images.tab_log_base", "Log Stream"),
             log_object_name="LogStream",
         )
+        self.open_in_viewer_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.open_in_viewer_btn.setObjectName("ImagesOpenInViewerBtn")
+        self.open_in_viewer_btn.setAutoDefault(False)
+        self.open_in_viewer_btn.setDefault(False)
+        self.open_in_viewer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_in_viewer_btn.setEnabled(False)
+        self.open_in_viewer_btn.hide()
+        self.open_in_viewer_btn.clicked.connect(self._open_selected_output_in_viewer)
+
         self.clear_queue_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
         self.clear_queue_btn.setObjectName("ConverterCompactBtn")
         self.clear_queue_btn.setAutoDefault(False)
         self.clear_queue_btn.setDefault(False)
         self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
+        self.queue_log_panel.add_queue_toolbar_widget(self.open_in_viewer_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
         self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
 
@@ -2194,6 +2208,7 @@ class ImagesWorkspaceWidget(QWidget):
 
         self._update_queue_empty_state()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
         worker = _ImageDownloadWorker(chosen, options, self._download_cancel_event, parent=self)
         worker.item_progress.connect(self._on_download_progress)
@@ -2266,6 +2281,125 @@ class ImagesWorkspaceWidget(QWidget):
         out_path = self._queue_outputs.get(asset_key)
         if out_path is not None:
             _reveal_path_in_explorer(out_path)
+
+    def set_plugin_host(self, plugin_host) -> None:
+        """Attach (or detach) the active ``PluginHost`` for optional GGU Viewer integration."""
+        self._plugin_host = plugin_host
+        self.refresh_viewer_integration()
+
+    def _resolve_plugin_host(self):
+        if self._plugin_host is not None:
+            return self._plugin_host
+        win = self.window()
+        return getattr(win, "plugin_host", None) if win is not None else None
+
+    def _find_file_viewer_command(self):
+        host = self._resolve_plugin_host()
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _key_for_queue_row(self, row_idx: int) -> str:
+        if not hasattr(self, "queue_table") or row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return ""
+        idx_item = self.queue_table.item(row_idx, 0)
+        if idx_item is not None:
+            stored = str(idx_item.data(Qt.ItemDataRole.UserRole) or "")
+            if stored:
+                return stored
+        for key, mapped_row in self._queue_rows.items():
+            if mapped_row == row_idx:
+                return key
+        return ""
+
+    def _selected_or_latest_completed_output(self) -> Path | None:
+        if hasattr(self, "queue_table") and _is_qt_valid(self.queue_table):
+            cur_row = self.queue_table.currentRow()
+            if cur_row >= 0:
+                key = self._key_for_queue_row(cur_row)
+                out_path = self._queue_outputs.get(key)
+                if out_path is not None and out_path.exists():
+                    return out_path
+            for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
+                key = self._key_for_queue_row(row_idx)
+                out_path = self._queue_outputs.get(key)
+                if out_path is not None and out_path.exists():
+                    return out_path
+        return None
+
+    def refresh_viewer_integration(self) -> None:
+        """Show/enable optional Open in GGU Viewer toolbar button when registered."""
+        btn = getattr(self, "open_in_viewer_btn", None)
+        if btn is None or not _is_qt_valid(btn):
+            return
+        if self._find_file_viewer_command() is None:
+            btn.hide()
+            btn.setEnabled(False)
+            return
+        btn.show()
+        btn.setEnabled(self._selected_or_latest_completed_output() is not None)
+
+    def _open_path_in_viewer(self, path: Path | str | None) -> bool:
+        if path is None:
+            return False
+        target = Path(path)
+        if not target.exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(str(target)))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
+
+    def _open_selected_output_in_viewer(self) -> bool:
+        return self._open_path_in_viewer(self._selected_or_latest_completed_output())
+
+    def _build_queue_context_menu(self, row_idx: int):
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        key = self._key_for_queue_row(row_idx)
+        out_path = self._queue_outputs.get(key)
+        ready = bool(out_path is not None and out_path.exists())
+
+        act_reveal = menu.addAction(t("images.reveal", "Reveal"))
+        act_reveal.setEnabled(ready)
+        if key:
+            act_reveal.triggered.connect(lambda _c=False, k=key: self._reveal_queue_output(k))
+
+        actions: dict[str, object] = {"reveal": act_reveal}
+        if self._find_file_viewer_command() is not None:
+            act_viewer = menu.addAction(t("images.open_in_viewer", "Open in GGU Viewer"))
+            act_viewer.setEnabled(ready)
+            if out_path is not None:
+                act_viewer.triggered.connect(
+                    lambda _c=False, p=out_path: self._open_path_in_viewer(p)
+                )
+            actions["open_in_viewer"] = act_viewer
+
+        menu._queue_actions = actions  # type: ignore[attr-defined]
+        resolved, _ = self._active_theme_and_tokens()
+        sync_widget_tree_palettes(menu, resolved)
+        return menu
+
+    def _show_queue_context_menu(self, pos) -> None:
+        if not hasattr(self, "queue_table") or not _is_qt_valid(self.queue_table):
+            return
+        idx = self.queue_table.indexAt(pos)
+        row_idx = idx.row() if idx.isValid() else self.queue_table.currentRow()
+        if row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return
+        menu = self._build_queue_context_menu(row_idx)
+        menu.exec(self.queue_table.viewport().mapToGlobal(pos))
 
     def _localized_status(self, status: str) -> str:
         norm = str(status or "queued").strip().lower()
@@ -2362,6 +2496,7 @@ class ImagesWorkspaceWidget(QWidget):
             reveal_btn = self.queue_table.cellWidget(row_idx, 6)
             if isinstance(reveal_btn, QPushButton):
                 reveal_btn.setEnabled(out_path.exists())
+        self.refresh_viewer_integration()
 
     def _on_download_batch_finished(self, results: list[object]) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -2435,6 +2570,7 @@ class ImagesWorkspaceWidget(QWidget):
         self._reindex_queue_rows()
         self._update_queue_empty_state()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
     def _reindex_queue_rows(self) -> None:
         new_rows: dict[str, int] = {}
@@ -2544,6 +2680,10 @@ class ImagesWorkspaceWidget(QWidget):
             self.pause_btn.setIcon(themed_icon("pause", theme=resolved, color=tokens["text"], size=15))
             self.cancel_btn.setIcon(themed_icon("cancel", theme=resolved, color=tokens["text"], size=15))
             self.open_folder_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=15))
+            if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+                self.open_in_viewer_btn.setIcon(
+                    themed_icon("preview", theme=resolved, color=tokens["text"], size=14)
+                )
             self.clear_queue_btn.setIcon(themed_icon("trash", theme=resolved, color=tokens["text"], size=14))
             self.assets_empty_icon.setPixmap(
                 themed_icon("images", theme=resolved, color=tokens["muted"], size=36).pixmap(QSize(36, 36))
@@ -2627,6 +2767,8 @@ class ImagesWorkspaceWidget(QWidget):
         )
         self.cancel_btn.setText(t("images.cancel_btn", "Cancel"))
         self.open_folder_btn.setText(t("images.open_folder_btn", "Open Folder"))
+        if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+            self.open_in_viewer_btn.setText(t("images.open_in_viewer", "Open in GGU Viewer"))
         self.clear_queue_btn.setText(t("images.clear_queue_btn", "Clear Queue"))
 
         self.queue_table.setHorizontalHeaderLabels([

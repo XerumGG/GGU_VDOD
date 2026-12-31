@@ -429,7 +429,8 @@
     "optional_dep_install_btn": "{dep} इंस्टॉल करें",
     "optional_dep_installing": "{dep} इंस्टॉल हो रहा है...",
     "optional_dep_installed": "{dep} इंस्टॉल हो गया और तैयार है।",
-    "optional_dep_failed": "{dep} इंस्टॉल करने में विफल: {error}"
+    "optional_dep_failed": "{dep} इंस्टॉल करने में विफल: {error}",
+    "open_in_viewer": "GGU व्यूअर में खोलें"
   },
   "history": {
     "title": "लोकल डाउनलोड इतिहास",
@@ -553,7 +554,8 @@
     "ctx_retry": "पुनः प्रयास करें",
     "ctx_copy_url": "URL कॉपी करें",
     "ctx_remove": "कतार से हटाएँ",
-    "ctx_open_folder": "सेव फ़ोल्डर खोलें"
+    "ctx_open_folder": "सेव फ़ोल्डर खोलें",
+    "ctx_open_in_viewer": "GGU व्यूअर में खोलें"
   },
   "clipboard": {
     "queue_btn": "कतार में जोड़ें",
@@ -745,7 +747,8 @@
     "scan_error_title": "चित्र लोड करने में असमर्थ",
     "scan_error_generic": "दिए गए URL से चित्र निकालने में विफल।",
     "tab_queue_base": "डाउनलोड कतार",
-    "tab_log_base": "लॉग स्ट्रीम"
+    "tab_log_base": "लॉग स्ट्रीम",
+    "open_in_viewer": "GGU व्यूअर में खोलें"
   },
   "plugins": {
     "nav_label": "प्लगइन्स",

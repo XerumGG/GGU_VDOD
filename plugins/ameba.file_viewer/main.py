@@ -1,0 +1,917 @@
+"""Official built-in GGU Viewer bridge plugin (zero top-level PySide6 imports)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Sequence
+import ctypes
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from typing import Any
+
+from ggu_vdod.core.plugins.sdk import AmebaPlugin, PluginContext
+
+VIEWER_BINARY_NAME = "GGU_Viewer.exe"
+VIEWER_ENV_VAR = "AMEBA_GGU_VIEWER_EXE"
+THEME_FILENAME = "theme.json"
+RECENT_FILES_FILENAME = "recent_files.json"
+MAX_RECENT_FILES = 20
+
+RTL_LANG_CODES = frozenset({"ar", "he", "fa", "ur"})
+
+THEME_TOKEN_KEYS: tuple[str, ...] = (
+    "surface_bg",
+    "tab_strip_bg",
+    "tab_active_bg",
+    "tab_inactive_bg",
+    "border",
+    "text_primary",
+    "text_muted",
+    "accent",
+    "danger",
+    "checker_a",
+    "checker_b",
+)
+
+
+def sanitize_pipe_username(username: str | None = None) -> str:
+    """Sanitize OS username for single-instance Windows Named Pipe naming."""
+    raw = username if username is not None else getpass.getuser()
+    return re.sub(r"[^a-z0-9_]", "_", str(raw or "").lower()) or "default"
+
+
+def get_viewer_pipe_name(username: str | None = None) -> str:
+    """Return the pinned per-user Windows Named Pipe path for GGU_Viewer.exe."""
+    return rf"\\.\pipe\ameba_ggu_viewer_{sanitize_pipe_username(username)}"
+
+
+def resolve_repo_root() -> Path:
+    """Resolve the repository root relative to plugins/ameba.file_viewer/main.py."""
+    return Path(__file__).resolve().parents[2]
+
+
+def resolve_viewer_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+) -> Path | None:
+    """Resolve GGU_Viewer.exe following the pinned precedence contract.
+
+    Lookup order:
+      1. Env var ``AMEBA_GGU_VIEWER_EXE`` (if set and exists)
+      2. Dev builds: ``<repo_root>/viewer-rs/target/release/GGU_Viewer.exe``,
+         then ``<repo_root>/viewer-rs/target/debug/GGU_Viewer.exe``
+      3. Frozen builds: ``<_MEIPASS>/GGU_Viewer.exe``,
+         ``<app_dir>/_internal/GGU_Viewer.exe``, ``<app_dir>/GGU_Viewer.exe``
+      4. Layer B DependencyManager: ``ctx.deps.get_binary("ggu-viewer")``
+    """
+    env_override = os.environ.get(VIEWER_ENV_VAR, "").strip()
+    if env_override:
+        env_path = Path(env_override)
+        if env_path.is_file():
+            return env_path
+
+    root = Path(repo_root) if repo_root is not None else resolve_repo_root()
+    for profile in ("release", "debug"):
+        dev_candidate = root / "viewer-rs" / "target" / profile / VIEWER_BINARY_NAME
+        if dev_candidate.is_file():
+            return dev_candidate
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mei_candidate = Path(meipass) / VIEWER_BINARY_NAME
+        if mei_candidate.is_file():
+            return mei_candidate
+
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        for frozen_candidate in (
+            app_dir / "_internal" / VIEWER_BINARY_NAME,
+            app_dir / VIEWER_BINARY_NAME,
+        ):
+            if frozen_candidate.is_file():
+                return frozen_candidate
+
+    if ctx is not None:
+        try:
+            managed = ctx.deps.get_binary("ggu-viewer")
+            if managed is not None and Path(managed).is_file():
+                return Path(managed)
+        except Exception:
+            pass
+
+    return None
+
+
+def resolve_magick_binary(ctx: PluginContext | None = None) -> Path | None:
+    """Resolve optional ImageMagick binary from Layer B first, then system PATH."""
+    if ctx is not None:
+        for bin_name in ("magick", None):
+            try:
+                candidate = ctx.deps.get_binary("imagemagick", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    which_magick = shutil.which("magick")
+    if which_magick:
+        path = Path(which_magick)
+        if path.is_file():
+            return path
+    return None
+
+
+def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
+    """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
+    if isinstance(explicit_palette, dict) and explicit_palette:
+        return {str(k): str(v) for k, v in explicit_palette.items() if v is not None}
+
+    qt_widgets = sys.modules.get("PySide6.QtWidgets")
+    if qt_widgets is not None:
+        qapp_cls = getattr(qt_widgets, "QApplication", None)
+        if qapp_cls is not None:
+            app = qapp_cls.instance()
+            if app is not None:
+                prop = app.property("ggu_theme")
+                if isinstance(prop, dict) and prop:
+                    return {str(k): str(v) for k, v in prop.items() if v is not None}
+
+    try:
+        from ggu_vdod.config.manager import settings_manager
+
+        cfg_theme = settings_manager.get("theme_colors")
+        if isinstance(cfg_theme, dict) and cfg_theme:
+            return {str(k): str(v) for k, v in cfg_theme.items() if v is not None}
+    except Exception:
+        pass
+
+    try:
+        from ggu_vdod.ui.qt.theme import DEFAULT_THEME
+
+        return {str(k): str(v) for k, v in DEFAULT_THEME.items() if v is not None}
+    except Exception:
+        return {}
+
+
+def build_viewer_theme_payload(palette: dict[str, Any] | None = None) -> dict[str, str]:
+    """Map AMEBA's active theme palette to the 10+1 GGU Viewer theme JSON tokens."""
+    src = _resolve_active_palette(palette)
+
+    def _pick(*keys: str) -> str:
+        for key in keys:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    return {
+        "surface_bg": _pick("window_background", "bg"),
+        "tab_strip_bg": _pick("input_background", "surface_2"),
+        "tab_active_bg": _pick("panel_background", "panel_bg"),
+        "tab_inactive_bg": _pick("log_background", "sidebar_bg", "window_background"),
+        "border": _pick("border"),
+        "text_primary": _pick("text"),
+        "text_muted": _pick("muted_text", "muted"),
+        "accent": _pick("accent"),
+        "danger": _pick("danger", "warning", "warn"),
+        "checker_a": _pick("media_background", "bg_elevated", "input_background"),
+        "checker_b": _pick("panel_background", "panel_bg", "window_background"),
+    }
+
+
+def _atomic_write_json(path: Path, payload: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return path
+
+
+def export_theme_json(
+    data_dir: Path | str,
+    palette: dict[str, Any] | None = None,
+) -> Path:
+    """Write the 10+1 GGU Viewer theme tokens atomically to ``<data_dir>/theme.json``."""
+    target = Path(data_dir) / THEME_FILENAME
+    payload = build_viewer_theme_payload(palette)
+    return _atomic_write_json(target, payload)
+
+
+def build_ipc_payload(
+    paths: Sequence[str | Path],
+    *,
+    theme_json: Path | str,
+    locale: str = "en",
+    magick_path: Path | str | None = None,
+    ameba_ipc: str | None = None,
+) -> dict[str, Any]:
+    """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
+    return {
+        "op": "open_files",
+        "paths": [str(Path(p)) for p in paths if str(p).strip()],
+        "theme_json": str(theme_json),
+        "locale": str(locale or "en").strip() or "en",
+        "magick_path": str(magick_path) if magick_path else None,
+        "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
+    }
+
+
+def encode_ipc_line(payload: dict[str, Any]) -> bytes:
+    """Serialize an IPC payload to a single UTF-8 JSON line terminated by newline."""
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def send_named_pipe_message(
+    pipe_name: str,
+    payload: dict[str, Any],
+    *,
+    timeout_ms: int = 250,
+) -> bool:
+    """Attempt to deliver a JSON line message to a running GGU_Viewer.exe Named Pipe."""
+    if sys.platform != "win32" or not pipe_name:
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        wait_ok = kernel32.WaitNamedPipeW(str(pipe_name), int(max(1, timeout_ms)))
+        if not wait_ok:
+            return False
+    except Exception:
+        return False
+
+    wire_bytes = encode_ipc_line(payload)
+    try:
+        with open(pipe_name, "wb", buffering=0) as pipe_handle:
+            pipe_handle.write(wire_bytes)
+            pipe_handle.flush()
+        return True
+    except OSError:
+        return False
+
+
+def build_launch_command(
+    exe_path: Path | str,
+    paths: Sequence[str | Path],
+    *,
+    theme_json: Path | str,
+    locale: str = "en",
+    magick_path: Path | str | None = None,
+    ameba_ipc: str | None = None,
+) -> list[str]:
+    """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
+    cmd = [
+        str(exe_path),
+        "--theme-json",
+        str(theme_json),
+        "--locale",
+        str(locale or "en").strip() or "en",
+    ]
+    if magick_path:
+        cmd.extend(["--magick-path", str(magick_path)])
+    if ameba_ipc:
+        cmd.extend(["--ameba-ipc", str(ameba_ipc)])
+    for raw in paths:
+        cleaned = str(raw).strip()
+        if cleaned:
+            cmd.append(str(Path(cleaned)))
+    return cmd
+
+
+def launch_viewer_process(
+    exe_path: Path | str,
+    paths: Sequence[str | Path],
+    *,
+    theme_json: Path | str,
+    locale: str = "en",
+    magick_path: Path | str | None = None,
+    ameba_ipc: str | None = None,
+) -> subprocess.Popen[Any]:
+    """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
+    cmd = build_launch_command(
+        exe_path,
+        paths,
+        theme_json=theme_json,
+        locale=locale,
+        magick_path=magick_path,
+        ameba_ipc=ameba_ipc,
+    )
+    return subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
+def _is_private_mode() -> bool:
+    try:
+        from ggu_vdod.core.cache_policy import get_cache_policy
+
+        return bool(get_cache_policy().is_private())
+    except Exception:
+        return False
+
+
+def _resolve_active_locale(ctx: PluginContext | None = None) -> str:
+    if ctx is not None:
+        getter = getattr(ctx.i18n, "_locale_getter", None)
+        if callable(getter):
+            try:
+                loc = str(getter() or "").strip()
+                if loc:
+                    return loc
+            except Exception:
+                pass
+    try:
+        from ggu_vdod.services.i18n import i18n
+
+        loc = str(i18n.get_active_language() or "").strip()
+        if loc:
+            return loc
+    except Exception:
+        pass
+    return "en"
+
+
+class Plugin(AmebaPlugin):
+    """AMEBA Studio Desktop bridge plugin for the standalone GGU Viewer binary."""
+
+    def __init__(self) -> None:
+        self._ctx: PluginContext | None = None
+        self._theme_getter: Callable[[], dict[str, Any] | None] | None = None
+        self._ameba_ipc_getter: Callable[[], str | None] | None = None
+        self._recent_files: list[str] = []
+        self._widget_ref: Any = None
+        self._lock = threading.RLock()
+
+    def bind_host(
+        self,
+        *,
+        theme_getter: Callable[[], dict[str, Any] | None] | None = None,
+        ameba_ipc_getter: Callable[[], str | None] | None = None,
+    ) -> None:
+        """Optionally bind host callbacks without coupling core activation to PySide6."""
+        self._theme_getter = theme_getter
+        self._ameba_ipc_getter = ameba_ipc_getter
+
+    def _load_recent_files(self, ctx: PluginContext) -> list[str]:
+        recent_path = ctx.data_dir / RECENT_FILES_FILENAME
+        if not recent_path.is_file():
+            return []
+        try:
+            raw = json.loads(recent_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(raw, list):
+            return []
+        result: list[str] = []
+        for item in raw:
+            if isinstance(item, str) and item.strip() and item not in result:
+                result.append(item.strip())
+            if len(result) >= MAX_RECENT_FILES:
+                break
+        return result
+
+    def _save_recent_files(self) -> None:
+        ctx = self._ctx
+        if ctx is None or _is_private_mode():
+            return
+        try:
+            _atomic_write_json(ctx.data_dir / RECENT_FILES_FILENAME, list(self._recent_files))
+        except OSError:
+            pass
+
+    def get_recent_files(self) -> list[str]:
+        with self._lock:
+            return list(self._recent_files)
+
+    def clear_recent_files(self) -> None:
+        with self._lock:
+            self._recent_files.clear()
+        self._save_recent_files()
+        self._notify_widget_recent_changed()
+
+    def _record_recent_paths(self, paths: Sequence[str | Path]) -> None:
+        if not paths:
+            return
+        with self._lock:
+            updated = list(self._recent_files)
+            for item in reversed(paths):
+                norm = str(Path(item))
+                if not norm.strip():
+                    continue
+                if norm in updated:
+                    updated.remove(norm)
+                updated.insert(0, norm)
+            self._recent_files = updated[:MAX_RECENT_FILES]
+        self._save_recent_files()
+        self._notify_widget_recent_changed()
+
+    def _notify_widget_recent_changed(self) -> None:
+        widget = self._widget_ref
+        if widget is not None and hasattr(widget, "refresh_recent_files"):
+            try:
+                widget.refresh_recent_files()
+            except Exception:
+                pass
+
+    def _current_palette(self) -> dict[str, Any] | None:
+        if callable(self._theme_getter):
+            try:
+                val = self._theme_getter()
+                if isinstance(val, dict) and val:
+                    return val
+            except Exception:
+                pass
+        return None
+
+    def _current_ameba_ipc(self) -> str | None:
+        if callable(self._ameba_ipc_getter):
+            try:
+                val = self._ameba_ipc_getter()
+                if val:
+                    return str(val)
+            except Exception:
+                pass
+        return None
+
+    def open_paths(
+        self,
+        paths: Sequence[str | Path] | str | Path | None = None,
+        *,
+        palette: dict[str, Any] | None = None,
+        locale: str | None = None,
+        repo_root: Path | str | None = None,
+    ) -> bool:
+        """Open zero or more files/folders in GGU Viewer via Named Pipe IPC or non-blocking launch."""
+        ctx = self._ctx
+        if ctx is None:
+            return False
+
+        normalized_paths: list[str] = []
+        if isinstance(paths, (str, Path)):
+            cleaned = str(paths).strip()
+            if cleaned:
+                normalized_paths.append(str(Path(cleaned)))
+        elif isinstance(paths, Iterable):
+            for entry in paths:
+                cleaned = str(entry).strip()
+                if cleaned:
+                    normalized_paths.append(str(Path(cleaned)))
+
+        active_palette = palette if palette is not None else self._current_palette()
+        theme_json = export_theme_json(ctx.data_dir, active_palette)
+        active_locale = locale if locale is not None else _resolve_active_locale(ctx)
+        magick_path = resolve_magick_binary(ctx)
+        ameba_ipc = self._current_ameba_ipc()
+
+        payload = build_ipc_payload(
+            normalized_paths,
+            theme_json=theme_json,
+            locale=active_locale,
+            magick_path=magick_path,
+            ameba_ipc=ameba_ipc,
+        )
+        pipe_name = get_viewer_pipe_name()
+
+        if send_named_pipe_message(pipe_name, payload):
+            self._record_recent_paths(normalized_paths)
+            return True
+
+        exe_path = resolve_viewer_binary(ctx, repo_root=repo_root)
+        if exe_path is None:
+            return False
+
+        launch_viewer_process(
+            exe_path,
+            normalized_paths,
+            theme_json=theme_json,
+            locale=active_locale,
+            magick_path=magick_path,
+            ameba_ipc=ameba_ipc,
+        )
+        self._record_recent_paths(normalized_paths)
+        return True
+
+    def open_path(
+        self,
+        path: str | Path | None = None,
+        *,
+        palette: dict[str, Any] | None = None,
+        locale: str | None = None,
+        repo_root: Path | str | None = None,
+    ) -> bool:
+        """Open a single path (or launch empty viewer when invoked 0-arg via Ctrl+K)."""
+        targets = [path] if path is not None and str(path).strip() else []
+        return self.open_paths(targets, palette=palette, locale=locale, repo_root=repo_root)
+
+    def launch_viewer(self) -> bool:
+        """Launch GGU Viewer with current AMEBA theme and locale."""
+        return self.open_paths([])
+
+    def on_activate(self, ctx: PluginContext) -> None:
+        self._ctx = ctx
+        with self._lock:
+            self._recent_files = self._load_recent_files(ctx)
+
+        ctx.commands.register(
+            "file_viewer.launch",
+            ctx.i18n.t("cmd_launch", "Launch GGU Viewer"),
+            self.launch_viewer,
+            subtitle="Open native GGU Viewer window",
+        )
+        ctx.commands.register(
+            "file_viewer.open_path",
+            ctx.i18n.t("cmd_open_path", "Open File in GGU Viewer"),
+            self.open_path,
+            subtitle="Open a file or folder in GGU Viewer",
+        )
+        ctx.commands.register(
+            "file_viewer.open_paths",
+            ctx.i18n.t("cmd_open_paths", "Open Files in GGU Viewer"),
+            self.open_paths,
+            subtitle="Open multiple files in GGU Viewer",
+        )
+
+    def create_widget(self, ctx: PluginContext) -> Any:
+        widget = _create_launcher_widget(self, ctx)
+        self._widget_ref = widget
+        return widget
+
+    def on_deactivate(self) -> None:
+        widget = self._widget_ref
+        self._widget_ref = None
+        if widget is not None and hasattr(widget, "shutdown"):
+            try:
+                widget.shutdown()
+            except Exception:
+                pass
+        self._ctx = None
+        self._theme_getter = None
+        self._ameba_ipc_getter = None
+
+
+def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
+    """Lazily construct the PySide6 workspace tab widget (zero top-level Qt imports)."""
+    from PySide6.QtCore import QSize, Qt, QThread, Signal
+    from PySide6.QtWidgets import (
+        QFileDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QListWidget,
+        QListWidgetItem,
+        QPushButton,
+        QVBoxLayout,
+        QWidget,
+    )
+    from ggu_vdod.ui.qt.icons import themed_icon
+    from ggu_vdod.ui.qt.widgets import detach_running_worker
+
+    class _MagickInstallWorker(QThread):
+        finished_install = Signal(bool, str)
+
+        def __init__(self, plugin_ctx: PluginContext, parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self._ctx = plugin_ctx
+            self._cancel_event = threading.Event()
+
+        def cancel(self) -> None:
+            self._cancel_event.set()
+
+        def run(self) -> None:
+            try:
+                self._ctx.deps.ensure_optional(
+                    "imagemagick",
+                    cancel_event=self._cancel_event,
+                )
+            except Exception as exc:
+                self.finished_install.emit(False, str(exc) or type(exc).__name__)
+            else:
+                self.finished_install.emit(True, "")
+
+    class _FileViewerLauncherWidget(QWidget):
+        """Clean workspace tab launcher card for GGU Viewer (zero hardcoded hex colors)."""
+
+        def __init__(self, bridge: Plugin, plugin_ctx: PluginContext) -> None:
+            super().__init__()
+            self.setObjectName("FileViewerWorkspace")
+            self._plugin = bridge
+            self._ctx = plugin_ctx
+            self._install_worker: _MagickInstallWorker | None = None
+            self._shutting_down = False
+            self._build_ui()
+            self.retranslate_ui()
+            self.refresh_theme()
+            self.refresh_status()
+            self.refresh_recent_files()
+
+        def _build_ui(self) -> None:
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(20, 20, 20, 20)
+            outer.setSpacing(14)
+
+            # Hero launcher card
+            self.launcher_card = QFrame(self)
+            self.launcher_card.setObjectName("panel")
+            card_lay = QVBoxLayout(self.launcher_card)
+            card_lay.setContentsMargins(18, 16, 18, 16)
+            card_lay.setSpacing(12)
+
+            header_row = QHBoxLayout()
+            header_row.setSpacing(10)
+            title_col = QVBoxLayout()
+            title_col.setContentsMargins(0, 0, 0, 0)
+            title_col.setSpacing(4)
+
+            self.title_label = QLabel(self.launcher_card)
+            self.title_label.setObjectName("sectionTitle")
+            self.subtitle_label = QLabel(self.launcher_card)
+            self.subtitle_label.setObjectName("muted")
+            self.subtitle_label.setWordWrap(True)
+            title_col.addWidget(self.title_label)
+            title_col.addWidget(self.subtitle_label)
+
+            self.status_badge = QLabel(self.launcher_card)
+            self.status_badge.setObjectName("muted")
+            self.status_badge.setWordWrap(True)
+
+            header_row.addLayout(title_col, 1)
+            card_lay.addLayout(header_row)
+            card_lay.addWidget(self.status_badge)
+
+            btn_row = QHBoxLayout()
+            btn_row.setSpacing(8)
+
+            self.launch_btn = QPushButton(self.launcher_card)
+            self.launch_btn.setObjectName("primary")
+            self.launch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.launch_btn.setIconSize(QSize(16, 16))
+            self.launch_btn.clicked.connect(self._on_launch_clicked)
+
+            self.open_files_btn = QPushButton(self.launcher_card)
+            self.open_files_btn.setObjectName("FileViewerOpenFilesBtn")
+            self.open_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.open_files_btn.setIconSize(QSize(16, 16))
+            self.open_files_btn.clicked.connect(self._on_open_files_clicked)
+
+            self.refresh_btn = QPushButton(self.launcher_card)
+            self.refresh_btn.setObjectName("FileViewerRefreshBtn")
+            self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.refresh_btn.setIconSize(QSize(15, 15))
+            self.refresh_btn.clicked.connect(self.refresh_status)
+
+            btn_row.addWidget(self.launch_btn, 0)
+            btn_row.addWidget(self.open_files_btn, 0)
+            btn_row.addWidget(self.refresh_btn, 0)
+            btn_row.addStretch(1)
+            card_lay.addLayout(btn_row)
+
+            self.feedback_label = QLabel(self.launcher_card)
+            self.feedback_label.setObjectName("muted")
+            self.feedback_label.setWordWrap(True)
+            self.feedback_label.hide()
+            card_lay.addWidget(self.feedback_label)
+
+            outer.addWidget(self.launcher_card, 0)
+
+            # Optional ImageMagick Layer B banner
+            self.magick_banner = QFrame(self)
+            self.magick_banner.setObjectName("panel")
+            magick_lay = QHBoxLayout(self.magick_banner)
+            magick_lay.setContentsMargins(16, 12, 16, 12)
+            magick_lay.setSpacing(12)
+
+            self.magick_label = QLabel(self.magick_banner)
+            self.magick_label.setWordWrap(True)
+            self.magick_install_btn = QPushButton(self.magick_banner)
+            self.magick_install_btn.setObjectName("primary")
+            self.magick_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.magick_install_btn.clicked.connect(self._on_install_magick_clicked)
+
+            magick_lay.addWidget(self.magick_label, 1)
+            magick_lay.addWidget(self.magick_install_btn, 0)
+            outer.addWidget(self.magick_banner, 0)
+
+            # Recent files card
+            self.recent_card = QFrame(self)
+            self.recent_card.setObjectName("panel")
+            recent_lay = QVBoxLayout(self.recent_card)
+            recent_lay.setContentsMargins(18, 14, 18, 14)
+            recent_lay.setSpacing(10)
+
+            recent_hdr = QHBoxLayout()
+            self.recent_title_label = QLabel(self.recent_card)
+            self.recent_title_label.setObjectName("sectionTitle")
+            self.clear_recent_btn = QPushButton(self.recent_card)
+            self.clear_recent_btn.setObjectName("FileViewerClearRecentBtn")
+            self.clear_recent_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.clear_recent_btn.clicked.connect(self._plugin.clear_recent_files)
+            recent_hdr.addWidget(self.recent_title_label, 1)
+            recent_hdr.addWidget(self.clear_recent_btn, 0)
+            recent_lay.addLayout(recent_hdr)
+
+            self.recent_empty_label = QLabel(self.recent_card)
+            self.recent_empty_label.setObjectName("muted")
+            self.recent_empty_label.setWordWrap(True)
+            recent_lay.addWidget(self.recent_empty_label)
+
+            self.recent_list = QListWidget(self.recent_card)
+            self.recent_list.setObjectName("FileViewerRecentList")
+            self.recent_list.itemActivated.connect(self._on_recent_item_activated)
+            recent_lay.addWidget(self.recent_list, 1)
+
+            outer.addWidget(self.recent_card, 1)
+
+        def _t(self, key: str, default: str) -> str:
+            return self._ctx.i18n.t(key, default)
+
+        def retranslate_ui(self) -> None:
+            loc = _resolve_active_locale(self._ctx).lower().split("-", 1)[0]
+            direction = (
+                Qt.LayoutDirection.RightToLeft
+                if loc in RTL_LANG_CODES
+                else Qt.LayoutDirection.LeftToRight
+            )
+            self.setLayoutDirection(direction)
+            self.title_label.setText(self._t("name", "GGU Viewer"))
+            self.subtitle_label.setText(
+                self._t(
+                    "description",
+                    "Fast GPU-accelerated native image and media viewer powered by GGU Viewer.",
+                )
+            )
+            self.launch_btn.setText(self._t("btn_launch", "Launch GGU Viewer"))
+            self.open_files_btn.setText(self._t("btn_open_files", "Open Files..."))
+            self.refresh_btn.setText(self._t("btn_refresh", "Refresh"))
+            self.recent_title_label.setText(self._t("recent_title", "Recent Files"))
+            self.recent_empty_label.setText(
+                self._t("recent_empty", "No files opened in GGU Viewer yet.")
+            )
+            self.clear_recent_btn.setText(self._t("btn_clear_recent", "Clear"))
+            self.magick_label.setText(
+                self._t(
+                    "magick_banner",
+                    "Install optional ImageMagick (Layer B) to enable PSD, RAW, EXR, HEIC, and SVG fallback decoding.",
+                )
+            )
+            if self._install_worker is not None and self._install_worker.isRunning():
+                self.magick_install_btn.setText(
+                    self._t("magick_installing", "Installing ImageMagick...")
+                )
+            else:
+                self.magick_install_btn.setText(
+                    self._t("magick_install_btn", "Install ImageMagick")
+                )
+            self.refresh_status()
+
+        def refresh_theme(self, theme: dict[str, Any] | None = None) -> None:
+            resolved = theme if isinstance(theme, dict) else _resolve_active_palette()
+            try:
+                self.launch_btn.setIcon(themed_icon("preview", theme=resolved, size=16))
+                self.open_files_btn.setIcon(themed_icon("folder", theme=resolved, size=16))
+                self.refresh_btn.setIcon(themed_icon("refresh", theme=resolved, size=15))
+            except Exception:
+                pass
+
+        def refresh_status(self) -> None:
+            exe = resolve_viewer_binary(self._ctx)
+            if exe is not None:
+                ready_text = self._t("status_ready", "GGU Viewer ready")
+                self.status_badge.setText(f"{ready_text} — {exe}")
+            else:
+                self.status_badge.setText(
+                    self._t(
+                        "status_missing",
+                        "GGU_Viewer.exe not found (build viewer-rs or set AMEBA_GGU_VIEWER_EXE)",
+                    )
+                )
+
+            has_magick = resolve_magick_binary(self._ctx) is not None
+            self.magick_banner.setVisible(not has_magick)
+
+        def refresh_recent_files(self) -> None:
+            recents = self._plugin.get_recent_files()
+            self.recent_list.clear()
+            for file_path in recents:
+                item = QListWidgetItem(Path(file_path).name or file_path)
+                item.setToolTip(file_path)
+                item.setData(Qt.ItemDataRole.UserRole, file_path)
+                self.recent_list.addItem(item)
+            has_items = len(recents) > 0
+            self.recent_list.setVisible(has_items)
+            self.recent_empty_label.setVisible(not has_items)
+            self.clear_recent_btn.setEnabled(has_items)
+
+        def _on_launch_clicked(self) -> None:
+            ok = self._plugin.launch_viewer()
+            if not ok:
+                self.feedback_label.setText(
+                    self._t("launch_missing_notice", "GGU_Viewer.exe could not be located.")
+                )
+                self.feedback_label.show()
+            else:
+                self.feedback_label.hide()
+
+        def _on_open_files_clicked(self) -> None:
+            title = self._t("dialog_open_title", "Open Files in GGU Viewer")
+            selected, _ = QFileDialog.getOpenFileNames(self, title)
+            if not selected:
+                return
+            ok = self._plugin.open_paths(selected)
+            if not ok:
+                self.feedback_label.setText(
+                    self._t("launch_missing_notice", "GGU_Viewer.exe could not be located.")
+                )
+                self.feedback_label.show()
+            else:
+                self.feedback_label.hide()
+
+        def _on_recent_item_activated(self, item: QListWidgetItem) -> None:
+            path = str(item.data(Qt.ItemDataRole.UserRole) or "").strip()
+            if not path:
+                return
+            ok = self._plugin.open_path(path)
+            if not ok:
+                self.feedback_label.setText(
+                    self._t("launch_missing_notice", "GGU_Viewer.exe could not be located.")
+                )
+                self.feedback_label.show()
+            else:
+                self.feedback_label.hide()
+
+        def _on_install_magick_clicked(self) -> None:
+            if self._install_worker is not None and self._install_worker.isRunning():
+                return
+            self.magick_install_btn.setEnabled(False)
+            self.magick_install_btn.setText(
+                self._t("magick_installing", "Installing ImageMagick...")
+            )
+            self.feedback_label.hide()
+            worker = _MagickInstallWorker(self._ctx, parent=self)
+            worker.finished_install.connect(self._on_install_magick_finished)
+            self._install_worker = worker
+            worker.start()
+
+        def _on_install_magick_finished(self, ok: bool, error_msg: str) -> None:
+            worker = self._install_worker
+            self._install_worker = None
+            if worker is not None:
+                worker.deleteLater()
+            if self._shutting_down:
+                return
+            self.magick_install_btn.setEnabled(True)
+            self.magick_install_btn.setText(
+                self._t("magick_install_btn", "Install ImageMagick")
+            )
+            if ok:
+                self.magick_banner.hide()
+                self.feedback_label.setText(
+                    self._t("magick_installed", "ImageMagick installed and ready.")
+                )
+                self.feedback_label.show()
+            else:
+                tmpl = self._t("magick_failed", "Failed to install ImageMagick: {error}")
+                self.feedback_label.setText(tmpl.format(error=error_msg))
+                self.feedback_label.show()
+            self.refresh_status()
+
+        def shutdown(self) -> None:
+            self._shutting_down = True
+            worker = self._install_worker
+            self._install_worker = None
+            if worker is not None:
+                try:
+                    worker.cancel()
+                except Exception:
+                    pass
+                detach_running_worker(worker, grace_ms=150)
+
+    return _FileViewerLauncherWidget(plugin, ctx)
