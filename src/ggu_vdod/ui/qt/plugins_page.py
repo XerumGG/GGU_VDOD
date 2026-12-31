@@ -71,12 +71,19 @@ logger = logging.getLogger(__name__)
 
 _PLUGIN_ICON_ALIASES: dict[str, str] = {
     "downloader": "download",
+    "ameba.downloader": "download",
     "images": "images",
+    "ameba.images": "images",
     "converter": "convert",
+    "ameba.converter": "convert",
     "pdf_toolkit": "file_text",
+    "ameba.pdf_toolkit": "file_text",
     "lossless_cutter": "cut",
+    "ameba.lossless_cutter": "cut",
     "gif_studio": "film",
+    "ameba.gif_studio": "film",
     "ggu_vpn": "shield",
+    "ameba.ggu_vpn": "shield",
 }
 
 _CAPABILITY_KEYS: dict[str, tuple[str, str]] = {
@@ -232,46 +239,57 @@ def _resolve_plugin_icon_pixmap(
     manifest: PluginManifest,
     record: InstalledPluginRecord | None,
     *,
+    plugin_dir: Path | None = None,
     theme=None,
     color: str | None = None,
     size: int = 24,
 ) -> QPixmap:
     """Render a plugin's 24x24 (or custom size) SVG icon with theme-aware fallback."""
     icon_ref = str(manifest.icon or "").strip()
-    # 1. Try installed plugin local SVG if present
-    if icon_ref and record is not None and record.install_path:
-        candidate = (Path(record.install_path) / icon_ref).resolve()
-        try:
-            root = Path(record.install_path).resolve()
-            if candidate.is_relative_to(root) and candidate.is_file() and candidate.suffix.lower() == ".svg":
-                from PySide6.QtCore import QByteArray
-                from PySide6.QtSvg import QSvgRenderer
+    # 1. Try installed or local bundled plugin SVG if present
+    search_roots: list[Path] = []
+    if record is not None and record.install_path:
+        search_roots.append(Path(record.install_path))
+    if plugin_dir is not None:
+        search_roots.append(Path(plugin_dir))
 
-                raw = candidate.read_text(encoding="utf-8")
-                resolved_theme, tokens = _active_theme_and_tokens(theme)
-                effective_color = color or tokens["text"]
-                rendered = raw.replace("currentColor", effective_color)
-                renderer = QSvgRenderer(QByteArray(rendered.encode("utf-8")))
-                if renderer.isValid():
-                    pm = QPixmap(size, size)
-                    pm.fill(Qt.GlobalColor.transparent)
-                    painter = QPainter(pm)
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                    renderer.render(painter)
-                    painter.end()
-                    if not pm.isNull():
-                        return pm
-        except Exception:
-            pass
+    if icon_ref:
+        for base_root in search_roots:
+            try:
+                root = base_root.resolve()
+                candidate = (root / icon_ref).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file() and candidate.suffix.lower() == ".svg":
+                    from PySide6.QtCore import QByteArray
+                    from PySide6.QtSvg import QSvgRenderer
+
+                    raw = candidate.read_text(encoding="utf-8")
+                    _resolved_theme, tokens = _active_theme_and_tokens(theme)
+                    effective_color = color or tokens["text"]
+                    rendered = raw.replace("currentColor", effective_color)
+                    renderer = QSvgRenderer(QByteArray(rendered.encode("utf-8")))
+                    if renderer.isValid():
+                        pm = QPixmap(size, size)
+                        pm.fill(Qt.GlobalColor.transparent)
+                        painter = QPainter(pm)
+                        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                        renderer.render(painter)
+                        painter.end()
+                        if not pm.isNull():
+                            return pm
+            except Exception:
+                pass
 
     # 2. Try bundled icon or alias in assets/branding/svg/icons/
     stem = Path(icon_ref).stem.lower() if icon_ref else ""
     candidates = []
-    if stem:
+    if stem and stem != "icon":
         candidates.append(stem)
         alias = _PLUGIN_ICON_ALIASES.get(stem)
         if alias and alias not in candidates:
             candidates.append(alias)
+    id_alias = _PLUGIN_ICON_ALIASES.get(manifest.id)
+    if id_alias and id_alias not in candidates:
+        candidates.append(id_alias)
     candidates.append("puzzle")
 
     for name in candidates:
@@ -786,6 +804,7 @@ class PluginCard(QFrame):
         manifest: PluginManifest,
         *,
         record: InstalledPluginRecord | None = None,
+        plugin_dir: Path | None = None,
         is_installed: bool = False,
         net_size_bytes: int = 0,
         theme=None,
@@ -793,6 +812,7 @@ class PluginCard(QFrame):
         self._plugin_id = manifest.id
         self._manifest = manifest
         self._record = record
+        self._plugin_dir = plugin_dir
         self._is_installed = bool(is_installed or record is not None)
         self._net_size_bytes = max(0, int(net_size_bytes or 0))
 
@@ -887,6 +907,7 @@ class PluginCard(QFrame):
             pm = _resolve_plugin_icon_pixmap(
                 self._manifest,
                 self._record,
+                plugin_dir=getattr(self, "_plugin_dir", None),
                 theme=resolved_theme,
                 color=tokens["text"],
                 size=24,
@@ -1433,6 +1454,7 @@ class PluginsPage(QWidget):
             card.bind(
                 manifest,
                 record=rec,
+                plugin_dir=self._host.get_plugin_dir(rec.id),
                 is_installed=True,
                 net_size_bytes=_compute_installed_size_bytes(manifest, rec),
                 theme=resolved_theme,
@@ -1461,6 +1483,7 @@ class PluginsPage(QWidget):
             card.bind(
                 manifest,
                 record=rec,
+                plugin_dir=self._host.get_plugin_dir(manifest.id),
                 is_installed=rec is not None,
                 net_size_bytes=net_bytes,
                 theme=resolved_theme,
@@ -1812,6 +1835,7 @@ class PluginsPage(QWidget):
         pm = _resolve_plugin_icon_pixmap(
             manifest,
             record,
+            plugin_dir=self._host.get_plugin_dir(plugin_id),
             theme=resolved_theme,
             color=tokens["text"],
             size=32,

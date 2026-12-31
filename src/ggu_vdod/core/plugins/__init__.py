@@ -5,7 +5,7 @@ from .catalog import (
     CATALOG_ETAG_FILENAME,
     PluginCatalog,
 )
-from .host import PluginEventListener, PluginHost
+from .host import PluginEventListener, PluginHost, resolve_default_bundled_plugins_dir
 from .manifest import (
     PLUGIN_ID_RE,
     contains_emoji,
@@ -84,6 +84,7 @@ __all__ = [
     "contains_emoji",
     "load_manifest_file",
     "parse_manifest",
+    "resolve_default_bundled_plugins_dir",
     "validate_entry",
     "validate_icon_path",
     "validate_manifest",

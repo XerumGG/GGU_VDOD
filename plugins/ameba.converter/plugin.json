@@ -1,0 +1,42 @@
+{
+  "id": "ameba.converter",
+  "name": "Local Converter",
+  "version": "1.0.0",
+  "author": "AMEBA Studio",
+  "tier": "official",
+  "category": "media",
+  "surface": "workspace_tab",
+  "description": "Convert, transcode, and compress local video, audio, and image files with hardware acceleration.",
+  "icon": "icon.svg",
+  "runtime": "python_sdk",
+  "entry": "main:Plugin",
+  "min_host_version": "0.5.0",
+  "required_deps": {
+    "ffmpeg": ">=7.0"
+  },
+  "optional_deps": {
+    "pandoc": ">=3.0",
+    "typst": ">=0.12"
+  },
+  "capabilities": [
+    "filesystem",
+    "subprocess"
+  ],
+  "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.converter",
+  "builtin": true,
+  "i18n": {
+    "en": {
+      "name": "Local Converter",
+      "description": "Convert, transcode, and compress local video, audio, and image files with hardware acceleration.",
+      "cmd_open": "Open Local Converter"
+    },
+    "ar": {
+      "name": "المحول المحلي",
+      "description": "تحويل وضغط ملفات الفيديو والصوت والصور محلياً بتسريع العتاد.",
+      "cmd_open": "فتح المحول المحلي"
+    }
+  },
+  "download_url": null,
+  "sha256": null,
+  "size_bytes": 0
+}

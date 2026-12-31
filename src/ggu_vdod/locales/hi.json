@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "जीजीयू मीडिया डाउनलोडर और कनवर्टर",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "नीचे एक या अधिक वीडियो लिंक दर्ज करें (प्रति पंक्ति एक)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "रूट: {label}",
     "route_batch_all": "{label} · {count}/{count} फ़ाइलें तैयार",
     "route_batch_partial": "{label} · {routable}/{total} फ़ाइलें तैयार",
-    "route_none_selected": ".{src} से .{dst} तक कोई रूपांतरण रूट नहीं"
+    "route_none_selected": ".{src} से .{dst} तक कोई रूपांतरण रूट नहीं",
+    "optional_dep_missing": "इस रूपांतरण मार्ग के लिए {dep} आवश्यक है।",
+    "optional_dep_install_btn": "{dep} इंस्टॉल करें",
+    "optional_dep_installing": "{dep} इंस्टॉल हो रहा है...",
+    "optional_dep_installed": "{dep} इंस्टॉल हो गया और तैयार है।",
+    "optional_dep_failed": "{dep} इंस्टॉल करने में विफल: {error}"
   },
   "history": {
     "title": "लोकल डाउनलोड इतिहास",
@@ -623,7 +628,8 @@
     "dialog_title": "कमांड पैलेट",
     "search_placeholder": "कमांड, प्रीसेट या थीम टाइप करें…",
     "footer_hint": "ऊपर/नीचे नेविगेट  |  Enter चलाएँ  |  Esc बंद करें",
-    "result_count": "{count} कमांड"
+    "result_count": "{count} कमांड",
+    "category_plugin": "प्लगइन"
   },
   "power": {
     "dialog_title": "निर्धारित पावर क्रिया",
@@ -830,6 +836,7 @@
     "cat_network": "नेटवर्क",
     "cat_tools": "टूल्स",
     "cat_utilities": "यूटिलिटीज़",
-    "cat_general": "सामान्य"
+    "cat_general": "सामान्य",
+    "widget_crash_notice": "प्लगइन '{name}' अपना दृश्य लोड करते समय क्रैश हो गया और अक्षम कर दिया गया।"
   }
 }

@@ -10,9 +10,9 @@
       "category": "media",
       "surface": "workspace_tab",
       "description": "Download video, audio, playlists, and chapters from thousands of sites locally.",
-      "icon": "downloader.svg",
+      "icon": "icon.svg",
       "runtime": "python_sdk",
-      "entry": "ggu_vdod.plugins.downloader:DownloaderPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "yt-dlp": ">=2026.0.0",
@@ -25,16 +25,18 @@
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-studio",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.downloader",
       "builtin": true,
       "i18n": {
         "en": {
           "name": "Media Downloader",
-          "description": "Download video, audio, playlists, and chapters from thousands of sites locally."
+          "description": "Download video, audio, playlists, and chapters from thousands of sites locally.",
+          "cmd_open": "Open Media Downloader"
         },
         "ar": {
           "name": "محمّل الوسائط",
-          "description": "تحميل الفيديو والصوت وقوائم التشغيل والفصول محلياً من آلاف المواقع."
+          "description": "تحميل الفيديو والصوت وقوائم التشغيل والفصول محلياً من آلاف المواقع.",
+          "cmd_open": "فتح محمّل الوسائط"
         }
       },
       "download_url": null,
@@ -50,9 +52,9 @@
       "category": "media",
       "surface": "workspace_tab",
       "description": "Batch-download image galleries, albums, and artwork collections with local organization.",
-      "icon": "images.svg",
+      "icon": "icon.svg",
       "runtime": "python_sdk",
-      "entry": "ggu_vdod.plugins.images:ImagesPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "gallery-dl": ">=1.27.0"
@@ -63,16 +65,18 @@
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-studio",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.images",
       "builtin": true,
       "i18n": {
         "en": {
           "name": "Image Gallery",
-          "description": "Batch-download image galleries, albums, and artwork collections with local organization."
+          "description": "Batch-download image galleries, albums, and artwork collections with local organization.",
+          "cmd_open": "Open Image Gallery"
         },
         "ar": {
           "name": "معرض الصور",
-          "description": "تحميل ألبومات ومعارض الصور دفعة واحدة مع التنظيم المحلي."
+          "description": "تحميل ألبومات ومعارض الصور دفعة واحدة مع التنظيم المحلي.",
+          "cmd_open": "فتح معرض الصور"
         }
       },
       "download_url": null,
@@ -88,28 +92,33 @@
       "category": "media",
       "surface": "workspace_tab",
       "description": "Convert, transcode, and compress local video, audio, and image files with hardware acceleration.",
-      "icon": "converter.svg",
+      "icon": "icon.svg",
       "runtime": "python_sdk",
-      "entry": "ggu_vdod.plugins.converter:ConverterPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "ffmpeg": ">=7.0"
       },
-      "optional_deps": {},
+      "optional_deps": {
+        "pandoc": ">=3.0",
+        "typst": ">=0.12"
+      },
       "capabilities": [
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-studio",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.converter",
       "builtin": true,
       "i18n": {
         "en": {
           "name": "Local Converter",
-          "description": "Convert, transcode, and compress local video, audio, and image files with hardware acceleration."
+          "description": "Convert, transcode, and compress local video, audio, and image files with hardware acceleration.",
+          "cmd_open": "Open Local Converter"
         },
         "ar": {
           "name": "المحول المحلي",
-          "description": "تحويل وضغط ملفات الفيديو والصوت والصور محلياً بتسريع العتاد."
+          "description": "تحويل وضغط ملفات الفيديو والصوت والصور محلياً بتسريع العتاد.",
+          "cmd_open": "فتح المحول المحلي"
         }
       },
       "download_url": null,
@@ -127,7 +136,7 @@
       "description": "Merge, split, compress, reorder, and convert documents to PDF completely offline.",
       "icon": "pdf_toolkit.svg",
       "runtime": "python_sdk",
-      "entry": "ameba_pdf_toolkit.plugin:PdfToolkitPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {},
       "optional_deps": {
@@ -138,7 +147,7 @@
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-plugins",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.pdf_toolkit",
       "builtin": false,
       "i18n": {
         "en": {
@@ -150,7 +159,7 @@
           "description": "دمج وتقسيم وضغط وترتيب وتحويل المستندات إلى PDF محلياً دون اتصال."
         }
       },
-      "download_url": "https://github.com/ameba-studio/ameba-plugins/releases/download/pdf-toolkit-0.1.0/ameba.pdf_toolkit-0.1.0.zip",
+      "download_url": "https://github.com/XerumGG/GGU_VDOD/releases/download/pdf-toolkit-0.1.0/ameba.pdf_toolkit-0.1.0.zip",
       "sha256": null,
       "size_bytes": 524288
     },
@@ -165,7 +174,7 @@
       "description": "Trim, segment, and stitch video and audio streams at keyframe boundaries with zero re-encoding.",
       "icon": "lossless_cutter.svg",
       "runtime": "python_sdk",
-      "entry": "ameba_lossless_cutter.plugin:LosslessCutterPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "ffmpeg": ">=7.0"
@@ -175,7 +184,7 @@
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-plugins",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.lossless_cutter",
       "builtin": false,
       "i18n": {
         "en": {
@@ -187,7 +196,7 @@
           "description": "قص وتجزئة ودمج الفيديو والصوت دون إعادة ترميز."
         }
       },
-      "download_url": "https://github.com/ameba-studio/ameba-plugins/releases/download/lossless-cutter-0.1.0/ameba.lossless_cutter-0.1.0.zip",
+      "download_url": "https://github.com/XerumGG/GGU_VDOD/releases/download/lossless-cutter-0.1.0/ameba.lossless_cutter-0.1.0.zip",
       "sha256": null,
       "size_bytes": 393216
     },
@@ -202,7 +211,7 @@
       "description": "Create palette-optimized GIF, WebP, and AVIF loops from local clips with live size controls.",
       "icon": "gif_studio.svg",
       "runtime": "python_sdk",
-      "entry": "ameba_gif_studio.plugin:GifStudioPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "ffmpeg": ">=7.0"
@@ -212,7 +221,7 @@
         "filesystem",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-plugins",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.gif_studio",
       "builtin": false,
       "i18n": {
         "en": {
@@ -224,7 +233,7 @@
           "description": "إنشاء صور GIF و WebP متحركة محسّنة الألوان من مقاطع الفيديو المحلية."
         }
       },
-      "download_url": "https://github.com/ameba-studio/ameba-plugins/releases/download/gif-studio-0.1.0/ameba.gif_studio-0.1.0.zip",
+      "download_url": "https://github.com/XerumGG/GGU_VDOD/releases/download/gif-studio-0.1.0/ameba.gif_studio-0.1.0.zip",
       "sha256": null,
       "size_bytes": 327680
     },
@@ -239,7 +248,7 @@
       "description": "Self-hosted WireGuard and WebSocket tunnel manager for resilient peer-to-peer routing.",
       "icon": "ggu_vpn.svg",
       "runtime": "python_sdk",
-      "entry": "ameba_ggu_vpn.plugin:GguVpnPlugin",
+      "entry": "main:Plugin",
       "min_host_version": "0.5.0",
       "required_deps": {
         "wireguard": ">=0.5.0",
@@ -252,7 +261,7 @@
         "network",
         "subprocess"
       ],
-      "repo_url": "https://github.com/ameba-studio/ameba-plugins",
+      "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.ggu_vpn",
       "builtin": false,
       "i18n": {
         "en": {
@@ -264,7 +273,7 @@
           "description": "مدير أنفاق WireGuard و WebSocket ذاتي الاستضافة لتوجيه الشبكة بثبات."
         }
       },
-      "download_url": "https://github.com/ameba-studio/ameba-plugins/releases/download/ggu-vpn-0.1.0/ameba.ggu_vpn-0.1.0.zip",
+      "download_url": "https://github.com/XerumGG/GGU_VDOD/releases/download/ggu-vpn-0.1.0/ameba.ggu_vpn-0.1.0.zip",
       "sha256": null,
       "size_bytes": 655360
     }

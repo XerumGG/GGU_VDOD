@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Media Downloader & Converter",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "Paste one or more video links below (one per line)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "Route: {label}",
     "route_batch_all": "{label} · {count}/{count} files ready",
     "route_batch_partial": "{label} · {routable}/{total} files ready",
-    "route_none_selected": "No conversion route from .{src} to .{dst}"
+    "route_none_selected": "No conversion route from .{src} to .{dst}",
+    "optional_dep_missing": "{dep} is required for this conversion route.",
+    "optional_dep_install_btn": "Install {dep}",
+    "optional_dep_installing": "Installing {dep}...",
+    "optional_dep_installed": "{dep} installed and ready.",
+    "optional_dep_failed": "Failed to install {dep}: {error}"
   },
   "history": {
     "title": "Local Download History",
@@ -623,7 +628,8 @@
     "dialog_title": "Command Palette",
     "search_placeholder": "Type a command, preset, or theme…",
     "footer_hint": "Up/Down navigate  |  Enter run  |  Esc close",
-    "result_count": "{count} command(s)"
+    "result_count": "{count} command(s)",
+    "category_plugin": "Plugin"
   },
   "power": {
     "dialog_title": "Scheduled Power Action",
@@ -830,6 +836,7 @@
     "cat_network": "Network",
     "cat_tools": "Tools",
     "cat_utilities": "Utilities",
-    "cat_general": "General"
+    "cat_general": "General",
+    "widget_crash_notice": "Plugin '{name}' crashed while loading its view and was disabled."
   }
 }

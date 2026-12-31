@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Descargador y Convertidor de Medios",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "Ingrese uno o más enlaces de video a continuación (uno por línea)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "Ruta: {label}",
     "route_batch_all": "{label} · {count}/{count} archivos listos",
     "route_batch_partial": "{label} · {routable}/{total} archivos listos",
-    "route_none_selected": "Sin ruta de conversión de .{src} a .{dst}"
+    "route_none_selected": "Sin ruta de conversión de .{src} a .{dst}",
+    "optional_dep_missing": "Se requiere {dep} para esta ruta de conversión.",
+    "optional_dep_install_btn": "Instalar {dep}",
+    "optional_dep_installing": "Instalando {dep}...",
+    "optional_dep_installed": "{dep} instalado y listo.",
+    "optional_dep_failed": "Error al instalar {dep}: {error}"
   },
   "history": {
     "title": "Historial de Descargas Locales",
@@ -623,7 +628,8 @@
     "dialog_title": "Paleta de comandos",
     "search_placeholder": "Escribe un comando, preajuste o tema…",
     "footer_hint": "Arriba/Abajo navegar  |  Enter ejecutar  |  Esc cerrar",
-    "result_count": "{count} comando(s)"
+    "result_count": "{count} comando(s)",
+    "category_plugin": "Complemento"
   },
   "power": {
     "dialog_title": "Acción de energía programada",
@@ -830,6 +836,7 @@
     "cat_network": "Red",
     "cat_tools": "Herramientas",
     "cat_utilities": "Utilidades",
-    "cat_general": "General"
+    "cat_general": "General",
+    "widget_crash_notice": "El complemento '{name}' falló al cargar su vista y fue desactivado."
   }
 }

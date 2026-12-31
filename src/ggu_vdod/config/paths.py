@@ -1,13 +1,16 @@
 """Filesystem locations used by the application."""
 
 import os
+from pathlib import Path
 import re
+import shutil
 import sys
 
 from ..core.constants import APP_NAME
 
 _ACTIVE_CONFIG_DIR: str | None = None
 _ACTIVE_PROFILE: str = ""
+_ACTIVE_DEP_MANAGER = None
 
 
 def _sanitize_profile_name(profile: str | None) -> str:
@@ -50,6 +53,11 @@ def set_active_config_dir(path: str | None) -> str:
         raw = os.fspath(path).strip()
         _ACTIVE_CONFIG_DIR = os.path.abspath(os.path.expanduser(raw)) if raw else None
     return _sync_config_globals()
+
+
+def get_active_config_dir_override() -> str | None:
+    """Return the explicit config directory override set via ``set_active_config_dir``, if any."""
+    return _ACTIVE_CONFIG_DIR
 
 
 def set_active_profile(profile: str | None) -> str:
@@ -100,8 +108,90 @@ def _exe_name(stem: str) -> str:
     return f"{stem}.exe" if sys.platform == "win32" else stem
 
 
-def get_default_ffmpeg_dir():
-    """Return the FFmpeg & FFprobe directory, searching bundled/repo/PATH locations."""
+def set_active_dep_manager(dep_manager) -> None:
+    """Bind the active Layer B ``DependencyManager`` used for managed binary lookup."""
+    global _ACTIVE_DEP_MANAGER
+    _ACTIVE_DEP_MANAGER = dep_manager
+
+
+def get_active_dep_manager():
+    """Return the currently bound ``DependencyManager``, or ``None`` if unset."""
+    return _ACTIVE_DEP_MANAGER
+
+
+def _resolve_dep_manager_for_lookup(dep_manager=None):
+    if dep_manager is not None:
+        return dep_manager
+    if _ACTIVE_DEP_MANAGER is not None:
+        return _ACTIVE_DEP_MANAGER
+    env_deps = os.environ.get("AMEBA_DEPS_DIR", "").strip()
+    if env_deps:
+        try:
+            from ..core.deps.manager import DependencyManager
+
+            return DependencyManager(base_dir=Path(env_deps))
+        except Exception:
+            return None
+    try:
+        from ..core.deps.manager import DependencyManager, _default_base_dir
+
+        default_dir = _default_base_dir()
+        if (default_dir / "deps_state.json").is_file():
+            return DependencyManager(base_dir=default_dir)
+    except Exception:
+        pass
+    return None
+
+
+def get_managed_binary_path(
+    dep_id: str,
+    binary_name: str | None = None,
+    *,
+    dep_manager=None,
+) -> str | None:
+    """Look up a Layer B managed binary via ``DependencyManager.get_binary()`` first."""
+    mgr = _resolve_dep_manager_for_lookup(dep_manager)
+    if mgr is None:
+        return None
+    try:
+        resolved = mgr.get_binary(dep_id, binary_name=binary_name)
+    except Exception:
+        return None
+    if resolved is not None:
+        path_str = str(resolved)
+        if os.path.exists(path_str):
+            return path_str
+    return None
+
+
+def _find_bundled_bin(stem: str) -> str | None:
+    """Search bundled ``bin/`` folders (frozen or repo) for *stem* executable."""
+    bin_name = _exe_name(stem)
+    candidates: list[str] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        meipass = getattr(sys, "_MEIPASS", exe_dir)
+        candidates.extend([
+            os.path.join(exe_dir, "bin", bin_name),
+            os.path.join(meipass, "bin", bin_name),
+        ])
+    app_root = get_app_dir()
+    candidates.append(os.path.join(app_root, "bin", bin_name))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def get_default_ffmpeg_dir(dep_manager=None):
+    """Return the FFmpeg & FFprobe directory, checking DependencyManager first then bundled/repo/PATH."""
+    managed = (
+        get_managed_binary_path("ffmpeg", "ffmpeg", dep_manager=dep_manager)
+        or get_managed_binary_path("ffmpeg", "ffprobe", dep_manager=dep_manager)
+    )
+    if managed:
+        return os.path.dirname(os.path.abspath(managed))
+
     ffmpeg_bin = _exe_name("ffmpeg")
     ffprobe_bin = _exe_name("ffprobe")
 
@@ -110,8 +200,10 @@ def get_default_ffmpeg_dir():
         meipass = getattr(sys, "_MEIPASS", exe_dir)
         for folder in [
             os.path.join(exe_dir, "ffmpeg"),
+            os.path.join(exe_dir, "bin"),
             exe_dir,
             os.path.join(meipass, "ffmpeg"),
+            os.path.join(meipass, "bin"),
             meipass,
         ]:
             if os.path.isdir(folder) and (
@@ -124,7 +216,9 @@ def get_default_ffmpeg_dir():
     repo_ffmpeg = os.path.join(get_app_dir(), "ffmpeg")
     if os.path.isdir(repo_ffmpeg) and os.path.exists(os.path.join(repo_ffmpeg, ffmpeg_bin)):
         return repo_ffmpeg
-    import shutil
+    repo_bin = os.path.join(get_app_dir(), "bin")
+    if os.path.isdir(repo_bin) and os.path.exists(os.path.join(repo_bin, ffmpeg_bin)):
+        return repo_bin
     ffmpeg_on_path = shutil.which("ffmpeg")
     if ffmpeg_on_path:
         path_dir = os.path.dirname(os.path.abspath(ffmpeg_on_path))
@@ -135,10 +229,14 @@ def get_default_ffmpeg_dir():
     return repo_ffmpeg
 
 
-def get_default_ffmpeg_path():
-    """Return default FFmpeg binary path, searching bundled/repo/PATH locations."""
+def get_default_ffmpeg_path(dep_manager=None):
+    """Return default FFmpeg binary path: DependencyManager first, then bundled/repo/PATH."""
+    managed = get_managed_binary_path("ffmpeg", "ffmpeg", dep_manager=dep_manager)
+    if managed:
+        return managed
+
     ffmpeg_bin = _exe_name("ffmpeg")
-    dir_path = get_default_ffmpeg_dir()
+    dir_path = get_default_ffmpeg_dir(dep_manager=dep_manager)
     exe = os.path.join(dir_path, ffmpeg_bin)
     if os.path.exists(exe):
         return exe
@@ -155,22 +253,30 @@ def get_default_ffmpeg_path():
     return os.path.join(get_app_dir(), "ffmpeg", ffmpeg_bin)
 
 
-def get_default_ffprobe_path():
-    """Return default FFprobe binary path, searching bundled/repo/PATH locations."""
+def get_default_ffprobe_path(dep_manager=None):
+    """Return default FFprobe binary path: DependencyManager first, then bundled/repo/PATH."""
+    managed = get_managed_binary_path("ffmpeg", "ffprobe", dep_manager=dep_manager)
+    if managed:
+        return managed
+
     ffprobe_bin = _exe_name("ffprobe")
-    dir_path = get_default_ffmpeg_dir()
+    dir_path = get_default_ffmpeg_dir(dep_manager=dep_manager)
     exe = os.path.join(dir_path, ffprobe_bin)
     if os.path.exists(exe):
         return exe
     return os.path.join(get_app_dir(), "ffmpeg", ffprobe_bin)
 
 
-def get_default_qjs_path():
-    """Return default QuickJS binary path for solving YouTube JavaScript challenges."""
+def get_default_qjs_path(dep_manager=None):
+    """Return default QuickJS binary path: DependencyManager first, then bundled/repo/PATH."""
+    managed = get_managed_binary_path("qjs", "qjs", dep_manager=dep_manager)
+    if managed:
+        return managed
+
     qjs_bin = _exe_name("qjs")
     app_root = get_app_dir()
     for folder in [
-        get_default_ffmpeg_dir(),
+        get_default_ffmpeg_dir(dep_manager=dep_manager),
         os.path.join(app_root, "ffmpeg"),
         os.path.join(app_root, "bin"),
     ]:
@@ -178,8 +284,51 @@ def get_default_qjs_path():
             exe = os.path.join(folder, qjs_bin)
             if os.path.exists(exe):
                 return exe
-    import shutil
     return shutil.which("qjs") or shutil.which("quickjs")
+
+
+def get_default_yt_dlp_path(dep_manager=None) -> str | None:
+    """Return yt-dlp executable path: DependencyManager first, then bundled bin/ or PATH."""
+    managed = get_managed_binary_path("yt-dlp", "yt-dlp", dep_manager=dep_manager)
+    if managed:
+        return managed
+    bundled = _find_bundled_bin("yt-dlp")
+    if bundled:
+        return bundled
+    return shutil.which("yt-dlp")
+
+
+def get_default_gallery_dl_path(dep_manager=None) -> str | None:
+    """Return gallery-dl executable path: DependencyManager first, then bundled bin/ or PATH."""
+    managed = get_managed_binary_path("gallery-dl", "gallery-dl", dep_manager=dep_manager)
+    if managed:
+        return managed
+    bundled = _find_bundled_bin("gallery-dl")
+    if bundled:
+        return bundled
+    return shutil.which("gallery-dl")
+
+
+def get_default_pandoc_path(dep_manager=None) -> str | None:
+    """Return Pandoc executable path: DependencyManager first, then bundled bin/ or PATH."""
+    managed = get_managed_binary_path("pandoc", "pandoc", dep_manager=dep_manager)
+    if managed:
+        return managed
+    bundled = _find_bundled_bin("pandoc")
+    if bundled:
+        return bundled
+    return shutil.which("pandoc")
+
+
+def get_default_typst_path(dep_manager=None) -> str | None:
+    """Return Typst executable path: DependencyManager first, then bundled bin/ or PATH."""
+    managed = get_managed_binary_path("typst", "typst", dep_manager=dep_manager)
+    if managed:
+        return managed
+    bundled = _find_bundled_bin("typst")
+    if bundled:
+        return bundled
+    return shutil.which("typst")
 
 
 CONFIG_DIR = get_config_dir()

@@ -888,6 +888,43 @@ def tray_status_icon(
     return icon
 
 
+def render_svg_file_icon(
+    svg_path: Path | str | None,
+    fallback_name: str = "puzzle",
+    *,
+    theme=None,
+    color: str | None = None,
+    size: int = 18,
+) -> QIcon:
+    """Render a theme-tinted ``QIcon`` from a local ``.svg`` file, falling back to a built-in icon."""
+    if svg_path is not None and QSvgRenderer is not None:
+        try:
+            path = Path(svg_path)
+            if path.is_file() and path.suffix.lower() == ".svg":
+                raw = path.read_text(encoding="utf-8")
+                tokens = theme_palette_tokens(theme)
+                effective_color = color or tokens["text"]
+                rendered = raw.replace("currentColor", effective_color)
+                renderer = QSvgRenderer(QByteArray(rendered.encode("utf-8")))
+                if renderer.isValid():
+                    icon = QIcon()
+                    for dpr in (1.0, 2.0):
+                        px = max(1, round(size * dpr))
+                        pm = QPixmap(px, px)
+                        pm.fill(Qt.GlobalColor.transparent)
+                        painter = QPainter(pm)
+                        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                        renderer.render(painter)
+                        painter.end()
+                        pm.setDevicePixelRatio(dpr)
+                        icon.addPixmap(pm)
+                    if not icon.isNull():
+                        return icon
+        except Exception:
+            pass
+    return themed_icon(fallback_name, theme=theme, color=color, size=size)
+
+
 __all__ = [
     "THEME_ICON_KEYS",
     "app_logo_pixmap",
@@ -897,6 +934,7 @@ __all__ = [
     "get_branding_dir",
     "is_os_light_taskbar",
     "media_placeholder_pixmap",
+    "render_svg_file_icon",
     "render_svg_pixmap",
     "render_svg_string",
     "theme_svg_replacements",

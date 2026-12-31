@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - برنامج تنزيل وتحويل الوسائط",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "أدخل رابط فيديو واحد أو أكثر أدناه (رابط في كل سطر)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "المسار: {label}",
     "route_batch_all": "{label} · {count}/{count} ملفات جاهزة",
     "route_batch_partial": "{label} · {routable}/{total} ملفات جاهزة",
-    "route_none_selected": "لا يوجد مسار تحويل من .{src} إلى .{dst}"
+    "route_none_selected": "لا يوجد مسار تحويل من .{src} إلى .{dst}",
+    "optional_dep_missing": "{dep} مطلوب لمسار التحويل هذا.",
+    "optional_dep_install_btn": "تثبيت {dep}",
+    "optional_dep_installing": "جارٍ تثبيت {dep}...",
+    "optional_dep_installed": "تم تثبيت {dep} وأصبح جاهزاً.",
+    "optional_dep_failed": "فشل تثبيت {dep}: {error}"
   },
   "history": {
     "title": "سجل التنزيلات المحلي",
@@ -623,7 +628,8 @@
     "dialog_title": "لوحة الأوامر",
     "search_placeholder": "اكتب أمراً أو إعداداً مسبقاً أو سمة…",
     "footer_hint": "أعلى/أسفل للتنقل  |  Enter للتشغيل  |  Esc للإغلاق",
-    "result_count": "{count} أمر"
+    "result_count": "{count} أمر",
+    "category_plugin": "إضافة"
   },
   "power": {
     "dialog_title": "إجراء طاقة مجدول",
@@ -830,6 +836,7 @@
     "cat_network": "الشبكة",
     "cat_tools": "الأدوات",
     "cat_utilities": "أدوات مساعدة",
-    "cat_general": "عام"
+    "cat_general": "عام",
+    "widget_crash_notice": "توقفت الإضافة '{name}' أثناء تحميل واجهتها وتم تعطيلها."
   }
 }

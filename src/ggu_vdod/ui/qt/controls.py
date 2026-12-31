@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import os
 import re
 
@@ -39,7 +40,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as _is_qt_valid
 
 from ...services.i18n import i18n, t
-from .icons import themed_icon
+from .icons import render_svg_file_icon, themed_icon
 from .theme import (
     MIN_FONT_SIZE,
     _contrast_ratio,
@@ -261,6 +262,8 @@ class NavigationRail(QFrame):
         self._image_engine_status_text = ""
         self._applying_theme = False
         self._i18n_connected = False
+        self._dynamic_plugin_buttons: dict[str, QPushButton] = {}
+        self._dynamic_plugin_meta: dict[str, dict[str, object]] = {}
 
         self.setMinimumWidth(self.EXPANDED_WIDTH)
         self.setMaximumWidth(self.EXPANDED_WIDTH)
@@ -369,6 +372,12 @@ class NavigationRail(QFrame):
         conv_inner.addWidget(self.converter_badge)
         root.addWidget(self.converter_btn)
 
+        # Dynamic workspace_tab plugin buttons container
+        self._dynamic_plugins_layout = QVBoxLayout()
+        self._dynamic_plugins_layout.setContentsMargins(0, 0, 0, 0)
+        self._dynamic_plugins_layout.setSpacing(6)
+        root.addLayout(self._dynamic_plugins_layout)
+
         root.addSpacing(8)
 
         # Developer section
@@ -424,8 +433,166 @@ class NavigationRail(QFrame):
             4: self.images_btn,
             5: self.plugins_btn,
         }
+        self._builtin_plugin_buttons: dict[str, QPushButton] = {
+            "ameba.downloader": self.downloader_btn,
+            "ameba.images": self.images_btn,
+            "ameba.converter": self.converter_btn,
+        }
         self.set_active_index(0)
         self._sync_developer_visibility()
+
+    def set_builtin_plugin_visible(self, plugin_id: str, visible: bool) -> None:
+        """Show or hide a built-in core workspace plugin's sidebar button live."""
+        btn = self._builtin_plugin_buttons.get(plugin_id)
+        if btn is not None:
+            btn.setVisible(bool(visible))
+
+    def plugin_tab_button(self, plugin_id: str) -> QPushButton | None:
+        """Return the sidebar button for a built-in or dynamic ``workspace_tab`` plugin."""
+        if plugin_id in self._builtin_plugin_buttons:
+            return self._builtin_plugin_buttons[plugin_id]
+        return self._dynamic_plugin_buttons.get(plugin_id)
+
+    def add_plugin_tab(
+        self,
+        plugin_id: str,
+        page_index: int,
+        title: str,
+        *,
+        icon_path: Path | str | None = None,
+        icon_name: str = "puzzle",
+    ) -> QPushButton:
+        """Dynamically add (or update) a ``workspace_tab`` plugin button in the WORKSPACE section."""
+        existing = self._dynamic_plugin_buttons.get(plugin_id)
+        if existing is not None:
+            old_idx = self._dynamic_plugin_meta.get(plugin_id, {}).get("page_index")
+            if isinstance(old_idx, int) and self._nav_button_map.get(old_idx) is existing:
+                self._nav_button_map.pop(old_idx, None)
+            self._dynamic_plugin_meta[plugin_id] = {
+                "page_index": int(page_index),
+                "title": str(title or plugin_id),
+                "icon_path": Path(icon_path) if icon_path else None,
+                "icon_name": str(icon_name or "puzzle"),
+            }
+            self._nav_button_map[int(page_index)] = existing
+            self._apply_dynamic_button_presentation(plugin_id)
+            return existing
+
+        btn = QPushButton(self)
+        btn.setObjectName(f"DynamicPluginBtn_{plugin_id}")
+        btn.setProperty("plugin_id", plugin_id)
+        btn.setCheckable(True)
+        btn.setIconSize(QSize(18, 18))
+        btn.setMinimumHeight(34)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        inner = QHBoxLayout(btn)
+        inner.setContentsMargins(8, 0, 8, 0)
+        inner.setSpacing(4)
+        inner.addStretch(1)
+
+        btn.clicked.connect(
+            lambda _checked=False, pid=plugin_id: self._on_dynamic_plugin_clicked(pid)
+        )
+
+        self._dynamic_plugin_buttons[plugin_id] = btn
+        self._dynamic_plugin_meta[plugin_id] = {
+            "page_index": int(page_index),
+            "title": str(title or plugin_id),
+            "icon_path": Path(icon_path) if icon_path else None,
+            "icon_name": str(icon_name or "puzzle"),
+        }
+        self._nav_button_map[int(page_index)] = btn
+        self._dynamic_plugins_layout.addWidget(btn)
+        self._apply_dynamic_button_presentation(plugin_id)
+        return btn
+
+    def _on_dynamic_plugin_clicked(self, plugin_id: str) -> None:
+        meta = self._dynamic_plugin_meta.get(plugin_id)
+        if not meta:
+            return
+        idx = int(meta["page_index"])
+        self._on_nav_clicked(idx)
+
+    def update_plugin_tab_index(self, plugin_id: str, new_page_index: int) -> None:
+        """Update the stacked page index bound to a dynamic plugin sidebar button."""
+        btn = self._dynamic_plugin_buttons.get(plugin_id)
+        meta = self._dynamic_plugin_meta.get(plugin_id)
+        if btn is None or meta is None:
+            return
+        old_idx = meta.get("page_index")
+        if isinstance(old_idx, int) and self._nav_button_map.get(old_idx) is btn:
+            self._nav_button_map.pop(old_idx, None)
+        meta["page_index"] = int(new_page_index)
+        self._nav_button_map[int(new_page_index)] = btn
+
+    def update_plugin_tab_title(self, plugin_id: str, title: str) -> None:
+        """Update the localized display label for a dynamic plugin sidebar button."""
+        meta = self._dynamic_plugin_meta.get(plugin_id)
+        if meta is None:
+            return
+        meta["title"] = str(title or plugin_id)
+        self._apply_dynamic_button_presentation(plugin_id)
+
+    def remove_plugin_tab(self, plugin_id: str) -> bool:
+        """Remove and dispose a dynamic ``workspace_tab`` plugin sidebar button."""
+        btn = self._dynamic_plugin_buttons.pop(plugin_id, None)
+        meta = self._dynamic_plugin_meta.pop(plugin_id, None)
+        if btn is None:
+            return False
+        if meta is not None:
+            old_idx = meta.get("page_index")
+            if isinstance(old_idx, int) and self._nav_button_map.get(old_idx) is btn:
+                self._nav_button_map.pop(old_idx, None)
+        self._dynamic_plugins_layout.removeWidget(btn)
+        btn.hide()
+        btn.deleteLater()
+        return True
+
+    def visible_workspace_indices(self) -> list[int]:
+        """Return currently visible workspace tab page indices in priority fallback order."""
+        indices: list[int] = []
+        # Core workspace_tab plugins first
+        for idx, btn in (
+            (0, self.downloader_btn),
+            (4, self.images_btn),
+            (3, self.converter_btn),
+        ):
+            if not btn.isHidden():
+                indices.append(idx)
+        # Dynamic workspace_tab plugins next
+        for pid, btn in self._dynamic_plugin_buttons.items():
+            if not btn.isHidden():
+                meta = self._dynamic_plugin_meta.get(pid)
+                if meta is not None:
+                    indices.append(int(meta["page_index"]))
+        # Always-available core fallback pages: Sessions (1), then Plugins (5)
+        if not self.sessions_btn.isHidden():
+            indices.append(1)
+        if not self.plugins_btn.isHidden():
+            indices.append(5)
+        return indices
+
+    def _apply_dynamic_button_presentation(self, plugin_id: str, theme=None) -> None:
+        btn = self._dynamic_plugin_buttons.get(plugin_id)
+        meta = self._dynamic_plugin_meta.get(plugin_id)
+        if btn is None or meta is None or not _is_qt_valid(btn):
+            return
+        title = str(meta.get("title") or plugin_id)
+        btn.setToolTip(title)
+        btn.setText("" if self._compact else f"  {_escape_qt_amp(title)}")
+        active_theme, tokens = _active_tokens(theme)
+        icon_path = meta.get("icon_path")
+        icon_name = str(meta.get("icon_name") or "puzzle")
+        btn.setIcon(
+            render_svg_file_icon(
+                icon_path if isinstance(icon_path, (Path, str)) else None,
+                fallback_name=icon_name,
+                theme=active_theme,
+                color=tokens["text"],
+                size=18,
+            )
+        )
 
     def _on_nav_clicked(self, idx: int) -> None:
         self.set_active_index(idx)
@@ -597,6 +764,8 @@ class NavigationRail(QFrame):
         for btn, label in pairs:
             btn.setToolTip(label)
             btn.setText("" if self._compact else f"  {label}")
+        for pid in list(self._dynamic_plugin_buttons.keys()):
+            self._apply_dynamic_button_presentation(pid)
 
     def retranslate_ui(self) -> None:
         if not _is_qt_valid(self) or not _is_qt_valid(getattr(self, "workspace_header", None)):
@@ -669,6 +838,8 @@ class NavigationRail(QFrame):
                 (self.advanced_btn, "settings"),
             ):
                 btn.setIcon(themed_icon(icon_name, theme=active_theme, color=tokens["text"], size=18))
+            for pid in list(self._dynamic_plugin_buttons.keys()):
+                self._apply_dynamic_button_presentation(pid, theme=active_theme)
         finally:
             self._applying_theme = False
 
@@ -852,6 +1023,8 @@ class AdvancedOptionsDrawer(QWidget):
         self._current_tab = 0
         self._applying_theme = False
         self._i18n_connected = False
+        self._dynamic_plugin_buttons: dict[str, QPushButton] = {}
+        self._dynamic_plugin_meta: dict[str, dict[str, object]] = {}
 
         self.setVisible(False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -1258,6 +1431,8 @@ class QueueRestoreBanner(QFrame):
         self._unfinished_count = 0
         self._applying_theme = False
         self._i18n_connected = False
+        self._dynamic_plugin_buttons: dict[str, QPushButton] = {}
+        self._dynamic_plugin_meta: dict[str, dict[str, object]] = {}
 
         self.hide()
         self._build_ui()

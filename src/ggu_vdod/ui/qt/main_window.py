@@ -7,7 +7,9 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 import time
 import urllib.parse
 
@@ -56,7 +58,12 @@ from ...config.manager import (
     settings_manager,
 )
 from ...config.paths import (
-    get_config_dir, get_default_ffmpeg_path, get_default_output_dir,
+    get_active_config_dir_override,
+    get_active_dep_manager,
+    get_config_dir,
+    get_default_ffmpeg_path,
+    get_default_output_dir,
+    set_active_dep_manager,
 )
 from ...config.store import (
     compute_settings_fingerprint, get_config_file, load_history,
@@ -65,7 +72,14 @@ from ...config.store import (
 from ...core.archive_db import ArchiveDB
 from ...core.command_search import CommandItem
 from ...core.deps import DependencyManager
-from ...core.plugins import PluginCatalog, PluginHost, PluginStateStore
+from ...core.plugins import (
+    CommandEntry,
+    PluginCatalog,
+    PluginHost,
+    PluginManifest,
+    PluginStateStore,
+    resolve_default_bundled_plugins_dir,
+)
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
@@ -139,6 +153,9 @@ def _default_plugins_root_dir() -> Path:
     env_override = os.environ.get("AMEBA_PLUGINS_DIR", "").strip()
     if env_override:
         return Path(env_override)
+    cfg_override = get_active_config_dir_override()
+    if cfg_override:
+        return Path(cfg_override) / "plugins_host"
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
@@ -779,8 +796,31 @@ class RadialThemeTransitionOverlay(QWidget):
         painter.end()
 
 
+_CORE_PLUGIN_PAGE_INDEX: dict[str, int] = {
+    "ameba.downloader": 0,
+    "ameba.converter": 3,
+    "ameba.images": 4,
+}
+
+
+def _localized_plugin_title(manifest: PluginManifest) -> str:
+    """Resolve a plugin manifest's display title for the active UI language."""
+    try:
+        lang = str(i18n.get_active_language() or "en").strip().lower()
+    except Exception:
+        lang = "en"
+    if manifest.i18n:
+        for cand in (lang, lang.split("-")[0], "en"):
+            loc_map = manifest.i18n.get(cand)
+            if isinstance(loc_map, dict) and loc_map.get("name"):
+                return str(loc_map["name"])
+    return str(manifest.name or manifest.id)
+
+
 class QtMainWindow(FramelessMainWindow):
     """Production PySide6 MainWindow for GGU_VDOD with frameless single-viewport workspace."""
+
+    _plugin_host_event_signal = Signal(str, str, object)
 
     def __init__(
         self,
@@ -789,6 +829,7 @@ class QtMainWindow(FramelessMainWindow):
         *,
         deps_base_dir: Path | str | None = None,
         plugins_base_dir: Path | str | None = None,
+        bundled_plugins_dir: Path | str | None = None,
         dep_manager: DependencyManager | None = None,
         plugin_host: PluginHost | None = None,
     ):
@@ -801,15 +842,36 @@ class QtMainWindow(FramelessMainWindow):
         self._persist_settings = persist_settings
         self._owns_dep_manager = dep_manager is None
         self._owns_plugin_host = plugin_host is None
+        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
+        self._cache_policy_connected = False
+        self._private_mode_active = self._is_private_mode()
+        self._private_runtime_dir: Path | None = None
+
+        if self._private_mode_active and (
+            (dep_manager is None and deps_base_dir is None)
+            or (plugin_host is None and plugins_base_dir is None)
+        ):
+            self._private_runtime_dir = Path(
+                tempfile.mkdtemp(prefix="ameba_private_runtime_")
+            )
+
         if dep_manager is not None:
             self.dep_manager = dep_manager
         else:
             resolved_deps_dir = deps_base_dir
             if resolved_deps_dir is None:
-                env_deps = os.environ.get("AMEBA_DEPS_DIR", "").strip()
-                if env_deps:
-                    resolved_deps_dir = Path(env_deps)
+                if self._private_runtime_dir is not None:
+                    resolved_deps_dir = self._private_runtime_dir / "deps"
+                else:
+                    env_deps = os.environ.get("AMEBA_DEPS_DIR", "").strip()
+                    if env_deps:
+                        resolved_deps_dir = Path(env_deps)
+                    else:
+                        cfg_override = get_active_config_dir_override()
+                        if cfg_override:
+                            resolved_deps_dir = Path(cfg_override) / "deps"
             self.dep_manager = DependencyManager(base_dir=resolved_deps_dir)
+        set_active_dep_manager(self.dep_manager)
         try:
             self.dep_manager.sweep_stale()
         except Exception as exc:
@@ -818,10 +880,16 @@ class QtMainWindow(FramelessMainWindow):
         if plugin_host is not None:
             self.plugin_host = plugin_host
         else:
-            plugins_root = (
-                Path(plugins_base_dir)
-                if plugins_base_dir is not None
-                else _default_plugins_root_dir()
+            if plugins_base_dir is not None:
+                plugins_root = Path(plugins_base_dir)
+            elif self._private_runtime_dir is not None:
+                plugins_root = self._private_runtime_dir / "plugins_host"
+            else:
+                plugins_root = _default_plugins_root_dir()
+            resolved_bundled_dir = (
+                Path(bundled_plugins_dir)
+                if bundled_plugins_dir is not None
+                else resolve_default_bundled_plugins_dir()
             )
             self.plugin_host = PluginHost(
                 plugins_dir=plugins_root / "plugins",
@@ -830,10 +898,22 @@ class QtMainWindow(FramelessMainWindow):
                 catalog=PluginCatalog(cache_dir=plugins_root),
                 dep_manager=self.dep_manager,
                 locale_getter=lambda: i18n.get_active_language(),
+                bundled_plugins_dir=resolved_bundled_dir,
             )
-        self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
-        self._cache_policy_connected = False
-        self._private_mode_active = self._is_private_mode()
+            try:
+                self.plugin_host.activate_enabled()
+            except Exception as exc:
+                logger.debug("Startup plugin_host.activate_enabled() failed: %s", exc)
+
+        self._dynamic_plugin_pages: dict[str, QWidget] = {}
+        self._dynamic_plugin_loaded: set[str] = set()
+        self._plugin_command_map: dict[str, CommandEntry] = {}
+        self._plugin_host_event_signal.connect(
+            self._handle_plugin_host_event,
+            Qt.ConnectionType.AutoConnection,
+        )
+        self._plugin_host_listener = self._on_plugin_host_event_raw
+        self.plugin_host.subscribe(self._plugin_host_listener)
         self._archive_db_path = self._resolve_archive_db_path()
         self.archive_db = None if self._private_mode_active else ArchiveDB(self._archive_db_path)
         self._pending_restore_jobs = []
@@ -968,6 +1048,8 @@ class QtMainWindow(FramelessMainWindow):
         self._init_tray_icon()
         self._restore_settings()
         self._connect_ui()
+        self._bind_core_plugin_instances()
+        self._sync_plugin_workspace_tabs()
         self._apply_preferences()
         self.center_on_screen()
         self._check_unfinished_queue_on_startup()
@@ -3523,13 +3605,21 @@ class QtMainWindow(FramelessMainWindow):
             sync_widget_tree_palettes(widget, active_theme)
 
     def _mounted_lazy_pages(self) -> tuple[tuple[int, QWidget | None], ...]:
-        return (
+        pages: list[tuple[int, QWidget | None]] = [
             (1, self._account_widget),
             (2, self._test_inbox_widget),
             (3, self._converter_widget),
             (4, self._images_widget),
             (5, self._plugins_widget),
-        )
+        ]
+        if hasattr(self, "page_stack"):
+            for pid in list(self._dynamic_plugin_loaded):
+                widget = self._dynamic_plugin_pages.get(pid)
+                if widget is not None and _is_qt_valid(widget):
+                    idx = self.page_stack.indexOf(widget)
+                    if idx >= 0:
+                        pages.append((idx, widget))
+        return tuple(pages)
 
     def _ensure_account_widget(self):
         if self._account_widget is None:
@@ -3567,16 +3657,21 @@ class QtMainWindow(FramelessMainWindow):
         if self._converter_widget is None:
             from .converter_widget import ConverterWorkspaceWidget
 
-            widget = ConverterWorkspaceWidget(self)
+            conv_ctx = self.plugin_host.get_active_context("ameba.converter")
+            widget = ConverterWorkspaceWidget(self, plugin_ctx=conv_ctx)
             self._converter_widget = widget
             if hasattr(self, "page_stack"):
                 self._replace_lazy_page(3, widget)
             if hasattr(self, "nav_rail"):
                 widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
             widget.device_changed.connect(self._on_converter_device_changed)
+            widget.optional_dep_installed.connect(lambda _dep: self._on_deps_mutated())
             widget.set_selected_device_id(self._config.get("converter_device", "auto"))
             self._apply_mounted_page_state(3, widget)
         else:
+            self._converter_widget.set_plugin_context(
+                self.plugin_host.get_active_context("ameba.converter")
+            )
             self._flush_dirty_page_state(3, self._converter_widget)
         return self._converter_widget
 
@@ -3637,18 +3732,260 @@ class QtMainWindow(FramelessMainWindow):
     def _on_deps_mutated(self) -> None:
         if self._plugins_widget is not None:
             self._plugins_widget.refresh_data()
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
 
-    def _ensure_page_widget(self, idx: int) -> None:
+    def _on_plugin_host_event_raw(self, event: str, plugin_id: str, details: dict) -> None:
+        """Thread-safe PluginHost observer trampoline onto Qt GUI thread."""
+        if not _is_qt_valid(self):
+            return
+        try:
+            self._plugin_host_event_signal.emit(str(event), str(plugin_id), dict(details or {}))
+        except RuntimeError:
+            pass
+
+    def _handle_plugin_host_event(self, event: str, plugin_id: str, details: object) -> None:
+        if not _is_qt_valid(self) or not hasattr(self, "nav_rail") or not hasattr(self, "page_stack"):
+            return
+        if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "tab_order_changed", "error"):
+            self._bind_core_plugin_instances()
+            self._sync_plugin_workspace_tabs()
+            if event in ("installed", "removed") and hasattr(self, "storage_deps_widget"):
+                self.storage_deps_widget.refresh()
+            if event in ("error", "deactivated", "activated", "installed", "removed"):
+                if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                    self._plugins_widget.refresh_data()
+        if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "commands_changed"):
+            active_palette = getattr(self, "_active_command_palette", None)
+            if active_palette is not None and _is_qt_valid(active_palette):
+                active_palette.set_commands(self._build_command_palette_items())
+
+    def _bind_core_plugin_instances(self) -> None:
+        """Bind host navigation/widget callbacks to active core built-in plugin wrappers."""
+        bindings = {
+            "ameba.downloader": (
+                lambda: self.set_active_page(0),
+                lambda _ctx: getattr(self, "content_scroll", None),
+            ),
+            "ameba.images": (
+                lambda: self.set_active_page(4),
+                lambda _ctx: self._ensure_images_widget(),
+            ),
+            "ameba.converter": (
+                lambda: self.set_active_page(3),
+                lambda _ctx: self._ensure_converter_widget(),
+            ),
+        }
+        for pid, (open_cb, widget_factory) in bindings.items():
+            inst = self.plugin_host.get_active_instance(pid)
+            if inst is not None and hasattr(inst, "bind_host"):
+                try:
+                    inst.bind_host(open_callback=open_cb, widget_factory=widget_factory)
+                except Exception as exc:
+                    logger.debug("Failed binding host callbacks for %s: %s", pid, exc)
+        if self._converter_widget is not None and _is_qt_valid(self._converter_widget):
+            self._converter_widget.set_plugin_context(
+                self.plugin_host.get_active_context("ameba.converter")
+            )
+
+    def _resolve_dynamic_plugin_icon(self, manifest: PluginManifest) -> tuple[Path | None, str]:
+        icon_path: Path | None = None
+        plugin_dir = self.plugin_host.get_plugin_dir(manifest.id)
+        if plugin_dir is not None and manifest.icon:
+            try:
+                root = plugin_dir.resolve()
+                candidate = (root / manifest.icon).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    icon_path = candidate
+            except OSError:
+                icon_path = None
+        stem = Path(manifest.icon).stem.lower() if manifest.icon else ""
+        fallback = stem if stem and stem != "icon" else "puzzle"
+        return icon_path, fallback
+
+    def _resync_dynamic_tab_indices(self) -> None:
+        for pid, widget in list(self._dynamic_plugin_pages.items()):
+            if not _is_qt_valid(widget):
+                continue
+            idx = self.page_stack.indexOf(widget)
+            if idx >= 0:
+                self.nav_rail.update_plugin_tab_index(pid, idx)
+
+    def _fallback_from_hidden_page(self) -> None:
+        """Switch canvas to the next visible workspace tab (or Sessions / PluginsPage)."""
+        candidates = self.nav_rail.visible_workspace_indices()
+        target = candidates[0] if candidates else 5
+        self.set_active_page(target)
+
+    def _sync_plugin_workspace_tabs(self) -> None:
+        """Synchronize built-in and dynamic ``workspace_tab`` plugins with NavigationRail & QStackedWidget."""
+        if not hasattr(self, "nav_rail") or not hasattr(self, "page_stack"):
+            return
+
+        need_fallback = False
+        current_idx = self.page_stack.currentIndex()
+        current_widget = self.page_stack.currentWidget()
+
+        # 1. Core built-in plugins: hot-toggle visibility (default visible when not tracked by custom host)
+        for pid, fixed_idx in _CORE_PLUGIN_PAGE_INDEX.items():
+            rec = self.plugin_host.get_record(pid)
+            visible = True if rec is None else bool(rec.enabled)
+            self.nav_rail.set_builtin_plugin_visible(pid, visible)
+            if not visible and current_idx == fixed_idx:
+                need_fallback = True
+
+        # 2. Dynamic non-core workspace_tab plugins
+        desired_dynamic: list[PluginManifest] = []
+        for manifest in self.plugin_host.get_sidebar_tabs():
+            if manifest.id in _CORE_PLUGIN_PAGE_INDEX:
+                continue
+            if not self.plugin_host.is_active(manifest.id):
+                continue
+            desired_dynamic.append(manifest)
+        desired_ids = {m.id for m in desired_dynamic}
+
+        # Dispose deactivated or removed dynamic plugin tabs
+        removed_any = False
+        for pid in list(self._dynamic_plugin_pages.keys()):
+            if pid in desired_ids:
+                continue
+            widget = self._dynamic_plugin_pages.pop(pid)
+            self._dynamic_plugin_loaded.discard(pid)
+            self.nav_rail.remove_plugin_tab(pid)
+            if widget is current_widget:
+                need_fallback = True
+            if _is_qt_valid(widget):
+                if hasattr(widget, "shutdown"):
+                    try:
+                        widget.shutdown()
+                    except Exception as exc:
+                        logger.debug("Plugin widget %s shutdown failed: %s", pid, exc)
+                self.page_stack.removeWidget(widget)
+                widget.hide()
+                widget.deleteLater()
+            removed_any = True
+
+        if removed_any:
+            self._resync_dynamic_tab_indices()
+
+        # Add or refresh active dynamic plugin tabs (lazy placeholder until first click)
+        for manifest in desired_dynamic:
+            pid = manifest.id
+            title = _localized_plugin_title(manifest)
+            icon_path, fallback_icon = self._resolve_dynamic_plugin_icon(manifest)
+            if pid not in self._dynamic_plugin_pages:
+                placeholder = QWidget(self.page_stack)
+                placeholder.setObjectName(f"DynamicPluginPlaceholder_{pid}")
+                page_idx = self.page_stack.addWidget(placeholder)
+                self._dynamic_plugin_pages[pid] = placeholder
+                self.nav_rail.add_plugin_tab(
+                    pid,
+                    page_idx,
+                    title,
+                    icon_path=icon_path,
+                    icon_name=fallback_icon,
+                )
+            else:
+                widget = self._dynamic_plugin_pages[pid]
+                page_idx = self.page_stack.indexOf(widget)
+                if page_idx >= 0:
+                    self.nav_rail.add_plugin_tab(
+                        pid,
+                        page_idx,
+                        title,
+                        icon_path=icon_path,
+                        icon_name=fallback_icon,
+                    )
+
+        if need_fallback:
+            self._fallback_from_hidden_page()
+        else:
+            # Keep active highlight synchronized if indices shifted
+            cur = self.page_stack.currentIndex()
+            if cur >= 0:
+                self.nav_rail.set_active_index(cur)
+
+    def _dynamic_plugin_id_for_index(self, idx: int) -> str | None:
+        if not hasattr(self, "page_stack"):
+            return None
+        widget = self.page_stack.widget(idx)
+        if widget is None:
+            return None
+        for pid, page_widget in self._dynamic_plugin_pages.items():
+            if page_widget is widget:
+                return pid
+        return None
+
+    def _ensure_dynamic_plugin_widget(self, plugin_id: str) -> bool:
+        """Lazily mount a dynamic ``workspace_tab`` plugin widget with crash containment."""
+        if plugin_id in self._dynamic_plugin_loaded:
+            existing = self._dynamic_plugin_pages.get(plugin_id)
+            if existing is not None and _is_qt_valid(existing):
+                idx = self.page_stack.indexOf(existing)
+                if idx >= 0:
+                    self._flush_dirty_page_state(idx, existing)
+                return True
+
+        placeholder = self._dynamic_plugin_pages.get(plugin_id)
+        if placeholder is None or not _is_qt_valid(placeholder):
+            return False
+
+        widget = self.plugin_host.get_or_create_widget(plugin_id)
+        if widget is None or not isinstance(widget, QWidget):
+            if widget is not None and not isinstance(widget, QWidget):
+                err_msg = (
+                    f"TypeError: create_widget() for '{plugin_id}' returned "
+                    f"{type(widget).__name__}, expected QWidget"
+                )
+                try:
+                    self.plugin_host.deactivate(plugin_id)
+                except Exception:
+                    pass
+                rec = self.plugin_host.get_record(plugin_id)
+                if rec is not None:
+                    rec.last_error = err_msg
+                    rec.enabled = False
+                    self.plugin_host._state.upsert(rec)
+            if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                self._plugins_widget.refresh_data()
+            self._sync_plugin_workspace_tabs()
+            return False
+
+        idx = self.page_stack.indexOf(placeholder)
+        if idx < 0:
+            idx = self.page_stack.addWidget(widget)
+        else:
+            self.page_stack.insertWidget(idx, widget)
+            self.page_stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+
+        self._dynamic_plugin_pages[plugin_id] = widget
+        self._dynamic_plugin_loaded.add(plugin_id)
+        self.nav_rail.update_plugin_tab_index(plugin_id, idx)
+        self._apply_mounted_page_state(idx, widget)
+        return True
+
+    def _ensure_page_widget(self, idx: int) -> bool:
         if idx == 1:
             self._ensure_account_widget()
+            return True
         elif idx == 2:
             self._ensure_test_inbox_widget()
+            return True
         elif idx == 3:
             self._ensure_converter_widget()
+            return True
         elif idx == 4:
             self._ensure_images_widget()
+            return True
         elif idx == 5:
             self._ensure_plugins_widget()
+            return True
+        elif idx >= 6:
+            pid = self._dynamic_plugin_id_for_index(idx)
+            if pid is not None:
+                return self._ensure_dynamic_plugin_widget(pid)
+        return True
 
     @property
     def account_widget(self):
@@ -3688,7 +4025,12 @@ class QtMainWindow(FramelessMainWindow):
         if count <= 0:
             return
         idx = max(0, min(count - 1, idx))
-        self._ensure_page_widget(idx)
+        if not self._ensure_page_widget(idx):
+            self._fallback_from_hidden_page()
+            return
+        if idx >= self.page_stack.count():
+            self._fallback_from_hidden_page()
+            return
         if self.page_stack.currentIndex() != idx:
             self.page_stack.setCurrentIndex(idx)
         if hasattr(self, "nav_rail"):
@@ -4473,19 +4815,27 @@ class QtMainWindow(FramelessMainWindow):
             )
 
         # Core Actions
-        items.extend([
+        conv_rec = self.plugin_host.get_record("ameba.converter") if hasattr(self, "plugin_host") else None
+        converter_enabled = True if conv_rec is None else bool(conv_rec.enabled)
+
+        core_actions = [
             CommandItem(
                 command_id="action:paste_and_start",
                 title="Paste & Start Queue",
                 category="Action",
                 keywords=("clipboard", "download", "start", "queue", "paste"),
             ),
-            CommandItem(
-                command_id="action:open_converter",
-                title="Open Universal Converter",
-                category="Action",
-                keywords=("converter", "convert", "ffmpeg", "pillow", "format", "transcode"),
-            ),
+        ]
+        if converter_enabled:
+            core_actions.append(
+                CommandItem(
+                    command_id="action:open_converter",
+                    title="Open Universal Converter",
+                    category="Action",
+                    keywords=("converter", "convert", "ffmpeg", "pillow", "format", "transcode"),
+                )
+            )
+        core_actions.extend([
             CommandItem(
                 command_id="action:open_download_plan",
                 title="Open Download Plan / CLI",
@@ -4529,6 +4879,7 @@ class QtMainWindow(FramelessMainWindow):
                 keywords=("update", "yt-dlp", "ffmpeg", "version"),
             ),
         ])
+        items.extend(core_actions)
 
         # View & Toggles
         items.extend([
@@ -4564,12 +4915,48 @@ class QtMainWindow(FramelessMainWindow):
                 )
             )
 
+        # Active Plugin Commands (dynamic Ctrl+K merge)
+        self._plugin_command_map = {}
+        if hasattr(self, "plugin_host") and self.plugin_host is not None:
+            plugin_cat = t("palette.category_plugin", "Plugin")
+            for entry in self.plugin_host.list_active_commands():
+                cmd_id = f"plugin:{entry.plugin_id}:{entry.id}"
+                self._plugin_command_map[cmd_id] = entry
+                manifest = self.plugin_host.get_manifest(entry.plugin_id)
+                plugin_name = _localized_plugin_title(manifest) if manifest is not None else entry.plugin_id
+                keywords = tuple(
+                    k for k in (entry.plugin_id, plugin_name, entry.id, entry.subtitle) if k
+                )
+                items.append(
+                    CommandItem(
+                        command_id=cmd_id,
+                        title=entry.title,
+                        category=plugin_cat,
+                        keywords=keywords,
+                        shortcut=entry.shortcut or "",
+                        payload=entry.plugin_id,
+                    )
+                )
+
         return items
 
     def _execute_command_palette_item(self, cmd: CommandItem) -> None:
         if cmd is None:
             return
         cid = cmd.command_id
+        if cid.startswith("plugin:"):
+            entry = self._plugin_command_map.get(cid)
+            if entry is None and hasattr(self, "plugin_host") and self.plugin_host is not None:
+                for active_entry in self.plugin_host.list_active_commands():
+                    if f"plugin:{active_entry.plugin_id}:{active_entry.id}" == cid:
+                        entry = active_entry
+                        break
+            if entry is not None and callable(entry.callback):
+                try:
+                    entry.callback()
+                except Exception as exc:
+                    logger.warning("Plugin command '%s' failed: %s", cid, exc)
+            return
         if cid.startswith("preset:"):
             preset_id = cmd.payload or cid.split(":", 1)[1]
             self.apply_preset(preset_id)
@@ -7487,6 +7874,19 @@ class QtMainWindow(FramelessMainWindow):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
+        for pid, dyn_widget in list(getattr(self, "_dynamic_plugin_pages", {}).items()):
+            if dyn_widget is not None and _is_qt_valid(dyn_widget) and hasattr(dyn_widget, "shutdown"):
+                try:
+                    dyn_widget.shutdown()
+                except Exception as exc:
+                    logger.debug("Could not shut down dynamic plugin widget %s: %s", pid, exc)
+        listener = getattr(self, "_plugin_host_listener", None)
+        if listener is not None and getattr(self, "plugin_host", None) is not None:
+            try:
+                self.plugin_host.unsubscribe(listener)
+            except Exception:
+                pass
+            self._plugin_host_listener = None
         watcher = getattr(self, "clipboard_watcher", None)
         if watcher is not None:
             try:
@@ -7545,11 +7945,18 @@ class QtMainWindow(FramelessMainWindow):
                 self.plugin_host.close()
             except Exception as exc:
                 logger.debug("Failed closing plugin host during close: %s", exc)
+        if getattr(self, "dep_manager", None) is not None:
+            if get_active_dep_manager() is self.dep_manager:
+                set_active_dep_manager(None)
         if getattr(self, "_owns_dep_manager", False) and getattr(self, "dep_manager", None) is not None:
             try:
                 self.dep_manager.close()
             except Exception as exc:
                 logger.debug("Failed closing dependency manager during close: %s", exc)
+        priv_rt = getattr(self, "_private_runtime_dir", None)
+        if priv_rt is not None:
+            self._private_runtime_dir = None
+            shutil.rmtree(priv_rt, ignore_errors=True)
 
         try:
             self._sleep_inhibitor.release_all()
@@ -8450,6 +8857,11 @@ class QtMainWindow(FramelessMainWindow):
                 self._dirty_locale_pages.add(page_idx)
 
         # Navigation Rail & Adapter Tabs
+        if hasattr(self, "nav_rail") and hasattr(self, "plugin_host"):
+            for pid in list(getattr(self, "_dynamic_plugin_pages", {}).keys()):
+                manifest = self.plugin_host.get_manifest(pid)
+                if manifest is not None:
+                    self.nav_rail.update_plugin_tab_title(pid, _localized_plugin_title(manifest))
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):
             self.nav_rail.retranslate_ui()
         if hasattr(self, "main_tab_widget"):

@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "জিজিইউ মিডিয়া ডাউনলোড এবং কনভার্টার",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "নিচে একটি বা একাধিক ভিডিও লিংক পেস্ট করুন (প্রতি লাইনে একটি)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "রুট: {label}",
     "route_batch_all": "{label} · {count}/{count} ফাইল প্রস্তুত",
     "route_batch_partial": "{label} · {routable}/{total} ফাইল প্রস্তুত",
-    "route_none_selected": ".{src} থেকে .{dst}-এ কোনো রূপান্তর রুট নেই"
+    "route_none_selected": ".{src} থেকে .{dst}-এ কোনো রূপান্তর রুট নেই",
+    "optional_dep_missing": "এই রূপান্তর পথের জন্য {dep} প্রয়োজন।",
+    "optional_dep_install_btn": "{dep} ইনস্টল করুন",
+    "optional_dep_installing": "{dep} ইনস্টল হচ্ছে...",
+    "optional_dep_installed": "{dep} ইনস্টল এবং প্রস্তুত।",
+    "optional_dep_failed": "{dep} ইনস্টল করতে ব্যর্থ: {error}"
   },
   "history": {
     "title": "লোকাল ডাউনলোড হিস্ট্রি",
@@ -623,7 +628,8 @@
     "dialog_title": "কমান্ড প্যালেট",
     "search_placeholder": "একটি কমান্ড, প্রিসেট বা থিম লিখুন…",
     "footer_hint": "Up/Down নেভিগেট  |  Enter চালান  |  Esc বন্ধ",
-    "result_count": "{count} টি কমান্ড"
+    "result_count": "{count} টি কমান্ড",
+    "category_plugin": "প্লাগইন"
   },
   "power": {
     "dialog_title": "নির্ধারিত পাওয়ার অ্যাকশন",
@@ -830,6 +836,7 @@
     "cat_network": "নেটওয়ার্ক",
     "cat_tools": "সরঞ্জাম",
     "cat_utilities": "ইউটিলিটি",
-    "cat_general": "সাধারণ"
+    "cat_general": "সাধারণ",
+    "widget_crash_notice": "প্লাগইন '{name}' ভিউ লোড করার সময় ক্র্যাশ করেছে এবং নিষ্ক্রিয় করা হয়েছে।"
   }
 }

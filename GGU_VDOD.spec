@@ -287,6 +287,16 @@ if branding_dir.is_dir():
         if asset_file.is_file():
             datas.append((str(asset_file), asset_file.parent.relative_to(SPEC_ROOT).as_posix()))
 
+plugins_dir = SPEC_ROOT / 'plugins'
+if plugins_dir.is_dir():
+    for plugin_file in sorted(plugins_dir.rglob('*')):
+        if (
+            plugin_file.is_file()
+            and '__pycache__' not in plugin_file.parts
+            and plugin_file.suffix.lower() not in ('.pyc', '.pyo')
+        ):
+            datas.append((str(plugin_file), plugin_file.parent.relative_to(SPEC_ROOT).as_posix()))
+
 icon_path = branding_dir / 'icon.ico'
 exe_icon = str(icon_path) if icon_path.is_file() else None
 

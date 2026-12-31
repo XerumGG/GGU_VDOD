@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Загрузчик и конвертер медиа",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "Маршрут: {label}",
     "route_batch_all": "{label} · {count}/{count} файлов готово",
     "route_batch_partial": "{label} · {routable}/{total} файлов готово",
-    "route_none_selected": "Нет маршрута конвертации из .{src} в .{dst}"
+    "route_none_selected": "Нет маршрута конвертации из .{src} в .{dst}",
+    "optional_dep_missing": "Для этого маршрута конвертации требуется {dep}.",
+    "optional_dep_install_btn": "Установить {dep}",
+    "optional_dep_installing": "Установка {dep}...",
+    "optional_dep_installed": "{dep} установлен и готов к работе.",
+    "optional_dep_failed": "Не удалось установить {dep}: {error}"
   },
   "history": {
     "title": "История локальных загрузок",
@@ -623,7 +628,8 @@
     "dialog_title": "Палитра команд",
     "search_placeholder": "Введите команду, пресет или тему…",
     "footer_hint": "Вверх/Вниз выбор  |  Enter запуск  |  Esc закрыть",
-    "result_count": "{count} команд(ы)"
+    "result_count": "{count} команд(ы)",
+    "category_plugin": "Плагин"
   },
   "power": {
     "dialog_title": "Запланированное действие питания",
@@ -830,6 +836,7 @@
     "cat_network": "Сеть",
     "cat_tools": "Инструменты",
     "cat_utilities": "Утилиты",
-    "cat_general": "Общие"
+    "cat_general": "Общие",
+    "widget_crash_notice": "Плагин '{name}' завершился с ошибкой при загрузке интерфейса и был отключен."
   }
 }

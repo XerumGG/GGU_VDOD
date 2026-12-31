@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Téléchargeur et Convertisseur de Médias",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "Collez un ou plusieurs liens vidéo ci-dessous (un par ligne)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "Itinéraire : {label}",
     "route_batch_all": "{label} · {count}/{count} fichiers prêts",
     "route_batch_partial": "{label} · {routable}/{total} fichiers prêts",
-    "route_none_selected": "Aucun itinéraire de .{src} vers .{dst}"
+    "route_none_selected": "Aucun itinéraire de .{src} vers .{dst}",
+    "optional_dep_missing": "{dep} est requis pour cette route de conversion.",
+    "optional_dep_install_btn": "Installer {dep}",
+    "optional_dep_installing": "Installation de {dep}...",
+    "optional_dep_installed": "{dep} installé et prêt.",
+    "optional_dep_failed": "Échec de l'installation de {dep} : {error}"
   },
   "history": {
     "title": "Historique des téléchargements locaux",
@@ -623,7 +628,8 @@
     "dialog_title": "Palette de commandes",
     "search_placeholder": "Tapez une commande, un préréglage ou un thème…",
     "footer_hint": "Haut/Bas naviguer  |  Entrée exécuter  |  Échap fermer",
-    "result_count": "{count} commande(s)"
+    "result_count": "{count} commande(s)",
+    "category_plugin": "Extension"
   },
   "power": {
     "dialog_title": "Action d’alimentation planifiée",
@@ -830,6 +836,7 @@
     "cat_network": "Réseau",
     "cat_tools": "Outils",
     "cat_utilities": "Utilitaires",
-    "cat_general": "Général"
+    "cat_general": "Général",
+    "widget_crash_notice": "L'extension '{name}' a planté lors du chargement de sa vue et a été désactivée."
   }
 }

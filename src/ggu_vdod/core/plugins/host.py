@@ -66,6 +66,19 @@ _MANIFEST_FILENAME = "plugin.json"
 PluginEventListener = Callable[[str, str, dict[str, Any]], None]
 
 
+def resolve_default_bundled_plugins_dir() -> Path:
+    """Resolve ``<repo_root>/plugins`` in dev mode or ``<_MEIPASS>/plugins`` in frozen builds."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidate = Path(meipass) / "plugins"
+            if candidate.is_dir():
+                return candidate
+        return Path(sys.executable).resolve().parent / "plugins"
+    # Source mode: src/ggu_vdod/core/plugins/host.py -> parents[4] is repository root
+    return Path(__file__).resolve().parents[4] / "plugins"
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -181,12 +194,16 @@ class PluginHost:
         http_client: httpx.Client | None = None,
         transport: httpx.BaseTransport | None = None,
         chunk_size: int = _DEFAULT_CHUNK_SIZE,
+        bundled_plugins_dir: Path | str | None = None,
     ) -> None:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         self._plugins_dir = Path(plugins_dir)
         self._plugin_data_dir = Path(plugin_data_dir)
         self._staging_dir = self._plugins_dir / _STAGING_DIRNAME
+        self._bundled_plugins_dir: Path | None = (
+            Path(bundled_plugins_dir).resolve() if bundled_plugins_dir is not None else None
+        )
         self._state = state_store
         self._catalog = catalog
         self._deps = dep_manager
@@ -201,6 +218,7 @@ class PluginHost:
         self._lock = threading.RLock()
         self._plugin_locks: dict[str, threading.RLock] = {}
         self._builtins: dict[str, tuple[PluginManifest, Callable[[], AmebaPlugin]]] = {}
+        self._local_bundled_plugins: dict[str, tuple[PluginManifest, Path]] = {}
         self._loaded_manifests: dict[str, PluginManifest] = {}
         self._active_instances: dict[str, AmebaPlugin] = {}
         self._active_contexts: dict[str, PluginContext] = {}
@@ -209,6 +227,9 @@ class PluginHost:
         self._load_generation: int = 0
         self._commands: dict[tuple[str, str], CommandEntry] = {}
         self._listeners: list[PluginEventListener] = []
+
+        if self._bundled_plugins_dir is not None:
+            self.discover_bundled_plugins()
 
     def __enter__(self) -> PluginHost:
         return self
@@ -663,6 +684,80 @@ class PluginHost:
             )
 
     # ------------------------------------------------------------------
+    # Local bundled plugins/ folder discovery
+    # ------------------------------------------------------------------
+
+    def discover_bundled_plugins(
+        self,
+        *,
+        auto_enable_builtins: bool = True,
+    ) -> dict[str, PluginManifest]:
+        """Scan ``bundled_plugins_dir`` for ``<plugin_id>/plugin.json`` folders.
+
+        - Built-in plugins (``builtin: true``) are auto-registered and activated
+          according to persisted state (enabled by default on fresh install).
+        - Non-builtin plugins (``builtin: false``) are surfaced in Explore and
+          installed directly from their local folder with zero zip download.
+        """
+        root = self._bundled_plugins_dir
+        if root is None or not root.is_dir():
+            return {}
+
+        discovered: dict[str, tuple[PluginManifest, Path]] = {}
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return {}
+
+        resolved_root = root.resolve()
+        for entry in entries:
+            if entry.name.startswith(".") or not entry.is_dir() or entry.is_symlink():
+                continue
+            try:
+                resolved_entry = entry.resolve()
+                if not resolved_entry.is_relative_to(resolved_root):
+                    continue
+            except OSError:
+                continue
+            manifest_path = resolved_entry / _MANIFEST_FILENAME
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = load_manifest_file(manifest_path)
+            except PluginManifestError:
+                continue
+            discovered[manifest.id] = (manifest, resolved_entry)
+
+        with self._lock:
+            self._local_bundled_plugins = dict(discovered)
+
+        for plugin_id, (manifest, plugin_dir) in discovered.items():
+            if not manifest.builtin:
+                continue
+            with self._lock:
+                already_registered = plugin_id in self._builtins
+            if already_registered:
+                continue
+            try:
+                self._validate_host_compatibility(manifest)
+            except PluginError:
+                continue
+
+            def _make_factory(
+                m: PluginManifest = manifest,
+                d: Path = plugin_dir,
+            ) -> AmebaPlugin:
+                return self._instantiate_from_disk(m, d)
+
+            self.register_builtin(
+                manifest,
+                _make_factory,
+                auto_enable=auto_enable_builtins,
+            )
+
+        return {pid: m for pid, (m, _) in discovered.items()}
+
+    # ------------------------------------------------------------------
     # Public lifecycle API
     # ------------------------------------------------------------------
 
@@ -768,6 +863,7 @@ class PluginHost:
 
         with self._lock:
             builtin_entry = self._builtins.get(plugin_id)
+            local_bundled_entry = self._local_bundled_plugins.get(plugin_id)
 
         if builtin_entry is not None:
             builtin_manifest = builtin_entry[0]
@@ -782,6 +878,16 @@ class PluginHost:
                 raise
             return self._install_builtin_deps(
                 builtin_manifest,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+                auto_enable=auto_enable,
+            )
+
+        if local_bundled_entry is not None:
+            local_manifest, local_source_dir = local_bundled_entry
+            return self._install_local_bundled(
+                local_manifest,
+                local_source_dir,
                 progress_cb=progress_cb,
                 cancel_event=cancel_event,
                 auto_enable=auto_enable,
@@ -1097,6 +1203,200 @@ class PluginHost:
         )
         return rec
 
+    def _install_local_bundled(
+        self,
+        manifest: PluginManifest,
+        source_dir: Path,
+        *,
+        progress_cb: Callable[[PluginInstallProgress], None] | None,
+        cancel_event: threading.Event | None,
+        auto_enable: bool,
+    ) -> InstalledPluginRecord:
+        """Install a non-builtin official plugin directly from ``bundled_plugins_dir`` (no zip HTTP)."""
+        plugin_id = manifest.id
+        try:
+            manifest_file = source_dir / _MANIFEST_FILENAME
+            if not source_dir.is_dir() or not manifest_file.is_file():
+                raise PluginNotFoundError(
+                    f"Local bundled plugin '{plugin_id}' folder is missing: {source_dir}"
+                )
+            fresh_manifest = load_manifest_file(manifest_file)
+            if fresh_manifest.id != plugin_id:
+                raise PluginManifestError(
+                    f"Local plugin.json id {fresh_manifest.id!r} does not match '{plugin_id}'"
+                )
+            self._validate_host_compatibility(fresh_manifest)
+            effective_manifest = dataclasses.replace(fresh_manifest, builtin=False)
+        except Exception as exc:
+            self._emit_progress(
+                progress_cb,
+                PluginInstallProgress(plugin_id=plugin_id, stage="failed", error=str(exc)),
+            )
+            raise
+
+        existing_record = self._state.get(plugin_id)
+        prev_manifest = self.get_manifest(plugin_id) if existing_record is not None else None
+        prev_held_deps = {
+            rec.id for rec in self._deps.list_installed() if plugin_id in rec.dependents
+        }
+
+        uid = uuid.uuid4().hex
+        stage_copy_dir = self._staging_dir / f"{plugin_id}-{effective_manifest.version}.local.{uid}"
+
+        def _rollback_newly_acquired_deps() -> None:
+            newly_added = [
+                rec.id
+                for rec in self._deps.list_installed()
+                if plugin_id in rec.dependents and rec.id not in prev_held_deps
+            ]
+            if newly_added:
+                self._deps.release(plugin_id, dep_ids=newly_added, remove_orphans=True)
+
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise PluginCancelledError(f"Installation of plugin '{plugin_id}' cancelled")
+
+            # Acquire required Layer B dependencies only (zero external plugin zip download).
+            if effective_manifest.required_deps:
+                def _on_dep_progress(dp: DepProgress) -> None:
+                    self._emit_progress(
+                        progress_cb,
+                        PluginInstallProgress(
+                            plugin_id=plugin_id,
+                            stage="downloading_deps",
+                            dep_progress=dp,
+                            downloaded_bytes=dp.downloaded_bytes,
+                            total_bytes=dp.total_bytes,
+                            error=dp.error,
+                        ),
+                    )
+
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(plugin_id=plugin_id, stage="downloading_deps"),
+                )
+                try:
+                    self._deps.acquire(
+                        plugin_id,
+                        effective_manifest.required_deps,
+                        progress_cb=_on_dep_progress,
+                        cancel_event=cancel_event,
+                    )
+                except DepCancelledError as exc:
+                    raise PluginCancelledError(str(exc)) from exc
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise PluginCancelledError(f"Installation of plugin '{plugin_id}' cancelled")
+
+            self._staging_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                source_dir,
+                stage_copy_dir,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+                symlinks=False,
+            )
+
+            if plugin_id in self._active_instances:
+                self.deactivate(plugin_id)
+
+            dest_dir = self._plugin_install_path(plugin_id)
+            self._swap_into_place(stage_copy_dir, dest_dir)
+
+            now = _utc_now_iso()
+            prev_optional = (
+                list(existing_record.active_optional_deps)
+                if existing_record is not None
+                else []
+            )
+            kept_optional = [
+                dep_id for dep_id in prev_optional if dep_id in effective_manifest.optional_deps
+            ]
+
+            record = InstalledPluginRecord(
+                id=plugin_id,
+                version=effective_manifest.version,
+                enabled=False,
+                builtin=False,
+                sideloaded=False,
+                install_path=str(dest_dir),
+                active_optional_deps=kept_optional,
+                last_error=None,
+                installed_at=(
+                    existing_record.installed_at
+                    if existing_record is not None and existing_record.installed_at
+                    else now
+                ),
+                updated_at=now,
+            )
+            self._state.upsert(record)
+            with self._lock:
+                self._loaded_manifests[plugin_id] = effective_manifest
+            self._ensure_tab_order_contains(plugin_id, effective_manifest)
+
+            if prev_manifest is not None:
+                prev_deps = set(prev_manifest.required_deps) | set(prev_optional)
+                current_deps = set(effective_manifest.required_deps) | set(kept_optional)
+                obsolete = sorted(prev_deps - current_deps)
+                if obsolete:
+                    self._deps.release(plugin_id, dep_ids=obsolete, remove_orphans=True)
+
+            if auto_enable:
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(plugin_id=plugin_id, stage="activating"),
+                )
+                activated = self.activate(plugin_id)
+                updated_rec = self._state.get(plugin_id)
+                if updated_rec is not None:
+                    record = updated_rec
+                if activated:
+                    self._emit_progress(
+                        progress_cb,
+                        PluginInstallProgress(plugin_id=plugin_id, stage="ready"),
+                    )
+                else:
+                    self._emit_progress(
+                        progress_cb,
+                        PluginInstallProgress(
+                            plugin_id=plugin_id,
+                            stage="failed",
+                            error=record.last_error,
+                        ),
+                    )
+            else:
+                self._emit_progress(
+                    progress_cb,
+                    PluginInstallProgress(plugin_id=plugin_id, stage="ready"),
+                )
+
+            self._emit("installed", plugin_id, {"version": record.version, "local_bundled": True})
+            return record
+
+        except PluginCancelledError as exc:
+            _rollback_newly_acquired_deps()
+            self._emit_progress(
+                progress_cb,
+                PluginInstallProgress(
+                    plugin_id=plugin_id,
+                    stage="cancelled",
+                    error=str(exc),
+                ),
+            )
+            raise
+        except Exception as exc:
+            _rollback_newly_acquired_deps()
+            self._emit_progress(
+                progress_cb,
+                PluginInstallProgress(
+                    plugin_id=plugin_id,
+                    stage="failed",
+                    error=str(exc),
+                ),
+            )
+            raise
+        finally:
+            _safe_rmtree(stage_copy_dir)
+
     def sideload(
         self,
         folder_path: Path | str,
@@ -1352,11 +1652,18 @@ class PluginHost:
                 def _mark_widget_error(records: dict[str, InstalledPluginRecord]) -> None:
                     rec = records.get(plugin_id)
                     if rec is not None:
+                        rec.enabled = False
                         rec.last_error = error_msg
                         rec.updated_at = _utc_now_iso()
 
                 self._state.mutate(_mark_widget_error)
                 self._emit("error", plugin_id, {"phase": "create_widget", "error": error_msg})
+                try:
+                    self._deactivate_locked(plugin_id, purge_modules=True)
+                except Exception:
+                    pass
+                # Ensure create_widget error remains preserved even if on_deactivate succeeded cleanly
+                self._state.mutate(_mark_widget_error)
                 return None
 
             if widget is not None:
@@ -1476,6 +1783,34 @@ class PluginHost:
         with self._lock:
             return plugin_id in self._active_instances
 
+    def get_active_instance(self, plugin_id: str) -> AmebaPlugin | None:
+        """Return the live active ``AmebaPlugin`` instance for *plugin_id*, if active."""
+        with self._lock:
+            return self._active_instances.get(plugin_id)
+
+    def get_active_context(self, plugin_id: str) -> PluginContext | None:
+        """Return the active ``PluginContext`` for *plugin_id*, if active."""
+        with self._lock:
+            return self._active_contexts.get(plugin_id)
+
+    def is_local_bundled(self, plugin_id: str) -> bool:
+        """Return True if *plugin_id* was discovered in ``bundled_plugins_dir``."""
+        with self._lock:
+            return plugin_id in self._local_bundled_plugins
+
+    def get_plugin_dir(self, plugin_id: str) -> Path | None:
+        """Return the local directory containing *plugin_id*'s assets, if available."""
+        record = self._state.get(plugin_id)
+        if record is not None and record.install_path:
+            installed_dir = Path(record.install_path)
+            if installed_dir.is_dir():
+                return installed_dir
+        with self._lock:
+            local = self._local_bundled_plugins.get(plugin_id)
+            if local is not None and local[1].is_dir():
+                return local[1]
+        return None
+
     def get_record(self, plugin_id: str) -> InstalledPluginRecord | None:
         """Return the persisted ``InstalledPluginRecord`` for *plugin_id*."""
         return self._state.get(plugin_id)
@@ -1485,15 +1820,21 @@ class PluginHost:
         return list(self._state.load().values())
 
     def list_explore(self, *, include_installed: bool = False) -> list[PluginManifest]:
-        """Return catalog plugin manifests available in Explore."""
-        catalog_manifests = self._catalog.list_manifests()
+        """Return catalog and local bundled plugin manifests available in Explore."""
+        merged: dict[str, PluginManifest] = {}
+        for m in self._catalog.list_manifests():
+            merged[m.id] = m
+        with self._lock:
+            for pid, (local_manifest, _) in self._local_bundled_plugins.items():
+                merged[pid] = local_manifest
+        manifests = list(merged.values())
         if include_installed:
-            return catalog_manifests
+            return manifests
         installed_ids = set(self._state.load().keys())
-        return [m for m in catalog_manifests if m.id not in installed_ids]
+        return [m for m in manifests if m.id not in installed_ids]
 
     def get_manifest(self, plugin_id: str) -> PluginManifest | None:
-        """Resolve manifest from built-ins, installed disk metadata, or catalog."""
+        """Resolve manifest from built-ins, installed disk metadata, local bundled, or catalog."""
         with self._lock:
             builtin_entry = self._builtins.get(plugin_id)
             if builtin_entry is not None:
@@ -1514,14 +1855,25 @@ class PluginHost:
                     self._loaded_manifests[plugin_id] = loaded
                 return loaded
 
+        with self._lock:
+            local = self._local_bundled_plugins.get(plugin_id)
+            if local is not None:
+                return local[0]
+
         return self._catalog.get(plugin_id)
 
     def get_net_install_size(self, plugin_id: str) -> int:
-        """Return net download bytes: plugin archive size + missing required B-deps."""
+        """Return net download bytes: plugin archive size (0 for local/builtin) + missing B-deps."""
         manifest = self.get_manifest(plugin_id)
         if manifest is None:
             raise PluginNotFoundError(f"Plugin '{plugin_id}' not found")
-        plugin_bytes = 0 if manifest.builtin else max(0, int(manifest.size_bytes or 0))
+        with self._lock:
+            is_local = plugin_id in self._local_bundled_plugins
+        plugin_bytes = (
+            0
+            if (manifest.builtin or is_local)
+            else max(0, int(manifest.size_bytes or 0))
+        )
         dep_bytes = self._deps.estimate_download_size(manifest.required_deps)
         return plugin_bytes + dep_bytes
 

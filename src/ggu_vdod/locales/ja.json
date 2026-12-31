@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - メディアダウンローダー＆コンバーター",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "ルート: {label}",
     "route_batch_all": "{label} · {count}/{count} ファイル準備完了",
     "route_batch_partial": "{label} · {routable}/{total} ファイル準備完了",
-    "route_none_selected": ".{src} から .{dst} への変換ルートがありません"
+    "route_none_selected": ".{src} から .{dst} への変換ルートがありません",
+    "optional_dep_missing": "この変換ルートには {dep} が必要です。",
+    "optional_dep_install_btn": "{dep} をインストール",
+    "optional_dep_installing": "{dep} をインストール中...",
+    "optional_dep_installed": "{dep} のインストールが完了しました。",
+    "optional_dep_failed": "{dep} のインストールに失敗しました: {error}"
   },
   "history": {
     "title": "ローカルダウンロード履歴",
@@ -623,7 +628,8 @@
     "dialog_title": "コマンドパレット",
     "search_placeholder": "コマンド、プリセット、テーマを入力…",
     "footer_hint": "上下で移動  |  Enter 実行  |  Esc 閉じる",
-    "result_count": "{count} 件のコマンド"
+    "result_count": "{count} 件のコマンド",
+    "category_plugin": "プラグイン"
   },
   "power": {
     "dialog_title": "電源アクションの予定",
@@ -830,6 +836,7 @@
     "cat_network": "ネットワーク",
     "cat_tools": "ツール",
     "cat_utilities": "ユーティリティ",
-    "cat_general": "一般"
+    "cat_general": "一般",
+    "widget_crash_notice": "プラグイン '{name}' はビューの読み込み中にクラッシュしたため無効化されました。"
   }
 }

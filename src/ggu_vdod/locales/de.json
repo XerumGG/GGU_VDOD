@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Medien-Downloader & Konverter",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "Fügen Sie einen oder mehrere Video-Links unten ein (einer pro Zeile)"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "Route: {label}",
     "route_batch_all": "{label} · {count}/{count} Dateien bereit",
     "route_batch_partial": "{label} · {routable}/{total} Dateien bereit",
-    "route_none_selected": "Keine Konvertierungsroute von .{src} nach .{dst}"
+    "route_none_selected": "Keine Konvertierungsroute von .{src} nach .{dst}",
+    "optional_dep_missing": "{dep} wird für diesen Konvertierungspfad benötigt.",
+    "optional_dep_install_btn": "{dep} installieren",
+    "optional_dep_installing": "{dep} wird installiert...",
+    "optional_dep_installed": "{dep} installiert und bereit.",
+    "optional_dep_failed": "Installation von {dep} fehlgeschlagen: {error}"
   },
   "history": {
     "title": "Lokaler Download-Verlauf",
@@ -623,7 +628,8 @@
     "dialog_title": "Befehlspalette",
     "search_placeholder": "Befehl, Preset oder Design eingeben…",
     "footer_hint": "Hoch/Runter navigieren  |  Enter ausführen  |  Esc schließen",
-    "result_count": "{count} Befehl(e)"
+    "result_count": "{count} Befehl(e)",
+    "category_plugin": "Plugin"
   },
   "power": {
     "dialog_title": "Geplante Energieaktion",
@@ -830,6 +836,7 @@
     "cat_network": "Netzwerk",
     "cat_tools": "Werkzeuge",
     "cat_utilities": "Dienstprogramme",
-    "cat_general": "Allgemein"
+    "cat_general": "Allgemein",
+    "widget_crash_notice": "Das Plugin '{name}' ist beim Laden der Ansicht abgestürzt und wurde deaktiviert."
   }
 }

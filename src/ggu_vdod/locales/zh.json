@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - 媒体下载与转换器",
-    "dev_build": "#164 Development build : v0.5.4",
+    "dev_build": "#165 Development build : v0.5.5",
     "subtitle": "在下方粘贴一个或多个视频链接（每行一个）"
   },
   "nav": {
@@ -424,7 +424,12 @@
     "route_preview_prefix": "路径: {label}",
     "route_batch_all": "{label} · {count}/{count} 个文件就绪",
     "route_batch_partial": "{label} · {routable}/{total} 个文件就绪",
-    "route_none_selected": "没有从 .{src} 到 .{dst} 的转换路径"
+    "route_none_selected": "没有从 .{src} 到 .{dst} 的转换路径",
+    "optional_dep_missing": "此转换路径需要 {dep}。",
+    "optional_dep_install_btn": "安装 {dep}",
+    "optional_dep_installing": "正在安装 {dep}...",
+    "optional_dep_installed": "{dep} 已安装并就绪。",
+    "optional_dep_failed": "安装 {dep} 失败：{error}"
   },
   "history": {
     "title": "本地下载历史记录",
@@ -623,7 +628,8 @@
     "dialog_title": "命令面板",
     "search_placeholder": "输入命令、预设或主题…",
     "footer_hint": "上/下 导航  |  Enter 执行  |  Esc 关闭",
-    "result_count": "{count} 条命令"
+    "result_count": "{count} 条命令",
+    "category_plugin": "插件"
   },
   "power": {
     "dialog_title": "计划电源操作",
@@ -830,6 +836,7 @@
     "cat_network": "网络",
     "cat_tools": "工具",
     "cat_utilities": "实用工具",
-    "cat_general": "通用"
+    "cat_general": "通用",
+    "widget_crash_notice": "插件 '{name}' 在加载视图时崩溃并已被禁用。"
   }
 }
