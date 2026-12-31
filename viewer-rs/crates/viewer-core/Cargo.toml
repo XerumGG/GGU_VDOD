@@ -19,6 +19,7 @@ image_dds = { version = "0.7", default-features = false, features = ["ddsfile"] 
 jxl-oxide = "0.12"
 kamadak-exif = "0.5"
 ktx2 = "0.3"
+libloading = "0.8"
 png = "0.17"
 psd = "0.3"
 rayon = "1"

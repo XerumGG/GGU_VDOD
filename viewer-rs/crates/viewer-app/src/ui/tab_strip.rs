@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, stack, text, text_input, tooltip, Space,
+    button, column, container, mouse_area, row, scrollable, text, text_input, tooltip, Space,
 };
 use iced::{Background, Border, Color, Element, Length, Shadow};
 use viewer_core::TabId;
@@ -12,11 +12,39 @@ use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
 use crate::message::Message;
 use crate::state::{
-    compute_tab_strip_available_width, compute_visible_tab_window, fuzzy_match_tab, TabEntry,
+    compute_tab_strip_available_width, compute_visible_tab_window, fuzzy_match_tab,
+    guess_video_format_from_extension, TabEntry,
 };
-use crate::theme::{rgb8, with_alpha, ViewerTheme};
+use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 
 pub const TITLEBAR_HEIGHT: f32 = 34.0;
+pub const TAB_SEARCH_PANEL_WIDTH: f32 = 300.0;
+
+/// Compute the label for an inactive tab so compressed tabs show meaningful filename stems
+/// (e.g. `02_01...`) instead of repeating `"MP4"` / `"PNG"`, and fall back to icon-only pips
+/// strictly below `48.0px`.
+pub fn inactive_tab_label(entry: &TabEntry, tab_width: f32) -> Option<String> {
+    if tab_width < 48.0 {
+        return None;
+    }
+    let stem = if entry.is_new_tab {
+        entry.meta.title.as_str()
+    } else {
+        entry
+            .meta
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(entry.meta.title.as_str())
+    };
+    if tab_width >= 56.0 {
+        let max_chars = ((tab_width - 30.0) / 7.0).floor().max(4.0) as usize;
+        Some(truncate_title(stem, max_chars))
+    } else {
+        Some(truncate_title(stem, 4))
+    }
+}
 
 /// Frameless 34px top Chrome-style tab strip (ZERO URL/address bar).
 #[allow(clippy::too_many_arguments)]
@@ -76,18 +104,8 @@ pub fn view_tab_strip<'a>(
         } else {
             win.inactive_tab_width
         };
-        let is_compact = !is_active && win.is_compact;
-        let is_pip = !is_active && win.is_pip;
 
-        let tab_el = build_single_tab(
-            entry,
-            is_active,
-            is_hovered,
-            width,
-            is_compact,
-            is_pip,
-            theme,
-        );
+        let tab_el = build_single_tab(entry, is_active, is_hovered, width, theme);
         tab_row_items.push(tab_el);
 
         // Subtle vertical separator between adjacent inactive tabs
@@ -139,7 +157,7 @@ pub fn view_tab_strip<'a>(
     // Tab count badge when many tabs are open (> 20)
     let left_group: Element<'a, Message> = if tabs.len() > 20 {
         let badge = container(
-            text(ltr_isolate(&format!("{}", tabs.len())))
+            ui_text(ltr_isolate(&format!("{}", tabs.len())))
                 .size(11)
                 .wrapping(text::Wrapping::None)
                 .color(theme.text_muted),
@@ -250,8 +268,6 @@ fn build_single_tab<'a>(
     is_active: bool,
     is_hovered: bool,
     width: f32,
-    is_compact: bool,
-    is_pip: bool,
     theme: ViewerTheme,
 ) -> Element<'a, Message> {
     let tab_id = entry.meta.id;
@@ -265,11 +281,14 @@ fn build_single_tab<'a>(
 
     let tab_icon = if entry.is_new_tab {
         icons::icon(icons::PLUS, 12.0, icon_color)
+    } else if entry.is_video() {
+        icons::icon(icons::VIDEO, 12.0, icon_color)
     } else {
         icons::icon(icons::IMAGE, 12.0, icon_color)
     };
 
-    let show_close = !is_pip && (is_active || is_hovered);
+    let is_pip = !is_active && width < 48.0;
+    let show_close = is_active || (!is_pip && is_hovered && width >= 68.0);
 
     let inner: Element<'a, Message> = if is_pip {
         container(tab_icon)
@@ -280,34 +299,35 @@ fn build_single_tab<'a>(
         let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(3);
         items.push(tab_icon.into());
 
-        if !is_compact {
-            let title_text = truncate_title(&entry.meta.title, ((width - 48.0) / 7.0).max(4.0) as usize);
+        if is_active {
+            let max_chars = ((width - 48.0) / 7.0).max(4.0) as usize;
+            let title_text = truncate_title(&entry.meta.title, max_chars);
             items.push(
-                text(ltr_isolate(&title_text))
-                    .size(12)
-                    .wrapping(text::Wrapping::None)
-                    .color(if is_active {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    })
-                    .width(Length::Fill)
-                    .into(),
+                container(
+                    ui_text(ltr_isolate(&title_text))
+                        .size(12)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_primary),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(18.0))
+                .align_y(Vertical::Center)
+                .clip(true)
+                .into(),
             );
-        } else {
-            let ext = entry.ext_badge();
-            let short = truncate_title(&ext, 4);
+        } else if let Some(stem_label) = inactive_tab_label(entry, width) {
             items.push(
-                text(ltr_isolate(&short))
-                    .size(10)
-                    .wrapping(text::Wrapping::None)
-                    .color(if is_active {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    })
-                    .width(Length::Fill)
-                    .into(),
+                container(
+                    ui_text(ltr_isolate(&stem_label))
+                        .size(11)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(18.0))
+                .align_y(Vertical::Center)
+                .clip(true)
+                .into(),
             );
         }
 
@@ -328,7 +348,7 @@ fn build_single_tab<'a>(
         row(items)
             .spacing(5)
             .align_y(Vertical::Center)
-            .padding([0, 7])
+            .padding([0, 6])
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -358,7 +378,8 @@ fn build_single_tab<'a>(
         container(inner)
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_y(Vertical::Center),
+            .align_y(Vertical::Center)
+            .clip(true),
     ]
     .width(Length::Fixed(width))
     .height(Length::Fixed(30.0));
@@ -393,10 +414,10 @@ fn build_single_tab<'a>(
         .on_exit(Message::HoverTab(None));
 
     // Show clean themed tooltip with `filename (WxH)` on compressed tabs
-    if is_compact || is_pip {
+    if !is_active && width < 140.0 {
         let tip_label = entry.tooltip_label();
         let tip_card = container(
-            text(tip_label)
+            ui_text(tip_label)
                 .size(11)
                 .wrapping(text::Wrapping::None)
                 .color(theme.text_primary),
@@ -476,8 +497,9 @@ fn window_control_btn<'a>(
     .into()
 }
 
-/// Floating Tab Search & Overview popup supporting fuzzy filtering across 1,000+ tabs.
-pub fn view_tab_search_popup<'a>(
+/// Live side-docked Tab Search & Overview panel (300px, left in LTR / right in Arabic RTL)
+/// supporting fuzzy filtering across 1,000+ tabs alongside live playing video with zero blackout.
+pub fn view_tab_search_panel<'a>(
     tabs: &'a [TabEntry],
     active_tab: Option<TabId>,
     query: &'a str,
@@ -493,18 +515,19 @@ pub fn view_tab_search_popup<'a>(
 
     let header = row![
         icons::icon(icons::SEARCH, 14.0, theme.accent),
-        text(format!(
+        ui_text(format!(
             "{} ({})",
             i18n.t("tab_search_title"),
             ltr_isolate(&format!("{total_matches} / {}", tabs.len()))
         ))
         .size(13)
+        .wrapping(text::Wrapping::None)
         .color(theme.text_primary)
         .width(Length::Fill),
         button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
             .padding(4)
             .style(move |_t, status| theme.icon_button_style(false, false, status))
-            .on_press(Message::ToggleTabSearch),
+            .on_press(Message::CloseTabSearch),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -512,42 +535,45 @@ pub fn view_tab_search_popup<'a>(
     let search_input = text_input(i18n.t("tab_search_placeholder"), query)
         .on_input(Message::TabSearchQueryChanged)
         .padding([6, 10])
-        .size(13)
+        .size(12)
         .style(move |_t, status| theme.text_input_style(status));
 
     // Bulk tab actions
-    let mut actions = row![
-        button(text(i18n.t("close_filtered")).size(11))
-            .padding([4, 8])
+    let mut actions_top = row![
+        button(ui_text(i18n.t("close_filtered")).size(10))
+            .padding([4, 6])
             .style(move |_t, status| theme.secondary_button_style(status))
             .on_press(Message::CloseFilteredTabs),
-        button(text(i18n.t("close_all")).size(11))
-            .padding([4, 8])
+        button(ui_text(i18n.t("close_all")).size(10))
+            .padding([4, 6])
             .style(move |_t, status| theme.secondary_button_style(status))
             .on_press(Message::CloseAllTabs),
     ]
-    .spacing(6);
+    .spacing(4);
 
     if let Some(active_id) = active_tab {
-        actions = actions.push(
-            button(text(i18n.t("close_others")).size(11))
-                .padding([4, 8])
+        actions_top = actions_top.push(
+            button(ui_text(i18n.t("close_others")).size(10))
+                .padding([4, 6])
                 .style(move |_t, status| theme.secondary_button_style(status))
                 .on_press(Message::CloseOtherTabs(active_id)),
         );
     }
+
+    let mut actions_col: Vec<Element<'a, Message>> = vec![actions_top.into()];
     if can_reopen {
-        actions = actions.push(
-            button(text(i18n.t("reopen_closed")).size(11))
+        actions_col.push(
+            button(ui_text(i18n.t("reopen_closed")).size(10))
                 .padding([4, 8])
                 .style(move |_t, status| theme.secondary_button_style(status))
-                .on_press(Message::ReopenClosedTab),
+                .on_press(Message::ReopenClosedTab)
+                .into(),
         );
     }
 
-    // Cap rendered list items to 100 for instant responsiveness even with 1,000+ tabs
+    // Cap rendered list items to 120 for instant responsiveness even with 1,000+ tabs
     let mut list_items: Vec<Element<'a, Message>> = Vec::new();
-    for entry in matches.into_iter().take(100) {
+    for entry in matches.into_iter().take(120) {
         let is_active = Some(entry.meta.id) == active_tab;
         let tid = entry.meta.id;
         let ext_badge = entry.ext_badge();
@@ -556,6 +582,8 @@ pub fn view_tab_search_popup<'a>(
             icons::icon(
                 if entry.is_new_tab {
                     icons::PLUS
+                } else if entry.is_video() {
+                    icons::VIDEO
                 } else {
                     icons::IMAGE
                 },
@@ -566,8 +594,9 @@ pub fn view_tab_search_popup<'a>(
                     theme.text_muted
                 }
             ),
-            text(ltr_isolate(&truncate_title(&entry.meta.title, 34)))
+            ui_text(ltr_isolate(&truncate_title(&entry.meta.title, 26)))
                 .size(12)
+                .wrapping(text::Wrapping::None)
                 .color(if is_active {
                     theme.text_primary
                 } else {
@@ -575,11 +604,12 @@ pub fn view_tab_search_popup<'a>(
                 })
                 .width(Length::Fill),
             container(
-                text(ltr_isolate(&ext_badge))
-                    .size(10)
+                ui_text(ltr_isolate(&ext_badge))
+                    .size(9)
+                    .wrapping(text::Wrapping::None)
                     .color(theme.text_muted)
             )
-            .padding([1, 5])
+            .padding([1, 4])
             .style(move |_t| container::Style {
                 background: Some(Background::Color(theme.surface_bg)),
                 border: Border {
@@ -594,13 +624,13 @@ pub fn view_tab_search_popup<'a>(
                 .style(move |_t, status| theme.icon_button_style(false, false, status))
                 .on_press(Message::CloseTab(tid)),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Vertical::Center);
 
         list_items.push(
             button(item_row)
                 .width(Length::Fill)
-                .padding([5, 8])
+                .padding([5, 6])
                 .style(move |_t, status| theme.icon_button_style(is_active, false, status))
                 .on_press(Message::SelectTab(tid))
                 .into(),
@@ -608,51 +638,25 @@ pub fn view_tab_search_popup<'a>(
     }
 
     let list_view = scrollable(column(list_items).spacing(2))
-        .height(Length::Fixed(280.0))
+        .height(Length::Fill)
         .width(Length::Fill);
 
-    let panel = container(
-        column![header, search_input, actions, list_view]
-            .spacing(8)
-            .padding(12),
-    )
-    .width(Length::Fixed(380.0))
-    .style(move |_t| container::Style {
-        background: Some(Background::Color(theme.tab_active_bg)),
-        border: Border {
-            color: theme.border,
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        shadow: Shadow {
-            color: with_alpha(rgb8(0, 0, 0), 0.55),
-            offset: iced::Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
-        text_color: Some(theme.text_primary),
-    });
-
-    let backdrop = mouse_area(
-        container(Space::new(Length::Fill, Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(Message::CloseTabSearch);
-
-    // Swallow clicks inside the popup card itself so they don't dismiss the popup
-    let popup_layer = container(mouse_area(panel).on_press(Message::Noop))
-        .padding([6, 10])
+    container(
+        column![
+            header,
+            search_input,
+            column(actions_col).spacing(4),
+            list_view,
+        ]
+        .spacing(8)
+        .padding(10)
         .width(Length::Fill)
-        .align_x(if i18n.is_rtl() {
-            Horizontal::Right
-        } else {
-            Horizontal::Left
-        });
-
-    stack![backdrop, popup_layer]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(TAB_SEARCH_PANEL_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
 }
 
 /// Decluttered New Tab (`+`) centered drop-zone view with Open Files / Open Folder and Recent Files.
@@ -664,7 +668,7 @@ pub fn view_new_tab<'a>(
     let open_files_btn = button(
         row![
             icons::icon(icons::IMAGE, 15.0, rgb8(255, 255, 255)),
-            text(i18n.t("open_files")).size(13),
+            ui_text(i18n.t("open_files")).size(13),
         ]
         .spacing(8)
         .align_y(Vertical::Center),
@@ -676,7 +680,7 @@ pub fn view_new_tab<'a>(
     let open_folder_btn = button(
         row![
             icons::icon(icons::FOLDER, 15.0, theme.text_primary),
-            text(i18n.t("open_folder")).size(13),
+            ui_text(i18n.t("open_folder")).size(13),
         ]
         .spacing(8)
         .align_y(Vertical::Center),
@@ -698,10 +702,10 @@ pub fn view_new_tab<'a>(
                     },
                     ..Default::default()
                 }),
-            text(i18n.t("drop_zone_title"))
+            ui_text(i18n.t("drop_zone_title"))
                 .size(20)
                 .color(theme.text_primary),
-            text(i18n.t("drop_zone_subtitle"))
+            ui_text(i18n.t("drop_zone_subtitle"))
                 .size(13)
                 .color(theme.text_muted),
             row![open_files_btn, open_folder_btn]
@@ -724,14 +728,14 @@ pub fn view_new_tab<'a>(
     });
 
     let recent_section: Element<'a, Message> = if recent_files.is_empty() {
-        text(i18n.t("no_recent_files"))
+        ui_text(i18n.t("no_recent_files"))
             .size(12)
             .color(theme.text_muted)
             .into()
     } else {
         let mut items: Vec<Element<'a, Message>> = Vec::new();
         items.push(
-            text(i18n.t("recent_files"))
+            ui_text(i18n.t("recent_files"))
                 .size(12)
                 .color(theme.text_muted)
                 .into(),
@@ -745,13 +749,18 @@ pub fn view_new_tab<'a>(
             let path_display = p.to_string_lossy().into_owned();
             let path_clone = p.clone();
 
+            let recent_icon = if guess_video_format_from_extension(p).is_some() {
+                icons::VIDEO
+            } else {
+                icons::IMAGE
+            };
             let row_content = row![
-                icons::icon(icons::IMAGE, 13.0, theme.accent),
-                text(ltr_isolate(&truncate_title(&label, 22)))
+                icons::icon(recent_icon, 13.0, theme.accent),
+                ui_text(ltr_isolate(&truncate_title(&label, 22)))
                     .size(12)
                     .wrapping(text::Wrapping::None)
                     .color(theme.text_primary),
-                text(ltr_isolate(&truncate_path(&path_display, 38)))
+                ui_text(ltr_isolate(&truncate_path(&path_display, 38)))
                     .size(11)
                     .wrapping(text::Wrapping::None)
                     .color(theme.text_muted)
@@ -791,10 +800,13 @@ pub fn view_new_tab<'a>(
 
 fn truncate_title(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
-    if count <= max_chars || max_chars <= 2 {
+    if count <= max_chars {
         return s.to_string();
     }
-    let prefix: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let prefix: String = s.chars().take(max_chars - 3).collect();
     format!("{prefix}...")
 }
 
@@ -808,4 +820,35 @@ fn truncate_path(s: &str, max_chars: usize) -> String {
         .skip(count.saturating_sub(max_chars.saturating_sub(3)))
         .collect();
     format!("...{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inactive_tab_label_shows_filename_stem_and_pips_below_48px() {
+        let entry = TabEntry::new_media(TabId(1), PathBuf::from("02_01_battle_scene.mp4"));
+        assert_eq!(inactive_tab_label(&entry, 34.0), None);
+        assert_eq!(inactive_tab_label(&entry, 47.9), None);
+
+        let stem = inactive_tab_label(&entry, 86.0).expect("stem at 86px");
+        assert!(stem.starts_with("02_01"), "unexpected stem: {stem}");
+        assert_ne!(stem.to_ascii_uppercase(), "MP4");
+
+        // Strict max_chars bound prevents 2-line overflow on narrow tabs
+        for max_chars in 1..=20 {
+            let t = truncate_title("02_01_very_long_battle_scene_name", max_chars);
+            assert!(
+                t.chars().count() <= max_chars,
+                "truncate_title exceeded max_chars={max_chars}: '{t}'"
+            );
+        }
+
+        // CJK filename stem truncates safely on UTF-8 char boundaries within budget
+        let cjk = TabEntry::new_media(TabId(2), PathBuf::from("测试视频文件_01.mp4"));
+        let cjk_stem = inactive_tab_label(&cjk, 72.0).expect("cjk stem");
+        assert!(cjk_stem.starts_with("测试"));
+        assert!(cjk_stem.chars().count() <= 6);
+    }
 }

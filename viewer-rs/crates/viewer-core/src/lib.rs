@@ -12,6 +12,7 @@ pub mod error;
 pub mod inspect;
 pub mod ops;
 pub mod sniff;
+pub mod video;
 
 pub use buffer::{DecodedImage, FrameData, PageMeta, PixelBuffer, PixelSample};
 pub use cache::{
@@ -31,4 +32,13 @@ pub use inspect::{
 pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
-pub use sniff::{sniff_bytes, sniff_file, ImageFormat, SniffResult, SNIFF_HEADER_BYTES};
+pub use sniff::{
+    sniff_bytes, sniff_file, ContainerKind, ImageFormat, SniffResult, VideoFormat,
+    SNIFF_HEADER_BYTES,
+};
+pub use video::{
+    build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,
+    discover_mpv_path_in, AudioEqPreset, DeinterlaceMode, MpvEngine, MpvEventKind,
+    VideoAspectMode, VideoChapter, VideoEqState, VideoLoopMode, VideoMediaInfo, VideoTabState,
+    VideoTrackInfo, AUDIO_EQ_FREQUENCIES,
+};

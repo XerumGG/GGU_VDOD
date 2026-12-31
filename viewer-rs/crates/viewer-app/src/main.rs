@@ -16,14 +16,15 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::event;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::time;
-use iced::widget::{column, container, row, stack, text};
+use iced::widget::{column, container, row, stack, text_input, Space};
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
-    apply_transforms, compute_histogram, compute_sha256, encode_jpeg, encode_png, encode_webp,
-    extract_metadata, extract_palette, BackdropMode, CropRect, DecodeOptions,
-    DecodeScheduler, DecodedImageCache, Histogram, ImageMetadata, PaletteSwatch, PixelSample,
-    TabId, TabMeta, ViewerError,
+    apply_transforms, compute_histogram, compute_sha256, discover_mpv_path, encode_jpeg,
+    encode_png, encode_webp, extract_metadata, extract_palette, BackdropMode, CropRect,
+    DecodeOptions, DecodeScheduler, DecodedImageCache, Histogram, ImageMetadata, MpvEngine,
+    MpvEventKind, PaletteSwatch, PixelSample, TabId, TabMeta, VideoLoopMode, VideoTabState,
+    ViewerError,
 };
 
 use crate::cli::CliArgs;
@@ -32,21 +33,33 @@ use crate::ipc::{
     current_user_pipe_name, send_open_in_converter_async, start_pipe_server,
     try_forward_to_existing, IpcMessage,
 };
-use crate::message::{CompareMode, Message, PlaybackSpeed};
+use crate::message::{CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::{
     active_pixel_buffer, compute_fit_zoom, compute_tab_strip_available_width,
-    compute_visible_tab_window, effective_image_size, expand_input_paths, fuzzy_match_tab,
-    Sha256State, TabEntry, SUPPORTED_IMAGE_EXTENSIONS,
+    compute_visible_tab_window, effective_image_size, expand_input_paths, format_timecode,
+    fuzzy_match_tab, parse_timecode, Sha256State, TabEntry, SUPPORTED_MEDIA_EXTENSIONS,
+    VIDEO_EXTENSIONS,
 };
-use crate::theme::{rgb8, with_alpha, ViewerTheme};
+use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::context_bar::{
-    view_animation_pill, view_context_bar, view_magick_banner, CONTEXT_BAR_HEIGHT,
+    view_animation_pill, view_context_bar, view_libmpv_banner, view_magick_banner,
+    view_video_context_bar, CONTEXT_BAR_HEIGHT,
 };
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
-use crate::ui::inspector::{view_inspector, INSPECTOR_WIDTH};
-use crate::ui::tab_strip::{
-    view_new_tab, view_tab_search_popup, view_tab_strip, TITLEBAR_HEIGHT,
+use crate::ui::inspector::{
+    jump_to_time_input_id, view_inspector, view_video_drawer, INSPECTOR_WIDTH,
 };
+use crate::ui::native_menu::{
+    apply_win32_menu_theme, show_video_native_menu, NativeMenuAction, VideoMenuKind,
+};
+use crate::ui::tab_strip::{
+    view_new_tab, view_tab_search_panel, view_tab_strip, TITLEBAR_HEIGHT,
+};
+use crate::ui::video_host::{
+    compute_video_host_rect, is_subtitle_extension, should_show_video_host, VideoHostEvent,
+    VideoHostWindow,
+};
+use crate::ui::video_transport::view_video_transport;
 
 fn main() -> iced::Result {
     let cli = CliArgs::parse_env();
@@ -73,6 +86,7 @@ fn main() -> iced::Result {
         size: Size::new(1280.0, 820.0),
         min_size: Some(Size::new(640.0, 420.0)),
         decorations: false,
+        transparent: false,
         resizable: true,
         ..Default::default()
     })
@@ -102,12 +116,14 @@ struct Sha256Output {
 struct ViewerApp {
     window_id: Option<window::Id>,
     window_size: (f32, f32),
+    scale_factor: f32,
     is_maximized: bool,
     last_drag_click: Option<Instant>,
 
     theme: ViewerTheme,
     i18n: I18n,
     magick_path: Option<PathBuf>,
+    mpv_path: Option<PathBuf>,
     ameba_ipc: Option<String>,
 
     tabs: Vec<TabEntry>,
@@ -124,6 +140,19 @@ struct ViewerApp {
     active_decoded: Option<(TabId, Arc<viewer_core::DecodedImage>)>,
     ref_decoded: Option<(TabId, Arc<viewer_core::DecodedImage>)>,
     scheduler: DecodeScheduler,
+
+    // Video engine & Win32 child HWND host (single shared engine for 1,000+ tab safety)
+    parent_hwnd: Option<isize>,
+    video_host: Option<VideoHostWindow>,
+    video_host_rx: Option<mpsc::Receiver<VideoHostEvent>>,
+    mpv_engine: Option<MpvEngine>,
+    mpv_loaded_tab: Option<TabId>,
+    mpv_banner_dismissed: bool,
+    video_drawer_tab: VideoDrawerTab,
+    jump_to_time_input: String,
+    video_show_remaining: bool,
+    video_timeline_hover: Option<(f64, String)>,
+    last_mpv_poll: Instant,
 
     // UI toggles
     fullscreen_canvas: bool,
@@ -180,12 +209,14 @@ impl ViewerApp {
         let mut app = Self {
             window_id: None,
             window_size: (1280.0, 820.0),
+            scale_factor: 1.0,
             is_maximized: false,
             last_drag_click: None,
 
             theme,
             i18n,
             magick_path: cli.resolved_magick_path(),
+            mpv_path: cli.resolved_mpv_path(),
             ameba_ipc: cli.ameba_ipc,
 
             tabs: Vec::new(),
@@ -202,6 +233,18 @@ impl ViewerApp {
             active_decoded: None,
             ref_decoded: None,
             scheduler: DecodeScheduler::new(),
+
+            parent_hwnd: None,
+            video_host: None,
+            video_host_rx: None,
+            mpv_engine: None,
+            mpv_loaded_tab: None,
+            mpv_banner_dismissed: false,
+            video_drawer_tab: VideoDrawerTab::Info,
+            jump_to_time_input: String::new(),
+            video_show_remaining: false,
+            video_timeline_hover: None,
+            last_mpv_poll: Instant::now(),
 
             fullscreen_canvas: false,
             inspector_open: false,
@@ -338,7 +381,7 @@ impl ViewerApp {
             }
 
             let id = self.alloc_tab_id();
-            let entry = TabEntry::new_image(id, path.clone());
+            let entry = TabEntry::new_media(id, path.clone());
             self.tabs.push(entry);
             self.record_recent(path);
             if first_opened.is_none() {
@@ -361,6 +404,8 @@ impl ViewerApp {
         let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
             return;
         };
+        self.snapshot_and_pause_current_video(Some(id));
+
         self.active_tab = Some(id);
         self.cache.set_active_tab(Some(id));
         self.active_decoded = self.cache.get(id).map(|img| (id, img));
@@ -368,8 +413,278 @@ impl ViewerApp {
         self.crop_mode = false;
         self.draft_crop = None;
         self.magick_banner_dismissed = false;
+        self.mpv_banner_dismissed = false;
+        self.video_timeline_hover = None;
         self.ensure_tab_visible_in_strip(idx);
-        self.schedule_active_window();
+
+        if self.tabs[idx].is_video() {
+            self.activate_video_tab(id);
+        } else {
+            self.schedule_active_window();
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn snapshot_and_pause_current_video(&mut self, next_tab: Option<TabId>) {
+        let Some(loaded_id) = self.mpv_loaded_tab else {
+            return;
+        };
+        if next_tab == Some(loaded_id) {
+            return;
+        }
+        if let Some(engine) = self.mpv_engine.as_ref() {
+            if let Some(prev) = self.tabs.iter_mut().find(|t| t.meta.id == loaded_id) {
+                if prev.is_video() {
+                    let vstate = prev.meta.video_state_mut();
+                    engine.snapshot_state(vstate);
+                }
+            }
+            let _ = engine.stop_and_clear();
+        }
+        self.mpv_loaded_tab = None;
+    }
+
+    fn desired_video_host_rect(&self) -> crate::ui::video_host::PhysicalRect {
+        let show_banner = self.active_entry().is_some_and(|e| {
+            (e.needs_magick && !self.magick_banner_dismissed)
+                || (e.needs_libmpv && !self.mpv_banner_dismissed)
+        });
+        let top_banner_h = if show_banner { 48.0 } else { 0.0 };
+        compute_video_host_rect(
+            self.window_size.0,
+            self.window_size.1,
+            self.scale_factor,
+            self.fullscreen_canvas,
+            !self.fullscreen_canvas,
+            self.tab_search_open,
+            self.inspector_open,
+            self.i18n.is_rtl(),
+            top_banner_h,
+        )
+    }
+
+    fn ensure_video_host_and_engine(&mut self) -> Result<(), ViewerError> {
+        let rect = self.desired_video_host_rect();
+        if self.video_host.is_none() {
+            let Some(parent) = self.parent_hwnd else {
+                // Parent HWND will resolve shortly via run_with_handle; wait cleanly
+                return Ok(());
+            };
+            match VideoHostWindow::create(parent) {
+                Ok((mut host, rx)) => {
+                    // Size & show child HWND at exact non-zero rect BEFORE libmpv creates its swapchain!
+                    host.force_rect_and_show(rect);
+                    self.video_host = Some(host);
+                    self.video_host_rx = Some(rx);
+                }
+                Err(e) => {
+                    return Err(ViewerError::DecodeError(e));
+                }
+            }
+        } else if let Some(host) = self.video_host.as_mut() {
+            host.force_rect_and_show(rect);
+        }
+
+        if self.mpv_engine.is_none() {
+            let Some(host) = self.video_host.as_ref() else {
+                return Ok(());
+            };
+            let engine = MpvEngine::open_discovered(
+                self.mpv_path.as_deref(),
+                Some(host.hwnd() as i64),
+            )?;
+            self.mpv_engine = Some(engine);
+        }
+        Ok(())
+    }
+
+    fn activate_video_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_video() {
+            return;
+        }
+
+        if let Err(err) = self.ensure_video_host_and_engine() {
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.needs_libmpv = matches!(
+                    &err,
+                    ViewerError::NeedsOptionalBackend(b) if b == "libmpv"
+                );
+                entry.error = Some(err.to_string());
+            }
+            self.sync_video_host_layout();
+            return;
+        }
+
+        // Force exact non-zero child HWND size & SW_SHOWNA BEFORE load_file on every video tab switch!
+        let rect = self.desired_video_host_rect();
+        if let Some(host) = self.video_host.as_mut() {
+            host.force_rect_and_show(rect);
+        }
+
+        let Some(engine) = self.mpv_engine.as_ref() else {
+            // Parent HWND not ready yet; ParentHwndResolved will call activate_video_tab
+            return;
+        };
+
+        let path = self.tabs[idx].meta.path.clone();
+        let vstate = self.tabs[idx]
+            .meta
+            .video_state()
+            .cloned()
+            .unwrap_or_default();
+
+        match engine.load_file(&path, &vstate) {
+            Ok(()) => {
+                self.mpv_loaded_tab = Some(id);
+                let info = engine.poll_media_info();
+                if let Some(entry) = self.tabs.get_mut(idx) {
+                    entry.error = None;
+                    entry.needs_libmpv = false;
+                    if info.width > 0 && info.height > 0 {
+                        entry.dimensions = Some((info.width, info.height));
+                    }
+                    entry.video_info = Some(info);
+                }
+            }
+            Err(err) => {
+                if let Some(entry) = self.tabs.get_mut(idx) {
+                    entry.error = Some(err.to_string());
+                }
+            }
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn sync_video_host_layout(&mut self) {
+        let (active_is_video, needs_libmpv, has_error) = match self.active_entry() {
+            Some(e) => (e.is_video(), e.needs_libmpv, e.error.is_some()),
+            None => (false, false, false),
+        };
+
+        let engine_ready = self.mpv_engine.is_some() && self.mpv_loaded_tab == self.active_tab;
+        let visible = should_show_video_host(active_is_video, engine_ready, needs_libmpv, has_error);
+        let rect = self.desired_video_host_rect();
+
+        if let Some(host) = self.video_host.as_mut() {
+            host.set_rect(rect);
+            host.set_visible(visible);
+        }
+    }
+
+    fn apply_native_menu_action(&mut self, action: NativeMenuAction) -> Task<Message> {
+        match action {
+            NativeMenuAction::TogglePause => self.update(Message::VideoTogglePause),
+            NativeMenuAction::PrevTab => self.update(Message::CycleTab(-1)),
+            NativeMenuAction::NextTab => self.update(Message::CycleTab(1)),
+            NativeMenuAction::SetSpeed(spd) => self.update(Message::VideoSetSpeed(spd)),
+            NativeMenuAction::SelectAudioTrack(tr) => {
+                self.update(Message::VideoSelectAudioTrack(tr))
+            }
+            NativeMenuAction::SelectSubTrack(tr) => self.update(Message::VideoSelectSubTrack(tr)),
+            NativeMenuAction::LoadExternalSub => self.update(Message::VideoLoadExternalSub),
+            NativeMenuAction::SetAspect(mode) => self.update(Message::VideoSetAspect(mode)),
+            NativeMenuAction::SetDeinterlace(mode) => {
+                self.update(Message::VideoSetDeinterlace(mode))
+            }
+            NativeMenuAction::RotateCw => self.update(Message::VideoRotateCw),
+            NativeMenuAction::FlipH => self.update(Message::VideoFlipH),
+            NativeMenuAction::FlipV => self.update(Message::VideoFlipV),
+            NativeMenuAction::TakeSnapshot => self.update(Message::VideoSnapshot),
+            NativeMenuAction::AbSetA => {
+                self.with_active_video_mut(|v, eng| {
+                    v.ab_a = Some(v.position_sec);
+                    if let Some(b) = v.ab_b {
+                        if b > v.position_sec + 0.05 {
+                            v.loop_mode = VideoLoopMode::Ab;
+                        } else {
+                            v.ab_b = None;
+                        }
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(v.loop_mode, v.ab_a, v.ab_b);
+                    }
+                });
+                Task::none()
+            }
+            NativeMenuAction::AbSetB => {
+                self.with_active_video_mut(|v, eng| {
+                    let b = v.position_sec;
+                    if let Some(a) = v.ab_a {
+                        if b > a + 0.05 {
+                            v.ab_b = Some(b);
+                        } else {
+                            v.ab_a = Some(b);
+                            v.ab_b = Some(a);
+                        }
+                        v.loop_mode = VideoLoopMode::Ab;
+                    } else {
+                        v.ab_a = Some(0.0);
+                        v.ab_b = Some(b);
+                        v.loop_mode = VideoLoopMode::Ab;
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(v.loop_mode, v.ab_a, v.ab_b);
+                    }
+                });
+                Task::none()
+            }
+            NativeMenuAction::AbClear => {
+                self.with_active_video_mut(|v, eng| {
+                    v.ab_a = None;
+                    v.ab_b = None;
+                    if v.loop_mode == VideoLoopMode::Ab {
+                        v.loop_mode = VideoLoopMode::Off;
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(v.loop_mode, v.ab_a, v.ab_b);
+                    }
+                });
+                Task::none()
+            }
+            NativeMenuAction::OpenEffects => self.update(Message::VideoOpenEffectsDrawer),
+            NativeMenuAction::ToggleInspector => self.update(Message::VideoOpenInspectorDrawer),
+            NativeMenuAction::ToggleFullscreen => self.update(Message::ToggleFullscreenCanvas),
+        }
+    }
+
+    fn load_external_subtitle_path(&mut self, sub_path: PathBuf) {
+        let Some(entry) = self.active_entry_mut() else {
+            return;
+        };
+        if !entry.is_video() {
+            return;
+        }
+        let vstate = entry.meta.video_state_mut();
+        if !vstate.external_subs.contains(&sub_path) {
+            vstate.external_subs.push(sub_path.clone());
+        }
+        if let Some(engine) = self.mpv_engine.as_ref() {
+            if engine.add_external_sub(&sub_path).is_ok() {
+                let info = engine.poll_media_info();
+                if let Some(entry) = self.active_entry_mut() {
+                    entry.video_info = Some(info);
+                }
+                self.show_toast(self.i18n.t("video_sub_loaded").to_string());
+            }
+        }
+    }
+
+    fn with_active_video_mut(
+        &mut self,
+        f: impl FnOnce(&mut VideoTabState, Option<&MpvEngine>),
+    ) {
+        let Some(idx) = self.active_index() else {
+            return;
+        };
+        if !self.tabs[idx].is_video() {
+            return;
+        }
+        let engine = self.mpv_engine.as_ref();
+        let vstate = self.tabs[idx].meta.video_state_mut();
+        f(vstate, engine);
     }
 
     fn ensure_tab_visible_in_strip(&mut self, idx: usize) {
@@ -415,6 +730,9 @@ impl ViewerApp {
         let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
             return;
         };
+        if self.mpv_loaded_tab == Some(id) {
+            self.snapshot_and_pause_current_video(None);
+        }
         let removed = self.tabs.remove(idx);
         if !removed.is_new_tab {
             self.closed_stack.push(removed.meta);
@@ -602,6 +920,7 @@ impl ViewerApp {
         if let Some(theme_path) = msg.theme_json.as_deref() {
             if !theme_path.is_empty() {
                 self.theme = ViewerTheme::load_from_path(Path::new(theme_path));
+                apply_win32_menu_theme(self.theme);
             }
         }
         if let Some(locale) = msg.locale.as_deref() {
@@ -621,6 +940,14 @@ impl ViewerApp {
         } else if !self.magick_path.as_ref().is_some_and(|p| p.exists()) {
             self.magick_path = viewer_core::discover_magick_path();
         }
+        if let Some(mpv) = msg.mpv_path.as_deref() {
+            if !mpv.is_empty() {
+                self.mpv_path = discover_mpv_path(Some(Path::new(mpv)));
+            }
+        } else if !self.mpv_path.as_ref().is_some_and(|p| p.exists()) {
+            self.mpv_path = discover_mpv_path(None);
+        }
+
         if let Some(ameba_pipe) = msg.ameba_ipc {
             if !ameba_pipe.is_empty() {
                 self.ameba_ipc = Some(ameba_pipe);
@@ -644,14 +971,45 @@ impl ViewerApp {
             Message::WindowIdResolved(id) => {
                 self.window_id = id;
                 if let Some(wid) = id {
-                    return window::get_maximized(wid).map(Message::WindowMaximizedChanged);
+                    return Task::batch([
+                        window::get_maximized(wid).map(Message::WindowMaximizedChanged),
+                        window::get_scale_factor(wid).map(Message::ScaleFactorChanged),
+                        window::run_with_handle(wid, |handle| match handle.as_raw() {
+                            window::raw_window_handle::RawWindowHandle::Win32(win32) => {
+                                Some(win32.hwnd.get())
+                            }
+                            _ => None,
+                        })
+                        .map(Message::ParentHwndResolved),
+                    ]);
                 }
             }
             Message::WindowMaximizedChanged(max) => {
                 self.is_maximized = max;
+                self.sync_video_host_layout();
+            }
+            Message::ScaleFactorChanged(sf) => {
+                if sf.is_finite() && sf > 0.25 {
+                    self.scale_factor = sf;
+                    self.sync_video_host_layout();
+                }
+            }
+            Message::ParentHwndResolved(hwnd) => {
+                self.parent_hwnd = hwnd;
+                apply_win32_menu_theme(self.theme);
+                if let Some(active_id) = self.active_tab {
+                    if self.active_entry().is_some_and(TabEntry::is_video) {
+                        self.activate_video_tab(active_id);
+                    }
+                }
+                self.sync_video_host_layout();
             }
             Message::WindowResized(w, h) => {
                 self.window_size = (w, h);
+                self.sync_video_host_layout();
+                if let Some(wid) = self.window_id {
+                    return window::get_scale_factor(wid).map(Message::ScaleFactorChanged);
+                }
             }
             Message::WindowDrag => {
                 let now = Instant::now();
@@ -688,7 +1046,13 @@ impl ViewerApp {
                 return window::get_latest().and_then(window::close);
             }
             Message::FileDropped(path) => {
-                self.open_paths(&[path]);
+                if self.active_entry().is_some_and(TabEntry::is_video)
+                    && is_subtitle_extension(&path)
+                {
+                    self.load_external_subtitle_path(path);
+                } else {
+                    self.open_paths(&[path]);
+                }
             }
 
             // Tab management
@@ -766,20 +1130,22 @@ impl ViewerApp {
                 if !self.tab_search_open {
                     self.tab_search_query.clear();
                 }
+                self.sync_video_host_layout();
             }
             Message::CloseTabSearch => {
                 self.tab_search_open = false;
                 self.tab_search_query.clear();
+                self.sync_video_host_layout();
             }
             Message::TabSearchQueryChanged(q) => {
                 self.tab_search_query = q;
             }
-            Message::Noop => {}
 
             // File dialogs
             Message::OpenFilesDialog => {
                 if let Some(files) = rfd::FileDialog::new()
-                    .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
+                    .add_filter("Images & Videos", SUPPORTED_MEDIA_EXTENSIONS)
+                    .add_filter("Videos", VIDEO_EXTENSIONS)
                     .add_filter("All Files", &["*"])
                     .pick_files()
                 {
@@ -865,9 +1231,11 @@ impl ViewerApp {
             }
             Message::ToggleFullscreenCanvas => {
                 self.fullscreen_canvas = !self.fullscreen_canvas;
+                self.sync_video_host_layout();
             }
             Message::ToggleInspector => {
                 self.inspector_open = !self.inspector_open;
+                self.sync_video_host_layout();
             }
 
             // A/B Compare
@@ -1114,6 +1482,508 @@ impl ViewerApp {
             }
             Message::DismissMagickBanner => {
                 self.magick_banner_dismissed = true;
+                self.sync_video_host_layout();
+            }
+            Message::RetryActiveTabMpv => {
+                self.mpv_path = discover_mpv_path(self.mpv_path.as_deref());
+                self.mpv_banner_dismissed = false;
+                self.mpv_engine = None;
+                self.mpv_loaded_tab = None;
+                if let Some(active_id) = self.active_tab {
+                    if let Some(entry) = self.active_entry_mut() {
+                        entry.error = None;
+                        entry.needs_libmpv = false;
+                    }
+                    self.activate_video_tab(active_id);
+                }
+                self.sync_video_host_layout();
+            }
+            Message::DismissMpvBanner => {
+                self.mpv_banner_dismissed = true;
+                self.sync_video_host_layout();
+            }
+
+            // Video playback & VLC-parity controls
+            Message::VideoTogglePause => {
+                self.with_active_video_mut(|v, eng| {
+                    v.paused = !v.paused;
+                    if let Some(e) = eng {
+                        let _ = e.set_paused(v.paused);
+                    }
+                });
+            }
+            Message::VideoSeekAbsolute(sec) => {
+                self.with_active_video_mut(|v, eng| {
+                    let target = if v.duration_sec > 0.0 {
+                        sec.clamp(0.0, v.duration_sec)
+                    } else {
+                        sec.max(0.0)
+                    };
+                    v.position_sec = target;
+                    if let Some(e) = eng {
+                        let _ = e.seek_absolute(target);
+                    }
+                });
+            }
+            Message::VideoSeekRelative(delta) => {
+                self.with_active_video_mut(|v, eng| {
+                    let target = (v.position_sec + delta).max(0.0);
+                    v.position_sec = if v.duration_sec > 0.0 {
+                        target.min(v.duration_sec)
+                    } else {
+                        target
+                    };
+                    if let Some(e) = eng {
+                        let _ = e.seek_relative(delta);
+                    }
+                });
+            }
+            Message::VideoFrameStep => {
+                self.with_active_video_mut(|v, eng| {
+                    v.paused = true;
+                    if let Some(e) = eng {
+                        let _ = e.frame_step();
+                    }
+                });
+            }
+            Message::VideoFrameBackStep => {
+                self.with_active_video_mut(|v, eng| {
+                    v.paused = true;
+                    if let Some(e) = eng {
+                        let _ = e.frame_back_step();
+                    }
+                });
+            }
+            Message::VideoSetSpeed(spd) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_speed(spd);
+                    if let Some(e) = eng {
+                        let _ = e.set_speed(v.speed);
+                    }
+                });
+            }
+            Message::VideoSetVolume(vol) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_volume(vol);
+                    if v.volume > 0.0 && v.muted {
+                        v.muted = false;
+                        if let Some(e) = eng {
+                            let _ = e.set_muted(false);
+                        }
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_volume(v.volume);
+                    }
+                });
+            }
+            Message::VideoAdjustVolume(delta) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_volume(v.volume + delta);
+                    if let Some(e) = eng {
+                        let _ = e.set_volume(v.volume);
+                    }
+                });
+            }
+            Message::VideoToggleMute => {
+                self.with_active_video_mut(|v, eng| {
+                    v.muted = !v.muted;
+                    if let Some(e) = eng {
+                        let _ = e.set_muted(v.muted);
+                    }
+                });
+            }
+            Message::VideoCycleLoop => {
+                self.with_active_video_mut(|v, eng| {
+                    v.loop_mode = match v.loop_mode {
+                        VideoLoopMode::Off => VideoLoopMode::One,
+                        VideoLoopMode::One => {
+                            if v.ab_a.is_some() && v.ab_b.is_some() {
+                                VideoLoopMode::Ab
+                            } else {
+                                VideoLoopMode::Off
+                            }
+                        }
+                        VideoLoopMode::Ab => VideoLoopMode::Off,
+                    };
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(v.loop_mode, v.ab_a, v.ab_b);
+                    }
+                });
+            }
+            Message::VideoToggleAbLoop => {
+                self.with_active_video_mut(|v, eng| {
+                    match (v.ab_a, v.ab_b) {
+                        (None, _) => {
+                            v.ab_a = Some(v.position_sec);
+                            v.ab_b = None;
+                        }
+                        (Some(a), None) => {
+                            let b = v.position_sec;
+                            if b > a + 0.05 {
+                                v.ab_b = Some(b);
+                                v.loop_mode = VideoLoopMode::Ab;
+                            } else {
+                                v.ab_a = Some(b);
+                                v.ab_b = Some(a);
+                                v.loop_mode = VideoLoopMode::Ab;
+                            }
+                        }
+                        (Some(_), Some(_)) => {
+                            v.ab_a = None;
+                            v.ab_b = None;
+                            if v.loop_mode == VideoLoopMode::Ab {
+                                v.loop_mode = VideoLoopMode::Off;
+                            }
+                        }
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(v.loop_mode, v.ab_a, v.ab_b);
+                    }
+                });
+            }
+            Message::VideoSelectAudioTrack(track) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.audio_track = track;
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_track(track);
+                    }
+                });
+            }
+            Message::VideoSelectSubTrack(track) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.sub_track = track;
+                    if let Some(e) = eng {
+                        let _ = e.set_sub_track(track);
+                    }
+                });
+            }
+            Message::VideoLoadExternalSub => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub", "sup"])
+                    .pick_file()
+                {
+                    self.load_external_subtitle_path(path);
+                }
+            }
+            Message::VideoSetAspect(mode) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.aspect_override = mode;
+                    if let Some(e) = eng {
+                        let _ = e.set_aspect(mode);
+                    }
+                });
+            }
+            Message::VideoSetDeinterlace(mode) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.deinterlace = mode;
+                    if let Some(e) = eng {
+                        let _ = e.set_deinterlace(mode);
+                    }
+                });
+            }
+            Message::VideoRotateCw => {
+                self.with_active_video_mut(|v, eng| {
+                    v.rotate_cw();
+                    if let Some(e) = eng {
+                        let _ = e.set_geometry(v.rotate_deg, v.flip_h, v.flip_v, v.video_zoom);
+                    }
+                });
+            }
+            Message::VideoRotateCcw => {
+                self.with_active_video_mut(|v, eng| {
+                    v.rotate_ccw();
+                    if let Some(e) = eng {
+                        let _ = e.set_geometry(v.rotate_deg, v.flip_h, v.flip_v, v.video_zoom);
+                    }
+                });
+            }
+            Message::VideoFlipH => {
+                self.with_active_video_mut(|v, eng| {
+                    v.flip_h = !v.flip_h;
+                    if let Some(e) = eng {
+                        let _ = e.set_geometry(v.rotate_deg, v.flip_h, v.flip_v, v.video_zoom);
+                    }
+                });
+            }
+            Message::VideoFlipV => {
+                self.with_active_video_mut(|v, eng| {
+                    v.flip_v = !v.flip_v;
+                    if let Some(e) = eng {
+                        let _ = e.set_geometry(v.rotate_deg, v.flip_h, v.flip_v, v.video_zoom);
+                    }
+                });
+            }
+            Message::VideoSetZoom(z) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_video_zoom(z);
+                    if let Some(e) = eng {
+                        let _ = e.set_geometry(v.rotate_deg, v.flip_h, v.flip_v, v.video_zoom);
+                    }
+                });
+            }
+            Message::VideoResetGeometry => {
+                self.with_active_video_mut(|v, eng| {
+                    v.rotate_deg = 0;
+                    v.flip_h = false;
+                    v.flip_v = false;
+                    v.video_zoom = 1.0;
+                    v.aspect_override = viewer_core::VideoAspectMode::Auto;
+                    if let Some(e) = eng {
+                        let _ = e.set_aspect(v.aspect_override);
+                        let _ = e.set_geometry(0, false, false, 1.0);
+                    }
+                });
+            }
+            Message::VideoSetEqBrightness(val) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.brightness = val.clamp(-100, 100);
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoSetEqContrast(val) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.contrast = val.clamp(-100, 100);
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoSetEqSaturation(val) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.saturation = val.clamp(-100, 100);
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoSetEqGamma(val) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.gamma = val.clamp(-100, 100);
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoSetEqHue(val) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.hue = val.clamp(-100, 100);
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoResetEq => {
+                self.with_active_video_mut(|v, eng| {
+                    v.eq.reset();
+                    if let Some(e) = eng {
+                        let _ = e.set_video_eq(&v.eq);
+                    }
+                });
+            }
+            Message::VideoAdjustAudioDelay(delta_ms) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_audio_delay_ms(v.audio_delay_ms + delta_ms);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_delay_ms(v.audio_delay_ms);
+                    }
+                });
+            }
+            Message::VideoResetAudioDelay => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_audio_delay_ms(0);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_delay_ms(0);
+                    }
+                });
+            }
+            Message::VideoAdjustSubDelay(delta_ms) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_sub_delay_ms(v.sub_delay_ms + delta_ms);
+                    if let Some(e) = eng {
+                        let _ = e.set_sub_delay_ms(v.sub_delay_ms);
+                    }
+                });
+            }
+            Message::VideoResetSubDelay => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_sub_delay_ms(0);
+                    if let Some(e) = eng {
+                        let _ = e.set_sub_delay_ms(0);
+                    }
+                });
+            }
+            Message::VideoSetSubScale(scale) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_sub_scale(scale);
+                    if let Some(e) = eng {
+                        let _ = e.set_sub_scale(v.sub_scale);
+                    }
+                });
+            }
+            Message::VideoSetAudioEqBand(idx, db) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.set_audio_eq_band(idx, db);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_eq(&v.audio_eq_bands);
+                    }
+                });
+            }
+            Message::VideoApplyAudioEqPreset(preset) => {
+                self.with_active_video_mut(|v, eng| {
+                    v.apply_audio_eq_preset(preset);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_eq(&v.audio_eq_bands);
+                    }
+                });
+            }
+            Message::VideoTogglePitchCorrection => {
+                self.with_active_video_mut(|v, eng| {
+                    v.pitch_correction = !v.pitch_correction;
+                    if let Some(e) = eng {
+                        let _ = e.set_pitch_correction(v.pitch_correction);
+                    }
+                });
+            }
+            Message::VideoSnapshot => {
+                if let (Some(entry), Some(engine)) = (self.active_entry(), self.mpv_engine.as_ref())
+                {
+                    if entry.is_video() {
+                        let stem = entry
+                            .meta
+                            .path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("snapshot");
+                        let ts = entry
+                            .meta
+                            .video_state()
+                            .map(|v| format_timecode(v.position_sec).replace(':', "-"))
+                            .unwrap_or_else(|| "00-00-00".to_string());
+                        let suggested = format!("{stem}_{ts}.png");
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name(&suggested)
+                            .add_filter("PNG Image", &["png"])
+                            .save_file()
+                        {
+                            if engine.screenshot_to_file(&dest).is_ok() {
+                                self.show_toast(self.i18n.t("video_snapshot_saved").to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Message::VideoSelectDrawerTab(tab) => {
+                self.video_drawer_tab = tab;
+            }
+            Message::VideoOpenEffectsDrawer => {
+                if self.inspector_open && self.video_drawer_tab == VideoDrawerTab::EffectsSync {
+                    self.inspector_open = false;
+                } else {
+                    self.video_drawer_tab = VideoDrawerTab::EffectsSync;
+                    self.inspector_open = true;
+                }
+                self.sync_video_host_layout();
+            }
+            Message::VideoOpenInspectorDrawer => {
+                if self.inspector_open
+                    && matches!(
+                        self.video_drawer_tab,
+                        VideoDrawerTab::Info | VideoDrawerTab::Chapters
+                    )
+                {
+                    self.inspector_open = false;
+                } else {
+                    self.video_drawer_tab = VideoDrawerTab::Info;
+                    self.inspector_open = true;
+                }
+                self.sync_video_host_layout();
+            }
+            Message::VideoOpenMenu(kind) => {
+                if let (Some(parent), Some(entry)) = (self.parent_hwnd, self.active_entry()) {
+                    if let Some(vstate) = entry.meta.video_state().cloned() {
+                        let info = entry.video_info.clone();
+                        if let Some(action) = show_video_native_menu(
+                            kind,
+                            parent,
+                            &vstate,
+                            info.as_ref(),
+                            self.theme,
+                            &self.i18n,
+                        ) {
+                            return self.apply_native_menu_action(action);
+                        }
+                    }
+                }
+            }
+            Message::VideoToggleRemainingTime => {
+                self.video_show_remaining = !self.video_show_remaining;
+            }
+            Message::VideoJumpChapter(idx) => {
+                let target = self
+                    .active_entry()
+                    .and_then(|e| e.video_info.as_ref())
+                    .and_then(|m| m.chapters.get(idx))
+                    .map(|c| c.time_sec);
+                if let Some(ts) = target {
+                    return self.update(Message::VideoSeekAbsolute(ts));
+                }
+            }
+            Message::VideoStepChapter(delta) => {
+                let target = self.active_entry().and_then(|e| {
+                    let chapters = &e.video_info.as_ref()?.chapters;
+                    if chapters.is_empty() {
+                        return None;
+                    }
+                    let pos = e.meta.video_state()?.position_sec;
+                    let cur_idx = chapters
+                        .iter()
+                        .rposition(|c| c.time_sec <= pos + 1.0)
+                        .unwrap_or(0);
+                    let next_idx = (cur_idx as isize + delta)
+                        .clamp(0, chapters.len().saturating_sub(1) as isize)
+                        as usize;
+                    Some(chapters[next_idx].time_sec)
+                });
+                if let Some(ts) = target {
+                    return self.update(Message::VideoSeekAbsolute(ts));
+                }
+            }
+            Message::VideoAddBookmark => {
+                self.with_active_video_mut(|v, _eng| {
+                    let label = format!("Bookmark {}", v.bookmarks.len() + 1);
+                    v.add_bookmark(v.position_sec, label);
+                });
+            }
+            Message::VideoDeleteBookmark(idx) => {
+                self.with_active_video_mut(|v, _eng| {
+                    if idx < v.bookmarks.len() {
+                        v.bookmarks.remove(idx);
+                    }
+                });
+            }
+            Message::VideoFocusJumpToTime => {
+                self.video_drawer_tab = VideoDrawerTab::Chapters;
+                self.inspector_open = true;
+                self.jump_to_time_input = self
+                    .active_entry()
+                    .and_then(|e| e.meta.video_state())
+                    .map(|v| format_timecode(v.position_sec))
+                    .unwrap_or_default();
+                self.sync_video_host_layout();
+                return text_input::focus(jump_to_time_input_id());
+            }
+            Message::VideoJumpInputChanged(s) => {
+                self.jump_to_time_input = s;
+            }
+            Message::VideoJumpSubmit => {
+                if let Some(sec) = parse_timecode(&self.jump_to_time_input) {
+                    return self.update(Message::VideoSeekAbsolute(sec));
+                }
+            }
+            Message::VideoTimelineHover(hover) => {
+                self.video_timeline_hover = hover;
             }
 
             // Outbound AMEBA IPC
@@ -1229,7 +2099,80 @@ impl ViewerApp {
                     }
                 }
 
-                // 5. Advance animated playback frame
+                // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~100ms)
+                let host_events: Vec<VideoHostEvent> = self
+                    .video_host_rx
+                    .as_ref()
+                    .map(|rx| rx.try_iter().collect())
+                    .unwrap_or_default();
+                for hev in host_events {
+                    match hev {
+                        VideoHostEvent::TogglePause => {
+                            let _ = self.update(Message::VideoTogglePause);
+                        }
+                        VideoHostEvent::ToggleFullscreen => {
+                            let _ = self.update(Message::ToggleFullscreenCanvas);
+                        }
+                        VideoHostEvent::AdjustVolume(delta) => {
+                            let _ = self.update(Message::VideoAdjustVolume(delta));
+                        }
+                        VideoHostEvent::ContextMenu => {
+                            let _ = self.update(Message::VideoOpenMenu(VideoMenuKind::Context));
+                        }
+                        VideoHostEvent::FilesDropped(paths) => {
+                            let mut media_paths = Vec::new();
+                            for p in paths {
+                                if is_subtitle_extension(&p) {
+                                    self.load_external_subtitle_path(p);
+                                } else {
+                                    media_paths.push(p);
+                                }
+                            }
+                            if !media_paths.is_empty() {
+                                self.open_paths(&media_paths);
+                            }
+                        }
+                    }
+                }
+
+                if self.last_mpv_poll.elapsed() >= Duration::from_millis(100) {
+                    self.last_mpv_poll = Instant::now();
+                    if let (Some(loaded_id), Some(engine)) =
+                        (self.mpv_loaded_tab, self.mpv_engine.as_ref())
+                    {
+                        let events = engine.drain_events();
+                        let mut refresh_info = events.iter().any(|ev| {
+                            matches!(ev, MpvEventKind::FileLoaded | MpvEventKind::VideoReconfig)
+                        });
+                        let (pos, dur, paused, _eof) = engine.poll_playback_snapshot();
+                        if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == loaded_id) {
+                            if entry.is_video() {
+                                let vstate = entry.meta.video_state_mut();
+                                vstate.position_sec = pos;
+                                if dur > 0.0 {
+                                    vstate.duration_sec = dur;
+                                }
+                                vstate.paused = paused;
+                            }
+                            if entry.video_info.as_ref().is_none_or(|m| m.width == 0) && dur > 0.0 {
+                                refresh_info = true;
+                            }
+                        }
+                        if refresh_info {
+                            let info = engine.poll_media_info();
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == loaded_id)
+                            {
+                                if info.width > 0 && info.height > 0 {
+                                    entry.dimensions = Some((info.width, info.height));
+                                }
+                                entry.video_info = Some(info);
+                            }
+                        }
+                    }
+                }
+
+                // 6. Advance animated image playback frame
                 if self.anim_playing {
                     if let Some(active_id) = self.active_tab {
                         if let Some(decoded) = self.cache.get(active_id) {
@@ -1276,6 +2219,7 @@ impl ViewerApp {
     fn handle_key_pressed(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
         let ctrl = mods.command();
         let shift = mods.shift();
+        let is_video = self.active_entry().is_some_and(TabEntry::is_video);
 
         match key {
             Key::Named(Named::Tab) => {
@@ -1286,27 +2230,40 @@ impl ViewerApp {
             }
             Key::Named(Named::Escape) => {
                 if self.tab_search_open {
-                    self.tab_search_open = false;
-                    self.tab_search_query.clear();
+                    return self.update(Message::CloseTabSearch);
                 } else if self.crop_mode {
                     self.crop_mode = false;
                     self.draft_crop = None;
                 } else if self.fullscreen_canvas {
-                    self.fullscreen_canvas = false;
+                    return self.update(Message::ToggleFullscreenCanvas);
                 }
             }
             Key::Named(Named::Space) => {
-                if self.compare_mode == CompareMode::Blink {
+                if is_video {
+                    return self.update(Message::VideoTogglePause);
+                } else if self.compare_mode == CompareMode::Blink {
                     self.blink_show_ref = true;
                 } else {
                     return self.update(Message::ToggleAnimationPlay);
                 }
             }
             Key::Named(Named::ArrowLeft) => {
+                if is_video {
+                    return self.update(Message::VideoSeekRelative(-5.0));
+                }
                 return self.update(Message::StepFrame(-1));
             }
             Key::Named(Named::ArrowRight) => {
+                if is_video {
+                    return self.update(Message::VideoSeekRelative(5.0));
+                }
                 return self.update(Message::StepFrame(1));
+            }
+            Key::Named(Named::ArrowUp) if is_video => {
+                return self.update(Message::VideoAdjustVolume(5.0));
+            }
+            Key::Named(Named::ArrowDown) if is_video => {
+                return self.update(Message::VideoAdjustVolume(-5.0));
             }
             Key::Character(ref ch) => match ch.as_str().to_ascii_lowercase().as_str() {
                 "w" if ctrl => {
@@ -1324,13 +2281,19 @@ impl ViewerApp {
                     return self.update(Message::OpenFilesDialog);
                 }
                 "s" if ctrl => {
+                    if is_video {
+                        return self.update(Message::VideoSnapshot);
+                    }
                     return self.update(Message::SaveCopyAs);
                 }
-                "c" if ctrl => {
+                "c" if ctrl && !is_video => {
                     return self.update(Message::CopyImageToClipboard);
                 }
                 "k" if ctrl => {
                     return self.update(Message::ToggleTabSearch);
+                }
+                "g" if ctrl && is_video => {
+                    return self.update(Message::VideoFocusJumpToTime);
                 }
                 "f" if !ctrl => {
                     return self.update(Message::ToggleFullscreenCanvas);
@@ -1338,13 +2301,34 @@ impl ViewerApp {
                 "i" if !ctrl => {
                     return self.update(Message::ToggleInspector);
                 }
-                "r" if !ctrl => {
+                "m" if !ctrl && is_video => {
+                    return self.update(Message::VideoToggleMute);
+                }
+                "," if !ctrl && is_video => {
+                    return self.update(Message::VideoFrameBackStep);
+                }
+                "." if !ctrl && is_video => {
+                    return self.update(Message::VideoFrameStep);
+                }
+                "j" if !ctrl && is_video => {
+                    return self.update(Message::VideoAdjustAudioDelay(-50));
+                }
+                "k" if !ctrl && is_video => {
+                    return self.update(Message::VideoAdjustAudioDelay(50));
+                }
+                "g" if !ctrl && is_video => {
+                    return self.update(Message::VideoAdjustSubDelay(-50));
+                }
+                "h" if !ctrl && is_video => {
+                    return self.update(Message::VideoAdjustSubDelay(50));
+                }
+                "r" if !ctrl && !is_video => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" => {
+                "0" if !is_video => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" => {
+                "1" if !is_video => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -1373,36 +2357,167 @@ impl ViewerApp {
 
         let mut root_col: Vec<Element<'_, Message>> = vec![tab_bar];
 
-        // Context-sensitive bar (hidden on New Tab or in edge-to-edge Canvas Focus mode)
+        // Context-sensitive bar (morphs between Image mode and Video mode; hidden in fullscreen)
         if let Some(entry) = active_entry {
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                let bar = view_context_bar(
-                    entry,
-                    active_decoded.map(|a| a.as_ref()),
-                    self.reference_tab.is_some(),
-                    self.reference_tab == Some(entry.meta.id),
-                    self.compare_mode,
-                    self.crop_mode,
-                    self.draft_crop,
-                    self.inspector_open,
-                    self.ameba_ipc.is_some(),
-                    self.theme,
-                    &self.i18n,
-                );
-                root_col.push(bar);
+                if entry.is_video() {
+                    if let Some(vstate) = entry.meta.video_state() {
+                        root_col.push(view_video_context_bar(
+                            vstate,
+                            self.inspector_open,
+                            self.video_drawer_tab,
+                            self.ameba_ipc.is_some(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    let bar = view_context_bar(
+                        entry,
+                        active_decoded.map(|a| a.as_ref()),
+                        self.reference_tab.is_some(),
+                        self.reference_tab == Some(entry.meta.id),
+                        self.compare_mode,
+                        self.crop_mode,
+                        self.draft_crop,
+                        self.inspector_open,
+                        self.ameba_ipc.is_some(),
+                        self.theme,
+                        &self.i18n,
+                    );
+                    root_col.push(bar);
+                }
             }
 
-            // Optional ImageMagick Layer B notice banner
+            // Optional Layer B engine banners (ImageMagick / libmpv)
             if entry.needs_magick && !self.magick_banner_dismissed {
                 root_col.push(view_magick_banner(self.theme, &self.i18n));
             }
+            if entry.needs_libmpv && !self.mpv_banner_dismissed {
+                root_col.push(view_libmpv_banner(self.theme, &self.i18n));
+            }
         }
 
-        // Main workspace body (New Tab drop-zone OR GPU canvas + optional Inspector)
+        // Main workspace body (New Tab drop-zone OR Video host + transport OR Image GPU canvas)
         let body: Element<'_, Message> = match active_entry {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_video() => {
+                let vstate = entry.meta.video_state();
+                let video_surface: Element<'_, Message> = if let Some(err) = entry.error.as_deref() {
+                    container(
+                        column![
+                            icons::icon(icons::ALERT, 32.0, self.theme.danger),
+                            ui_text(self.i18n.t("decode_failed"))
+                                .size(16)
+                                .color(self.theme.text_primary),
+                            ui_text(ltr_isolate(err))
+                                .size(12)
+                                .color(self.theme.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_x(Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_t| self.theme.surface_style())
+                    .into()
+                } else {
+                    // Live zero-copy Win32 child HWND sits cleanly over this exact region
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| container::Style {
+                            background: Some(Background::Color(rgb8(0, 0, 0))),
+                            ..Default::default()
+                        })
+                        .into()
+                };
+
+                // Assemble side-docked Tab Search (300px) + live video + optional Right Drawer (320px)
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(vs)) = (self.inspector_open, vstate) {
+                        main_row.push(view_video_drawer(
+                            entry,
+                            vs,
+                            entry.video_info.as_ref(),
+                            self.video_drawer_tab,
+                            &self.jump_to_time_input,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(video_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(video_surface);
+                    if let (true, Some(vs)) = (self.inspector_open, vstate) {
+                        main_row.push(view_video_drawer(
+                            entry,
+                            vs,
+                            entry.video_info.as_ref(),
+                            self.video_drawer_tab,
+                            &self.jump_to_time_input,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+
+                let video_with_panels: Element<'_, Message> = row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+
+                if !self.fullscreen_canvas {
+                    if let Some(vs) = vstate {
+                        let chapters = entry
+                            .video_info
+                            .as_ref()
+                            .map(|m| m.chapters.as_slice())
+                            .unwrap_or(&[]);
+                        let transport = view_video_transport(
+                            vs,
+                            chapters,
+                            self.video_show_remaining,
+                            self.video_timeline_hover.as_ref(),
+                            self.theme,
+                            &self.i18n,
+                        );
+                        column![video_with_panels, transport]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    } else {
+                        video_with_panels
+                    }
+                } else {
+                    video_with_panels
+                }
             }
             Some(entry) => {
                 let canvas_area: Element<'_, Message> = if let Some(decoded) = active_decoded {
@@ -1452,7 +2567,7 @@ impl ViewerApp {
                     stack(layers).width(Length::Fill).height(Length::Fill).into()
                 } else if entry.loading {
                     container(
-                        text(self.i18n.t("loading_image"))
+                        ui_text(self.i18n.t("loading_image"))
                             .size(14)
                             .color(self.theme.text_muted),
                     )
@@ -1470,10 +2585,10 @@ impl ViewerApp {
                     container(
                         column![
                             icons::icon(icons::ALERT, 32.0, self.theme.danger),
-                            text(self.i18n.t("decode_failed"))
+                            ui_text(self.i18n.t("decode_failed"))
                                 .size(16)
                                 .color(self.theme.text_primary),
-                            text(ltr_isolate(err_msg))
+                            ui_text(ltr_isolate(err_msg))
                                 .size(12)
                                 .color(self.theme.text_muted),
                         ]
@@ -1488,50 +2603,92 @@ impl ViewerApp {
                     .into()
                 };
 
-                if self.inspector_open {
-                    let drawer = view_inspector(
-                        entry,
-                        self.hover_sample,
-                        self.copied_swatch.map(|(i, _)| i),
-                        &self.metadata_search,
-                        self.theme,
-                        &self.i18n,
-                    );
-                    if self.i18n.is_rtl() {
-                        row![drawer, canvas_area]
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .into()
-                    } else {
-                        row![canvas_area, drawer]
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .into()
+                let mut img_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if self.inspector_open {
+                        img_row.push(view_inspector(
+                            entry,
+                            self.hover_sample,
+                            self.copied_swatch.map(|(i, _)| i),
+                            &self.metadata_search,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    img_row.push(canvas_area);
+                    if self.tab_search_open {
+                        img_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
                     }
                 } else {
-                    canvas_area
+                    if self.tab_search_open {
+                        img_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    img_row.push(canvas_area);
+                    if self.inspector_open {
+                        img_row.push(view_inspector(
+                            entry,
+                            self.hover_sample,
+                            self.copied_swatch.map(|(i, _)| i),
+                            &self.metadata_search,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
                 }
+                row(img_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             }
         };
 
-        // Overlay stack for Tab Search popup and Toast notification
-        let mut body_stack: Vec<Element<'_, Message>> = vec![body];
-
-        if self.tab_search_open {
-            body_stack.push(view_tab_search_popup(
+        // Overlay stack for New Tab side-docked Tab Search and Toast notification
+        let body_with_new_tab_search: Element<'_, Message> = if self.tab_search_open
+            && active_entry.is_none_or(|e| e.is_new_tab)
+        {
+            let search_panel = view_tab_search_panel(
                 &self.tabs,
                 self.active_tab,
                 &self.tab_search_query,
                 !self.closed_stack.is_empty(),
                 self.theme,
                 &self.i18n,
-            ));
-        }
+            );
+            if self.i18n.is_rtl() {
+                row![body, search_panel]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                row![search_panel, body]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+        } else {
+            body
+        };
+
+        let mut body_stack: Vec<Element<'_, Message>> = vec![body_with_new_tab_search];
 
         if let Some((toast_text, _)) = &self.toast {
             let theme = self.theme;
             let toast_el = container(
-                container(text(toast_text).size(12).color(rgb8(255, 255, 255)))
+                container(ui_text(toast_text).size(12).color(rgb8(255, 255, 255)))
                     .padding([7, 14])
                     .style(move |_t| container::Style {
                         background: Some(Background::Color(with_alpha(theme.accent, 0.92))),

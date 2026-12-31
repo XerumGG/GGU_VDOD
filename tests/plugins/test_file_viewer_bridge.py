@@ -132,7 +132,7 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert manifest.surface == "workspace_tab"
     assert manifest.entry == "main:Plugin"
     assert manifest.icon == "icon.svg"
-    assert manifest.optional_deps == {"imagemagick": ">=7.0"}
+    assert manifest.optional_deps == {"imagemagick": ">=7.0", "libmpv": ">=2026.0.0"}
     assert set(ALL_11_LOCALES).issubset(set(manifest.i18n.keys()))
 
     svg_text = icon_path.read_text(encoding="utf-8")
@@ -169,7 +169,7 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
             elif isinstance(node, ast.ImportFrom):
                 assert not (node.module or "").startswith("PySide6"), f"PySide6 import in {py_file}"
 
-    # Layer B bundled_deps_catalog.json includes imagemagick satisfying >=7.0
+    # Layer B bundled_deps_catalog.json includes imagemagick (>=7.0) and libmpv (>=2026.0.0)
     dep_catalog = DepCatalog(cache_dir=None, catalog_url=None)
     im_spec = dep_catalog.get("imagemagick")
     assert im_spec is not None
@@ -178,6 +178,15 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert satisfies(im_spec.version, ">=7.0")
     assert "magick" in im_spec.binaries
     assert im_spec.binaries["magick"].endswith(".exe")
+
+    mpv_spec = dep_catalog.get("libmpv")
+    assert mpv_spec is not None
+    assert mpv_spec.id == "libmpv"
+    assert mpv_spec.name == "libmpv"
+    assert satisfies(mpv_spec.version, ">=2026.0.0")
+    assert len(mpv_spec.sha256) == 64
+    assert mpv_spec.size_bytes > 0
+    assert mpv_spec.binaries.get("libmpv") == "libmpv-2.dll"
 
 
 # ---------------------------------------------------------------------------
@@ -224,14 +233,16 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
 
     theme_json = tmp_path / "theme.json"
     sample_a = tmp_path / "a.png"
-    sample_b = tmp_path / "b.webp"
+    sample_b = tmp_path / "b.mkv"
     magick_exe = tmp_path / "magick.exe"
+    mpv_dll = tmp_path / "libmpv-2.dll"
 
     payload = mod.build_ipc_payload(
         [sample_a, sample_b],
         theme_json=theme_json,
         locale="ar",
         magick_path=magick_exe,
+        mpv_path=mpv_dll,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert payload == {
@@ -240,6 +251,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "theme_json": str(theme_json),
         "locale": "ar",
         "magick_path": str(magick_exe),
+        "mpv_path": str(mpv_dll),
         "ameba_ipc": r"\\.\pipe\ameba_main",
     }
 
@@ -254,6 +266,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         theme_json=theme_json,
         locale="ja",
         magick_path=magick_exe,
+        mpv_path=mpv_dll,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert cli == [
@@ -264,6 +277,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "ja",
         "--magick-path",
         str(magick_exe),
+        "--mpv-path",
+        str(mpv_dll),
         "--ameba-ipc",
         r"\\.\pipe\ameba_main",
         str(sample_a),
@@ -444,16 +459,30 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
         extract="zip",
         binaries={"magick": "magick.exe", "imagemagick": "magick.exe"},
     )
+    mpv_zip, mpv_sha = _make_dep_zip({"libmpv-2.dll": b"fake-libmpv"})
+    mpv_spec = DepSpec(
+        id="libmpv",
+        name="libmpv",
+        version="2026.12.31",
+        update_policy="rolling",
+        url="https://mock.local/deps/libmpv.zip",
+        sha256=mpv_sha,
+        size_bytes=len(mpv_zip),
+        extract="zip",
+        binaries={"libmpv": "libmpv-2.dll"},
+    )
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == im_spec.url:
             return httpx.Response(200, content=im_zip, headers={"Content-Length": str(len(im_zip))})
+        if str(request.url) == mpv_spec.url:
+            return httpx.Response(200, content=mpv_zip, headers={"Content-Length": str(len(mpv_zip))})
         return httpx.Response(404)
 
     current_lang = {"code": "en"}
     dep_mgr = DependencyManager(
         base_dir=tmp_path / "deps",
-        catalog=DepCatalog.from_specs([im_spec]),
+        catalog=DepCatalog.from_specs([im_spec, mpv_spec]),
         transport=httpx.MockTransport(_handler),
     )
     plugins_root = tmp_path / "plugins_root"
@@ -473,9 +502,10 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             widget.show()
             qt_app.processEvents()
 
-            # Status ready and ImageMagick optional banner visible
+            # Status ready and both ImageMagick & libmpv optional banners visible
             assert str(viewer_exe) in widget.status_badge.text()
             assert not widget.magick_banner.isHidden()
+            assert not widget.mpv_banner.isHidden()
 
             # Verify all 11 locales render cleanly and Arabic enforces RTL
             for loc in ALL_11_LOCALES:
@@ -484,6 +514,8 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 qt_app.processEvents()
                 assert widget.launch_btn.text().strip()
                 assert widget.open_files_btn.text().strip()
+                assert widget.mpv_install_btn.text().strip()
+                assert widget.engines_status_label.text().strip()
                 if loc == "ar":
                     assert widget.layoutDirection() == Qt.LayoutDirection.RightToLeft
                 else:
@@ -499,8 +531,47 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 and widget.magick_banner.isHidden(),
                 timeout_s=6.0,
             )
+
+            # Trigger 1-click non-blocking optional Video Engine (libmpv) Layer B install
+            widget.mpv_install_btn.click()
+            assert _wait_until(
+                qt_app,
+                lambda: dep_mgr.is_installed("libmpv", ">=2026.0.0")
+                and widget.mpv_banner.isHidden(),
+                timeout_s=6.0,
+            )
             rec = host.get_record("ameba.file_viewer")
-            assert rec is not None and "imagemagick" in rec.active_optional_deps
+            assert rec is not None
+            assert "imagemagick" in rec.active_optional_deps
+            assert "libmpv" in rec.active_optional_deps
+
+            # Launching after libmpv install forwards --mpv-path on CLI and mpv_path in IPC
+            inst = host.get_active_instance("ameba.file_viewer")
+            assert inst is not None
+            sample_vid = tmp_path / "demo.mkv"
+            sample_vid.write_bytes(b"mkv")
+            expected_mpv = dep_mgr.get_binary("libmpv", "libmpv")
+            assert expected_mpv is not None
+            with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                    patch.object(sys.modules[inst.__class__.__module__], "send_named_pipe_message", return_value=False):
+                assert inst.open_path(sample_vid) is True
+                argv = mock_popen.call_args.args[0]
+                assert "--mpv-path" in argv
+                assert argv[argv.index("--mpv-path") + 1] == str(expected_mpv)
+                assert argv[-1] == str(sample_vid)
+
+            captured_ipc: list[dict] = []
+            with patch("subprocess.Popen") as mock_popen, \
+                    patch.object(
+                        sys.modules[inst.__class__.__module__],
+                        "send_named_pipe_message",
+                        side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                    ):
+                assert inst.open_path(sample_vid) is True
+                mock_popen.assert_not_called()
+                assert captured_ipc[0]["mpv_path"] == str(expected_mpv)
+                assert captured_ipc[0]["paths"] == [str(sample_vid)]
+
             widget.shutdown()
             widget.deleteLater()
             qt_app.processEvents()
@@ -538,37 +609,51 @@ def test_ecosystem_integration_and_hot_toggle_graceful_degradation(
         assert win.plugin_host.is_active("ameba.file_viewer") is True
         assert win.nav_rail.plugin_tab_button("ameba.file_viewer") is not None
 
-        # Create real sample output files for all 3 plugins
+        # Create real sample output files (including video containers!) for all 3 plugins
         dl_out = tmp_path / "downloaded_clip.mp4"
         dl_out.write_bytes(b"video")
-        conv_src = tmp_path / "input.png"
-        conv_src.write_bytes(b"png")
-        conv_out = tmp_path / "converted.webp"
-        conv_out.write_bytes(b"webp")
+        dl_mkv = tmp_path / "downloaded_movie.mkv"
+        dl_mkv.write_bytes(b"mkv")
+        conv_src = tmp_path / "input.mov"
+        conv_src.write_bytes(b"mov")
+        conv_out = tmp_path / "converted.webm"
+        conv_out.write_bytes(b"webm")
         img_out = tmp_path / "gallery_01.jpg"
         img_out.write_bytes(b"jpg")
 
-        # 1. Downloader completed queue row context menu
-        win._queue_reset([("Clip", "https://example.com/clip", "job-1")])
+        # 1. Downloader completed queue rows (MP4 & MKV video) context menu
+        win._queue_reset([
+            ("Clip", "https://example.com/clip", "job-1"),
+            ("Movie", "https://example.com/movie", "job-2"),
+        ])
         win._queue_set_status_by_row(0, "Completed", "completed")
+        win._queue_set_status_by_row(1, "Completed", "completed")
         win._on_item_finished(
             "https://example.com/clip",
             True,
             "video",
             {"title": "Clip", "output_dir": str(tmp_path), "final_file": str(dl_out)},
         )
+        win._on_item_finished(
+            "https://example.com/movie",
+            True,
+            "video",
+            {"title": "Movie", "output_dir": str(tmp_path), "final_file": str(dl_mkv)},
+        )
         dl_menu_active = win._build_queue_context_menu(0)
         assert "open_in_viewer" in dl_menu_active._queue_actions
         assert dl_menu_active._queue_actions["open_in_viewer"].isEnabled() is True
+        dl_menu_mkv = win._build_queue_context_menu(1)
+        assert dl_menu_mkv._queue_actions["open_in_viewer"].isEnabled() is True
 
-        # 2. Converter completed output toolbar button + context menu
+        # 2. Converter completed video output (.webm) toolbar button + context menu
         conv: ConverterWorkspaceWidget = win.converter_widget
         conv_job = ConversionJob(
             job_id="cjob-1",
             src_path=conv_src,
             dst_path=conv_out,
-            src_ext="PNG",
-            dst_ext="WEBP",
+            src_ext="MOV",
+            dst_ext="WEBM",
             status="completed",
         )
         conv._jobs_by_id[conv_job.job_id] = conv_job

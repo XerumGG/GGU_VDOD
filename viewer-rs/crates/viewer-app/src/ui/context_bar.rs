@@ -1,13 +1,17 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, pick_list, row, slider, text, Space};
 use iced::{Background, Border, Element, Length, Padding, Shadow};
-use viewer_core::{BackdropMode, ChannelMode, CropRect, DecodedImage, PixelBuffer, TonemapMode};
+use viewer_core::{
+    BackdropMode, ChannelMode, CropRect, DecodedImage, DeinterlaceMode, PixelBuffer, TonemapMode,
+    VideoAspectMode, VideoTabState,
+};
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
-use crate::message::{CompareMode, Message, PlaybackSpeed};
+use crate::message::{CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::TabEntry;
-use crate::theme::{rgb8, with_alpha, ViewerTheme};
+use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::native_menu::VideoMenuKind;
 
 pub const CONTEXT_BAR_HEIGHT: f32 = 36.0;
 
@@ -39,7 +43,7 @@ pub fn view_context_bar<'a>(
             Message::CanvasFit,
         ),
         pill_btn(None, i18n.t("zoom_100"), (meta.zoom - 1.0).abs() < 0.01, theme, Message::CanvasActualSize),
-        container(text(zoom_pct).size(11).color(theme.text_muted)).padding([0, 4]),
+        container(ui_text(zoom_pct).size(11).color(theme.text_muted)).padding([0, 4]),
         pill_btn(
             Some(icons::PIXEL_GRID),
             i18n.t("nearest_lock"),
@@ -148,7 +152,7 @@ pub fn view_context_bar<'a>(
         if let Some(rect) = draft_crop {
             edit_items.push(
                 container(
-                    text(format!("{} x {} px", rect.width, rect.height))
+                    ui_text(format!("{} x {} px", rect.width, rect.height))
                         .size(11)
                         .wrapping(text::Wrapping::None)
                         .color(theme.text_primary),
@@ -320,11 +324,11 @@ fn view_hdr_substrip<'a>(
     i18n: &'a I18n,
 ) -> Element<'a, Message> {
     let ev_control = row![
-        text(i18n.t("hdr_exposure")).size(11).color(theme.text_muted),
+        ui_text(i18n.t("hdr_exposure")).size(11).color(theme.text_muted),
         slider(-10.0_f32..=10.0_f32, exposure, Message::SetExposure)
             .step(0.1_f32)
             .width(Length::Fixed(120.0)),
-        text(ltr_isolate(&format!("{exposure:+.1}")))
+        ui_text(ltr_isolate(&format!("{exposure:+.1}")))
             .size(11)
             .color(theme.text_primary)
             .width(Length::Fixed(36.0)),
@@ -333,11 +337,11 @@ fn view_hdr_substrip<'a>(
     .align_y(Vertical::Center);
 
     let gamma_control = row![
-        text(i18n.t("hdr_gamma")).size(11).color(theme.text_muted),
+        ui_text(i18n.t("hdr_gamma")).size(11).color(theme.text_muted),
         slider(0.1_f32..=4.0_f32, gamma, Message::SetGamma)
             .step(0.05_f32)
             .width(Length::Fixed(100.0)),
-        text(ltr_isolate(&format!("{gamma:.2}")))
+        ui_text(ltr_isolate(&format!("{gamma:.2}")))
             .size(11)
             .color(theme.text_primary)
             .width(Length::Fixed(34.0)),
@@ -351,7 +355,7 @@ fn view_hdr_substrip<'a>(
         (TonemapMode::AgX, i18n.t("tonemap_srgb")),
         (TonemapMode::LinearClamp, i18n.t("tonemap_linear")),
     ];
-    let mut tm_items: Vec<Element<'a, Message>> = vec![text(i18n.t("hdr_tonemap"))
+    let mut tm_items: Vec<Element<'a, Message>> = vec![ui_text(i18n.t("hdr_tonemap"))
         .size(11)
         .color(theme.text_muted)
         .into()];
@@ -377,7 +381,7 @@ fn view_hdr_substrip<'a>(
     if layers.len() > 1 {
         strip_items.push(v_sep(theme));
         strip_items.push(
-            text(i18n.t("hdr_layer"))
+            ui_text(i18n.t("hdr_layer"))
                 .size(11)
                 .color(theme.text_muted)
                 .into(),
@@ -418,33 +422,59 @@ fn view_hdr_substrip<'a>(
 
 /// Optional ImageMagick Layer B engine notice banner.
 pub fn view_magick_banner<'a>(theme: ViewerTheme, i18n: &'a I18n) -> Element<'a, Message> {
+    view_optional_engine_banner(
+        i18n.t("magick_banner_title"),
+        i18n.t("magick_banner_body"),
+        Message::RetryActiveTabMagick,
+        Message::DismissMagickBanner,
+        theme,
+        i18n,
+    )
+}
+
+/// Optional `libmpv` Layer B video engine notice banner with actionable Retry + Dismiss.
+pub fn view_libmpv_banner<'a>(theme: ViewerTheme, i18n: &'a I18n) -> Element<'a, Message> {
+    view_optional_engine_banner(
+        i18n.t("mpv_banner_title"),
+        i18n.t("mpv_banner_body"),
+        Message::RetryActiveTabMpv,
+        Message::DismissMpvBanner,
+        theme,
+        i18n,
+    )
+}
+
+fn view_optional_engine_banner<'a>(
+    title: &'a str,
+    body: &'a str,
+    retry_msg: Message,
+    dismiss_msg: Message,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
     let content = row![
         icons::icon(icons::ALERT, 16.0, theme.accent),
         column![
-            text(i18n.t("magick_banner_title"))
-                .size(12)
-                .color(theme.text_primary),
-            text(i18n.t("magick_banner_body"))
-                .size(11)
-                .color(theme.text_muted),
+            ui_text(title).size(12).color(theme.text_primary),
+            ui_text(body).size(11).color(theme.text_muted),
         ]
         .spacing(2)
         .width(Length::Fill),
         button(
             row![
                 icons::icon(icons::RESET, 12.0, rgb8(255, 255, 255)),
-                text(i18n.t("magick_banner_retry")).size(11),
+                ui_text(i18n.t("magick_banner_retry")).size(11),
             ]
             .spacing(5)
             .align_y(Vertical::Center),
         )
         .padding([4, 10])
         .style(move |_t, status| theme.primary_button_style(status))
-        .on_press(Message::RetryActiveTabMagick),
-        button(text(i18n.t("magick_banner_dismiss")).size(11))
+        .on_press(retry_msg),
+        button(ui_text(i18n.t("magick_banner_dismiss")).size(11))
             .padding([4, 10])
             .style(move |_t, status| theme.secondary_button_style(status))
-            .on_press(Message::DismissMagickBanner),
+            .on_press(dismiss_msg),
     ]
     .spacing(10)
     .align_y(Vertical::Center)
@@ -461,6 +491,244 @@ pub fn view_magick_banner<'a>(theme: ViewerTheme, i18n: &'a I18n) -> Element<'a,
             },
             ..Default::default()
         })
+        .into()
+}
+
+/// Morphing 36px Video Context Bar (replaces the Image Context Bar when active tab is a Video).
+/// Top-bar dropdown buttons (`Speed`, `Audio`, `Subtitles`, `Aspect`, `Deinterlace`) launch native
+/// Win32 dark/light popup menus directly above the live video `HWND` with zero blackout!
+#[allow(clippy::too_many_arguments)]
+pub fn view_video_context_bar<'a>(
+    vstate: &'a VideoTabState,
+    inspector_open: bool,
+    video_drawer_tab: VideoDrawerTab,
+    ameba_ipc_active: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let speed_label = if (vstate.speed - vstate.speed.round()).abs() < 0.01 {
+        format!("{}x", vstate.speed.round() as u32)
+    } else {
+        let num = format!("{:.2}", vstate.speed);
+        let trimmed = num.trim_end_matches('0').trim_end_matches('.');
+        format!("{trimmed}x")
+    };
+
+    let speed_btn = pill_btn_owned(
+        Some(icons::SPEED),
+        speed_label,
+        (vstate.speed - 1.0).abs() >= 0.01,
+        theme,
+        Message::VideoOpenMenu(VideoMenuKind::Speed),
+    );
+    let audio_btn = pill_btn(
+        Some(icons::AUDIO_TRACK),
+        i18n.t("video_audio"),
+        false,
+        theme,
+        Message::VideoOpenMenu(VideoMenuKind::Audio),
+    );
+    let sub_btn = pill_btn(
+        Some(icons::SUBTITLES),
+        i18n.t("video_subtitles"),
+        vstate.sub_track.is_some_and(|id| id > 0),
+        theme,
+        Message::VideoOpenMenu(VideoMenuKind::Subtitles),
+    );
+
+    let ab_label = match (vstate.ab_a, vstate.ab_b) {
+        (None, _) => i18n.t("video_ab_set_a"),
+        (Some(_), None) => i18n.t("video_ab_set_b"),
+        (Some(_), Some(_)) => i18n.t("video_ab_clear"),
+    };
+    let ab_active = vstate.ab_a.is_some();
+    let ab_btn = pill_btn(
+        Some(icons::LOOP_ICON),
+        ab_label,
+        ab_active,
+        theme,
+        Message::VideoToggleAbLoop,
+    );
+
+    let step_group = row![
+        icon_only_btn(icons::STEP_PREV, false, theme, Message::VideoFrameBackStep),
+        icon_only_btn(icons::STEP_NEXT, false, theme, Message::VideoFrameStep),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let aspect_label = match vstate.aspect_override {
+        VideoAspectMode::Auto => i18n.t("video_aspect_auto"),
+        VideoAspectMode::Ratio16x9 => "16:9",
+        VideoAspectMode::Ratio4x3 => "4:3",
+        VideoAspectMode::Ratio21x9 => "21:9",
+        VideoAspectMode::Ratio1x1 => "1:1",
+    };
+    let aspect_btn = pill_btn(
+        None,
+        aspect_label,
+        vstate.aspect_override != VideoAspectMode::Auto,
+        theme,
+        Message::VideoOpenMenu(VideoMenuKind::Aspect),
+    );
+
+    let deint_val = match vstate.deinterlace {
+        DeinterlaceMode::Off => i18n.t("video_deint_off"),
+        DeinterlaceMode::Auto => i18n.t("video_deint_auto"),
+        DeinterlaceMode::On => i18n.t("video_deint_on"),
+    };
+    let deint_btn = pill_btn_owned(
+        None,
+        format!("{}: {}", i18n.t("video_deinterlace"), deint_val),
+        vstate.deinterlace == DeinterlaceMode::On,
+        theme,
+        Message::VideoOpenMenu(VideoMenuKind::Deinterlace),
+    );
+
+    let transform_group = row![
+        icon_only_btn(
+            icons::ROTATE_RIGHT,
+            vstate.rotate_deg != 0,
+            theme,
+            Message::VideoRotateCw,
+        ),
+        icon_only_btn(icons::FLIP_H, vstate.flip_h, theme, Message::VideoFlipH),
+        icon_only_btn(icons::FLIP_V, vstate.flip_v, theme, Message::VideoFlipV),
+        pill_btn(
+            Some(icons::CAMERA),
+            i18n.t("video_snapshot"),
+            false,
+            theme,
+            Message::VideoSnapshot,
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    // Fix 4: Mutually exclusive active highlights for Effects vs Inspector
+    let effects_active = inspector_open && video_drawer_tab == VideoDrawerTab::EffectsSync;
+    let inspector_active = inspector_open
+        && matches!(
+            video_drawer_tab,
+            VideoDrawerTab::Info | VideoDrawerTab::Chapters
+        );
+
+    let mut right_items: Vec<Element<'a, Message>> = vec![
+        pill_btn(
+            Some(icons::SLIDERS),
+            i18n.t("video_effects"),
+            effects_active,
+            theme,
+            Message::VideoOpenEffectsDrawer,
+        ),
+        pill_btn(
+            Some(icons::INSPECTOR),
+            i18n.t("inspector"),
+            inspector_active,
+            theme,
+            Message::VideoOpenInspectorDrawer,
+        ),
+    ];
+    if ameba_ipc_active {
+        right_items.push(pill_btn(
+            Some(icons::CONVERTER),
+            i18n.t("open_in_converter"),
+            false,
+            theme,
+            Message::OpenInConverter,
+        ));
+    }
+    right_items.push(icon_only_btn(
+        icons::FULLSCREEN,
+        false,
+        theme,
+        Message::ToggleFullscreenCanvas,
+    ));
+    let right_group = row(right_items).spacing(3).align_y(Vertical::Center);
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            right_group.into(),
+            Space::with_width(Length::Fill).into(),
+            transform_group.into(),
+            v_sep(theme),
+            deint_btn,
+            aspect_btn,
+            v_sep(theme),
+            step_group.into(),
+            ab_btn,
+            v_sep(theme),
+            sub_btn,
+            audio_btn,
+            speed_btn,
+        ]
+    } else {
+        vec![
+            speed_btn,
+            audio_btn,
+            sub_btn,
+            v_sep(theme),
+            ab_btn,
+            step_group.into(),
+            v_sep(theme),
+            aspect_btn,
+            deint_btn,
+            v_sep(theme),
+            transform_group.into(),
+            Space::with_width(Length::Fill).into(),
+            right_group.into(),
+        ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn pill_btn_owned<'a>(
+    svg_bytes: Option<&'static [u8]>,
+    label: String,
+    active: bool,
+    theme: ViewerTheme,
+    msg: Message,
+) -> Element<'a, Message> {
+    let fg = if active {
+        theme.accent
+    } else {
+        theme.text_primary
+    };
+    let mut parts: Vec<Element<'a, Message>> = Vec::with_capacity(2);
+    if let Some(bytes) = svg_bytes {
+        parts.push(icons::icon(bytes, 13.0, fg).into());
+    }
+    parts.push(
+        ui_text(label)
+            .size(11)
+            .wrapping(text::Wrapping::None)
+            .color(fg)
+            .into(),
+    );
+
+    button(row(parts).spacing(4).align_y(Vertical::Center))
+        .padding([4, 7])
+        .style(move |_t, status| theme.icon_button_style(active, false, status))
+        .on_press(msg)
         .into()
 }
 
@@ -498,7 +766,7 @@ pub fn view_animation_pill<'a>(
             Message::StepFrame(-1),
         ));
         items.push(
-            text(format!(
+            ui_text(format!(
                 "{} {}",
                 i18n.t("anim_frame"),
                 ltr_isolate(&format!("{idx} / {total}"))
@@ -535,7 +803,7 @@ pub fn view_animation_pill<'a>(
             Message::StepPage(-1),
         ));
         items.push(
-            text(format!(
+            ui_text(format!(
                 "{} {}",
                 i18n.t("anim_page"),
                 ltr_isolate(&format!("{idx} / {total}"))
@@ -605,7 +873,7 @@ fn pill_btn<'a>(
     if let Some(bytes) = svg_bytes {
         parts.push(icons::icon(bytes, 13.0, fg).into());
     }
-    parts.push(text(label).size(11).color(fg).into());
+    parts.push(ui_text(label).size(11).color(fg).into());
 
     button(row(parts).spacing(4).align_y(Vertical::Center))
         .padding([4, 7])

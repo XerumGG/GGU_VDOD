@@ -129,6 +129,35 @@ def resolve_magick_binary(ctx: PluginContext | None = None) -> Path | None:
     return None
 
 
+def resolve_mpv_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+) -> Path | None:
+    """Resolve optional libmpv-2.dll from Layer B first, then viewer exe dir / PATH."""
+    if ctx is not None:
+        for bin_name in ("libmpv", None):
+            try:
+                candidate = ctx.deps.get_binary("libmpv", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    viewer_exe = resolve_viewer_binary(ctx, repo_root=repo_root)
+    if viewer_exe is not None:
+        sibling = viewer_exe.parent / "libmpv-2.dll"
+        if sibling.is_file():
+            return sibling
+
+    which_mpv = shutil.which("libmpv-2.dll")
+    if which_mpv:
+        path = Path(which_mpv)
+        if path.is_file():
+            return path
+    return None
+
+
 def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
     """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
     if isinstance(explicit_palette, dict) and explicit_palette:
@@ -230,6 +259,7 @@ def build_ipc_payload(
     theme_json: Path | str,
     locale: str = "en",
     magick_path: Path | str | None = None,
+    mpv_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
@@ -239,6 +269,7 @@ def build_ipc_payload(
         "theme_json": str(theme_json),
         "locale": str(locale or "en").strip() or "en",
         "magick_path": str(magick_path) if magick_path else None,
+        "mpv_path": str(mpv_path) if mpv_path else None,
         "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
     }
 
@@ -282,6 +313,7 @@ def build_launch_command(
     theme_json: Path | str,
     locale: str = "en",
     magick_path: Path | str | None = None,
+    mpv_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> list[str]:
     """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
@@ -294,6 +326,8 @@ def build_launch_command(
     ]
     if magick_path:
         cmd.extend(["--magick-path", str(magick_path)])
+    if mpv_path:
+        cmd.extend(["--mpv-path", str(mpv_path)])
     if ameba_ipc:
         cmd.extend(["--ameba-ipc", str(ameba_ipc)])
     for raw in paths:
@@ -310,6 +344,7 @@ def launch_viewer_process(
     theme_json: Path | str,
     locale: str = "en",
     magick_path: Path | str | None = None,
+    mpv_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> subprocess.Popen[Any]:
     """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
@@ -319,6 +354,7 @@ def launch_viewer_process(
         theme_json=theme_json,
         locale=locale,
         magick_path=magick_path,
+        mpv_path=mpv_path,
         ameba_ipc=ameba_ipc,
     )
     return subprocess.Popen(
@@ -490,6 +526,7 @@ class Plugin(AmebaPlugin):
         theme_json = export_theme_json(ctx.data_dir, active_palette)
         active_locale = locale if locale is not None else _resolve_active_locale(ctx)
         magick_path = resolve_magick_binary(ctx)
+        mpv_path = resolve_mpv_binary(ctx, repo_root=repo_root)
         ameba_ipc = self._current_ameba_ipc()
 
         payload = build_ipc_payload(
@@ -497,6 +534,7 @@ class Plugin(AmebaPlugin):
             theme_json=theme_json,
             locale=active_locale,
             magick_path=magick_path,
+            mpv_path=mpv_path,
             ameba_ipc=ameba_ipc,
         )
         pipe_name = get_viewer_pipe_name()
@@ -515,6 +553,7 @@ class Plugin(AmebaPlugin):
             theme_json=theme_json,
             locale=active_locale,
             magick_path=magick_path,
+            mpv_path=mpv_path,
             ameba_ipc=ameba_ipc,
         )
         self._record_recent_paths(normalized_paths)
@@ -595,12 +634,18 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
     from ggu_vdod.ui.qt.icons import themed_icon
     from ggu_vdod.ui.qt.widgets import detach_running_worker
 
-    class _MagickInstallWorker(QThread):
-        finished_install = Signal(bool, str)
+    class _OptionalDepInstallWorker(QThread):
+        finished_install = Signal(str, bool, str)
 
-        def __init__(self, plugin_ctx: PluginContext, parent: QWidget | None = None) -> None:
+        def __init__(
+            self,
+            plugin_ctx: PluginContext,
+            dep_id: str,
+            parent: QWidget | None = None,
+        ) -> None:
             super().__init__(parent)
             self._ctx = plugin_ctx
+            self._dep_id = dep_id
             self._cancel_event = threading.Event()
 
         def cancel(self) -> None:
@@ -609,13 +654,15 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
         def run(self) -> None:
             try:
                 self._ctx.deps.ensure_optional(
-                    "imagemagick",
+                    self._dep_id,
                     cancel_event=self._cancel_event,
                 )
             except Exception as exc:
-                self.finished_install.emit(False, str(exc) or type(exc).__name__)
+                self.finished_install.emit(
+                    self._dep_id, False, str(exc) or type(exc).__name__
+                )
             else:
-                self.finished_install.emit(True, "")
+                self.finished_install.emit(self._dep_id, True, "")
 
     class _FileViewerLauncherWidget(QWidget):
         """Clean workspace tab launcher card for GGU Viewer (zero hardcoded hex colors)."""
@@ -625,7 +672,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.setObjectName("FileViewerWorkspace")
             self._plugin = bridge
             self._ctx = plugin_ctx
-            self._install_worker: _MagickInstallWorker | None = None
+            self._install_workers: dict[str, _OptionalDepInstallWorker] = {}
             self._shutting_down = False
             self._build_ui()
             self.retranslate_ui()
@@ -663,9 +710,14 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.status_badge.setObjectName("muted")
             self.status_badge.setWordWrap(True)
 
+            self.engines_status_label = QLabel(self.launcher_card)
+            self.engines_status_label.setObjectName("muted")
+            self.engines_status_label.setWordWrap(True)
+
             header_row.addLayout(title_col, 1)
             card_lay.addLayout(header_row)
             card_lay.addWidget(self.status_badge)
+            card_lay.addWidget(self.engines_status_label)
 
             btn_row = QHBoxLayout()
             btn_row.setSpacing(8)
@@ -719,6 +771,24 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             magick_lay.addWidget(self.magick_label, 1)
             magick_lay.addWidget(self.magick_install_btn, 0)
             outer.addWidget(self.magick_banner, 0)
+
+            # Optional Video Engine (libmpv) Layer B banner
+            self.mpv_banner = QFrame(self)
+            self.mpv_banner.setObjectName("panel")
+            mpv_lay = QHBoxLayout(self.mpv_banner)
+            mpv_lay.setContentsMargins(16, 12, 16, 12)
+            mpv_lay.setSpacing(12)
+
+            self.mpv_label = QLabel(self.mpv_banner)
+            self.mpv_label.setWordWrap(True)
+            self.mpv_install_btn = QPushButton(self.mpv_banner)
+            self.mpv_install_btn.setObjectName("primary")
+            self.mpv_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.mpv_install_btn.clicked.connect(self._on_install_mpv_clicked)
+
+            mpv_lay.addWidget(self.mpv_label, 1)
+            mpv_lay.addWidget(self.mpv_install_btn, 0)
+            outer.addWidget(self.mpv_banner, 0)
 
             # Recent files card
             self.recent_card = QFrame(self)
@@ -782,13 +852,30 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                     "Install optional ImageMagick (Layer B) to enable PSD, RAW, EXR, HEIC, and SVG fallback decoding.",
                 )
             )
-            if self._install_worker is not None and self._install_worker.isRunning():
+            magick_worker = self._install_workers.get("imagemagick")
+            if magick_worker is not None and magick_worker.isRunning():
                 self.magick_install_btn.setText(
                     self._t("magick_installing", "Installing ImageMagick...")
                 )
             else:
                 self.magick_install_btn.setText(
                     self._t("magick_install_btn", "Install ImageMagick")
+                )
+
+            self.mpv_label.setText(
+                self._t(
+                    "mpv_banner",
+                    "Install optional Video Engine (libmpv, Layer B) to enable hardware-accelerated video playback across MP4, MKV, WebM, MOV, AVI, and 20+ containers.",
+                )
+            )
+            mpv_worker = self._install_workers.get("libmpv")
+            if mpv_worker is not None and mpv_worker.isRunning():
+                self.mpv_install_btn.setText(
+                    self._t("mpv_installing", "Installing Video Engine (libmpv)...")
+                )
+            else:
+                self.mpv_install_btn.setText(
+                    self._t("mpv_install_btn", "Install Video Engine (libmpv)")
                 )
             self.refresh_status()
 
@@ -815,7 +902,21 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 )
 
             has_magick = resolve_magick_binary(self._ctx) is not None
+            has_mpv = resolve_mpv_binary(self._ctx) is not None
             self.magick_banner.setVisible(not has_magick)
+            self.mpv_banner.setVisible(not has_mpv)
+            installed_lbl = self._t("engine_installed", "Installed")
+            missing_lbl = self._t("engine_missing", "Not installed")
+            status_tmpl = self._t(
+                "engines_status",
+                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv}",
+            )
+            self.engines_status_label.setText(
+                status_tmpl.format(
+                    magick=installed_lbl if has_magick else missing_lbl,
+                    mpv=installed_lbl if has_mpv else missing_lbl,
+                )
+            )
 
         def refresh_recent_files(self) -> None:
             recents = self._plugin.get_recent_files()
@@ -867,47 +968,75 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             else:
                 self.feedback_label.hide()
 
-        def _on_install_magick_clicked(self) -> None:
-            if self._install_worker is not None and self._install_worker.isRunning():
+        def _start_optional_dep_install(self, dep_id: str) -> None:
+            existing = self._install_workers.get(dep_id)
+            if existing is not None and existing.isRunning():
                 return
-            self.magick_install_btn.setEnabled(False)
-            self.magick_install_btn.setText(
-                self._t("magick_installing", "Installing ImageMagick...")
-            )
+            if dep_id == "imagemagick":
+                self.magick_install_btn.setEnabled(False)
+                self.magick_install_btn.setText(
+                    self._t("magick_installing", "Installing ImageMagick...")
+                )
+            elif dep_id == "libmpv":
+                self.mpv_install_btn.setEnabled(False)
+                self.mpv_install_btn.setText(
+                    self._t("mpv_installing", "Installing Video Engine (libmpv)...")
+                )
             self.feedback_label.hide()
-            worker = _MagickInstallWorker(self._ctx, parent=self)
-            worker.finished_install.connect(self._on_install_magick_finished)
-            self._install_worker = worker
+            worker = _OptionalDepInstallWorker(self._ctx, dep_id, parent=self)
+            worker.finished_install.connect(self._on_install_dep_finished)
+            self._install_workers[dep_id] = worker
             worker.start()
 
-        def _on_install_magick_finished(self, ok: bool, error_msg: str) -> None:
-            worker = self._install_worker
-            self._install_worker = None
+        def _on_install_magick_clicked(self) -> None:
+            self._start_optional_dep_install("imagemagick")
+
+        def _on_install_mpv_clicked(self) -> None:
+            self._start_optional_dep_install("libmpv")
+
+        def _on_install_dep_finished(self, dep_id: str, ok: bool, error_msg: str) -> None:
+            worker = self._install_workers.pop(dep_id, None)
             if worker is not None:
                 worker.deleteLater()
             if self._shutting_down:
                 return
-            self.magick_install_btn.setEnabled(True)
-            self.magick_install_btn.setText(
-                self._t("magick_install_btn", "Install ImageMagick")
-            )
-            if ok:
-                self.magick_banner.hide()
-                self.feedback_label.setText(
-                    self._t("magick_installed", "ImageMagick installed and ready.")
+            if dep_id == "imagemagick":
+                self.magick_install_btn.setEnabled(True)
+                self.magick_install_btn.setText(
+                    self._t("magick_install_btn", "Install ImageMagick")
                 )
+                if ok:
+                    self.magick_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("magick_installed", "ImageMagick installed and ready.")
+                    )
+                else:
+                    tmpl = self._t("magick_failed", "Failed to install ImageMagick: {error}")
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
                 self.feedback_label.show()
-            else:
-                tmpl = self._t("magick_failed", "Failed to install ImageMagick: {error}")
-                self.feedback_label.setText(tmpl.format(error=error_msg))
+            elif dep_id == "libmpv":
+                self.mpv_install_btn.setEnabled(True)
+                self.mpv_install_btn.setText(
+                    self._t("mpv_install_btn", "Install Video Engine (libmpv)")
+                )
+                if ok:
+                    self.mpv_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("mpv_installed", "Video Engine (libmpv) installed and ready.")
+                    )
+                else:
+                    tmpl = self._t(
+                        "mpv_failed", "Failed to install Video Engine (libmpv): {error}"
+                    )
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
                 self.feedback_label.show()
             self.refresh_status()
 
         def shutdown(self) -> None:
             self._shutting_down = True
-            worker = self._install_worker
-            self._install_worker = None
-            if worker is not None:
+            workers = list(self._install_workers.values())
+            self._install_workers.clear()
+            for worker in workers:
                 try:
                     worker.cancel()
                 except Exception:

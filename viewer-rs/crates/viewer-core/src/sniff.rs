@@ -10,6 +10,110 @@ use crate::error::Result;
 /// Maximum header bytes inspected during format sniffing.
 pub const SNIFF_HEADER_BYTES: usize = 8192;
 
+/// High-level media container kind (extensible for Audio/3D/Doc in future milestones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ContainerKind {
+    #[default]
+    Image,
+    Video,
+}
+
+/// Every video container format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VideoFormat {
+    Mp4,
+    M4v,
+    Mkv,
+    Webm,
+    Mov,
+    Avi,
+    Wmv,
+    Asf,
+    Flv,
+    Ts,
+    M2ts,
+    Vob,
+    Mpeg,
+    Ogv,
+    ThreeGp,
+    Mxf,
+    Rmvb,
+    Y4m,
+}
+
+impl VideoFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Mp4 => "video/mp4",
+            Self::M4v => "video/x-m4v",
+            Self::Mkv => "video/x-matroska",
+            Self::Webm => "video/webm",
+            Self::Mov => "video/quicktime",
+            Self::Avi => "video/x-msvideo",
+            Self::Wmv => "video/x-ms-wmv",
+            Self::Asf => "video/x-ms-asf",
+            Self::Flv => "video/x-flv",
+            Self::Ts => "video/mp2t",
+            Self::M2ts => "video/mp2t",
+            Self::Vob => "video/mpeg",
+            Self::Mpeg => "video/mpeg",
+            Self::Ogv => "video/ogg",
+            Self::ThreeGp => "video/3gpp",
+            Self::Mxf => "application/mxf",
+            Self::Rmvb => "application/vnd.rn-realmedia-vbr",
+            Self::Y4m => "video/x-raw-yuv",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Mp4 => &["mp4", "m4v"],
+            Self::M4v => &["m4v", "mp4"],
+            Self::Mkv => &["mkv"],
+            Self::Webm => &["webm"],
+            Self::Mov => &["mov", "qt"],
+            Self::Avi => &["avi"],
+            Self::Wmv => &["wmv", "asf"],
+            Self::Asf => &["asf", "wmv"],
+            Self::Flv => &["flv"],
+            Self::Ts => &["ts"],
+            Self::M2ts => &["m2ts", "mts"],
+            Self::Vob => &["vob", "mpg", "mpeg"],
+            Self::Mpeg => &["mpg", "mpeg", "vob"],
+            Self::Ogv => &["ogv"],
+            Self::ThreeGp => &["3gp", "3g2"],
+            Self::Mxf => &["mxf"],
+            Self::Rmvb => &["rmvb", "rm"],
+            Self::Y4m => &["y4m"],
+        }
+    }
+
+    /// Map a lowercase file extension (without leading dot) to a `VideoFormat`, if recognized.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "mp4" => Some(Self::Mp4),
+            "m4v" => Some(Self::M4v),
+            "mkv" => Some(Self::Mkv),
+            "webm" => Some(Self::Webm),
+            "mov" | "qt" => Some(Self::Mov),
+            "avi" => Some(Self::Avi),
+            "wmv" => Some(Self::Wmv),
+            "asf" => Some(Self::Asf),
+            "flv" => Some(Self::Flv),
+            "ts" => Some(Self::Ts),
+            "m2ts" | "mts" => Some(Self::M2ts),
+            "vob" => Some(Self::Vob),
+            "mpg" | "mpeg" => Some(Self::Mpeg),
+            "ogv" => Some(Self::Ogv),
+            "3gp" | "3g2" => Some(Self::ThreeGp),
+            "mxf" => Some(Self::Mxf),
+            "rmvb" | "rm" => Some(Self::Rmvb),
+            "y4m" => Some(Self::Y4m),
+            _ => None,
+        }
+    }
+}
+
 /// Every image format recognized by `viewer-core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ImageFormat {
@@ -265,7 +369,9 @@ impl ImageFormat {
 /// Result of inspecting file magic bytes (and comparing against its path extension).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SniffResult {
+    pub container_kind: ContainerKind,
     pub format: ImageFormat,
+    pub video_format: Option<VideoFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
@@ -292,7 +398,8 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
     Ok(sniff_bytes(&buf, Some(path)))
 }
 
-/// Classify an image format from its leading bytes (up to 8192 bytes inspected) and optional path.
+/// Classify a media format (Image or Video) from its leading bytes (up to 8192 bytes inspected)
+/// and optional path.
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
     let declared_ext = path
@@ -300,23 +407,238 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
 
-    let format = detect_format(head, declared_ext.as_deref());
-    let expected = format.expected_extensions();
+    // 1. Check unambiguous Video container magic bytes first (ISO-BMFF image brands like
+    //    avif/heic/cr3/jp2 are explicitly excluded inside `detect_video_format_magic`).
+    if let Some(vfmt) = detect_video_format_magic(head, declared_ext.as_deref()) {
+        let expected = vfmt.expected_extensions();
+        let extension_mismatch = match &declared_ext {
+            Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+            _ => false,
+        };
+        return SniffResult {
+            container_kind: ContainerKind::Video,
+            format: ImageFormat::Unknown,
+            video_format: Some(vfmt),
+            mime: vfmt.mime(),
+            extension_mismatch,
+            declared_extension: declared_ext,
+            expected_extensions: expected,
+        };
+    }
 
-    let extension_mismatch = match (&declared_ext, format) {
-        (Some(ext), fmt) if fmt != ImageFormat::Unknown && !expected.is_empty() => {
-            !expected.contains(&ext.as_str())
+    // 2. Check Image magic bytes & image extension fallback
+    let format = detect_format(head, declared_ext.as_deref());
+    if format != ImageFormat::Unknown {
+        let expected = format.expected_extensions();
+        let extension_mismatch = match &declared_ext {
+            Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+            _ => false,
+        };
+        return SniffResult {
+            container_kind: ContainerKind::Image,
+            format,
+            video_format: None,
+            mime: format.mime(),
+            extension_mismatch,
+            declared_extension: declared_ext,
+            expected_extensions: expected,
+        };
+    }
+
+    // 3. Extension fallback for Video containers whose magic could not be identified
+    if let Some(ext) = declared_ext.as_deref() {
+        if let Some(vfmt) = VideoFormat::from_extension(ext) {
+            return SniffResult {
+                container_kind: ContainerKind::Video,
+                format: ImageFormat::Unknown,
+                video_format: Some(vfmt),
+                mime: vfmt.mime(),
+                extension_mismatch: false,
+                declared_extension: declared_ext,
+                expected_extensions: vfmt.expected_extensions(),
+            };
         }
-        _ => false,
-    };
+    }
 
     SniffResult {
-        format,
-        mime: format.mime(),
-        extension_mismatch,
+        container_kind: ContainerKind::Image,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        mime: ImageFormat::Unknown.mime(),
+        extension_mismatch: false,
         declared_extension: declared_ext,
-        expected_extensions: expected,
+        expected_extensions: &[],
     }
+}
+
+fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoFormat> {
+    if head.is_empty() {
+        return None;
+    }
+
+    // 1. EBML (Matroska .mkv / WebM .webm): 1A 45 DF A3
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        let probe = &head[..head.len().min(256)];
+        if find_subslice(probe, b"webm").is_some() {
+            return Some(VideoFormat::Webm);
+        }
+        if find_subslice(probe, b"matroska").is_some() {
+            return Some(VideoFormat::Mkv);
+        }
+        return Some(match ext {
+            Some("webm") => VideoFormat::Webm,
+            _ => VideoFormat::Mkv,
+        });
+    }
+
+    // 2. RIFF AVI: "RIFF" .... "AVI "
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"AVI " {
+        return Some(VideoFormat::Avi);
+    }
+
+    // 3. ASF / WMV GUID: 30 26 B2 75 8E 66 CF 11 A6 D9 00 AA 00 62 CE 6C
+    const ASF_GUID: [u8; 16] = [
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE,
+        0x6C,
+    ];
+    if head.starts_with(&ASF_GUID) {
+        return Some(match ext {
+            Some("asf") => VideoFormat::Asf,
+            _ => VideoFormat::Wmv,
+        });
+    }
+
+    // 4. FLV: 46 4C 56 01
+    if head.starts_with(&[0x46, 0x4C, 0x56, 0x01]) {
+        return Some(VideoFormat::Flv);
+    }
+
+    // 5. MPEG-TS (0x47 sync byte at 0, 188, 376)
+    if (head.len() >= 377 && head[0] == 0x47 && head[188] == 0x47 && head[376] == 0x47)
+        || (head.len() >= 189 && head[0] == 0x47 && head[188] == 0x47 && ext == Some("ts"))
+    {
+        return Some(VideoFormat::Ts);
+    }
+
+    // 6. M2TS / MTS (4-byte timestamp prefix + 0x47 sync byte at 4, 196, 388)
+    if (head.len() >= 389 && head[4] == 0x47 && head[196] == 0x47 && head[388] == 0x47)
+        || (head.len() >= 197
+            && head[4] == 0x47
+            && head[196] == 0x47
+            && matches!(ext, Some("m2ts" | "mts")))
+    {
+        return Some(VideoFormat::M2ts);
+    }
+
+    // 7. MPEG-PS / VOB: 00 00 01 BA
+    if head.starts_with(&[0x00, 0x00, 0x01, 0xBA]) {
+        return Some(match ext {
+            Some("vob") => VideoFormat::Vob,
+            _ => VideoFormat::Mpeg,
+        });
+    }
+
+    // 8. Ogg Theora (.ogv): "OggS" + "\x80theora"
+    if head.starts_with(b"OggS")
+        && (find_subslice(head, b"\x80theora").is_some() || ext == Some("ogv"))
+    {
+        return Some(VideoFormat::Ogv);
+    }
+
+    // 9. MXF SMPTE partition pack
+    const MXF_MAGIC: [u8; 13] = [
+        0x06, 0x0E, 0x2B, 0x34, 0x02, 0x05, 0x01, 0x01, 0x0D, 0x01, 0x02, 0x01, 0x01,
+    ];
+    if head.starts_with(&MXF_MAGIC) {
+        return Some(VideoFormat::Mxf);
+    }
+
+    // 10. RMVB (".RMF")
+    if head.starts_with(b".RMF") {
+        return Some(VideoFormat::Rmvb);
+    }
+
+    // 11. Y4M ("YUV4MPEG2 ")
+    if head.starts_with(b"YUV4MPEG2 ") {
+        return Some(VideoFormat::Y4m);
+    }
+
+    // 12. ISO-BMFF `ftyp` video brands — explicitly NEVER collide with image brands
+    //     (`avif`, `avis`, `heic`, `heix`, `hevc`, `hevx`, `heim`, `heis`, `mif1`, `msf1`,
+    //      `crx `, `jp2 `, `jpx `, `jpm `, `j2is`).
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        let box_len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let scan_end = box_len.clamp(12, head.len());
+        let major = &head[8..12];
+        let brands = &head[8..scan_end];
+
+        // If major brand is an Image ISO-BMFF format, yield immediately to image sniffer!
+        let is_image_major = matches!(
+            major,
+            b"avif"
+                | b"avis"
+                | b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"mif1"
+                | b"msf1"
+                | b"crx "
+                | b"jp2 "
+                | b"jpx "
+                | b"jpm "
+                | b"j2is"
+        );
+        if is_image_major {
+            return None;
+        }
+        // Also bail if compatible brands declare an image container (e.g., avif/heic/crx)
+        if contains_brand(brands, b"avif")
+            || contains_brand(brands, b"avis")
+            || contains_brand(brands, b"heic")
+            || contains_brand(brands, b"heix")
+            || contains_brand(brands, b"crx ")
+            || contains_brand(brands, b"jp2 ")
+        {
+            return None;
+        }
+
+        if major == b"qt  " {
+            return Some(VideoFormat::Mov);
+        }
+        if major == b"M4V " || major == b"M4VH" || major == b"M4VP" {
+            return Some(VideoFormat::M4v);
+        }
+        if major.starts_with(b"3gp") || major.starts_with(b"3g2") {
+            return Some(VideoFormat::ThreeGp);
+        }
+        if matches!(
+            major,
+            b"mp41" | b"mp42" | b"isom" | b"iso2" | b"avc1" | b"mp4v" | b"f4v " | b"dash" | b"MSNV"
+        ) || contains_brand(brands, b"mp41")
+            || contains_brand(brands, b"mp42")
+            || contains_brand(brands, b"isom")
+            || contains_brand(brands, b"iso2")
+            || contains_brand(brands, b"avc1")
+        {
+            return Some(match ext {
+                Some("m4v") => VideoFormat::M4v,
+                Some("mov") => VideoFormat::Mov,
+                Some("3gp" | "3g2") => VideoFormat::ThreeGp,
+                _ => VideoFormat::Mp4,
+            });
+        }
+        if contains_brand(brands, b"qt  ") {
+            return Some(VideoFormat::Mov);
+        }
+        if contains_brand(brands, b"M4V ") {
+            return Some(VideoFormat::M4v);
+        }
+    }
+
+    None
 }
 
 fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {

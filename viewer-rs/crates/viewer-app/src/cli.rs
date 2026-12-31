@@ -6,6 +6,7 @@ pub struct CliArgs {
     pub theme_json: Option<PathBuf>,
     pub locale: Option<String>,
     pub magick_path: Option<PathBuf>,
+    pub mpv_path: Option<PathBuf>,
     pub ameba_ipc: Option<String>,
     pub paths: Vec<PathBuf>,
 }
@@ -53,6 +54,12 @@ impl CliArgs {
                 }
                 continue;
             }
+            if let Some(val) = arg.strip_prefix("--mpv-path=") {
+                if !val.is_empty() {
+                    out.mpv_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
             if let Some(val) = arg.strip_prefix("--ameba-ipc=") {
                 if !val.is_empty() {
                     out.ameba_ipc = Some(val.to_string());
@@ -82,6 +89,14 @@ impl CliArgs {
                         let s = val.as_ref();
                         if !s.is_empty() {
                             out.magick_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "--mpv-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.mpv_path = Some(PathBuf::from(s));
                         }
                     }
                 }
@@ -117,6 +132,11 @@ impl CliArgs {
             .cloned()
             .or_else(viewer_core::discover_magick_path)
     }
+
+    /// Resolve `libmpv-2.dll` via explicit `--mpv-path` override or runtime auto-discovery.
+    pub fn resolved_mpv_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_mpv_path(self.mpv_path.as_deref())
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +152,8 @@ mod tests {
             "ar",
             "--magick-path",
             "C:\\tools\\magick.exe",
+            "--mpv-path",
+            "C:\\tools\\libmpv-2.dll",
             "--ameba-ipc",
             "\\\\.\\pipe\\ameba_host",
             "photo.png",
@@ -143,6 +165,10 @@ mod tests {
         assert_eq!(
             parsed.magick_path,
             Some(PathBuf::from("C:\\tools\\magick.exe"))
+        );
+        assert_eq!(
+            parsed.mpv_path,
+            Some(PathBuf::from("C:\\tools\\libmpv-2.dll"))
         );
         assert_eq!(parsed.ameba_ipc.as_deref(), Some("\\\\.\\pipe\\ameba_host"));
         assert_eq!(
@@ -156,11 +182,13 @@ mod tests {
         let parsed = CliArgs::parse_from([
             "--locale=ja",
             "--theme-json=custom.json",
+            "--mpv-path=D:\\mpv\\libmpv-2.dll",
             "--",
             "--weird-file.png",
         ]);
         assert_eq!(parsed.locale.as_deref(), Some("ja"));
         assert_eq!(parsed.theme_json, Some(PathBuf::from("custom.json")));
+        assert_eq!(parsed.mpv_path, Some(PathBuf::from("D:\\mpv\\libmpv-2.dll")));
         assert_eq!(parsed.paths, vec![PathBuf::from("--weird-file.png")]);
     }
 

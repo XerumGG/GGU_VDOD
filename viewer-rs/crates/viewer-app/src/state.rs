@@ -5,8 +5,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use viewer_core::{
-    CropRect, DecodedImage, Histogram, ImageFormat, ImageMetadata, PaletteSwatch, PixelBuffer,
-    PixelSample, Rotation, TabId, TabMeta, TransformState,
+    ContainerKind, CropRect, DecodedImage, Histogram, ImageFormat, ImageMetadata, PaletteSwatch,
+    PixelBuffer, PixelSample, Rotation, TabId, TabMeta, TransformState, VideoFormat,
+    VideoMediaInfo,
 };
 
 /// Virtualized horizontal tab-strip layout window with guaranteed active-tab expansion
@@ -167,8 +168,10 @@ pub struct TabEntry {
     pub loading: bool,
     pub error: Option<String>,
     pub needs_magick: bool,
+    pub needs_libmpv: bool,
     pub dimensions: Option<(u32, u32)>,
     pub metadata: Option<ImageMetadata>,
+    pub video_info: Option<VideoMediaInfo>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -186,14 +189,49 @@ impl TabEntry {
             loading: true,
             error: None,
             needs_magick: false,
+            needs_libmpv: false,
             dimensions: None,
             metadata: None,
+            video_info: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
             generation: 1,
             auto_fit_pending: true,
         }
+    }
+
+    pub fn new_video(id: TabId, path: PathBuf, vfmt: VideoFormat) -> Self {
+        let meta = TabMeta::new_video(id, path, vfmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create either a Video or Image tab depending on extension / container classification.
+    pub fn new_media(id: TabId, path: PathBuf) -> Self {
+        if let Some(vfmt) = guess_video_format_from_extension(&path) {
+            Self::new_video(id, path, vfmt)
+        } else {
+            Self::new_image(id, path)
+        }
+    }
+
+    pub fn is_video(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Video
     }
 
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
@@ -205,8 +243,10 @@ impl TabEntry {
             loading: false,
             error: None,
             needs_magick: false,
+            needs_libmpv: false,
             dimensions: None,
             metadata: None,
+            video_info: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -216,14 +256,17 @@ impl TabEntry {
     }
 
     pub fn from_restored_meta(meta: TabMeta) -> Self {
+        let is_vid = meta.container_kind == ContainerKind::Video;
         Self {
             meta,
             is_new_tab: false,
-            loading: true,
+            loading: !is_vid,
             error: None,
             needs_magick: false,
+            needs_libmpv: false,
             dimensions: None,
             metadata: None,
+            video_info: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -411,7 +454,7 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
         let p = entry.path();
         if p.is_dir() {
             subdirs.push(p);
-        } else if is_known_image_extension(&p) {
+        } else if is_known_media_extension(&p) {
             files.push(p);
         }
     }
@@ -427,8 +470,15 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
     }
 }
 
-/// All recognized image extensions for file-open dialogs and folder drop filtering.
-pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+/// All 20 supported video container extensions.
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "asf", "flv", "ts", "m2ts", "mts", "vob",
+    "mpg", "mpeg", "ogv", "3gp", "mxf", "rmvb", "y4m",
+];
+
+/// All recognized image + video extensions for file-open dialogs and mixed folder drops.
+pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
+    // Images
     "png", "apng", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "dib", "tif", "tiff",
     "ico", "cur", "ani", "icns", "qoi", "tga", "icb", "vda", "vst", "pnm", "pbm", "pgm", "ppm",
     "pam", "pcx", "exr", "hdr", "pic", "rgbe", "pfm", "dds", "ktx2", "vtf", "psd", "psb", "kra",
@@ -436,11 +486,100 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "cr3", "nef", "arw", "raf", "orf", "rw2", "avif", "heic", "heif", "hif", "jxl", "jp2", "j2k",
     "j2c", "jpc", "jpm", "wmf", "emf", "eps", "ps", "ras", "sun", "sgi", "rgb", "rgba", "bw",
     "wbmp", "xbm", "xpm", "xcf", "dcm", "dicom", "fits", "fit", "fts", "dpx", "jxr", "wdp", "hdp",
+    // Videos
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "asf", "flv", "ts", "m2ts", "mts", "vob",
+    "mpg", "mpeg", "ogv", "3gp", "mxf", "rmvb", "y4m",
 ];
 
-/// Supported extensions matching `viewer-core`'s 50+ image formats.
+/// Supported image extensions matching `viewer-core`'s 50+ image formats.
 pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
+}
+
+/// True if `path` has a recognized image OR video container extension.
+pub fn is_known_media_extension(path: &Path) -> bool {
+    guess_video_format_from_extension(path).is_some() || is_known_image_extension(path)
+}
+
+/// O(1) extension-only video container classification for all 20 supported video extensions.
+pub fn guess_video_format_from_extension(path: &Path) -> Option<VideoFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    match ext.to_ascii_lowercase().as_str() {
+        "mp4" => Some(VideoFormat::Mp4),
+        "m4v" => Some(VideoFormat::M4v),
+        "mkv" => Some(VideoFormat::Mkv),
+        "webm" => Some(VideoFormat::Webm),
+        "mov" => Some(VideoFormat::Mov),
+        "avi" => Some(VideoFormat::Avi),
+        "wmv" => Some(VideoFormat::Wmv),
+        "asf" => Some(VideoFormat::Asf),
+        "flv" => Some(VideoFormat::Flv),
+        "ts" => Some(VideoFormat::Ts),
+        "m2ts" | "mts" => Some(VideoFormat::M2ts),
+        "vob" => Some(VideoFormat::Vob),
+        "mpg" | "mpeg" => Some(VideoFormat::Mpeg),
+        "ogv" => Some(VideoFormat::Ogv),
+        "3gp" => Some(VideoFormat::ThreeGp),
+        "mxf" => Some(VideoFormat::Mxf),
+        "rmvb" => Some(VideoFormat::Rmvb),
+        "y4m" => Some(VideoFormat::Y4m),
+        _ => None,
+    }
+}
+
+/// Format seconds into `HH:MM:SS` (handles negative remaining time cleanly if `show_minus` is true).
+pub fn format_timecode(secs: f64) -> String {
+    let clamped = if secs.is_finite() {
+        secs.max(0.0)
+    } else {
+        0.0
+    };
+    let total = clamped.floor() as u64;
+    let hh = total / 3600;
+    let mm = (total % 3600) / 60;
+    let ss = total % 60;
+    format!("{hh:02}:{mm:02}:{ss:02}")
+}
+
+/// Parse a user-entered timecode (`HH:MM:SS`, `MM:SS`, or `SS`, with optional `.ms`) into seconds.
+pub fn parse_timecode(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    match parts.len() {
+        1 => {
+            let s: f64 = parts[0].trim().parse().ok()?;
+            (s.is_finite() && s >= 0.0).then_some(s)
+        }
+        2 => {
+            let m: u64 = parts[0].trim().parse().ok()?;
+            let s: f64 = parts[1].trim().parse().ok()?;
+            (s.is_finite() && (0.0..60.0).contains(&s)).then_some(m as f64 * 60.0 + s)
+        }
+        3 => {
+            let h: u64 = parts[0].trim().parse().ok()?;
+            let m: u64 = parts[1].trim().parse().ok()?;
+            let s: f64 = parts[2].trim().parse().ok()?;
+            (m < 60 && s.is_finite() && (0.0..60.0).contains(&s))
+                .then_some(h as f64 * 3600.0 + m as f64 * 60.0 + s)
+        }
+        _ => None,
+    }
+}
+
+/// Format video bitrate in human-readable Kbps / Mbps.
+pub fn format_bitrate(bps: i64) -> String {
+    if bps <= 0 {
+        return "N/A".to_string();
+    }
+    let kbps = bps as f64 / 1000.0;
+    if kbps >= 1000.0 {
+        format!("{:.2} Mbps", kbps / 1000.0)
+    } else {
+        format!("{:.0} kbps", kbps)
+    }
 }
 
 /// O(1) extension-only format guess used when creating lightweight `TabMeta` entries for 1,000+ tabs.
@@ -676,12 +815,37 @@ mod tests {
             assert_eq!(guess_format_from_extension(p), fmt, "wrong format for {file}");
         }
 
-        for &ext in SUPPORTED_IMAGE_EXTENSIONS {
+        for &ext in SUPPORTED_MEDIA_EXTENSIONS {
             let p = PathBuf::from(format!("sample.{ext}"));
             assert!(
-                is_known_image_extension(&p),
-                "dialog extension .{ext} not mapped in guess_format_from_extension"
+                is_known_media_extension(&p),
+                "dialog extension .{ext} not mapped in media extension classifier"
             );
         }
+    }
+
+    #[test]
+    fn classifies_all_20_video_extensions_and_parses_timecodes() {
+        assert_eq!(VIDEO_EXTENSIONS.len(), 20);
+        for &ext in VIDEO_EXTENSIONS {
+            let p = PathBuf::from(format!("clip.{ext}"));
+            assert!(
+                guess_video_format_from_extension(&p).is_some(),
+                "video extension .{ext} not recognized"
+            );
+            let entry = TabEntry::new_media(TabId(1), p);
+            assert!(entry.is_video(), "entry for .{ext} should be Video");
+        }
+
+        assert_eq!(format_timecode(0.0), "00:00:00");
+        assert_eq!(format_timecode(65.9), "00:01:05");
+        assert_eq!(format_timecode(3661.0), "01:01:01");
+
+        assert_eq!(parse_timecode("01:02:03"), Some(3723.0));
+        assert_eq!(parse_timecode("01:02:03.5"), Some(3723.5));
+        assert_eq!(parse_timecode("04:30"), Some(270.0));
+        assert_eq!(parse_timecode("45"), Some(45.0));
+        assert_eq!(parse_timecode("invalid"), None);
+        assert_eq!(parse_timecode("01:75:00"), None);
     }
 }

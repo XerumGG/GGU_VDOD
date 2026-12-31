@@ -143,6 +143,20 @@
         "magick": "magick.exe",
         "imagemagick": "magick.exe"
       }
+    },
+    "libmpv": {
+      "id": "libmpv",
+      "name": "libmpv",
+      "version": "2026.12.31",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-31-26d96d4092/mpv-dev-lgpl-x86_64-20261231-git-26d96d4092.7z",
+      "sha256": "701a6a094c39c90fb9d85b6a5c01bf43f2f0b01529b8c5fc6e27ea8ceeaffbe7",
+      "size_bytes": 29923019,
+      "extract": "7z",
+      "binaries": {
+        "libmpv": "libmpv-2.dll"
+      }
     }
   }
 }

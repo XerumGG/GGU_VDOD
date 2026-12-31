@@ -2,7 +2,21 @@ use std::path::PathBuf;
 
 use iced::keyboard;
 use iced::window;
-use viewer_core::{ChannelMode, CropRect, PixelSample, TabId, TonemapMode};
+use viewer_core::{
+    AudioEqPreset, ChannelMode, CropRect, DeinterlaceMode, PixelSample, TabId, TonemapMode,
+    VideoAspectMode,
+};
+
+use crate::ui::native_menu::VideoMenuKind;
+
+/// Active tab inside the 320px right drawer when viewing a video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoDrawerTab {
+    #[default]
+    Info,
+    EffectsSync,
+    Chapters,
+}
 
 /// A/B comparison viewing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +72,8 @@ pub enum Message {
     WindowClose,
     WindowResized(f32, f32),
     WindowMaximizedChanged(bool),
+    ScaleFactorChanged(f32),
+    ParentHwndResolved(Option<isize>),
     FileDropped(PathBuf),
 
     // Tab management
@@ -74,7 +90,6 @@ pub enum Message {
     ToggleTabSearch,
     CloseTabSearch,
     TabSearchQueryChanged(String),
-    Noop,
 
     // File operations
     OpenFilesDialog,
@@ -141,6 +156,60 @@ pub enum Message {
     CancelSha256,
     RetryActiveTabMagick,
     DismissMagickBanner,
+    RetryActiveTabMpv,
+    DismissMpvBanner,
+
+    // Video playback & transport controls
+    VideoTogglePause,
+    VideoSeekAbsolute(f64),
+    VideoSeekRelative(f64),
+    VideoFrameStep,
+    VideoFrameBackStep,
+    VideoSetSpeed(f64),
+    VideoSetVolume(f64),
+    VideoAdjustVolume(f64),
+    VideoToggleMute,
+    VideoCycleLoop,
+    VideoToggleAbLoop,
+    VideoSelectAudioTrack(Option<i64>),
+    VideoSelectSubTrack(Option<i64>),
+    VideoLoadExternalSub,
+    VideoSetAspect(VideoAspectMode),
+    VideoSetDeinterlace(DeinterlaceMode),
+    VideoRotateCw,
+    VideoRotateCcw,
+    VideoFlipH,
+    VideoFlipV,
+    VideoSetZoom(f32),
+    VideoResetGeometry,
+    VideoSetEqBrightness(i32),
+    VideoSetEqContrast(i32),
+    VideoSetEqSaturation(i32),
+    VideoSetEqGamma(i32),
+    VideoSetEqHue(i32),
+    VideoResetEq,
+    VideoAdjustAudioDelay(i32),
+    VideoResetAudioDelay,
+    VideoAdjustSubDelay(i32),
+    VideoResetSubDelay,
+    VideoSetSubScale(f32),
+    VideoSetAudioEqBand(usize, f32),
+    VideoApplyAudioEqPreset(AudioEqPreset),
+    VideoTogglePitchCorrection,
+    VideoSnapshot,
+    VideoSelectDrawerTab(VideoDrawerTab),
+    VideoOpenEffectsDrawer,
+    VideoOpenInspectorDrawer,
+    VideoOpenMenu(VideoMenuKind),
+    VideoToggleRemainingTime,
+    VideoJumpChapter(usize),
+    VideoStepChapter(isize),
+    VideoAddBookmark,
+    VideoDeleteBookmark(usize),
+    VideoFocusJumpToTime,
+    VideoJumpInputChanged(String),
+    VideoJumpSubmit,
+    VideoTimelineHover(Option<(f64, String)>),
 
     // Outbound AMEBA IPC
     OpenInConverter,

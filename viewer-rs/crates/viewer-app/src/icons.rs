@@ -33,6 +33,21 @@ pub const ALERT: &[u8] = include_bytes!("../assets/icons/alert.svg");
 pub const FULLSCREEN: &[u8] = include_bytes!("../assets/icons/fullscreen.svg");
 pub const ZOOM_FIT: &[u8] = include_bytes!("../assets/icons/zoom_fit.svg");
 pub const RESET: &[u8] = include_bytes!("../assets/icons/reset.svg");
+pub const VIDEO: &[u8] = include_bytes!("../assets/icons/video.svg");
+pub const VOLUME: &[u8] = include_bytes!("../assets/icons/volume.svg");
+pub const VOLUME_MUTE: &[u8] = include_bytes!("../assets/icons/volume_mute.svg");
+pub const LOOP_ICON: &[u8] = include_bytes!("../assets/icons/loop_icon.svg");
+pub const SKIP_BACK: &[u8] = include_bytes!("../assets/icons/skip_back.svg");
+pub const SKIP_FORWARD: &[u8] = include_bytes!("../assets/icons/skip_forward.svg");
+pub const SUBTITLES: &[u8] = include_bytes!("../assets/icons/subtitles.svg");
+pub const AUDIO_TRACK: &[u8] = include_bytes!("../assets/icons/audio_track.svg");
+pub const SLIDERS: &[u8] = include_bytes!("../assets/icons/sliders.svg");
+pub const CHAPTERS: &[u8] = include_bytes!("../assets/icons/chapters.svg");
+pub const CAMERA: &[u8] = include_bytes!("../assets/icons/camera.svg");
+pub const BOOKMARK: &[u8] = include_bytes!("../assets/icons/bookmark.svg");
+pub const CLOCK: &[u8] = include_bytes!("../assets/icons/clock.svg");
+pub const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
+pub const SPEED: &[u8] = include_bytes!("../assets/icons/speed.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

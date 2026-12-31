@@ -1,17 +1,28 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, row, scrollable, text, text_input, Canvas, Space};
+use iced::widget::{button, column, container, row, scrollable, slider, text, text_input, Canvas, Space};
 use iced::{Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
-use viewer_core::{Histogram, PixelSample};
+use viewer_core::{
+    AudioEqPreset, DeinterlaceMode, Histogram, PixelSample, VideoAspectMode, VideoMediaInfo,
+    VideoTabState, AUDIO_EQ_FREQUENCIES,
+};
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
-use crate::message::Message;
-use crate::state::{format_file_size, format_unix_timestamp, Sha256State, TabEntry};
-use crate::theme::{format_rgb_hex, rgb8, with_alpha, ViewerTheme};
+use crate::message::{Message, VideoDrawerTab};
+use crate::state::{
+    format_bitrate, format_file_size, format_timecode, format_unix_timestamp, Sha256State, TabEntry,
+};
+use crate::theme::{format_rgb_hex, rgb8, ui_text, with_alpha, ViewerTheme};
 
-pub const INSPECTOR_WIDTH: f32 = 304.0;
+pub const INSPECTOR_WIDTH: f32 = 320.0;
+
+/// Stable widget ID for the `Jump to Time` text input in the `Chapters` drawer tab
+/// so `Ctrl+G` focuses it directly without overlaying or hiding the video surface.
+pub fn jump_to_time_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_jump_to_time_input")
+}
 
 /// Collapsible right-hand (left-hand in Arabic RTL) Inspector drawer.
 pub fn view_inspector<'a>(
@@ -24,7 +35,7 @@ pub fn view_inspector<'a>(
 ) -> Element<'a, Message> {
     let header = row![
         icons::icon(icons::INSPECTOR, 14.0, theme.accent),
-        text(i18n.t("inspector_title"))
+        ui_text(i18n.t("inspector_title"))
             .size(13)
             .color(theme.text_primary)
             .width(Length::Fill),
@@ -102,7 +113,7 @@ fn view_file_format_section<'a>(
             let warn = container(
                 row![
                     icons::icon(icons::ALERT, 13.0, theme.danger),
-                    text(i18n.t("label_mismatch"))
+                    ui_text(i18n.t("label_mismatch"))
                         .size(11)
                         .color(theme.danger),
                 ]
@@ -190,7 +201,7 @@ fn view_hover_section<'a>(
         let hex_copy_btn = button(
             row![
                 swatch,
-                text(ltr_isolate(&hex)).size(12).color(theme.text_primary),
+                ui_text(ltr_isolate(&hex)).size(12).color(theme.text_primary),
                 Space::with_width(Length::Fill),
                 icons::icon(icons::COPY, 12.0, theme.text_muted),
             ]
@@ -223,7 +234,7 @@ fn view_hover_section<'a>(
         rows.push(hex_copy_btn.into());
     } else {
         rows.push(
-            text(i18n.t("hover_hint"))
+            ui_text(i18n.t("hover_hint"))
                 .size(11)
                 .color(theme.text_muted)
                 .into(),
@@ -300,7 +311,7 @@ fn view_palette_section<'a>(
                             },
                             ..Default::default()
                         }),
-                    text(label)
+                    ui_text(label)
                         .size(10)
                         .wrapping(text::Wrapping::None)
                         .color(if is_copied {
@@ -338,7 +349,7 @@ fn view_metadata_section<'a>(
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
     let Some(meta) = &entry.metadata else {
         rows.push(
-            text(i18n.t("metadata_empty"))
+            ui_text(i18n.t("metadata_empty"))
                 .size(11)
                 .color(theme.text_muted)
                 .into(),
@@ -350,7 +361,7 @@ fn view_metadata_section<'a>(
         !meta.ai_prompts.is_empty() || !meta.exif.is_empty() || !meta.png_text_chunks.is_empty();
     if !has_any {
         rows.push(
-            text(i18n.t("metadata_empty"))
+            ui_text(i18n.t("metadata_empty"))
                 .size(11)
                 .color(theme.text_muted)
                 .into(),
@@ -399,7 +410,7 @@ fn view_metadata_section<'a>(
             v
         };
 
-        let mut key_row_items: Vec<Element<'a, Message>> = vec![text(ltr_isolate(&k))
+        let mut key_row_items: Vec<Element<'a, Message>> = vec![ui_text(ltr_isolate(&k))
             .size(10)
             .color(theme.text_muted)
             .width(Length::Fill)
@@ -411,7 +422,7 @@ fn view_metadata_section<'a>(
         let item = button(
             column![
                 row(key_row_items).spacing(4).align_y(Vertical::Center),
-                text(ltr_isolate(&preview))
+                ui_text(ltr_isolate(&preview))
                     .size(11)
                     .color(theme.text_primary),
             ]
@@ -442,7 +453,7 @@ fn view_sha256_section<'a>(
     match &entry.sha256 {
         Sha256State::Idle => {
             rows.push(
-                button(text(i18n.t("sha256_compute")).size(11))
+                button(ui_text(i18n.t("sha256_compute")).size(11))
                     .width(Length::Fill)
                     .padding([6, 10])
                     .style(move |_t, status| theme.secondary_button_style(status))
@@ -453,11 +464,11 @@ fn view_sha256_section<'a>(
         Sha256State::Computing(_) => {
             rows.push(
                 row![
-                    text(i18n.t("sha256_computing"))
+                    ui_text(i18n.t("sha256_computing"))
                         .size(11)
                         .color(theme.text_muted)
                         .width(Length::Fill),
-                    button(text(i18n.t("sha256_cancel")).size(11))
+                    button(ui_text(i18n.t("sha256_cancel")).size(11))
                         .padding([4, 8])
                         .style(move |_t, status| theme.icon_button_style(false, true, status))
                         .on_press(Message::CancelSha256),
@@ -473,8 +484,8 @@ fn view_sha256_section<'a>(
             rows.push(
                 container(
                     column![
-                        text(ltr_isolate(half1)).size(10).color(theme.text_primary),
-                        text(ltr_isolate(half2)).size(10).color(theme.text_primary),
+                        ui_text(ltr_isolate(half1)).size(10).color(theme.text_primary),
+                        ui_text(ltr_isolate(half2)).size(10).color(theme.text_primary),
                     ]
                     .spacing(1),
                 )
@@ -495,7 +506,7 @@ fn view_sha256_section<'a>(
                 button(
                     row![
                         icons::icon(icons::COPY, 12.0, theme.text_primary),
-                        text(i18n.t("sha256_copy")).size(11),
+                        ui_text(i18n.t("sha256_copy")).size(11),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -508,9 +519,9 @@ fn view_sha256_section<'a>(
             );
         }
         Sha256State::Failed(err) => {
-            rows.push(text(ltr_isolate(err)).size(11).color(theme.danger).into());
+            rows.push(ui_text(ltr_isolate(err)).size(11).color(theme.danger).into());
             rows.push(
-                button(text(i18n.t("sha256_compute")).size(11))
+                button(ui_text(i18n.t("sha256_compute")).size(11))
                     .width(Length::Fill)
                     .padding([5, 8])
                     .style(move |_t, status| theme.secondary_button_style(status))
@@ -523,13 +534,862 @@ fn view_sha256_section<'a>(
     section_card(i18n.t("section_checksum"), rows, theme)
 }
 
+/// 3-tab Video Right Drawer (`Info` | `Effects & Sync` | `Chapters`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_video_drawer<'a>(
+    entry: &'a TabEntry,
+    vstate: &'a VideoTabState,
+    info: Option<&'a VideoMediaInfo>,
+    active_tab: VideoDrawerTab,
+    jump_input: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = match active_tab {
+        VideoDrawerTab::Info => icons::VIDEO,
+        VideoDrawerTab::EffectsSync => icons::SLIDERS,
+        VideoDrawerTab::Chapters => icons::CHAPTERS,
+    };
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("video_tab_info"),
+            active_tab == VideoDrawerTab::Info,
+            theme,
+            Message::VideoSelectDrawerTab(VideoDrawerTab::Info),
+        ),
+        drawer_tab_btn(
+            i18n.t("video_tab_effects"),
+            active_tab == VideoDrawerTab::EffectsSync,
+            theme,
+            Message::VideoSelectDrawerTab(VideoDrawerTab::EffectsSync),
+        ),
+        drawer_tab_btn(
+            i18n.t("video_tab_chapters"),
+            active_tab == VideoDrawerTab::Chapters,
+            theme,
+            Message::VideoSelectDrawerTab(VideoDrawerTab::Chapters),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match active_tab {
+        VideoDrawerTab::Info => view_video_info_sections(entry, vstate, info, theme, i18n),
+        VideoDrawerTab::EffectsSync => view_video_effects_sections(vstate, theme, i18n),
+        VideoDrawerTab::Chapters => {
+            view_video_chapters_sections(vstate, info, jump_input, theme, i18n)
+        }
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn drawer_tab_btn<'a>(
+    label: &'a str,
+    active: bool,
+    theme: ViewerTheme,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(
+        container(
+            ui_text(label)
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(if active {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                }),
+        )
+        .center_x(Length::Fill),
+    )
+    .width(Length::FillPortion(1))
+    .padding([5, 4])
+    .style(move |_t, status| theme.icon_button_style(active, false, status))
+    .on_press(msg)
+    .into()
+}
+
+fn view_video_info_sections<'a>(
+    entry: &'a TabEntry,
+    vstate: &'a VideoTabState,
+    info: Option<&'a VideoMediaInfo>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+    let mut stream_rows: Vec<Element<'a, Message>> = Vec::new();
+
+    if let Some(m) = info {
+        let container_lbl = if m.container.is_empty() {
+            entry.ext_badge()
+        } else {
+            m.container.clone()
+        };
+        stream_rows.push(kv_row(i18n.t("video_label_container"), container_lbl, theme));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_codec"),
+            if m.video_codec.is_empty() {
+                "N/A".to_string()
+            } else {
+                m.video_codec.clone()
+            },
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("label_resolution"),
+            format!("{} x {}", m.width, m.height),
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_fps"),
+            if m.fps > 0.0 {
+                format!("{:.2} fps", m.fps)
+            } else {
+                "N/A".to_string()
+            },
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_bitrate"),
+            format_bitrate(m.bitrate_bps),
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_pixfmt"),
+            if m.pixel_format.is_empty() {
+                "N/A".to_string()
+            } else {
+                m.pixel_format.clone()
+            },
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_hdr"),
+            if m.hdr_transfer.is_empty() {
+                "SDR".to_string()
+            } else {
+                m.hdr_transfer.clone()
+            },
+            theme,
+        ));
+        stream_rows.push(kv_row(
+            i18n.t("video_label_hwdec"),
+            if m.hwdec_current.is_empty() || m.hwdec_current == "no" {
+                "sw".to_string()
+            } else {
+                m.hwdec_current.clone()
+            },
+            theme,
+        ));
+    } else {
+        stream_rows.push(kv_row(
+            i18n.t("video_label_container"),
+            entry.ext_badge(),
+            theme,
+        ));
+    }
+    sections.push(section_card(i18n.t("video_section_stream"), stream_rows, theme));
+
+    // Full Audio & Subtitle track lists
+    let mut track_rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(m) = info {
+        track_rows.push(
+            ui_text(i18n.t("video_audio"))
+                .size(10)
+                .color(theme.text_muted)
+                .into(),
+        );
+        if m.audio_tracks.is_empty() {
+            track_rows.push(
+                ui_text(i18n.t("video_no_tracks"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+        } else {
+            for tr in &m.audio_tracks {
+                let lbl = format_track_line(tr);
+                let sel = vstate.audio_track == Some(tr.id)
+                    || (vstate.audio_track.is_none() && tr.selected);
+                track_rows.push(
+                    button(ui_text(lbl).size(11).color(if sel {
+                        theme.accent
+                    } else {
+                        theme.text_primary
+                    }))
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(move |_t, status| theme.icon_button_style(sel, false, status))
+                    .on_press(Message::VideoSelectAudioTrack(Some(tr.id)))
+                    .into(),
+                );
+            }
+        }
+
+        track_rows.push(
+            ui_text(i18n.t("video_subtitles"))
+                .size(10)
+                .color(theme.text_muted)
+                .into(),
+        );
+        if m.sub_tracks.is_empty() {
+            track_rows.push(
+                ui_text(i18n.t("video_no_tracks"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+        } else {
+            for tr in &m.sub_tracks {
+                let lbl = format_track_line(tr);
+                let sel = vstate.sub_track == Some(tr.id)
+                    || (vstate.sub_track.is_none() && tr.selected);
+                track_rows.push(
+                    button(ui_text(lbl).size(11).color(if sel {
+                        theme.accent
+                    } else {
+                        theme.text_primary
+                    }))
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(move |_t, status| theme.icon_button_style(sel, false, status))
+                    .on_press(Message::VideoSelectSubTrack(Some(tr.id)))
+                    .into(),
+                );
+            }
+        }
+    } else {
+        track_rows.push(
+            ui_text(i18n.t("video_no_tracks"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+    sections.push(section_card(i18n.t("video_section_tracks"), track_rows, theme));
+
+    // On-Demand cancellable SHA-256 checksum
+    sections.push(view_sha256_section(entry, theme, i18n));
+    sections
+}
+
+fn format_track_line(tr: &viewer_core::VideoTrackInfo) -> String {
+    let mut parts = vec![format!("#{}", tr.id)];
+    if let Some(lang) = &tr.lang {
+        parts.push(lang.clone());
+    }
+    if let Some(title) = &tr.title {
+        parts.push(title.clone());
+    }
+    if let Some(codec) = &tr.codec {
+        parts.push(format!("[{codec}]"));
+    }
+    parts.join(" ")
+}
+
+fn view_video_effects_sections<'a>(
+    vstate: &'a VideoTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Video EQ (-100..+100)
+    let eq_rows: Vec<Element<'a, Message>> = vec![
+        eq_slider_row(
+            i18n.t("video_eq_brightness"),
+            vstate.eq.brightness,
+            theme,
+            Message::VideoSetEqBrightness,
+        ),
+        eq_slider_row(
+            i18n.t("video_eq_contrast"),
+            vstate.eq.contrast,
+            theme,
+            Message::VideoSetEqContrast,
+        ),
+        eq_slider_row(
+            i18n.t("video_eq_saturation"),
+            vstate.eq.saturation,
+            theme,
+            Message::VideoSetEqSaturation,
+        ),
+        eq_slider_row(
+            i18n.t("video_eq_gamma"),
+            vstate.eq.gamma,
+            theme,
+            Message::VideoSetEqGamma,
+        ),
+        eq_slider_row(
+            i18n.t("video_eq_hue"),
+            vstate.eq.hue,
+            theme,
+            Message::VideoSetEqHue,
+        ),
+        button(ui_text(i18n.t("video_eq_reset")).size(11))
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_t, status| theme.secondary_button_style(status))
+            .on_press(Message::VideoResetEq)
+            .into(),
+    ];
+    sections.push(section_card(i18n.t("video_section_eq"), eq_rows, theme));
+
+    // 2. Geometry & Deinterlace
+    let zoom_row = row![
+        ui_text(i18n.t("video_zoom"))
+            .size(11)
+            .color(theme.text_muted)
+            .width(Length::Fixed(58.0)),
+        slider(0.5_f32..=4.0_f32, vstate.video_zoom, Message::VideoSetZoom)
+            .step(0.05_f32)
+            .width(Length::Fill),
+        ui_text(format!("{:.2}x", vstate.video_zoom))
+            .size(11)
+            .color(theme.text_primary)
+            .width(Length::Fixed(38.0)),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+
+    let aspect_row = row![
+        small_pill(
+            i18n.t("video_aspect_auto"),
+            vstate.aspect_override == VideoAspectMode::Auto,
+            theme,
+            Message::VideoSetAspect(VideoAspectMode::Auto),
+        ),
+        small_pill(
+            "16:9",
+            vstate.aspect_override == VideoAspectMode::Ratio16x9,
+            theme,
+            Message::VideoSetAspect(VideoAspectMode::Ratio16x9),
+        ),
+        small_pill(
+            "4:3",
+            vstate.aspect_override == VideoAspectMode::Ratio4x3,
+            theme,
+            Message::VideoSetAspect(VideoAspectMode::Ratio4x3),
+        ),
+        small_pill(
+            "21:9",
+            vstate.aspect_override == VideoAspectMode::Ratio21x9,
+            theme,
+            Message::VideoSetAspect(VideoAspectMode::Ratio21x9),
+        ),
+        small_pill(
+            "1:1",
+            vstate.aspect_override == VideoAspectMode::Ratio1x1,
+            theme,
+            Message::VideoSetAspect(VideoAspectMode::Ratio1x1),
+        ),
+    ]
+    .spacing(3);
+
+    let rot_flip_row = row![
+        small_pill(
+            i18n.t("rotate_left"),
+            false,
+            theme,
+            Message::VideoRotateCcw,
+        ),
+        small_pill(
+            i18n.t("rotate_right"),
+            vstate.rotate_deg != 0,
+            theme,
+            Message::VideoRotateCw,
+        ),
+        small_pill(
+            i18n.t("flip_h"),
+            vstate.flip_h,
+            theme,
+            Message::VideoFlipH,
+        ),
+        small_pill(
+            i18n.t("flip_v"),
+            vstate.flip_v,
+            theme,
+            Message::VideoFlipV,
+        ),
+    ]
+    .spacing(3);
+
+    let deint_row = row![
+        ui_text(i18n.t("video_deinterlace"))
+            .size(11)
+            .color(theme.text_muted)
+            .width(Length::Fill),
+        small_pill(
+            i18n.t("video_deint_off"),
+            vstate.deinterlace == DeinterlaceMode::Off,
+            theme,
+            Message::VideoSetDeinterlace(DeinterlaceMode::Off),
+        ),
+        small_pill(
+            i18n.t("video_deint_auto"),
+            vstate.deinterlace == DeinterlaceMode::Auto,
+            theme,
+            Message::VideoSetDeinterlace(DeinterlaceMode::Auto),
+        ),
+        small_pill(
+            i18n.t("video_deint_on"),
+            vstate.deinterlace == DeinterlaceMode::On,
+            theme,
+            Message::VideoSetDeinterlace(DeinterlaceMode::On),
+        ),
+    ]
+    .spacing(3)
+    .align_y(Vertical::Center);
+
+    let geom_rows: Vec<Element<'a, Message>> = vec![
+        zoom_row.into(),
+        aspect_row.into(),
+        rot_flip_row.into(),
+        deint_row.into(),
+        button(ui_text(i18n.t("reset_edits")).size(11))
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_t, status| theme.secondary_button_style(status))
+            .on_press(Message::VideoResetGeometry)
+            .into(),
+    ];
+    sections.push(section_card(
+        i18n.t("video_section_geometry"),
+        geom_rows,
+        theme,
+    ));
+
+    // 3. Audio & Subtitle Sync Delay + Subtitle Scale
+    let sync_rows: Vec<Element<'a, Message>> = vec![
+        row![
+            ui_text(i18n.t("video_audio_delay"))
+                .size(11)
+                .color(theme.text_muted)
+                .width(Length::Fill),
+            small_pill("-50", false, theme, Message::VideoAdjustAudioDelay(-50)),
+            small_pill_owned(
+                format!("{}ms", vstate.audio_delay_ms),
+                vstate.audio_delay_ms != 0,
+                theme,
+                Message::VideoResetAudioDelay,
+            ),
+            small_pill("+50", false, theme, Message::VideoAdjustAudioDelay(50)),
+        ]
+        .spacing(3)
+        .align_y(Vertical::Center)
+        .into(),
+        row![
+            ui_text(i18n.t("video_sub_delay"))
+                .size(11)
+                .color(theme.text_muted)
+                .width(Length::Fill),
+            small_pill("-50", false, theme, Message::VideoAdjustSubDelay(-50)),
+            small_pill_owned(
+                format!("{}ms", vstate.sub_delay_ms),
+                vstate.sub_delay_ms != 0,
+                theme,
+                Message::VideoResetSubDelay,
+            ),
+            small_pill("+50", false, theme, Message::VideoAdjustSubDelay(50)),
+        ]
+        .spacing(3)
+        .align_y(Vertical::Center)
+        .into(),
+        row![
+            ui_text(i18n.t("video_sub_scale"))
+                .size(11)
+                .color(theme.text_muted)
+                .width(Length::Fixed(84.0)),
+            slider(0.5_f32..=2.0_f32, vstate.sub_scale, Message::VideoSetSubScale)
+                .step(0.05_f32)
+                .width(Length::Fill),
+            ui_text(format!("{:.2}x", vstate.sub_scale))
+                .size(11)
+                .color(theme.text_primary)
+                .width(Length::Fixed(36.0)),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center)
+        .into(),
+    ];
+    sections.push(section_card(i18n.t("video_section_sync"), sync_rows, theme));
+
+    // 4. 10-Band Audio Equalizer + Presets + Pitch Preserve
+    let preset_row_1 = row![
+        small_pill(
+            i18n.t("video_preset_flat"),
+            vstate.audio_eq_bands == AudioEqPreset::Flat.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::Flat),
+        ),
+        small_pill(
+            i18n.t("video_preset_bass"),
+            vstate.audio_eq_bands == AudioEqPreset::BassBoost.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::BassBoost),
+        ),
+        small_pill(
+            i18n.t("video_preset_vocal"),
+            vstate.audio_eq_bands == AudioEqPreset::Vocal.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::Vocal),
+        ),
+    ]
+    .spacing(3);
+
+    let preset_row_2 = row![
+        small_pill(
+            i18n.t("video_preset_cinema"),
+            vstate.audio_eq_bands == AudioEqPreset::Cinema.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::Cinema),
+        ),
+        small_pill(
+            i18n.t("video_preset_headphones"),
+            vstate.audio_eq_bands == AudioEqPreset::Headphones.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::Headphones),
+        ),
+        small_pill(
+            i18n.t("video_preset_rock"),
+            vstate.audio_eq_bands == AudioEqPreset::Rock.bands(),
+            theme,
+            Message::VideoApplyAudioEqPreset(AudioEqPreset::Rock),
+        ),
+    ]
+    .spacing(3);
+
+    let mut eq10_rows: Vec<Element<'a, Message>> = vec![preset_row_1.into(), preset_row_2.into()];
+    for (idx, &freq) in AUDIO_EQ_FREQUENCIES.iter().enumerate() {
+        let freq_lbl = if freq >= 1000 {
+            format!("{}kHz", freq / 1000)
+        } else {
+            format!("{freq}Hz")
+        };
+        let gain = vstate.audio_eq_bands[idx];
+        eq10_rows.push(
+            row![
+                ui_text(freq_lbl)
+                    .size(10)
+                    .color(theme.text_muted)
+                    .width(Length::Fixed(38.0)),
+                slider(-12.0_f32..=12.0_f32, gain, move |v| {
+                    Message::VideoSetAudioEqBand(idx, v)
+                })
+                .step(0.5_f32)
+                .width(Length::Fill),
+                ui_text(format!("{gain:+.1}"))
+                    .size(10)
+                    .color(if gain.abs() >= 0.05 {
+                        theme.accent
+                    } else {
+                        theme.text_muted
+                    })
+                    .width(Length::Fixed(34.0)),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    }
+
+    eq10_rows.push(
+        button(
+            row![
+                ui_text(i18n.t("video_pitch_preserve"))
+                    .size(11)
+                    .color(if vstate.pitch_correction {
+                        theme.accent
+                    } else {
+                        theme.text_primary
+                    })
+                    .width(Length::Fill),
+                ui_text(if vstate.pitch_correction {
+                    i18n.t("video_deint_on")
+                } else {
+                    i18n.t("video_deint_off")
+                })
+                .size(11)
+                .color(if vstate.pitch_correction {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                }),
+            ]
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(move |_t, status| theme.icon_button_style(vstate.pitch_correction, false, status))
+        .on_press(Message::VideoTogglePitchCorrection)
+        .into(),
+    );
+
+    sections.push(section_card(
+        i18n.t("video_section_audio_eq"),
+        eq10_rows,
+        theme,
+    ));
+
+    sections
+}
+
+fn view_video_chapters_sections<'a>(
+    vstate: &'a VideoTabState,
+    info: Option<&'a VideoMediaInfo>,
+    jump_input: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Jump to Time card (focused directly via Ctrl+G without hiding video)
+    let jump_row = row![
+        icons::icon(icons::CLOCK, 13.0, theme.accent),
+        text_input(i18n.t("video_jump_placeholder"), jump_input)
+            .id(jump_to_time_input_id())
+            .on_input(Message::VideoJumpInputChanged)
+            .on_submit(Message::VideoJumpSubmit)
+            .padding([5, 8])
+            .size(12)
+            .width(Length::Fill)
+            .style(move |_t, status| theme.text_input_style(status)),
+        button(ui_text(i18n.t("video_jump_btn")).size(11))
+            .padding([5, 10])
+            .style(move |_t, status| theme.primary_button_style(status))
+            .on_press(Message::VideoJumpSubmit),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+    sections.push(section_card(
+        i18n.t("video_jump_to_time"),
+        vec![jump_row.into()],
+        theme,
+    ));
+
+    // 2. Chapters list
+    let mut chap_rows: Vec<Element<'a, Message>> = Vec::new();
+    let chapters = info.map(|m| m.chapters.as_slice()).unwrap_or(&[]);
+    if chapters.is_empty() {
+        chap_rows.push(
+            ui_text(i18n.t("video_no_chapters"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for ch in chapters {
+            let idx = ch.index;
+            chap_rows.push(
+                button(
+                    row![
+                        ui_text(format_timecode(ch.time_sec))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.accent),
+                        ui_text(&ch.title)
+                            .size(11)
+                            .color(theme.text_primary)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 6])
+                .style(move |_t, status| theme.icon_button_style(false, false, status))
+                .on_press(Message::VideoJumpChapter(idx))
+                .into(),
+            );
+        }
+    }
+    sections.push(section_card(i18n.t("video_tab_chapters"), chap_rows, theme));
+
+    // 3. Bookmarks
+    let mut bm_rows: Vec<Element<'a, Message>> = vec![
+        button(
+            row![
+                icons::icon(icons::BOOKMARK, 12.0, rgb8(255, 255, 255)),
+                ui_text(format!(
+                    "{} ({})",
+                    i18n.t("video_add_bookmark"),
+                    format_timecode(vstate.position_sec)
+                ))
+                .size(11),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(move |_t, status| theme.primary_button_style(status))
+        .on_press(Message::VideoAddBookmark)
+        .into(),
+    ];
+
+    if vstate.bookmarks.is_empty() {
+        bm_rows.push(
+            ui_text(i18n.t("video_no_bookmarks"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for (idx, (ts, label)) in vstate.bookmarks.iter().enumerate() {
+            let seek_ts = *ts;
+            bm_rows.push(
+                row![
+                    button(
+                        row![
+                            ui_text(format_timecode(seek_ts))
+                                .size(10)
+                                .wrapping(text::Wrapping::None)
+                                .color(theme.accent),
+                            ui_text(label)
+                                .size(11)
+                                .color(theme.text_primary)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(move |_t, status| theme.icon_button_style(false, false, status))
+                    .on_press(Message::VideoSeekAbsolute(seek_ts)),
+                    button(icons::icon(icons::TRASH, 12.0, theme.text_muted))
+                        .padding(4)
+                        .style(move |_t, status| theme.icon_button_style(false, true, status))
+                        .on_press(Message::VideoDeleteBookmark(idx)),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center)
+                .into(),
+            );
+        }
+    }
+    sections.push(section_card(
+        i18n.t("video_section_bookmarks"),
+        bm_rows,
+        theme,
+    ));
+
+    sections
+}
+
+fn eq_slider_row<'a>(
+    label: &'a str,
+    val: i32,
+    theme: ViewerTheme,
+    on_change: impl Fn(i32) -> Message + 'a,
+) -> Element<'a, Message> {
+    row![
+        ui_text(label)
+            .size(11)
+            .color(theme.text_muted)
+            .width(Length::Fixed(74.0)),
+        slider(-100_i32..=100_i32, val, on_change)
+            .step(1_i32)
+            .width(Length::Fill),
+        ui_text(format!("{val:+}"))
+            .size(11)
+            .color(if val != 0 {
+                theme.accent
+            } else {
+                theme.text_muted
+            })
+            .width(Length::Fixed(34.0)),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn small_pill<'a>(
+    label: &'a str,
+    active: bool,
+    theme: ViewerTheme,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(
+        ui_text(label)
+            .size(10)
+            .wrapping(text::Wrapping::None)
+            .color(if active {
+                theme.accent
+            } else {
+                theme.text_primary
+            }),
+    )
+    .padding([3, 6])
+    .style(move |_t, status| theme.icon_button_style(active, false, status))
+    .on_press(msg)
+    .into()
+}
+
+fn small_pill_owned<'a>(
+    label: String,
+    active: bool,
+    theme: ViewerTheme,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(
+        ui_text(label)
+            .size(10)
+            .wrapping(text::Wrapping::None)
+            .color(if active {
+                theme.accent
+            } else {
+                theme.text_primary
+            }),
+    )
+    .padding([3, 6])
+    .style(move |_t, status| theme.icon_button_style(active, false, status))
+    .on_press(msg)
+    .into()
+}
+
 fn section_card<'a>(
     title: &'a str,
     mut children: Vec<Element<'a, Message>>,
     theme: ViewerTheme,
 ) -> Element<'a, Message> {
     let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(children.len() + 1);
-    items.push(text(title).size(11).color(theme.accent).into());
+    items.push(ui_text(title).size(11).color(theme.accent).into());
     items.append(&mut children);
 
     container(column(items).spacing(6).padding(10))
@@ -548,11 +1408,11 @@ fn section_card<'a>(
 
 fn kv_row<'a>(label: &'a str, value: String, theme: ViewerTheme) -> Element<'a, Message> {
     row![
-        text(label)
+        ui_text(label)
             .size(11)
             .color(theme.text_muted)
             .width(Length::FillPortion(2)),
-        text(value)
+        ui_text(value)
             .size(11)
             .color(theme.text_primary)
             .width(Length::FillPortion(3)),
@@ -563,7 +1423,7 @@ fn kv_row<'a>(label: &'a str, value: String, theme: ViewerTheme) -> Element<'a, 
 }
 
 fn badge<'a>(label: String, tint: Color, theme: ViewerTheme) -> Element<'a, Message> {
-    container(text(label).size(10).color(tint))
+    container(ui_text(label).size(10).color(tint))
         .padding([2, 6])
         .style(move |_t| container::Style {
             background: Some(Background::Color(with_alpha(tint, 0.14))),

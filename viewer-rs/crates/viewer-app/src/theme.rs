@@ -2,9 +2,15 @@ use std::fs;
 use std::path::Path;
 
 use iced::theme::Palette;
-use iced::widget::{button, container, text_input};
+use iced::widget::{button, container, text, text_input};
 use iced::{Background, Border, Color, Shadow, Theme};
 use serde::Deserialize;
+
+/// Create a text widget with `text::Shaping::Advanced` enabled so `cosmic-text` performs full
+/// Windows system-font fallback for CJK, Arabic, Hindi, Bengali, Cyrillic, and Unicode filenames.
+pub fn ui_text<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(content).shaping(text::Shaping::Advanced)
+}
 
 /// Construct an `iced::Color` from integer 8-bit RGB channels.
 #[inline]
