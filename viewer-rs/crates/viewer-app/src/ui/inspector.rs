@@ -1,0 +1,648 @@
+use iced::alignment::{Horizontal, Vertical};
+use iced::mouse;
+use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use iced::widget::{button, column, container, row, scrollable, text, text_input, Canvas, Space};
+use iced::{Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
+use viewer_core::{Histogram, PixelSample};
+
+use crate::i18n::{ltr_isolate, I18n};
+use crate::icons;
+use crate::message::Message;
+use crate::state::{format_file_size, format_unix_timestamp, Sha256State, TabEntry};
+use crate::theme::{format_rgb_hex, rgb8, with_alpha, ViewerTheme};
+
+pub const INSPECTOR_WIDTH: f32 = 304.0;
+
+/// Collapsible right-hand (left-hand in Arabic RTL) Inspector drawer.
+pub fn view_inspector<'a>(
+    entry: &'a TabEntry,
+    hover_sample: Option<PixelSample>,
+    copied_swatch_idx: Option<usize>,
+    metadata_search: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header = row![
+        icons::icon(icons::INSPECTOR, 14.0, theme.accent),
+        text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let mut sections: Vec<Element<'a, Message>> = Vec::new();
+
+    // 1. File & Format section
+    sections.push(view_file_format_section(entry, theme, i18n));
+
+    // 2. Live Hover Pixel Readout
+    sections.push(view_hover_section(hover_sample, theme, i18n));
+
+    // 3. Live 256-bin RGB / Luma Histogram
+    if let Some(hist) = &entry.histogram {
+        sections.push(view_histogram_section(hist, theme, i18n));
+    }
+
+    // 4. Dominant 6-color Palette Strip (2-row x 3-column grid)
+    if let Some(palette) = &entry.palette {
+        if !palette.is_empty() {
+            sections.push(view_palette_section(palette, copied_swatch_idx, theme, i18n));
+        }
+    }
+
+    // 5. EXIF / Camera / AI Prompt Metadata
+    sections.push(view_metadata_section(entry, metadata_search, theme, i18n));
+
+    // 6. On-Demand SHA-256 Checksum
+    sections.push(view_sha256_section(entry, theme, i18n));
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 4.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+        .height(Length::Fill)
+        .width(Length::Fill);
+
+    container(column![header, body].width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(INSPECTOR_WIDTH))
+        .height(Length::Fill)
+        .style(move |_t| theme.panel_style())
+        .into()
+}
+
+fn view_file_format_section<'a>(
+    entry: &'a TabEntry,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+
+    if let Some(meta) = &entry.metadata {
+        let format_badge = row![
+            badge(
+                ltr_isolate(&format!("{:?}", meta.format).to_ascii_uppercase()),
+                theme.accent,
+                theme,
+            ),
+            badge(ltr_isolate(&meta.mime), theme.text_muted, theme),
+        ]
+        .spacing(6);
+        rows.push(format_badge.into());
+
+        if meta.extension_mismatch {
+            let warn = container(
+                row![
+                    icons::icon(icons::ALERT, 13.0, theme.danger),
+                    text(i18n.t("label_mismatch"))
+                        .size(11)
+                        .color(theme.danger),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([4, 8])
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(with_alpha(theme.danger, 0.14))),
+                border: Border {
+                    color: with_alpha(theme.danger, 0.5),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            });
+            rows.push(warn.into());
+        }
+
+        rows.push(kv_row(
+            i18n.t("label_resolution"),
+            ltr_isolate(&format!("{} x {}", meta.width, meta.height)),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_aspect"),
+            ltr_isolate(&format!("{} ({:.2})", meta.aspect_ratio_label, meta.aspect_ratio)),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_bit_depth"),
+            ltr_isolate(&format!("{}-bit", meta.bit_depth)),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_color_space"),
+            ltr_isolate(&meta.color_space),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_file_size"),
+            ltr_isolate(&format_file_size(meta.file_size)),
+            theme,
+        ));
+        if let Some(secs) = meta.modified_unix_secs {
+            rows.push(kv_row(
+                i18n.t("label_modified"),
+                ltr_isolate(&format_unix_timestamp(secs)),
+                theme,
+            ));
+        }
+    } else {
+        rows.push(kv_row(
+            i18n.t("label_format"),
+            ltr_isolate(&format!("{:?}", entry.meta.format).to_ascii_uppercase()),
+            theme,
+        ));
+    }
+
+    section_card(i18n.t("section_file_format"), rows, theme)
+}
+
+fn view_hover_section<'a>(
+    sample: Option<PixelSample>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(px) = sample {
+        let [r, g, b, a] = px.rgba8;
+        let hex = format_rgb_hex(r, g, b);
+        let swatch = container(Space::with_width(Length::Fixed(22.0)))
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(rgb8(r, g, b))),
+                border: Border {
+                    color: theme.border,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let hex_copy_btn = button(
+            row![
+                swatch,
+                text(ltr_isolate(&hex)).size(12).color(theme.text_primary),
+                Space::with_width(Length::Fill),
+                icons::icon(icons::COPY, 12.0, theme.text_muted),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 6])
+        .style(move |_t, status| theme.secondary_button_style(status))
+        .on_press(Message::CopyText(hex));
+
+        rows.push(kv_row(
+            i18n.t("label_coords"),
+            ltr_isolate(&format!("({}, {})", px.x, px.y)),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_rgba"),
+            ltr_isolate(&format!("{r}, {g}, {b}, {a}")),
+            theme,
+        ));
+        if px.is_hdr {
+            let [fr, fg, fb, fa] = px.rgba32f;
+            rows.push(kv_row(
+                i18n.t("label_linear"),
+                ltr_isolate(&format!("{fr:.3}, {fg:.3}, {fb:.3}, {fa:.3}")),
+                theme,
+            ));
+        }
+        rows.push(hex_copy_btn.into());
+    } else {
+        rows.push(
+            text(i18n.t("hover_hint"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+
+    section_card(i18n.t("section_hover_readout"), rows, theme)
+}
+
+fn view_histogram_section<'a>(
+    hist: &'a Histogram,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let canvas_widget = Canvas::new(HistogramPlot {
+        histogram: hist.clone(),
+        theme,
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(86.0));
+
+    let plot_box = container(canvas_widget)
+        .padding(4)
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(theme.surface_bg)),
+            border: Border {
+                color: theme.border,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        });
+
+    section_card(i18n.t("section_histogram"), vec![plot_box.into()], theme)
+}
+
+fn view_palette_section<'a>(
+    palette: &'a [viewer_core::PaletteSwatch],
+    copied_swatch_idx: Option<usize>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let items: Vec<&viewer_core::PaletteSwatch> = palette.iter().take(6).collect();
+    let mut grid_rows: Vec<Element<'a, Message>> = Vec::with_capacity(2);
+
+    for (row_i, chunk) in items.chunks(3).enumerate() {
+        let mut cells: Vec<Element<'a, Message>> = Vec::with_capacity(3);
+        for (col_i, sw) in chunk.iter().enumerate() {
+            let idx = row_i * 3 + col_i;
+            let [r, g, b] = sw.rgb;
+            let hex = format_rgb_hex(r, g, b);
+            let is_copied = copied_swatch_idx == Some(idx);
+            let label = if is_copied {
+                "Copied".to_string()
+            } else {
+                ltr_isolate(&hex)
+            };
+
+            let cell = button(
+                column![
+                    container(Space::with_height(Length::Fixed(24.0)))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(24.0))
+                        .style(move |_t| container::Style {
+                            background: Some(Background::Color(rgb8(r, g, b))),
+                            border: Border {
+                                color: if is_copied {
+                                    theme.accent
+                                } else {
+                                    with_alpha(theme.border, 0.9)
+                                },
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    text(label)
+                        .size(10)
+                        .wrapping(text::Wrapping::None)
+                        .color(if is_copied {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        }),
+                ]
+                .spacing(4)
+                .align_x(Horizontal::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::FillPortion(1))
+            .padding(3)
+            .style(move |_t, status| theme.icon_button_style(is_copied, false, status))
+            .on_press(Message::CopyPaletteSwatch(idx, hex));
+            cells.push(cell.into());
+        }
+        while cells.len() < 3 {
+            cells.push(Space::with_width(Length::FillPortion(1)).into());
+        }
+        grid_rows.push(row(cells).spacing(6).width(Length::Fill).into());
+    }
+
+    let grid = column(grid_rows).spacing(6).width(Length::Fill);
+    section_card(i18n.t("section_palette"), vec![grid.into()], theme)
+}
+
+fn view_metadata_section<'a>(
+    entry: &'a TabEntry,
+    search_query: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    let Some(meta) = &entry.metadata else {
+        rows.push(
+            text(i18n.t("metadata_empty"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+        return section_card(i18n.t("section_metadata"), rows, theme);
+    };
+
+    let has_any =
+        !meta.ai_prompts.is_empty() || !meta.exif.is_empty() || !meta.png_text_chunks.is_empty();
+    if !has_any {
+        rows.push(
+            text(i18n.t("metadata_empty"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+        return section_card(i18n.t("section_metadata"), rows, theme);
+    }
+
+    rows.push(
+        text_input(i18n.t("metadata_search"), search_query)
+            .on_input(Message::MetadataSearchChanged)
+            .padding([4, 8])
+            .size(11)
+            .style(move |_t, status| theme.text_input_style(status))
+            .into(),
+    );
+
+    let q = search_query.trim().to_ascii_lowercase();
+    let mut entries: Vec<(String, String, bool)> = Vec::new();
+    for (k, v) in &meta.ai_prompts {
+        entries.push((k.clone(), v.clone(), true));
+    }
+    for (k, v) in &meta.exif {
+        if !meta.ai_prompts.contains_key(k) {
+            entries.push((k.clone(), v.clone(), false));
+        }
+    }
+    for (k, v) in &meta.png_text_chunks {
+        if !meta.ai_prompts.contains_key(k) && !meta.exif.contains_key(k) {
+            entries.push((k.clone(), v.clone(), false));
+        }
+    }
+
+    let mut shown = 0usize;
+    for (k, v, is_ai) in entries {
+        if !q.is_empty()
+            && !k.to_ascii_lowercase().contains(&q)
+            && !v.to_ascii_lowercase().contains(&q)
+        {
+            continue;
+        }
+        let copy_val = v.clone();
+        let preview = if v.chars().count() > 140 {
+            let short: String = v.chars().take(137).collect();
+            format!("{short}...")
+        } else {
+            v
+        };
+
+        let mut key_row_items: Vec<Element<'a, Message>> = vec![text(ltr_isolate(&k))
+            .size(10)
+            .color(theme.text_muted)
+            .width(Length::Fill)
+            .into()];
+        if is_ai {
+            key_row_items.push(badge(i18n.t("ai_prompt_badge").to_string(), theme.accent, theme));
+        }
+
+        let item = button(
+            column![
+                row(key_row_items).spacing(4).align_y(Vertical::Center),
+                text(ltr_isolate(&preview))
+                    .size(11)
+                    .color(theme.text_primary),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([4, 6])
+        .style(move |_t, status| theme.icon_button_style(false, false, status))
+        .on_press(Message::CopyText(copy_val));
+
+        rows.push(item.into());
+        shown += 1;
+        if shown >= 32 {
+            break;
+        }
+    }
+
+    section_card(i18n.t("section_metadata"), rows, theme)
+}
+
+fn view_sha256_section<'a>(
+    entry: &'a TabEntry,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    match &entry.sha256 {
+        Sha256State::Idle => {
+            rows.push(
+                button(text(i18n.t("sha256_compute")).size(11))
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::StartSha256)
+                    .into(),
+            );
+        }
+        Sha256State::Computing(_) => {
+            rows.push(
+                row![
+                    text(i18n.t("sha256_computing"))
+                        .size(11)
+                        .color(theme.text_muted)
+                        .width(Length::Fill),
+                    button(text(i18n.t("sha256_cancel")).size(11))
+                        .padding([4, 8])
+                        .style(move |_t, status| theme.icon_button_style(false, true, status))
+                        .on_press(Message::CancelSha256),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center)
+                .into(),
+            );
+        }
+        Sha256State::Done(hash) => {
+            let half1 = &hash[..hash.len().min(32)];
+            let half2 = if hash.len() > 32 { &hash[32..] } else { "" };
+            rows.push(
+                container(
+                    column![
+                        text(ltr_isolate(half1)).size(10).color(theme.text_primary),
+                        text(ltr_isolate(half2)).size(10).color(theme.text_primary),
+                    ]
+                    .spacing(1),
+                )
+                .width(Length::Fill)
+                .padding([5, 7])
+                .style(move |_t| container::Style {
+                    background: Some(Background::Color(theme.surface_bg)),
+                    border: Border {
+                        color: theme.border,
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+            );
+            rows.push(
+                button(
+                    row![
+                        icons::icon(icons::COPY, 12.0, theme.text_primary),
+                        text(i18n.t("sha256_copy")).size(11),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(move |_t, status| theme.secondary_button_style(status))
+                .on_press(Message::CopyText(hash.clone()))
+                .into(),
+            );
+        }
+        Sha256State::Failed(err) => {
+            rows.push(text(ltr_isolate(err)).size(11).color(theme.danger).into());
+            rows.push(
+                button(text(i18n.t("sha256_compute")).size(11))
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::StartSha256)
+                    .into(),
+            );
+        }
+    }
+
+    section_card(i18n.t("section_checksum"), rows, theme)
+}
+
+fn section_card<'a>(
+    title: &'a str,
+    mut children: Vec<Element<'a, Message>>,
+    theme: ViewerTheme,
+) -> Element<'a, Message> {
+    let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(children.len() + 1);
+    items.push(text(title).size(11).color(theme.accent).into());
+    items.append(&mut children);
+
+    container(column(items).spacing(6).padding(10))
+        .width(Length::Fill)
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(theme.tab_inactive_bg)),
+            border: Border {
+                color: theme.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn kv_row<'a>(label: &'a str, value: String, theme: ViewerTheme) -> Element<'a, Message> {
+    row![
+        text(label)
+            .size(11)
+            .color(theme.text_muted)
+            .width(Length::FillPortion(2)),
+        text(value)
+            .size(11)
+            .color(theme.text_primary)
+            .width(Length::FillPortion(3)),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn badge<'a>(label: String, tint: Color, theme: ViewerTheme) -> Element<'a, Message> {
+    container(text(label).size(10).color(tint))
+        .padding([2, 6])
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(with_alpha(tint, 0.14))),
+            border: Border {
+                color: with_alpha(theme.border, 0.8),
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Custom 256-bin RGB + Luma vector histogram canvas program.
+struct HistogramPlot {
+    histogram: Histogram,
+    theme: ViewerTheme,
+}
+
+impl canvas::Program<Message> for HistogramPlot {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let Size { width, height } = bounds.size();
+        if width <= 2.0 || height <= 2.0 {
+            return vec![frame.into_geometry()];
+        }
+
+        // Compute log-scaled peak across all channels for crisp visibility
+        let peak = self
+            .histogram
+            .r
+            .iter()
+            .chain(self.histogram.g.iter())
+            .chain(self.histogram.b.iter())
+            .chain(self.histogram.luma.iter())
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let log_peak = ((peak as f32) + 1.0).ln().max(1.0);
+
+        let channels: [(&[u32], Color); 4] = [
+            (&self.histogram.luma, with_alpha(self.theme.text_muted, 0.55)),
+            (&self.histogram.r, with_alpha(rgb8(239, 68, 68), 0.78)),
+            (&self.histogram.g, with_alpha(rgb8(34, 197, 94), 0.78)),
+            (&self.histogram.b, with_alpha(rgb8(59, 130, 246), 0.78)),
+        ];
+
+        for (bins, color) in channels {
+            if bins.len() < 2 {
+                continue;
+            }
+            let path = Path::new(|builder| {
+                for (i, &val) in bins.iter().enumerate() {
+                    let x = (i as f32 / (bins.len() - 1) as f32) * width;
+                    let norm = ((val as f32) + 1.0).ln() / log_peak;
+                    let y = height - (norm.clamp(0.0, 1.0) * (height - 4.0)) - 2.0;
+                    if i == 0 {
+                        builder.move_to(Point::new(x, y));
+                    } else {
+                        builder.line_to(Point::new(x, y));
+                    }
+                }
+            });
+            frame.stroke(
+                &path,
+                Stroke::default().with_color(color).with_width(1.25),
+            );
+        }
+
+        vec![frame.into_geometry()]
+    }
+}

@@ -1,0 +1,185 @@
+use std::path::PathBuf;
+
+/// Parsed command-line options for `GGU_Viewer`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliArgs {
+    pub theme_json: Option<PathBuf>,
+    pub locale: Option<String>,
+    pub magick_path: Option<PathBuf>,
+    pub ameba_ipc: Option<String>,
+    pub paths: Vec<PathBuf>,
+}
+
+impl CliArgs {
+    /// Parse arguments from an iterator (excluding argv[0]).
+    pub fn parse_from<I, S>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = Self::default();
+        let mut args = iter.into_iter();
+        let mut positional_only = false;
+
+        while let Some(raw) = args.next() {
+            let arg = raw.as_ref();
+            if positional_only {
+                if !arg.is_empty() {
+                    out.paths.push(PathBuf::from(arg));
+                }
+                continue;
+            }
+
+            if arg == "--" {
+                positional_only = true;
+                continue;
+            }
+
+            if let Some(val) = arg.strip_prefix("--theme-json=") {
+                if !val.is_empty() {
+                    out.theme_json = Some(PathBuf::from(val));
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--locale=") {
+                if !val.is_empty() {
+                    out.locale = Some(val.to_string());
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--magick-path=") {
+                if !val.is_empty() {
+                    out.magick_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--ameba-ipc=") {
+                if !val.is_empty() {
+                    out.ameba_ipc = Some(val.to_string());
+                }
+                continue;
+            }
+
+            match arg {
+                "--theme-json" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.theme_json = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "--locale" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.locale = Some(s.to_string());
+                        }
+                    }
+                }
+                "--magick-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.magick_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "--ameba-ipc" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.ameba_ipc = Some(s.to_string());
+                        }
+                    }
+                }
+                _ => {
+                    if !arg.is_empty() {
+                        out.paths.push(PathBuf::from(arg));
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
+    pub fn parse_env() -> Self {
+        Self::parse_from(std::env::args().skip(1))
+    }
+
+    /// Return the explicit `--magick-path` if it exists on disk, otherwise auto-discover
+    /// `magick.exe` via `viewer_core::discover_magick_path()`.
+    pub fn resolved_magick_path(&self) -> Option<PathBuf> {
+        self.magick_path
+            .as_ref()
+            .filter(|p| p.exists())
+            .cloned()
+            .or_else(viewer_core::discover_magick_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_flags_and_positionals() {
+        let parsed = CliArgs::parse_from([
+            "--theme-json",
+            "C:\\themes\\rose.json",
+            "--locale",
+            "ar",
+            "--magick-path",
+            "C:\\tools\\magick.exe",
+            "--ameba-ipc",
+            "\\\\.\\pipe\\ameba_host",
+            "photo.png",
+            "C:\\images\\folder",
+        ]);
+
+        assert_eq!(parsed.theme_json, Some(PathBuf::from("C:\\themes\\rose.json")));
+        assert_eq!(parsed.locale.as_deref(), Some("ar"));
+        assert_eq!(
+            parsed.magick_path,
+            Some(PathBuf::from("C:\\tools\\magick.exe"))
+        );
+        assert_eq!(parsed.ameba_ipc.as_deref(), Some("\\\\.\\pipe\\ameba_host"));
+        assert_eq!(
+            parsed.paths,
+            vec![PathBuf::from("photo.png"), PathBuf::from("C:\\images\\folder")]
+        );
+    }
+
+    #[test]
+    fn parses_equals_syntax_and_double_dash() {
+        let parsed = CliArgs::parse_from([
+            "--locale=ja",
+            "--theme-json=custom.json",
+            "--",
+            "--weird-file.png",
+        ]);
+        assert_eq!(parsed.locale.as_deref(), Some("ja"));
+        assert_eq!(parsed.theme_json, Some(PathBuf::from("custom.json")));
+        assert_eq!(parsed.paths, vec![PathBuf::from("--weird-file.png")]);
+    }
+
+    #[test]
+    fn resolved_magick_path_prefers_existing_explicit_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake_magick = dir.path().join("magick.exe");
+        std::fs::write(&fake_magick, b"stub").expect("write stub");
+
+        let explicit = CliArgs {
+            magick_path: Some(fake_magick.clone()),
+            ..Default::default()
+        };
+        assert_eq!(explicit.resolved_magick_path(), Some(fake_magick));
+
+        let missing = CliArgs {
+            magick_path: Some(dir.path().join("does_not_exist_magick.exe")),
+            ..Default::default()
+        };
+        assert_eq!(missing.resolved_magick_path(), viewer_core::discover_magick_path());
+    }
+}
