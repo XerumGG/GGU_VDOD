@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - Загрузчик и конвертер медиа",
-    "dev_build": "#165 Development build : v0.5.5",
+    "dev_build": "#166 Development build : v0.5.6",
     "subtitle": "Вставьте одну или несколько ссылок на видео ниже (по одной на строку)"
   },
   "nav": {

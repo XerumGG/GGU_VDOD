@@ -908,6 +908,7 @@ class QtMainWindow(FramelessMainWindow):
         self._dynamic_plugin_pages: dict[str, QWidget] = {}
         self._dynamic_plugin_loaded: set[str] = set()
         self._plugin_command_map: dict[str, CommandEntry] = {}
+        self._pending_plugin_crash_notice: str = ""
         self._plugin_host_event_signal.connect(
             self._handle_plugin_host_event,
             Qt.ConnectionType.AutoConnection,
@@ -3700,6 +3701,10 @@ class QtMainWindow(FramelessMainWindow):
             widget.active_installs_changed.connect(self._on_plugin_active_installs_changed)
             widget.plugins_mutated.connect(self._on_plugins_mutated)
             self._apply_mounted_page_state(5, widget)
+            pending_notice = getattr(self, "_pending_plugin_crash_notice", "")
+            if pending_notice:
+                widget._set_feedback(pending_notice)
+                self._pending_plugin_crash_notice = ""
         else:
             self._flush_dirty_page_state(5, self._plugins_widget)
         return self._plugins_widget
@@ -3747,6 +3752,7 @@ class QtMainWindow(FramelessMainWindow):
     def _handle_plugin_host_event(self, event: str, plugin_id: str, details: object) -> None:
         if not _is_qt_valid(self) or not hasattr(self, "nav_rail") or not hasattr(self, "page_stack"):
             return
+        details_dict = details if isinstance(details, dict) else {}
         if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "tab_order_changed", "error"):
             self._bind_core_plugin_instances()
             self._sync_plugin_workspace_tabs()
@@ -3755,6 +3761,20 @@ class QtMainWindow(FramelessMainWindow):
             if event in ("error", "deactivated", "activated", "installed", "removed"):
                 if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
                     self._plugins_widget.refresh_data()
+            if event == "error" and details_dict.get("phase") == "create_widget":
+                manifest = self.plugin_host.get_manifest(plugin_id)
+                plugin_name = _localized_plugin_title(manifest) if manifest is not None else plugin_id
+                err_text = str(details_dict.get("error") or "").splitlines()[0]
+                notice = t(
+                    "plugins.widget_crash_notice",
+                    "{name} crashed while opening and was disabled: {error}",
+                    name=plugin_name,
+                    error=err_text,
+                )
+                if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                    self._plugins_widget._set_feedback(notice)
+                else:
+                    self._pending_plugin_crash_notice = notice
         if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "commands_changed"):
             active_palette = getattr(self, "_active_command_palette", None)
             if active_palette is not None and _is_qt_valid(active_palette):
@@ -3811,11 +3831,35 @@ class QtMainWindow(FramelessMainWindow):
             if idx >= 0:
                 self.nav_rail.update_plugin_tab_index(pid, idx)
 
-    def _fallback_from_hidden_page(self) -> None:
+    def _fallback_from_hidden_page(self, *, exclude_indices: set[int] | None = None) -> None:
         """Switch canvas to the next visible workspace tab (or Sessions / PluginsPage)."""
-        candidates = self.nav_rail.visible_workspace_indices()
-        target = candidates[0] if candidates else 5
-        self.set_active_page(target)
+        excluded = set(exclude_indices or ())
+        while True:
+            candidates = [
+                idx for idx in self.nav_rail.visible_workspace_indices() if idx not in excluded
+            ]
+            if not candidates:
+                break
+            target = candidates[0]
+            excluded.add(target)
+            if target < 0 or target >= self.page_stack.count():
+                continue
+            if not self._ensure_page_widget(target):
+                continue
+            if target >= self.page_stack.count():
+                continue
+            if self.page_stack.currentIndex() != target:
+                self.page_stack.setCurrentIndex(target)
+            self.nav_rail.set_active_index(target)
+            return
+
+        # Guaranteed safe fallback: Sessions (1) or PluginsPage (5)
+        for safe_idx in (1, 5):
+            if safe_idx < self.page_stack.count() and self._ensure_page_widget(safe_idx):
+                if self.page_stack.currentIndex() != safe_idx:
+                    self.page_stack.setCurrentIndex(safe_idx)
+                self.nav_rail.set_active_index(safe_idx)
+                return
 
     def _sync_plugin_workspace_tabs(self) -> None:
         """Synchronize built-in and dynamic ``workspace_tab`` plugins with NavigationRail & QStackedWidget."""
@@ -3897,6 +3941,8 @@ class QtMainWindow(FramelessMainWindow):
                         icon_name=fallback_icon,
                     )
 
+        self.nav_rail.reorder_plugin_tabs([m.id for m in desired_dynamic])
+
         if need_fallback:
             self._fallback_from_hidden_page()
         else:
@@ -3932,20 +3978,18 @@ class QtMainWindow(FramelessMainWindow):
 
         widget = self.plugin_host.get_or_create_widget(plugin_id)
         if widget is None or not isinstance(widget, QWidget):
-            if widget is not None and not isinstance(widget, QWidget):
+            if self.plugin_host.is_active(plugin_id):
+                returned_type = "None" if widget is None else type(widget).__name__
                 err_msg = (
                     f"TypeError: create_widget() for '{plugin_id}' returned "
-                    f"{type(widget).__name__}, expected QWidget"
+                    f"{returned_type}, expected QWidget"
                 )
-                try:
-                    self.plugin_host.deactivate(plugin_id)
-                except Exception:
-                    pass
-                rec = self.plugin_host.get_record(plugin_id)
-                if rec is not None:
-                    rec.last_error = err_msg
-                    rec.enabled = False
-                    self.plugin_host._state.upsert(rec)
+                self.plugin_host.record_plugin_error(
+                    plugin_id,
+                    err_msg,
+                    phase="create_widget",
+                    deactivate=True,
+                )
             if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
                 self._plugins_widget.refresh_data()
             self._sync_plugin_workspace_tabs()
@@ -4025,11 +4069,24 @@ class QtMainWindow(FramelessMainWindow):
         if count <= 0:
             return
         idx = max(0, min(count - 1, idx))
-        if not self._ensure_page_widget(idx):
-            self._fallback_from_hidden_page()
-            return
-        if idx >= self.page_stack.count():
-            self._fallback_from_hidden_page()
+        prev_idx = self.page_stack.currentIndex()
+        if not self._ensure_page_widget(idx) or idx >= self.page_stack.count():
+            cur = self.page_stack.currentIndex()
+            visible_indices = (
+                set(self.nav_rail.visible_workspace_indices())
+                if hasattr(self, "nav_rail")
+                else set()
+            )
+            if cur >= 0 and cur != idx and cur in visible_indices:
+                if hasattr(self, "nav_rail"):
+                    self.nav_rail.set_active_index(cur)
+            elif prev_idx >= 0 and prev_idx != idx and prev_idx < self.page_stack.count() and prev_idx in visible_indices:
+                if self.page_stack.currentIndex() != prev_idx:
+                    self.page_stack.setCurrentIndex(prev_idx)
+                if hasattr(self, "nav_rail"):
+                    self.nav_rail.set_active_index(prev_idx)
+            else:
+                self._fallback_from_hidden_page(exclude_indices={idx})
             return
         if self.page_stack.currentIndex() != idx:
             self.page_stack.setCurrentIndex(idx)
@@ -4945,11 +5002,12 @@ class QtMainWindow(FramelessMainWindow):
             return
         cid = cmd.command_id
         if cid.startswith("plugin:"):
-            entry = self._plugin_command_map.get(cid)
-            if entry is None and hasattr(self, "plugin_host") and self.plugin_host is not None:
+            entry: CommandEntry | None = None
+            if hasattr(self, "plugin_host") and self.plugin_host is not None:
                 for active_entry in self.plugin_host.list_active_commands():
                     if f"plugin:{active_entry.plugin_id}:{active_entry.id}" == cid:
-                        entry = active_entry
+                        if self.plugin_host.is_active(active_entry.plugin_id):
+                            entry = active_entry
                         break
             if entry is not None and callable(entry.callback):
                 try:

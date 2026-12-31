@@ -534,6 +534,30 @@ class NavigationRail(QFrame):
         meta["title"] = str(title or plugin_id)
         self._apply_dynamic_button_presentation(plugin_id)
 
+    def reorder_plugin_tabs(self, ordered_plugin_ids: list[str]) -> None:
+        """Reorder dynamic plugin sidebar buttons to match *ordered_plugin_ids*."""
+        if len(self._dynamic_plugin_buttons) <= 1:
+            return
+        new_order: list[str] = []
+        seen: set[str] = set()
+        for pid in ordered_plugin_ids:
+            if pid in self._dynamic_plugin_buttons and pid not in seen:
+                new_order.append(pid)
+                seen.add(pid)
+        for pid in self._dynamic_plugin_buttons:
+            if pid not in seen:
+                new_order.append(pid)
+                seen.add(pid)
+        if list(self._dynamic_plugin_buttons.keys()) == new_order:
+            return
+        reordered_buttons: dict[str, QPushButton] = {}
+        for pid in new_order:
+            btn = self._dynamic_plugin_buttons[pid]
+            self._dynamic_plugins_layout.removeWidget(btn)
+            self._dynamic_plugins_layout.addWidget(btn)
+            reordered_buttons[pid] = btn
+        self._dynamic_plugin_buttons = reordered_buttons
+
     def remove_plugin_tab(self, plugin_id: str) -> bool:
         """Remove and dispose a dynamic ``workspace_tab`` plugin sidebar button."""
         btn = self._dynamic_plugin_buttons.pop(plugin_id, None)

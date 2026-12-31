@@ -132,6 +132,16 @@ def _resolve_dep_manager_for_lookup(dep_manager=None):
             return DependencyManager(base_dir=Path(env_deps))
         except Exception:
             return None
+    if _ACTIVE_CONFIG_DIR:
+        try:
+            from ..core.deps.manager import DependencyManager
+
+            override_deps = Path(_ACTIVE_CONFIG_DIR) / "deps"
+            if (override_deps / "deps_state.json").is_file():
+                return DependencyManager(base_dir=override_deps)
+        except Exception:
+            pass
+        return None
     try:
         from ..core.deps.manager import DependencyManager, _default_base_dir
 

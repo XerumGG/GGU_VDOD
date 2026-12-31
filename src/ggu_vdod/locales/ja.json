@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "AMEBA Studio - メディアダウンローダー＆コンバーター",
-    "dev_build": "#165 Development build : v0.5.5",
+    "dev_build": "#166 Development build : v0.5.6",
     "subtitle": "以下に1つ以上の動画リンクを貼り付けてください（1行に1つ）"
   },
   "nav": {

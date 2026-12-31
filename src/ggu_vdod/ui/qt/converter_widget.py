@@ -1085,6 +1085,12 @@ _PANDOC_DOCUMENT_EXTS: frozenset[str] = frozenset({
     "TEX", "ORG", "TEXI", "MAN", "OPML", "WIKI", "IPYNB", "TYP",
 })
 
+_PANDOC_EXCLUSIVE_EXTS: frozenset[str] = frozenset({
+    "TEXI", "MAN", "OPML", "WIKI", "IPYNB",
+})
+
+_PANDOC_TARGET_EXTS: frozenset[str] = _PANDOC_DOCUMENT_EXTS | {"TXT", "PDF"}
+
 
 class _OptionalDepInstallWorker(QThread):
     """Non-blocking background worker invoking ``ctx.deps.ensure_optional(dep_id)``."""
@@ -2781,6 +2787,13 @@ class ConverterWorkspaceWidget(QWidget):
         if (src_up == "TYP" or "TYP" in raw_suffixes) and not get_default_typst_path():
             return "typst"
 
+        if not get_default_pandoc_path() and (
+            src_up in _PANDOC_EXCLUSIVE_EXTS
+            or dst_up in _PANDOC_EXCLUSIVE_EXTS
+            or bool(raw_suffixes & _PANDOC_EXCLUSIVE_EXTS)
+        ):
+            return "pandoc"
+
         if prefer_engine == "document" and not get_default_pandoc_path():
             if (
                 src_up in _PANDOC_DOCUMENT_EXTS
@@ -2792,7 +2805,7 @@ class ConverterWorkspaceWidget(QWidget):
         if route is None and not get_default_pandoc_path():
             if (
                 (src_up in _PANDOC_DOCUMENT_EXTS or bool(raw_suffixes & _PANDOC_DOCUMENT_EXTS))
-                and dst_up in _PANDOC_DOCUMENT_EXTS
+                and dst_up in _PANDOC_TARGET_EXTS
                 and src_up != dst_up
             ):
                 return "pandoc"
@@ -2847,6 +2860,7 @@ class ConverterWorkspaceWidget(QWidget):
         self._optional_dep_worker = worker
         worker.progress_changed.connect(self._on_optional_dep_progress)
         worker.finished_install.connect(self._on_optional_dep_finished)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_optional_dep_progress(self, dep_id: str, progress) -> None:
@@ -2862,10 +2876,7 @@ class ConverterWorkspaceWidget(QWidget):
             )
 
     def _on_optional_dep_finished(self, dep_id: str, ok: bool, error: str) -> None:
-        worker = self._optional_dep_worker
         self._optional_dep_worker = None
-        if worker is not None:
-            worker.deleteLater()
         if self._shutting_down or not _is_qt_valid(self):
             return
 

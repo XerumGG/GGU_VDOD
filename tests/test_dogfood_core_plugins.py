@@ -943,3 +943,344 @@ def test_multiple_dynamic_tabs_index_resync_and_non_qwidget_containment(
         host.close()
         dep_mgr.close()
 
+
+# ---------------------------------------------------------------------------
+# 7. Hardening regressions: None-widget recursion guard, crash event ordering,
+#    stale Ctrl+K guard, qjs runtime precedence, config isolation, tab reorder,
+#    and Converter Pandoc .rst->PDF optional-dep retry
+# ---------------------------------------------------------------------------
+
+
+def test_none_widget_with_all_builtins_disabled_no_recursion_and_crash_notice(
+    qt_app,
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    bundled_dir = tmp_path / "bundled_plugins"
+    shutil.copytree(PLUGINS_ROOT, bundled_dir)
+
+    null_dir = bundled_dir / "ameba.null_tab"
+    null_dir.mkdir()
+    (null_dir / "plugin.json").write_text(
+        json.dumps(
+            {
+                "id": "ameba.null_tab",
+                "name": "Null Tab Plugin",
+                "version": "0.1.0",
+                "author": "AMEBA Studio",
+                "tier": "official",
+                "category": "tools",
+                "surface": "workspace_tab",
+                "description": "Returns None from create_widget.",
+                "icon": "icon.svg",
+                "runtime": "python_sdk",
+                "entry": "main:Plugin",
+                "min_host_version": "0.5.0",
+                "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.null_tab",
+                "builtin": False,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (null_dir / "icon.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>\n',
+        encoding="utf-8",
+    )
+    (null_dir / "main.py").write_text(
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class Plugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx): pass\n"
+        "    def create_widget(self, ctx): return None\n"
+        "    def on_deactivate(self): pass\n",
+        encoding="utf-8",
+    )
+
+    dep_mgr = DependencyManager(base_dir=tmp_path / "deps", catalog=DepCatalog.from_specs([]))
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=bundled_dir,
+    )
+    host.install("ameba.null_tab")
+    host.deactivate("ameba.downloader")
+    host.deactivate("ameba.images")
+    host.deactivate("ameba.converter")
+
+    # Startup fallback must NOT raise RecursionError; auto-disables null_tab and falls back to Sessions (1)
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        dep_manager=dep_mgr,
+        plugin_host=host,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        assert host.is_active("ameba.null_tab") is False
+        rec = host.get_record("ameba.null_tab")
+        assert rec is not None and rec.enabled is False
+        assert rec.last_error is not None and "expected QWidget" in rec.last_error
+        assert win.nav_rail.plugin_tab_button("ameba.null_tab") is None
+        assert win.page_stack.currentIndex() == 1  # Sessions fallback
+
+        # Opening PluginsPage surfaces the pending widget crash notice in its feedback banner
+        win.nav_rail.plugins_btn.click()
+        qt_app.processEvents()
+        assert not win.plugins_page.feedback_label.isHidden()
+        assert "Null Tab Plugin" in win.plugins_page.feedback_label.text()
+    finally:
+        _cleanup_window(win, qt_app)
+        host.close()
+        dep_mgr.close()
+
+
+def test_crash_event_ordering_stay_on_current_page_stale_cmd_and_tab_reorder(
+    qt_app,
+    tmp_path: Path,
+) -> None:
+    bundled_dir = tmp_path / "bundled_plugins"
+    bundled_dir.mkdir()
+    _write_mock_local_plugin(bundled_dir, plugin_id="ameba.tab_alpha", name="Tab Alpha")
+    _write_mock_local_plugin(bundled_dir, plugin_id="ameba.tab_beta", name="Tab Beta")
+
+    # Plugin that raises in BOTH create_widget() AND on_deactivate()
+    double_boom = bundled_dir / "ameba.double_boom"
+    double_boom.mkdir()
+    (double_boom / "plugin.json").write_text(
+        json.dumps(
+            {
+                "id": "ameba.double_boom",
+                "name": "Double Boom",
+                "version": "0.1.0",
+                "author": "AMEBA Studio",
+                "tier": "official",
+                "category": "tools",
+                "surface": "workspace_tab",
+                "description": "Raises in create_widget and on_deactivate.",
+                "icon": "icon.svg",
+                "runtime": "python_sdk",
+                "entry": "main:Plugin",
+                "min_host_version": "0.5.0",
+                "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.double_boom",
+                "builtin": False,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (double_boom / "icon.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>\n',
+        encoding="utf-8",
+    )
+    (double_boom / "main.py").write_text(
+        "from ggu_vdod.core.plugins import AmebaPlugin\n"
+        "class Plugin(AmebaPlugin):\n"
+        "    def on_activate(self, ctx):\n"
+        "        ctx.commands.register('boom_cmd', 'Boom Cmd', lambda: None)\n"
+        "    def create_widget(self, ctx):\n"
+        "        raise RuntimeError('primary create_widget boom')\n"
+        "    def on_deactivate(self):\n"
+        "        raise RuntimeError('secondary deactivate boom')\n",
+        encoding="utf-8",
+    )
+
+    dep_mgr = DependencyManager(base_dir=tmp_path / "deps", catalog=DepCatalog.from_specs([]))
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=bundled_dir,
+    )
+    host.install("ameba.tab_alpha")
+    host.install("ameba.tab_beta")
+    host.install("ameba.double_boom")
+
+    observed_create_errors: list[tuple[bool, int, str | None]] = []
+
+    def _observer(event: str, plugin_id: str, details: dict) -> None:
+        if event == "error" and plugin_id == "ameba.double_boom" and details.get("phase") == "create_widget":
+            rec = host.get_record(plugin_id)
+            boom_cmds = [c for c in host.list_active_commands() if c.plugin_id == plugin_id]
+            observed_create_errors.append(
+                (host.is_active(plugin_id), len(boom_cmds), rec.last_error if rec else None)
+            )
+
+    host.subscribe(_observer)
+
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        dep_manager=dep_mgr,
+        plugin_host=host,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        # 1. Dynamic tab reorder via host.set_tab_order() updates NavigationRail layout live
+        host.set_tab_order(["ameba.tab_beta", "ameba.tab_alpha", "ameba.double_boom"])
+        qt_app.processEvents()
+        layout_ids = [
+            win.nav_rail._dynamic_plugins_layout.itemAt(i).widget().property("plugin_id")
+            for i in range(win.nav_rail._dynamic_plugins_layout.count())
+        ]
+        assert layout_ids[:2] == ["ameba.tab_beta", "ameba.tab_alpha"]
+
+        # 2. Stale Ctrl+K plugin command is NOT executed after plugin deactivation
+        alpha_cmds = [
+            c
+            for c in win._build_command_palette_items()
+            if c.command_id == "plugin:ameba.tab_alpha:toggle_tunnel"
+        ]
+        assert len(alpha_cmds) == 1
+        host.deactivate("ameba.tab_alpha")
+        qt_app.processEvents()
+        win._execute_command_palette_item(alpha_cmds[0])
+        assert not (plugins_root / "plugin_data" / "ameba.tab_alpha" / "cmd_ran.txt").exists()
+
+        # 3. Clicking crashing tab from Images (4) keeps user on Images (4), emits error AFTER deactivation,
+        #    and preserves primary create_widget error even when on_deactivate also raises
+        win.set_active_page(4)
+        qt_app.processEvents()
+        assert win.page_stack.currentIndex() == 4
+
+        boom_btn = win.nav_rail.plugin_tab_button("ameba.double_boom")
+        assert boom_btn is not None
+        boom_btn.click()
+        qt_app.processEvents()
+
+        assert observed_create_errors == [
+            (False, 0, "RuntimeError: primary create_widget boom")
+        ]
+        assert win.page_stack.currentIndex() == 4  # stayed on Images instead of jumping to Downloader
+        assert win.nav_rail.images_btn.isChecked() is True
+    finally:
+        _cleanup_window(win, qt_app)
+        host.close()
+        dep_mgr.close()
+
+
+def test_qjs_runtime_precedence_config_isolation_and_pandoc_rst_retry(
+    qt_app,
+    tmp_path: Path,
+) -> None:
+    from ggu_vdod.download.engine import _collect_js_runtimes
+
+    # 1. _collect_js_runtimes() must prefer DependencyManager qjs over PATH qjs
+    managed_qjs = tmp_path / "managed_qjs.exe"
+    path_qjs = tmp_path / "path_qjs.exe"
+    managed_qjs.write_bytes(b"managed")
+    path_qjs.write_bytes(b"system")
+    with patch("ggu_vdod.download.engine.get_default_qjs_path", return_value=str(managed_qjs)), patch(
+        "shutil.which",
+        side_effect=lambda name: str(path_qjs) if name == "qjs" else None,
+    ):
+        runtimes = _collect_js_runtimes()
+        assert runtimes["quickjs"]["path"] == str(managed_qjs)
+
+    # 2. _ACTIVE_CONFIG_DIR isolation: must NOT fall through to real %LOCALAPPDATA% deps
+    prev_cfg_override = config_paths.get_active_config_dir_override()
+    prev_dep_mgr = config_paths.get_active_dep_manager()
+    try:
+        config_paths.set_active_dep_manager(None)
+        config_paths.set_active_config_dir(str(tmp_path / "isolated_cfg"))
+        with patch.dict(os.environ, {"AMEBA_DEPS_DIR": ""}, clear=False):
+            assert config_paths._resolve_dep_manager_for_lookup() is None
+    finally:
+        config_paths.set_active_config_dir(prev_cfg_override)
+        config_paths.set_active_dep_manager(prev_dep_mgr)
+
+    # 3. Converter Pandoc optional_dep banner for .rst -> PDF with failure + retry recovery
+    pandoc_zip, pandoc_sha = _make_dep_zip({"pandoc.exe": b"managed-pandoc"})
+    pandoc_spec = DepSpec(
+        id="pandoc",
+        name="Pandoc",
+        version="3.6.4",
+        update_policy="pinned",
+        url="https://mock.local/deps/pandoc.zip",
+        sha256=pandoc_sha,
+        size_bytes=len(pandoc_zip),
+        extract="zip",
+        binaries={"pandoc": "pandoc.exe"},
+    )
+    attempts = {"count": 0}
+
+    def _flaky_handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(200, content=b"corrupted-payload", headers={"Content-Length": "17"})
+        return httpx.Response(200, content=pandoc_zip, headers={"Content-Length": str(len(pandoc_zip))})
+
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps_retry",
+        catalog=DepCatalog.from_specs([pandoc_spec]),
+        transport=httpx.MockTransport(_flaky_handler),
+    )
+    plugins_root = tmp_path / "plugins_retry"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog(cache_dir=plugins_root),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    conv_ctx = host.get_active_context("ameba.converter")
+    assert conv_ctx is not None
+
+    sample_ipynb = tmp_path / "notebook.ipynb"
+    sample_ipynb.write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n', encoding="utf-8")
+
+    config_paths.set_active_dep_manager(dep_mgr)
+    try:
+        with patch("ggu_vdod.config.paths.shutil.which", return_value=None):
+            conv = ConverterWorkspaceWidget(plugin_ctx=conv_ctx)
+            conv.show()
+            qt_app.processEvents()
+            try:
+                conv.stage_files([sample_ipynb])
+                conv._on_format_selected("PDF")
+                qt_app.processEvents()
+
+                assert not conv.optional_dep_banner.isHidden()
+                assert "Pandoc" in conv.optional_dep_install_btn.text()
+
+                # Attempt 1 fails SHA-256 -> banner shows error and re-enables button for retry
+                conv.optional_dep_install_btn.click()
+                assert _wait_until(
+                    qt_app,
+                    lambda: attempts["count"] == 1
+                    and conv.optional_dep_install_btn.isEnabled()
+                    and not conv.optional_dep_banner.isHidden(),
+                    timeout_s=6.0,
+                )
+                assert "Pandoc" in conv.optional_dep_label.text()
+
+                # Attempt 2 succeeds -> banner hides and Pandoc is installed
+                conv.optional_dep_install_btn.click()
+                assert _wait_until(
+                    qt_app,
+                    lambda: dep_mgr.is_installed("pandoc", ">=3.0")
+                    and conv.optional_dep_banner.isHidden(),
+                    timeout_s=6.0,
+                )
+            finally:
+                conv.shutdown()
+                conv.deleteLater()
+                qt_app.processEvents()
+    finally:
+        config_paths.set_active_dep_manager(None)
+        host.close()
+        dep_mgr.close()
+
+

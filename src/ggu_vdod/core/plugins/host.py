@@ -1628,6 +1628,39 @@ class PluginHost:
         self._emit("deactivated", plugin_id, {})
         return True
 
+    def record_plugin_error(
+        self,
+        plugin_id: str,
+        error_msg: str,
+        *,
+        phase: str = "runtime",
+        deactivate: bool = True,
+    ) -> None:
+        """Auto-disable a misbehaving plugin, persist ``last_error``, and emit ``error``.
+
+        Deactivation runs BEFORE emitting ``error`` so listeners always observe
+        ``is_active(plugin_id) == False``, cleared commands, and the preserved error.
+        """
+        cleaned_error = str(error_msg or "Unknown plugin error")
+        with self._get_plugin_lock(plugin_id):
+            if deactivate:
+                try:
+                    self._deactivate_locked(plugin_id, purge_modules=True)
+                except PluginNotFoundError:
+                    pass
+                except Exception:
+                    pass
+
+            def _mark_error(records: dict[str, InstalledPluginRecord]) -> None:
+                rec = records.get(plugin_id)
+                if rec is not None:
+                    rec.enabled = False
+                    rec.last_error = cleaned_error
+                    rec.updated_at = _utc_now_iso()
+
+            self._state.mutate(_mark_error)
+            self._emit("error", plugin_id, {"phase": phase, "error": cleaned_error})
+
     def get_or_create_widget(self, plugin_id: str) -> Any:
         """Lazily instantiate and cache a ``workspace_tab`` plugin's widget (crash-contained)."""
         with self._get_plugin_lock(plugin_id):
@@ -1647,23 +1680,12 @@ class PluginHost:
             try:
                 widget = instance.create_widget(ctx)
             except Exception as exc:
-                error_msg = f"{type(exc).__name__}: {exc}"
-
-                def _mark_widget_error(records: dict[str, InstalledPluginRecord]) -> None:
-                    rec = records.get(plugin_id)
-                    if rec is not None:
-                        rec.enabled = False
-                        rec.last_error = error_msg
-                        rec.updated_at = _utc_now_iso()
-
-                self._state.mutate(_mark_widget_error)
-                self._emit("error", plugin_id, {"phase": "create_widget", "error": error_msg})
-                try:
-                    self._deactivate_locked(plugin_id, purge_modules=True)
-                except Exception:
-                    pass
-                # Ensure create_widget error remains preserved even if on_deactivate succeeded cleanly
-                self._state.mutate(_mark_widget_error)
+                self.record_plugin_error(
+                    plugin_id,
+                    f"{type(exc).__name__}: {exc}",
+                    phase="create_widget",
+                    deactivate=True,
+                )
                 return None
 
             if widget is not None:

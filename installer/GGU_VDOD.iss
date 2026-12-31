@@ -6,7 +6,7 @@
 ; shortcuts and a proper Windows uninstaller entry.
 ; Copyright @XerumGG
 #ifndef AppVersion
-#define AppVersion "0.5.5"
+#define AppVersion "0.5.6"
 #endif
 
 #ifndef SourceDir
