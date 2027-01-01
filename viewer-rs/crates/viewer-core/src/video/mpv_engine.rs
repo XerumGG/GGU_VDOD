@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
+use crate::audio::{AudioChannelMode, AudioTabState};
 use crate::error::{Result, ViewerError};
 use crate::video::{
     build_audio_eq_lavfi_filter, DeinterlaceMode, VideoAspectMode, VideoChapter, VideoEqState,
@@ -373,6 +374,40 @@ impl MpvEngine {
         Self::new(&dll, wid)
     }
 
+    /// Initialize an audio-only `libmpv` instance (`vo=null`, `vid=no`, real default audio output).
+    pub fn new_audio(dll_path: &Path) -> Result<Self> {
+        if !dll_path.is_file() {
+            return Err(ViewerError::NeedsOptionalBackend("libmpv".to_string()));
+        }
+        // SAFETY: Loading a validated DLL path dynamically via `libloading`.
+        let library = unsafe { Library::new(dll_path) }.map_err(|e| {
+            ViewerError::DecodeError(format!(
+                "failed to load libmpv from {}: {e}",
+                dll_path.display()
+            ))
+        })?;
+        let api = load_mpv_api(&library)?;
+        let handle = create_and_init_audio_handle(&api)?;
+        let engine = Self {
+            handle,
+            api,
+            dll_path: dll_path.to_path_buf(),
+            _library: library,
+        };
+        let _ = engine.observe_property(1, "time-pos", MPV_FORMAT_DOUBLE);
+        let _ = engine.observe_property(2, "duration", MPV_FORMAT_DOUBLE);
+        let _ = engine.observe_property(3, "pause", MPV_FORMAT_FLAG);
+        let _ = engine.observe_property(4, "eof-reached", MPV_FORMAT_FLAG);
+        Ok(engine)
+    }
+
+    /// Convenience constructor for audio-only `libmpv` with auto-discovery.
+    pub fn open_audio_discovered(explicit: Option<&Path>) -> Result<Self> {
+        let dll = discover_mpv_path(explicit)
+            .ok_or_else(|| ViewerError::NeedsOptionalBackend("libmpv".to_string()))?;
+        Self::new_audio(&dll)
+    }
+
     pub fn dll_path(&self) -> &Path {
         &self.dll_path
     }
@@ -386,9 +421,14 @@ impl MpvEngine {
     }
 
     /// Load a video file and apply the tab's persisted playback/processing state.
+    /// Explicitly restores `vid=auto` and `audio-channels=auto` so switching from Audio -> Video
+    /// always brings the video surface and stereo channels back cleanly.
     pub fn load_file(&self, path: &Path, state: &VideoTabState) -> Result<()> {
         let mut clamped = state.clone();
         clamped.clamp_all();
+
+        let _ = self.set_property_string("vid", "auto");
+        let _ = self.set_property_string("audio-channels", "auto");
 
         // Pre-apply start position and pause state before loading so playback resumes cleanly
         if clamped.position_sec > 0.05 {
@@ -413,6 +453,70 @@ impl MpvEngine {
         }
 
         Ok(())
+    }
+
+    /// Load an audio file with `vid=no` so embedded cover art never opens a video window.
+    pub fn load_audio_file(&self, path: &Path, state: &AudioTabState) -> Result<()> {
+        let mut clamped = state.clone();
+        clamped.clamp_all();
+
+        let _ = self.set_property_string("vid", "no");
+
+        if clamped.position_sec > 0.05 {
+            let start = format!("{:.3}", clamped.position_sec);
+            let _ = self.set_property_string("start", &start);
+        } else {
+            let _ = self.set_property_string("start", "none");
+        }
+        let _ = self.set_paused(clamped.paused);
+
+        let path_str = path.to_string_lossy();
+        self.command(&["loadfile", &path_str, "replace"])?;
+
+        self.apply_audio_state(&clamped)?;
+        Ok(())
+    }
+
+    /// Apply playback, channel downmix, loop/A-B, pitch-preserve, and 10-band EQ from `AudioTabState`.
+    pub fn apply_audio_state(&self, state: &AudioTabState) -> Result<()> {
+        let mut s = state.clone();
+        s.clamp_all();
+
+        let _ = self.set_property_string("vid", "no");
+        let _ = self.set_paused(s.paused);
+        let _ = self.set_speed(s.speed);
+        let _ = self.set_volume(s.volume);
+        let _ = self.set_muted(s.muted);
+        let _ = self.set_loop_mode(s.loop_mode, s.ab_a, s.ab_b);
+        let _ = self.set_audio_eq(&s.audio_eq_bands);
+        let _ = self.set_pitch_correction(s.pitch_preserve);
+        let ch = match s.channel_mode {
+            AudioChannelMode::Stereo => "auto",
+            AudioChannelMode::Mono => "mono",
+        };
+        let _ = self.set_property_string("audio-channels", ch);
+        Ok(())
+    }
+
+    /// Snapshot live mpv playback state back into `AudioTabState`.
+    pub fn snapshot_audio_state(&self, state: &mut AudioTabState) {
+        let (pos, dur, paused, _eof) = self.poll_playback_snapshot();
+        if pos.is_finite() && pos >= 0.0 {
+            state.position_sec = pos;
+        }
+        if dur.is_finite() && dur > 0.0 {
+            state.duration_sec = dur;
+        }
+        state.paused = paused;
+        if let Some(spd) = self.get_property_f64("speed") {
+            state.set_speed(spd);
+        }
+        if let Some(vol) = self.get_property_f64("volume") {
+            state.set_volume(vol);
+        }
+        if let Some(muted) = self.get_property_flag("mute") {
+            state.muted = muted;
+        }
     }
 
     /// Apply all playback, geometry, EQ, subtitle, and audio settings from `state` to mpv.
@@ -1039,6 +1143,39 @@ fn create_and_init_handle(
 
     // Keep `MPV_FORMAT_STRING` referenced cleanly (also available for string property calls).
     let _ = MPV_FORMAT_STRING;
+    Ok(handle)
+}
+
+fn create_and_init_audio_handle(api: &MpvApi) -> Result<*mut MpvHandle> {
+    let handle = unsafe { (api.mpv_create)() };
+    if handle.is_null() {
+        return Err(ViewerError::DecodeError("mpv_create returned null".into()));
+    }
+    let set_opt = |k: &str, v: &str| {
+        if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+            unsafe {
+                (api.mpv_set_option_string)(handle, ck.as_ptr(), cv.as_ptr());
+            }
+        }
+    };
+    set_opt("vo", "null");
+    set_opt("vid", "no");
+    set_opt("keep-open", "yes");
+    set_opt("osc", "no");
+    set_opt("osd-level", "0");
+    set_opt("audio-pitch-correction", "yes");
+    set_opt("volume-max", "150");
+    set_opt("terminal", "no");
+    set_opt("idle", "yes");
+    let rc = unsafe { (api.mpv_initialize)(handle) };
+    if rc < 0 {
+        unsafe {
+            (api.mpv_terminate_destroy)(handle);
+        }
+        return Err(ViewerError::DecodeError(format!(
+            "mpv_initialize(audio-only) failed with error code {rc}"
+        )));
+    }
     Ok(handle)
 }
 

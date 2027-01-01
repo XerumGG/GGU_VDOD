@@ -236,6 +236,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
     sample_b = tmp_path / "b.mkv"
     magick_exe = tmp_path / "magick.exe"
     mpv_dll = tmp_path / "libmpv-2.dll"
+    ffmpeg_exe = tmp_path / "ffmpeg.exe"
 
     payload = mod.build_ipc_payload(
         [sample_a, sample_b],
@@ -243,6 +244,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         locale="ar",
         magick_path=magick_exe,
         mpv_path=mpv_dll,
+        ffmpeg_path=ffmpeg_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert payload == {
@@ -252,6 +254,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "locale": "ar",
         "magick_path": str(magick_exe),
         "mpv_path": str(mpv_dll),
+        "ffmpeg_path": str(ffmpeg_exe),
         "ameba_ipc": r"\\.\pipe\ameba_main",
     }
 
@@ -267,6 +270,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         locale="ja",
         magick_path=magick_exe,
         mpv_path=mpv_dll,
+        ffmpeg_path=ffmpeg_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert cli == [
@@ -279,6 +283,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         str(magick_exe),
         "--mpv-path",
         str(mpv_dll),
+        "--ffmpeg-path",
+        str(ffmpeg_exe),
         "--ameba-ipc",
         r"\\.\pipe\ameba_main",
         str(sample_a),
@@ -902,4 +908,236 @@ def test_ameba_ipc_and_open_in_converter_round_trip(
     finally:
         guard.close()
         guard.deleteLater()
+        _cleanup_window(win, qt_app)
+
+
+# ---------------------------------------------------------------------------
+# 8. Audio Container Bridge: resolve_ffmpeg_binary, --ffmpeg-path & Audio Handoff
+# ---------------------------------------------------------------------------
+
+
+def test_ffmpeg_binary_lookup_and_cli_ipc_forwarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_viewer_main_module()
+
+    repo = tmp_path / "repo"
+    repo_ffmpeg = repo / "ffmpeg" / "ffmpeg.exe"
+    frozen_dir = tmp_path / "frozen_app"
+    frozen_ffmpeg = frozen_dir / "ffmpeg" / "ffmpeg.exe"
+    dep_ffmpeg = tmp_path / "dep_ffmpeg" / "ffmpeg.exe"
+    path_ffmpeg = tmp_path / "path_bin" / "ffmpeg.exe"
+
+    for p in (repo_ffmpeg, frozen_ffmpeg, dep_ffmpeg, path_ffmpeg):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+
+    fake_ctx_with_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: dep_ffmpeg if dep_id == "ffmpeg" else None
+        )
+    )
+    fake_ctx_no_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(get_binary=lambda *_a, **_kw: None)
+    )
+
+    # 1. Layer B DependencyManager wins
+    with patch("shutil.which", return_value=str(path_ffmpeg)):
+        assert mod.resolve_ffmpeg_binary(fake_ctx_with_dep, repo_root=repo) == dep_ffmpeg
+
+    # 2. Bundled frozen <app_dir>/ffmpeg/ffmpeg.exe beats repo & PATH
+    with patch.object(sys, "frozen", True, create=True), \
+            patch.object(sys, "executable", str(frozen_dir / "GGU_VDOD.exe")), \
+            patch("shutil.which", return_value=str(path_ffmpeg)):
+        assert mod.resolve_ffmpeg_binary(fake_ctx_no_dep, repo_root=repo) == frozen_ffmpeg
+
+    # 3. Repo <repo_root>/ffmpeg/ffmpeg.exe beats PATH
+    with patch("shutil.which", return_value=str(path_ffmpeg)):
+        assert mod.resolve_ffmpeg_binary(fake_ctx_no_dep, repo_root=repo) == repo_ffmpeg
+
+    # 4. PATH fallback when neither Layer B nor bundled exists
+    repo_ffmpeg.unlink()
+    with patch("shutil.which", return_value=str(path_ffmpeg)):
+        assert mod.resolve_ffmpeg_binary(fake_ctx_no_dep, repo_root=repo) == path_ffmpeg
+
+    # 5. Returns None when completely unavailable
+    with patch("shutil.which", return_value=None):
+        assert mod.resolve_ffmpeg_binary(fake_ctx_no_dep, repo_root=repo) is None
+
+    # 6. Plugin.open_paths forwards --ffmpeg-path on CLI and ffmpeg_path in Named Pipe IPC
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    ff_zip, ff_sha = _make_dep_zip({"bin/ffmpeg.exe": b"fake-ffmpeg"})
+    ff_spec = DepSpec(
+        id="ffmpeg",
+        name="FFmpeg",
+        version="7.1.1",
+        update_policy="pinned",
+        url="https://mock.local/deps/ffmpeg.zip",
+        sha256=ff_sha,
+        size_bytes=len(ff_zip),
+        extract="zip",
+        binaries={"ffmpeg": "bin/ffmpeg.exe"},
+    )
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps",
+        catalog=DepCatalog.from_specs([ff_spec]),
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, content=ff_zip, headers={"Content-Length": str(len(ff_zip))})
+        ),
+    )
+    dep_mgr.acquire("ameba.converter", {"ffmpeg": ">=7.0"})
+    expected_ff = dep_mgr.get_binary("ffmpeg", "ffmpeg")
+    assert expected_ff is not None
+
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    try:
+        inst = host.get_active_instance("ameba.file_viewer")
+        assert inst is not None
+        sample_flac = tmp_path / "track.flac"
+        sample_flac.write_bytes(b"fLaC")
+
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(sys.modules[inst.__class__.__module__], "send_named_pipe_message", return_value=False):
+            assert inst.open_path(sample_flac) is True
+            argv = mock_popen.call_args.args[0]
+            assert "--ffmpeg-path" in argv
+            assert argv[argv.index("--ffmpeg-path") + 1] == str(expected_ff)
+            assert argv[-1] == str(sample_flac)
+
+        captured_ipc: list[dict] = []
+        with patch("subprocess.Popen") as mock_popen, \
+                patch.object(
+                    sys.modules[inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                ):
+            assert inst.open_path(sample_flac) is True
+            mock_popen.assert_not_called()
+            assert captured_ipc[0]["ffmpeg_path"] == str(expected_ff)
+            assert captured_ipc[0]["paths"] == [str(sample_flac)]
+    finally:
+        host.close()
+        dep_mgr.close()
+
+
+def test_audio_file_handoff_converter_and_downloader_and_hot_toggle(
+    qt_app: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    audio_files = {
+        "mp3": tmp_path / "song.mp3",
+        "flac": tmp_path / "lossless.flac",
+        "wav": tmp_path / "master.wav",
+        "m4a": tmp_path / "podcast.m4a",
+    }
+    for fpath in audio_files.values():
+        fpath.write_bytes(b"audio-stub")
+
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        deps_base_dir=tmp_path / "deps",
+        plugins_base_dir=tmp_path / "plugins_root",
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        # 1. Downloader completed audio rows (.mp3, .m4a)
+        win._queue_reset([
+            ("Song", "https://example.com/song.mp3", "aud-1"),
+            ("Podcast", "https://example.com/podcast.m4a", "aud-2"),
+        ])
+        for row_idx, (url, fpath) in enumerate((
+            ("https://example.com/song.mp3", audio_files["mp3"]),
+            ("https://example.com/podcast.m4a", audio_files["m4a"]),
+        )):
+            win._queue_set_status_by_row(row_idx, "Completed", "completed")
+            win._on_item_finished(
+                url,
+                True,
+                "audio",
+                {"title": fpath.stem, "output_dir": str(tmp_path), "final_file": str(fpath)},
+            )
+
+        dl_menu_mp3 = win._build_queue_context_menu(0)
+        dl_menu_m4a = win._build_queue_context_menu(1)
+        assert dl_menu_mp3._queue_actions["open_in_viewer"].isEnabled() is True
+        assert dl_menu_m4a._queue_actions["open_in_viewer"].isEnabled() is True
+
+        # 2. Converter completed audio rows (.flac, .wav)
+        conv: ConverterWorkspaceWidget = win.converter_widget
+        for jid, src, dst, src_ext, dst_ext in (
+            ("ac-1", audio_files["wav"], audio_files["flac"], "WAV", "FLAC"),
+            ("ac-2", audio_files["mp3"], audio_files["wav"], "MP3", "WAV"),
+        ):
+            job = ConversionJob(
+                job_id=jid,
+                src_path=src,
+                dst_path=dst,
+                src_ext=src_ext,
+                dst_ext=dst_ext,
+                status="completed",
+            )
+            conv._jobs_by_id[jid] = job
+            conv._append_job_row(job)
+            conv._on_job_finished(jid, True, "", "completed")
+        qt_app.processEvents()
+
+        assert not conv.open_in_viewer_btn.isHidden()
+        assert conv.open_in_viewer_btn.isEnabled() is True
+        conv_menu_flac = conv._build_queue_context_menu(0)
+        conv_menu_wav = conv._build_queue_context_menu(1)
+        assert conv_menu_flac._queue_actions["open_in_viewer"].isEnabled() is True
+        assert conv_menu_wav._queue_actions["open_in_viewer"].isEnabled() is True
+
+        fv_inst = win.plugin_host.get_active_instance("ameba.file_viewer")
+        assert fv_inst is not None
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(sys.modules[fv_inst.__class__.__module__], "send_named_pipe_message", return_value=False):
+            dl_menu_mp3._queue_actions["open_in_viewer"].trigger()
+            dl_menu_m4a._queue_actions["open_in_viewer"].trigger()
+            conv_menu_flac._queue_actions["open_in_viewer"].trigger()
+            conv_menu_wav._queue_actions["open_in_viewer"].trigger()
+            qt_app.processEvents()
+            assert [call.args[0][-1] for call in mock_popen.call_args_list] == [
+                str(audio_files["mp3"]),
+                str(audio_files["m4a"]),
+                str(audio_files["flac"]),
+                str(audio_files["wav"]),
+            ]
+
+        # 3. Hot-toggle OFF -> graceful degradation
+        win.plugin_host.deactivate("ameba.file_viewer")
+        qt_app.processEvents()
+        assert "open_in_viewer" not in win._build_queue_context_menu(0)._queue_actions
+        assert conv.open_in_viewer_btn.isHidden() is True
+        assert "open_in_viewer" not in conv._build_queue_context_menu(0)._queue_actions
+        assert win._open_queue_row_in_viewer(0) is False
+        assert conv._open_selected_job_in_viewer() is False
+
+        # 4. Hot-toggle ON -> restores cleanly
+        win.plugin_host.activate("ameba.file_viewer")
+        qt_app.processEvents()
+        assert "open_in_viewer" in win._build_queue_context_menu(0)._queue_actions
+        assert not conv.open_in_viewer_btn.isHidden()
+        assert "open_in_viewer" in conv._build_queue_context_menu(0)._queue_actions
+    finally:
         _cleanup_window(win, qt_app)

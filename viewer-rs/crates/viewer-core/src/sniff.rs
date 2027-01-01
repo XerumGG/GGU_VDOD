@@ -10,12 +10,339 @@ use crate::error::Result;
 /// Maximum header bytes inspected during format sniffing.
 pub const SNIFF_HEADER_BYTES: usize = 8192;
 
-/// High-level media container kind (extensible for Audio/3D/Doc in future milestones).
+/// Canonical list of all recognized Video file extensions (`.ts` requires MPEG-TS sync bytes!).
+pub const ALL_VIDEO_EXTENSIONS: &[&str] = &[
+    // Core / existing
+    "mp4", "m4v", "mkv", "webm", "mov", "qt", "avi", "wmv", "asf", "flv", "ts", "m2ts", "mts",
+    "vob", "mpg", "mpeg", "ogv", "3gp", "mxf", "rmvb", "y4m",
+    // Consumer, Broadcast & DVR (27)
+    "3g2", "rm", "f4v", "m2v", "mpv", "mpe", "m2p", "trp", "tp", "wtv", "dvr-ms", "dv", "gxf",
+    "lxf", "ty", "pva", "nuv", "nsv", "nut", "divx", "xvid", "ogm", "mj2", "ivf", "dav", "dhav",
+    "kux",
+    // Raw Elementary Video Bitstreams (18)
+    "h264", "264", "h265", "hevc", "265", "av1", "obu", "vvc", "h266", "vc1", "mjpg", "mjpeg",
+    "dnxhd", "dirac", "h261", "h263", "avs2", "avs3",
+    // Cinema, Astronomy & Game Video (18)
+    "r3d", "cine", "mlv", "bik", "bk2", "smk", "roq", "fli", "flc", "flx", "usm", "thp", "xmv",
+    "pmp", "vmd", "dxa", "ser", "swf",
+];
+
+/// Canonical list of all recognized Audio file extensions.
+pub const ALL_AUDIO_EXTENSIONS: &[&str] = &[
+    // Core / existing
+    "mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "m4b", "m4p", "aac", "alac", "wma", "aiff",
+    "aif", "aifc", "ape", "wv", "mpc", "ac3", "dts", "amr", "mka", "caf", "dsf", "dff", "mod",
+    "xm", "it", "s3m",
+    // Everyday, Pro & Game Audio (additional beyond already-listed aif/aifc/m4b/m4p/oga)
+    "m4r", "spx", "weba", "mp2", "mp1", "eac3", "dtshd", "ac4", "tta", "au", "snd", "voc", "qoa",
+    "brstm", "oma", "gsm", "sbc", "binka", "qta", "tak", "shn", "truehd", "mlp", "w64", "sox",
+    "adx", "hca", "fsb", "bfstm", "xwma", "vag", "xvag", "xa", "qcp", "dss", "ast", "ircam",
+    // libopenmpt Tracker Modules (59)
+    "mptm", "med", "mtm", "669", "667", "far", "ult", "stm", "okt", "dbm", "dmf", "dsm", "dsym",
+    "dtm", "psm", "ptm", "mo3", "umx", "ams", "mdl", "mt2", "nst", "oxm", "plm", "pt36", "rtm",
+    "sfx", "sfx2", "smod", "st26", "stk", "stx", "symmod", "wow", "j2b", "gdm", "imf", "ims",
+    "ice", "gtk", "gt2", "fc", "fc13", "fc14", "digi", "cba", "c67", "etx", "fmt", "fst", "ftm",
+    "gmc", "m15", "mmcmp", "mms", "puma", "tcb", "unic", "xpk",
+];
+
+/// Strictly excluded sidecar/document/font/pseudo/MIDI extensions (never classified as media).
+pub const EXCLUDED_MEDIA_EXTENSIONS: &[&str] = &[
+    "lrc", "srt", "ass", "txt", "md", "bin", "data", "sol", "mm", "xps", "ps", "eps", "pfa",
+    "pfb", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo", "png24", "png32",
+    "concat", "lavfi", "mid", "midi",
+];
+
+/// Returns `true` if `bytes` contain valid repeating MPEG-TS (`0x47` at `0, 188[, 376]`) or
+/// 192-byte M2TS (`0x47` at `4, 196[, 388]`) sync bytes.
+pub fn is_mpeg_ts_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() > 376 && bytes[0] == 0x47 && bytes[188] == 0x47 && bytes[376] == 0x47 {
+        return true;
+    }
+    if (189..=376).contains(&bytes.len()) && bytes[0] == 0x47 && bytes[188] == 0x47 {
+        return true;
+    }
+    if bytes.len() > 388 && bytes[4] == 0x47 && bytes[196] == 0x47 && bytes[388] == 0x47 {
+        return true;
+    }
+    if (197..=388).contains(&bytes.len()) && bytes[4] == 0x47 && bytes[196] == 0x47 {
+        return true;
+    }
+    false
+}
+
+/// High-level media container kind (extensible for 3D/Doc in future milestones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ContainerKind {
     #[default]
     Image,
     Video,
+    Audio,
+}
+
+/// Every audio container format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioFormat {
+    Mp3,
+    Wav,
+    Flac,
+    Ogg,
+    Opus,
+    M4a,
+    Aac,
+    Alac,
+    Wma,
+    Aiff,
+    Ape,
+    Wv,
+    Mpc,
+    Ac3,
+    Dts,
+    Amr,
+    Mka,
+    Caf,
+    Dsf,
+    Dff,
+    Mod,
+    Xm,
+    It,
+    S3m,
+    Spx,
+    Weba,
+    Eac3,
+    Ac4,
+    Tta,
+    Au,
+    Voc,
+    Qoa,
+    Brstm,
+    Bfstm,
+    Oma,
+    Gsm,
+    Sbc,
+    Binka,
+    Qta,
+    Tak,
+    Shn,
+    TrueHd,
+    Mlp,
+    W64,
+    Sox,
+    Adx,
+    Hca,
+    Fsb,
+    Xwma,
+    Vag,
+    Xvag,
+    Xa,
+    Qcp,
+    Dss,
+    Ast,
+    Ircam,
+    Tracker,
+}
+
+impl AudioFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Mp3 => "audio/mpeg",
+            Self::Wav => "audio/wav",
+            Self::Flac => "audio/flac",
+            Self::Ogg => "audio/ogg",
+            Self::Opus => "audio/opus",
+            Self::M4a => "audio/mp4",
+            Self::Aac => "audio/aac",
+            Self::Alac => "audio/mp4",
+            Self::Wma => "audio/x-ms-wma",
+            Self::Aiff => "audio/aiff",
+            Self::Ape => "audio/x-ape",
+            Self::Wv => "audio/x-wavpack",
+            Self::Mpc => "audio/x-musepack",
+            Self::Ac3 => "audio/ac3",
+            Self::Dts => "audio/vnd.dts",
+            Self::Amr => "audio/amr",
+            Self::Mka => "audio/x-matroska",
+            Self::Caf => "audio/x-caf",
+            Self::Dsf => "audio/x-dsf",
+            Self::Dff => "audio/x-dff",
+            Self::Mod => "audio/x-mod",
+            Self::Xm => "audio/x-xm",
+            Self::It => "audio/x-it",
+            Self::S3m => "audio/x-s3m",
+            Self::Spx => "audio/ogg",
+            Self::Weba => "audio/webm",
+            Self::Eac3 => "audio/eac3",
+            Self::Ac4 => "audio/ac4",
+            Self::Tta => "audio/x-tta",
+            Self::Au => "audio/basic",
+            Self::Voc => "audio/x-voc",
+            Self::Qoa => "audio/x-qoa",
+            Self::Brstm => "audio/x-brstm",
+            Self::Bfstm => "audio/x-bfstm",
+            Self::Oma => "audio/x-oma",
+            Self::Gsm => "audio/x-gsm",
+            Self::Sbc => "audio/x-sbc",
+            Self::Binka => "audio/x-binka",
+            Self::Qta => "audio/x-quicktime-audio",
+            Self::Tak => "audio/x-tak",
+            Self::Shn => "audio/x-shorten",
+            Self::TrueHd => "audio/x-truehd",
+            Self::Mlp => "audio/x-mlp",
+            Self::W64 => "audio/x-w64",
+            Self::Sox => "audio/x-sox",
+            Self::Adx => "audio/x-adx",
+            Self::Hca => "audio/x-hca",
+            Self::Fsb => "audio/x-fsb",
+            Self::Xwma => "audio/x-xwma",
+            Self::Vag => "audio/x-vag",
+            Self::Xvag => "audio/x-xvag",
+            Self::Xa => "audio/x-xa",
+            Self::Qcp => "audio/x-qcelp",
+            Self::Dss => "audio/x-dss",
+            Self::Ast => "audio/x-ast",
+            Self::Ircam => "audio/x-ircam",
+            Self::Tracker => "audio/x-tracker",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Mp3 => &["mp3", "mp2", "mp1"],
+            Self::Wav => &["wav"],
+            Self::Flac => &["flac"],
+            Self::Ogg => &["ogg", "oga"],
+            Self::Opus => &["opus"],
+            Self::M4a => &["m4a", "m4b", "m4p", "m4r"],
+            Self::Aac => &["aac"],
+            Self::Alac => &["alac", "m4a"],
+            Self::Wma => &["wma"],
+            Self::Aiff => &["aiff", "aif", "aifc"],
+            Self::Ape => &["ape"],
+            Self::Wv => &["wv"],
+            Self::Mpc => &["mpc"],
+            Self::Ac3 => &["ac3"],
+            Self::Dts => &["dts", "dtshd"],
+            Self::Amr => &["amr"],
+            Self::Mka => &["mka"],
+            Self::Caf => &["caf"],
+            Self::Dsf => &["dsf"],
+            Self::Dff => &["dff"],
+            Self::Mod => &["mod"],
+            Self::Xm => &["xm"],
+            Self::It => &["it"],
+            Self::S3m => &["s3m"],
+            Self::Spx => &["spx"],
+            Self::Weba => &["weba"],
+            Self::Eac3 => &["eac3"],
+            Self::Ac4 => &["ac4"],
+            Self::Tta => &["tta"],
+            Self::Au => &["au", "snd"],
+            Self::Voc => &["voc"],
+            Self::Qoa => &["qoa"],
+            Self::Brstm => &["brstm"],
+            Self::Bfstm => &["bfstm"],
+            Self::Oma => &["oma"],
+            Self::Gsm => &["gsm"],
+            Self::Sbc => &["sbc"],
+            Self::Binka => &["binka"],
+            Self::Qta => &["qta"],
+            Self::Tak => &["tak"],
+            Self::Shn => &["shn"],
+            Self::TrueHd => &["truehd"],
+            Self::Mlp => &["mlp"],
+            Self::W64 => &["w64"],
+            Self::Sox => &["sox"],
+            Self::Adx => &["adx"],
+            Self::Hca => &["hca"],
+            Self::Fsb => &["fsb"],
+            Self::Xwma => &["xwma"],
+            Self::Vag => &["vag"],
+            Self::Xvag => &["xvag"],
+            Self::Xa => &["xa"],
+            Self::Qcp => &["qcp"],
+            Self::Dss => &["dss"],
+            Self::Ast => &["ast"],
+            Self::Ircam => &["ircam"],
+            Self::Tracker => &[
+                "mptm", "med", "mtm", "669", "667", "far", "ult", "stm", "okt", "dbm", "dmf",
+                "dsm", "dsym", "dtm", "psm", "ptm", "mo3", "umx", "ams", "mdl", "mt2", "nst",
+                "oxm", "plm", "pt36", "rtm", "sfx", "sfx2", "smod", "st26", "stk", "stx",
+                "symmod", "wow", "j2b", "gdm", "imf", "ims", "ice", "gtk", "gt2", "fc", "fc13",
+                "fc14", "digi", "cba", "c67", "etx", "fmt", "fst", "ftm", "gmc", "m15", "mmcmp",
+                "mms", "puma", "tcb", "unic", "xpk",
+            ],
+        }
+    }
+
+    /// Map a lowercase file extension (without leading dot) to an `AudioFormat`, if recognized.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "mp3" | "mp2" | "mp1" => Some(Self::Mp3),
+            "wav" => Some(Self::Wav),
+            "flac" => Some(Self::Flac),
+            "ogg" | "oga" => Some(Self::Ogg),
+            "opus" => Some(Self::Opus),
+            "m4a" | "m4b" | "m4p" | "m4r" => Some(Self::M4a),
+            "aac" => Some(Self::Aac),
+            "alac" => Some(Self::Alac),
+            "wma" => Some(Self::Wma),
+            "aiff" | "aif" | "aifc" => Some(Self::Aiff),
+            "ape" => Some(Self::Ape),
+            "wv" => Some(Self::Wv),
+            "mpc" => Some(Self::Mpc),
+            "ac3" => Some(Self::Ac3),
+            "dts" | "dtshd" => Some(Self::Dts),
+            "amr" => Some(Self::Amr),
+            "mka" => Some(Self::Mka),
+            "caf" => Some(Self::Caf),
+            "dsf" => Some(Self::Dsf),
+            "dff" => Some(Self::Dff),
+            "mod" => Some(Self::Mod),
+            "xm" => Some(Self::Xm),
+            "it" => Some(Self::It),
+            "s3m" => Some(Self::S3m),
+            "spx" => Some(Self::Spx),
+            "weba" => Some(Self::Weba),
+            "eac3" => Some(Self::Eac3),
+            "ac4" => Some(Self::Ac4),
+            "tta" => Some(Self::Tta),
+            "au" | "snd" => Some(Self::Au),
+            "voc" => Some(Self::Voc),
+            "qoa" => Some(Self::Qoa),
+            "brstm" => Some(Self::Brstm),
+            "bfstm" => Some(Self::Bfstm),
+            "oma" => Some(Self::Oma),
+            "gsm" => Some(Self::Gsm),
+            "sbc" => Some(Self::Sbc),
+            "binka" => Some(Self::Binka),
+            "qta" => Some(Self::Qta),
+            "tak" => Some(Self::Tak),
+            "shn" => Some(Self::Shn),
+            "truehd" => Some(Self::TrueHd),
+            "mlp" => Some(Self::Mlp),
+            "w64" => Some(Self::W64),
+            "sox" => Some(Self::Sox),
+            "adx" => Some(Self::Adx),
+            "hca" => Some(Self::Hca),
+            "fsb" => Some(Self::Fsb),
+            "xwma" => Some(Self::Xwma),
+            "vag" => Some(Self::Vag),
+            "xvag" => Some(Self::Xvag),
+            "xa" => Some(Self::Xa),
+            "qcp" => Some(Self::Qcp),
+            "dss" => Some(Self::Dss),
+            "ast" => Some(Self::Ast),
+            "ircam" => Some(Self::Ircam),
+            "mptm" | "med" | "mtm" | "669" | "667" | "far" | "ult" | "stm" | "okt" | "dbm"
+            | "dmf" | "dsm" | "dsym" | "dtm" | "psm" | "ptm" | "mo3" | "umx" | "ams" | "mdl"
+            | "mt2" | "nst" | "oxm" | "plm" | "pt36" | "rtm" | "sfx" | "sfx2" | "smod" | "st26"
+            | "stk" | "stx" | "symmod" | "wow" | "j2b" | "gdm" | "imf" | "ims" | "ice" | "gtk"
+            | "gt2" | "fc" | "fc13" | "fc14" | "digi" | "cba" | "c67" | "etx" | "fmt" | "fst"
+            | "ftm" | "gmc" | "m15" | "mmcmp" | "mms" | "puma" | "tcb" | "unic" | "xpk" => {
+                Some(Self::Tracker)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Every video container format recognized by `viewer-core`.
@@ -39,6 +366,35 @@ pub enum VideoFormat {
     Mxf,
     Rmvb,
     Y4m,
+    F4v,
+    Wtv,
+    Dv,
+    Gxf,
+    Lxf,
+    Ty,
+    Pva,
+    Nuv,
+    Nsv,
+    Nut,
+    Mj2,
+    Ivf,
+    Dav,
+    RawBitstream,
+    R3d,
+    Cine,
+    Mlv,
+    Bink,
+    Smacker,
+    Roq,
+    Flic,
+    Usm,
+    Thp,
+    Xmv,
+    Pmp,
+    Vmd,
+    Dxa,
+    Ser,
+    Swf,
 }
 
 impl VideoFormat {
@@ -62,53 +418,149 @@ impl VideoFormat {
             Self::Mxf => "application/mxf",
             Self::Rmvb => "application/vnd.rn-realmedia-vbr",
             Self::Y4m => "video/x-raw-yuv",
+            Self::F4v => "video/x-f4v",
+            Self::Wtv => "video/x-ms-wtv",
+            Self::Dv => "video/dv",
+            Self::Gxf => "application/gxf",
+            Self::Lxf => "video/x-lxf",
+            Self::Ty => "video/x-tivo-ty",
+            Self::Pva => "video/x-pva",
+            Self::Nuv => "video/x-nuv",
+            Self::Nsv => "video/x-nsv",
+            Self::Nut => "video/x-nut",
+            Self::Mj2 => "video/mj2",
+            Self::Ivf => "video/x-ivf",
+            Self::Dav => "video/x-dav",
+            Self::RawBitstream => "video/x-elementary",
+            Self::R3d => "video/x-r3d",
+            Self::Cine => "video/x-phantom-cine",
+            Self::Mlv => "video/x-magic-lantern-mlv",
+            Self::Bink => "video/x-bink",
+            Self::Smacker => "video/x-smacker",
+            Self::Roq => "video/x-roq",
+            Self::Flic => "video/x-fli",
+            Self::Usm => "video/x-usm",
+            Self::Thp => "video/x-thp",
+            Self::Xmv => "video/x-xmv",
+            Self::Pmp => "video/x-pmp",
+            Self::Vmd => "video/x-vmd",
+            Self::Dxa => "video/x-dxa",
+            Self::Ser => "video/x-ser",
+            Self::Swf => "application/x-shockwave-flash",
         }
     }
 
     pub fn expected_extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Mp4 => &["mp4", "m4v"],
+            Self::Mp4 => &["mp4", "m4v", "kux"],
             Self::M4v => &["m4v", "mp4"],
             Self::Mkv => &["mkv"],
             Self::Webm => &["webm"],
             Self::Mov => &["mov", "qt"],
-            Self::Avi => &["avi"],
+            Self::Avi => &["avi", "divx", "xvid"],
             Self::Wmv => &["wmv", "asf"],
             Self::Asf => &["asf", "wmv"],
             Self::Flv => &["flv"],
-            Self::Ts => &["ts"],
+            Self::Ts => &["ts", "trp", "tp"],
             Self::M2ts => &["m2ts", "mts"],
-            Self::Vob => &["vob", "mpg", "mpeg"],
-            Self::Mpeg => &["mpg", "mpeg", "vob"],
-            Self::Ogv => &["ogv"],
+            Self::Vob => &["vob", "mpg", "mpeg", "mpe", "m2p", "m2v", "mpv"],
+            Self::Mpeg => &["mpg", "mpeg", "vob", "mpe", "m2p", "m2v", "mpv"],
+            Self::Ogv => &["ogv", "ogm"],
             Self::ThreeGp => &["3gp", "3g2"],
             Self::Mxf => &["mxf"],
             Self::Rmvb => &["rmvb", "rm"],
             Self::Y4m => &["y4m"],
+            Self::F4v => &["f4v"],
+            Self::Wtv => &["wtv", "dvr-ms"],
+            Self::Dv => &["dv"],
+            Self::Gxf => &["gxf"],
+            Self::Lxf => &["lxf"],
+            Self::Ty => &["ty"],
+            Self::Pva => &["pva"],
+            Self::Nuv => &["nuv"],
+            Self::Nsv => &["nsv"],
+            Self::Nut => &["nut"],
+            Self::Mj2 => &["mj2"],
+            Self::Ivf => &["ivf"],
+            Self::Dav => &["dav", "dhav"],
+            Self::RawBitstream => &[
+                "h264", "264", "h265", "hevc", "265", "av1", "obu", "vvc", "h266", "vc1", "mjpg",
+                "mjpeg", "dnxhd", "dirac", "h261", "h263", "avs2", "avs3",
+            ],
+            Self::R3d => &["r3d"],
+            Self::Cine => &["cine"],
+            Self::Mlv => &["mlv"],
+            Self::Bink => &["bik", "bk2"],
+            Self::Smacker => &["smk"],
+            Self::Roq => &["roq"],
+            Self::Flic => &["fli", "flc", "flx"],
+            Self::Usm => &["usm"],
+            Self::Thp => &["thp"],
+            Self::Xmv => &["xmv"],
+            Self::Pmp => &["pmp"],
+            Self::Vmd => &["vmd"],
+            Self::Dxa => &["dxa"],
+            Self::Ser => &["ser"],
+            Self::Swf => &["swf"],
         }
     }
 
     /// Map a lowercase file extension (without leading dot) to a `VideoFormat`, if recognized.
+    ///
+    /// NOTE: `"ts"` intentionally returns `None` here so plain TypeScript files are never
+    /// misclassified by extension alone; MPEG-TS requires repeating `0x47` sync bytes.
     pub fn from_extension(ext: &str) -> Option<Self> {
         match ext.to_ascii_lowercase().as_str() {
-            "mp4" => Some(Self::Mp4),
+            "mp4" | "kux" => Some(Self::Mp4),
             "m4v" => Some(Self::M4v),
             "mkv" => Some(Self::Mkv),
             "webm" => Some(Self::Webm),
             "mov" | "qt" => Some(Self::Mov),
-            "avi" => Some(Self::Avi),
+            "avi" | "divx" | "xvid" => Some(Self::Avi),
             "wmv" => Some(Self::Wmv),
             "asf" => Some(Self::Asf),
             "flv" => Some(Self::Flv),
-            "ts" => Some(Self::Ts),
+            "trp" | "tp" => Some(Self::Ts),
             "m2ts" | "mts" => Some(Self::M2ts),
             "vob" => Some(Self::Vob),
-            "mpg" | "mpeg" => Some(Self::Mpeg),
-            "ogv" => Some(Self::Ogv),
+            "mpg" | "mpeg" | "mpe" | "m2p" | "m2v" | "mpv" => Some(Self::Mpeg),
+            "ogv" | "ogm" => Some(Self::Ogv),
             "3gp" | "3g2" => Some(Self::ThreeGp),
             "mxf" => Some(Self::Mxf),
             "rmvb" | "rm" => Some(Self::Rmvb),
             "y4m" => Some(Self::Y4m),
+            "f4v" => Some(Self::F4v),
+            "wtv" | "dvr-ms" => Some(Self::Wtv),
+            "dv" => Some(Self::Dv),
+            "gxf" => Some(Self::Gxf),
+            "lxf" => Some(Self::Lxf),
+            "ty" => Some(Self::Ty),
+            "pva" => Some(Self::Pva),
+            "nuv" => Some(Self::Nuv),
+            "nsv" => Some(Self::Nsv),
+            "nut" => Some(Self::Nut),
+            "mj2" => Some(Self::Mj2),
+            "ivf" => Some(Self::Ivf),
+            "dav" | "dhav" => Some(Self::Dav),
+            "h264" | "264" | "h265" | "hevc" | "265" | "av1" | "obu" | "vvc" | "h266" | "vc1"
+            | "mjpg" | "mjpeg" | "dnxhd" | "dirac" | "h261" | "h263" | "avs2" | "avs3" => {
+                Some(Self::RawBitstream)
+            }
+            "r3d" => Some(Self::R3d),
+            "cine" => Some(Self::Cine),
+            "mlv" => Some(Self::Mlv),
+            "bik" | "bk2" => Some(Self::Bink),
+            "smk" => Some(Self::Smacker),
+            "roq" => Some(Self::Roq),
+            "fli" | "flc" | "flx" => Some(Self::Flic),
+            "usm" => Some(Self::Usm),
+            "thp" => Some(Self::Thp),
+            "xmv" => Some(Self::Xmv),
+            "pmp" => Some(Self::Pmp),
+            "vmd" => Some(Self::Vmd),
+            "dxa" => Some(Self::Dxa),
+            "ser" => Some(Self::Ser),
+            "swf" => Some(Self::Swf),
             _ => None,
         }
     }
@@ -165,12 +617,28 @@ pub enum ImageFormat {
     Raf,
     Orf,
     Rw2,
+    Raw,
 
     // Native next-gen (decoded via jxl-oxide) & Exotic / Layer B (ImageMagick optional fallback)
     Avif,
     Heic,
     Jxl,
     Jp2,
+    Jng,
+    Jbig2,
+    Cin,
+    Ilbm,
+    Pict,
+    Fax,
+    Otb,
+    Pdb,
+    Xwd,
+    Miff,
+    Viff,
+    Cut,
+    Tim,
+    Rla,
+    Palm,
     Wmf,
     Emf,
     Eps,
@@ -231,10 +699,26 @@ impl ImageFormat {
             Self::Raf => "image/x-fuji-raf",
             Self::Orf => "image/x-olympus-orf",
             Self::Rw2 => "image/x-panasonic-rw2",
+            Self::Raw => "image/x-raw",
             Self::Avif => "image/avif",
             Self::Heic => "image/heic",
             Self::Jxl => "image/jxl",
             Self::Jp2 => "image/jp2",
+            Self::Jng => "image/x-jng",
+            Self::Jbig2 => "image/x-jbig2",
+            Self::Cin => "image/x-cineon",
+            Self::Ilbm => "image/x-ilbm",
+            Self::Pict => "image/x-pict",
+            Self::Fax => "image/g3fax",
+            Self::Otb => "image/x-otb",
+            Self::Pdb => "image/x-palm-db",
+            Self::Xwd => "image/x-xwindowdump",
+            Self::Miff => "image/x-miff",
+            Self::Viff => "image/x-viff",
+            Self::Cut => "image/x-dr-halo",
+            Self::Tim => "image/x-tim",
+            Self::Rla => "image/x-rla",
+            Self::Palm => "image/x-palm-pixmap",
             Self::Wmf => "image/wmf",
             Self::Emf => "image/emf",
             Self::Eps => "application/postscript",
@@ -257,18 +741,18 @@ impl ImageFormat {
         match self {
             Self::Png => &["png"],
             Self::Apng => &["apng", "png"],
-            Self::Jpeg => &["jpg", "jpeg", "jpe", "jfif"],
+            Self::Jpeg => &["jpg", "jpeg", "jpe", "jfif", "pjpeg", "jps", "mpo"],
             Self::WebP => &["webp"],
-            Self::Gif => &["gif"],
-            Self::Bmp => &["bmp", "dib"],
+            Self::Gif => &["gif", "gif87"],
+            Self::Bmp => &["bmp", "dib", "bmp2", "bmp3"],
             Self::Dib => &["dib"],
-            Self::Tiff => &["tif", "tiff"],
+            Self::Tiff => &["tif", "tiff", "ptif", "tiff64"],
             Self::Ico => &["ico"],
             Self::Cur => &["cur"],
             Self::Ani => &["ani"],
             Self::Icns => &["icns"],
             Self::Qoi => &["qoi"],
-            Self::Tga => &["tga", "icb", "vda", "vst"],
+            Self::Tga => &["tga", "icb", "vda"],
             Self::Pnm => &["pnm", "pbm", "pgm", "ppm", "pam"],
             Self::Pcx => &["pcx"],
             Self::Exr => &["exr"],
@@ -294,15 +778,33 @@ impl ImageFormat {
             Self::Raf => &["raf"],
             Self::Orf => &["orf"],
             Self::Rw2 => &["rw2"],
-            Self::Avif => &["avif"],
-            Self::Heic => &["heic", "heif", "hif"],
+            Self::Raw => &[
+                "dcr", "pef", "srw", "3fr", "mrw", "erf", "kdc", "mos", "x3f", "iiq",
+            ],
+            Self::Avif => &["avif", "avci"],
+            Self::Heic => &["heic", "heif", "hif", "avci"],
             Self::Jxl => &["jxl"],
-            Self::Jp2 => &["jp2", "j2k", "j2c", "jpc", "jpm"],
+            Self::Jp2 => &["jp2", "j2k", "j2c", "jpc", "jpm", "jpt", "jpx"],
+            Self::Jng => &["jng"],
+            Self::Jbig2 => &["jb2", "jbig2"],
+            Self::Cin => &["cin"],
+            Self::Ilbm => &["iff", "ilbm", "lbm"],
+            Self::Pict => &["pct", "pict"],
+            Self::Fax => &["g3", "group4", "fax"],
+            Self::Otb => &["otb"],
+            Self::Pdb => &["pdb"],
+            Self::Xwd => &["xwd"],
+            Self::Miff => &["miff"],
+            Self::Viff => &["viff"],
+            Self::Cut => &["cut"],
+            Self::Tim => &["tim"],
+            Self::Rla => &["rla"],
+            Self::Palm => &["palm"],
             Self::Wmf => &["wmf"],
             Self::Emf => &["emf"],
-            Self::Eps => &["eps", "ps"],
+            Self::Eps => &[],
             Self::Ras => &["ras", "sun"],
-            Self::Sgi => &["sgi", "rgb", "rgba", "bw"],
+            Self::Sgi => &["sgi", "bw"],
             Self::Wbmp => &["wbmp"],
             Self::Xbm => &["xbm"],
             Self::Xpm => &["xpm"],
@@ -323,6 +825,21 @@ impl ImageFormat {
             Self::Avif
                 | Self::Heic
                 | Self::Jp2
+                | Self::Jng
+                | Self::Jbig2
+                | Self::Cin
+                | Self::Ilbm
+                | Self::Pict
+                | Self::Fax
+                | Self::Otb
+                | Self::Pdb
+                | Self::Xwd
+                | Self::Miff
+                | Self::Viff
+                | Self::Cut
+                | Self::Tim
+                | Self::Rla
+                | Self::Palm
                 | Self::Wmf
                 | Self::Emf
                 | Self::Eps
@@ -352,6 +869,7 @@ impl ImageFormat {
                 | Self::Raf
                 | Self::Orf
                 | Self::Rw2
+                | Self::Raw
         )
     }
 
@@ -372,6 +890,7 @@ pub struct SniffResult {
     pub container_kind: ContainerKind,
     pub format: ImageFormat,
     pub video_format: Option<VideoFormat>,
+    pub audio_format: Option<AudioFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
@@ -392,14 +911,25 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
             }
             read_total += n;
         }
-        buf.truncate(read_total);
-        buf
+    buf.truncate(read_total);
+    buf
     };
-    Ok(sniff_bytes(&buf, Some(path)))
+    let res = sniff_bytes(&buf, Some(path));
+    if res.declared_extension.as_deref() == Some("ts")
+        && res.video_format.is_none()
+        && res.audio_format.is_none()
+        && res.format == ImageFormat::Unknown
+    {
+        return Err(crate::error::ViewerError::UnsupportedFormat(format!(
+            "non-MPEG-TS .ts file: {}",
+            path.display()
+        )));
+    }
+    Ok(res)
 }
 
-/// Classify a media format (Image or Video) from its leading bytes (up to 8192 bytes inspected)
-/// and optional path.
+/// Classify a media format (Image, Video, or Audio) from its leading bytes (up to 8192 bytes
+/// inspected) and optional path.
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
     let declared_ext = path
@@ -407,8 +937,28 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
 
-    // 1. Check unambiguous Video container magic bytes first (ISO-BMFF image brands like
-    //    avif/heic/cr3/jp2 are explicitly excluded inside `detect_video_format_magic`).
+    // 1. Check unambiguous Audio container magic bytes first (disambiguates `OggS`, `.m4a`/`.alac`,
+    //    `.mka`, `.wma` cleanly without colliding with Video or Image containers).
+    if let Some(afmt) = detect_audio_format_magic(head, declared_ext.as_deref()) {
+        let expected = afmt.expected_extensions();
+        let extension_mismatch = match &declared_ext {
+            Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+            _ => false,
+        };
+        return SniffResult {
+            container_kind: ContainerKind::Audio,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: Some(afmt),
+            mime: afmt.mime(),
+            extension_mismatch,
+            declared_extension: declared_ext,
+            expected_extensions: expected,
+        };
+    }
+
+    // 2. Check unambiguous Video container magic bytes (ISO-BMFF image brands like
+    //    avif/heic/cr3/jp2 and audio brands M4A/M4B/M4P are explicitly excluded).
     if let Some(vfmt) = detect_video_format_magic(head, declared_ext.as_deref()) {
         let expected = vfmt.expected_extensions();
         let extension_mismatch = match &declared_ext {
@@ -419,6 +969,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             container_kind: ContainerKind::Video,
             format: ImageFormat::Unknown,
             video_format: Some(vfmt),
+            audio_format: None,
             mime: vfmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -426,7 +977,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         };
     }
 
-    // 2. Check Image magic bytes & image extension fallback
+    // 3. Check Image magic bytes & image extension fallback
     let format = detect_format(head, declared_ext.as_deref());
     if format != ImageFormat::Unknown {
         let expected = format.expected_extensions();
@@ -438,6 +989,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             container_kind: ContainerKind::Image,
             format,
             video_format: None,
+            audio_format: None,
             mime: format.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -445,13 +997,39 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         };
     }
 
-    // 3. Extension fallback for Video containers whose magic could not be identified
+    // 4. Extension fallback for Audio / Video containers whose magic could not be identified
     if let Some(ext) = declared_ext.as_deref() {
+        // Strictly reject excluded extensions (never fall back on them).
+        if EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
+            return SniffResult {
+                container_kind: ContainerKind::Image,
+                format: ImageFormat::Unknown,
+                video_format: None,
+                audio_format: None,
+                mime: ImageFormat::Unknown.mime(),
+                extension_mismatch: false,
+                declared_extension: declared_ext,
+                expected_extensions: &[],
+            };
+        }
+        if let Some(afmt) = AudioFormat::from_extension(ext) {
+            return SniffResult {
+                container_kind: ContainerKind::Audio,
+                format: ImageFormat::Unknown,
+                video_format: None,
+                audio_format: Some(afmt),
+                mime: afmt.mime(),
+                extension_mismatch: false,
+                declared_extension: declared_ext,
+                expected_extensions: afmt.expected_extensions(),
+            };
+        }
         if let Some(vfmt) = VideoFormat::from_extension(ext) {
             return SniffResult {
                 container_kind: ContainerKind::Video,
                 format: ImageFormat::Unknown,
                 video_format: Some(vfmt),
+                audio_format: None,
                 mime: vfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -464,11 +1042,303 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         container_kind: ContainerKind::Image,
         format: ImageFormat::Unknown,
         video_format: None,
+        audio_format: None,
         mime: ImageFormat::Unknown.mime(),
         extension_mismatch: false,
         declared_extension: declared_ext,
         expected_extensions: &[],
     }
+}
+
+fn detect_audio_format_magic(head: &[u8], ext: Option<&str>) -> Option<AudioFormat> {
+    if head.is_empty() {
+        return None;
+    }
+
+    // 1. OggS container: inspect BOS packet to separate Opus / Vorbis / OggFLAC / Speex vs Theora (.ogv / .ogm)
+    if head.starts_with(b"OggS") {
+        let probe = &head[..head.len().min(256)];
+        if find_subslice(probe, b"\x80theora").is_some() {
+            return None; // VideoFormat::Ogv handles this
+        }
+        if find_subslice(probe, b"Speex   ").is_some() {
+            return Some(AudioFormat::Spx);
+        }
+        if find_subslice(probe, b"OpusHead").is_some() {
+            return Some(AudioFormat::Opus);
+        }
+        if find_subslice(probe, b"\x01vorbis").is_some() {
+            return Some(AudioFormat::Ogg);
+        }
+        if find_subslice(probe, b"\x7fFLAC").is_some() {
+            return Some(AudioFormat::Flac);
+        }
+        return match ext {
+            Some("ogv" | "ogm") => None, // Yield to VideoFormat::Ogv
+            Some("spx") => Some(AudioFormat::Spx),
+            Some("opus") => Some(AudioFormat::Opus),
+            Some("flac") => Some(AudioFormat::Flac),
+            _ => Some(AudioFormat::Ogg),
+        };
+    }
+
+    // 2. EBML Matroska Audio (.mka) & WebM Audio (.weba) vs Video (.mkv / .webm)
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        let probe = &head[..head.len().min(256)];
+        if ext == Some("mka") && find_subslice(probe, b"webm").is_none() {
+            return Some(AudioFormat::Mka);
+        }
+        if ext == Some("weba") {
+            return Some(AudioFormat::Weba);
+        }
+    }
+
+    // 3. ASF / WMA GUID when extension declares `.wma`
+    const ASF_GUID: [u8; 16] = [
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE,
+        0x6C,
+    ];
+    if head.starts_with(&ASF_GUID) && ext == Some("wma") {
+        return Some(AudioFormat::Wma);
+    }
+
+    // 4. ISO-BMFF `ftyp`: `M4A ` / `M4B ` / `M4P ` / `M4R ` (or isom/mp42/qt with audio ext)
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        let major = &head[8..12];
+        if matches!(major, b"M4A " | b"M4B " | b"M4P " | b"M4R ") {
+            return Some(if ext == Some("alac") {
+                AudioFormat::Alac
+            } else {
+                AudioFormat::M4a
+            });
+        }
+        if matches!(ext, Some("m4a" | "m4b" | "m4p" | "m4r" | "alac"))
+            && matches!(
+                major,
+                b"isom" | b"iso2" | b"mp41" | b"mp42" | b"dash" | b"avc1"
+            )
+        {
+            return Some(if ext == Some("alac") {
+                AudioFormat::Alac
+            } else {
+                AudioFormat::M4a
+            });
+        }
+        if ext == Some("qta") && major == b"qt  " {
+            return Some(AudioFormat::Qta);
+        }
+        return None;
+    }
+
+    // 5. RIFF WAVE / XWMA, Wave64 (`riff` GUID)
+    if head.len() >= 12 && &head[0..4] == b"RIFF" {
+        if &head[8..12] == b"WAVE" {
+            return Some(AudioFormat::Wav);
+        }
+        if &head[8..12] == b"XWMA" {
+            return Some(AudioFormat::Xwma);
+        }
+    }
+    const W64_GUID: [u8; 16] = [
+        0x72, 0x69, 0x66, 0x66, 0x2E, 0x91, 0xCF, 0x11, 0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00,
+        0x00,
+    ];
+    if head.starts_with(&W64_GUID) {
+        return Some(AudioFormat::W64);
+    }
+
+    // 6. Native FLAC (`fLaC`)
+    if head.starts_with(b"fLaC") {
+        return Some(AudioFormat::Flac);
+    }
+
+    // 7. ID3v2 header (MP3, or occasionally prepended to FLAC / AAC / APE / WV)
+    if head.starts_with(b"ID3") {
+        return Some(match ext {
+            Some("flac") => AudioFormat::Flac,
+            Some("aac") => AudioFormat::Aac,
+            Some("ape") => AudioFormat::Ape,
+            Some("wv") => AudioFormat::Wv,
+            _ => AudioFormat::Mp3,
+        });
+    }
+
+    // 8. FORM AIFF / AIFC
+    if head.len() >= 12
+        && &head[0..4] == b"FORM"
+        && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC")
+    {
+        return Some(AudioFormat::Aiff);
+    }
+
+    // 9. Monkey's Audio (`MAC `)
+    if head.starts_with(b"MAC ") {
+        return Some(AudioFormat::Ape);
+    }
+
+    // 10. WavPack (`wvpk`)
+    if head.starts_with(b"wvpk") {
+        return Some(AudioFormat::Wv);
+    }
+
+    // 11. Musepack (`MPCK` SV8 or `MP+` SV7)
+    if head.starts_with(b"MPCK") || head.starts_with(b"MP+") {
+        return Some(AudioFormat::Mpc);
+    }
+
+    // 12. DTS (`7F FE 80 01`)
+    if head.starts_with(&[0x7F, 0xFE, 0x80, 0x01]) {
+        return Some(AudioFormat::Dts);
+    }
+
+    // 13. AMR (`#!AMR`)
+    if head.starts_with(b"#!AMR") {
+        return Some(AudioFormat::Amr);
+    }
+
+    // 14. Core Audio Format (`caff`)
+    if head.starts_with(b"caff") {
+        return Some(AudioFormat::Caf);
+    }
+
+    // 15. DSD Stream File (`DSD `) & DSDIFF (`FRM8....DSD `)
+    if head.starts_with(b"DSD ") {
+        return Some(AudioFormat::Dsf);
+    }
+    if head.len() >= 16 && &head[0..4] == b"FRM8" && &head[12..16] == b"DSD " {
+        return Some(AudioFormat::Dff);
+    }
+
+    // 16. Tracker modules: XM, IT/MPTM, S3M, MOD, MED, MTM, FAR, ULT, OKT, DBM, DMF, DSM, DTM, PSM, PTM, MO3, 669, STPM, XPK, MMCMP
+    if head.starts_with(b"Extended Module:") {
+        return Some(if ext == Some("oxm") {
+            AudioFormat::Tracker
+        } else {
+            AudioFormat::Xm
+        });
+    }
+    if head.starts_with(b"IMPM") {
+        return Some(if ext == Some("mptm") {
+            AudioFormat::Tracker
+        } else {
+            AudioFormat::It
+        });
+    }
+    if head.len() >= 48 && &head[44..48] == b"SCRM" {
+        return Some(AudioFormat::S3m);
+    }
+    if head.len() >= 1084 {
+        let sig = &head[1080..1084];
+        if matches!(
+            sig,
+            b"M.K." | b"M!K!" | b"4CHN" | b"6CHN" | b"8CHN" | b"FLT4" | b"FLT8" | b"16CN" | b"32CN"
+        ) {
+            return Some(AudioFormat::Mod);
+        }
+    }
+    if head.len() >= 4 && matches!(&head[0..4], b"MMD0" | b"MMD1" | b"MMD2" | b"MMD3")
+        || (head.len() >= 4 && head.starts_with(b"MTM") && head[3] <= 0x20)
+        || head.starts_with(b"FAR\xFE")
+        || head.starts_with(b"MAS_UTrack_V00")
+        || head.starts_with(b"OKTASONG")
+        || head.starts_with(b"DBM0")
+        || head.starts_with(b"DDMF")
+        || head.starts_with(b"DSMF")
+        || head.starts_with(b"D.T.")
+        || head.starts_with(b"PSM ")
+        || head.starts_with(b"PTMF")
+        || head.starts_with(b"MO3")
+        || head.starts_with(b"STPM")
+        || head.starts_with(b"XPKF")
+        || head.starts_with(b"ziRC")
+        || (ext == Some("669") && (head.starts_with(b"if") || head.starts_with(b"JN")))
+    {
+        return Some(AudioFormat::Tracker);
+    }
+
+    // 16b. Pro, Game & Lossless Audio magic bytes
+    if head.starts_with(b".snd") {
+        return Some(AudioFormat::Au);
+    }
+    if head.starts_with(b"Creative Voice File\x1A") {
+        return Some(AudioFormat::Voc);
+    }
+    if head.starts_with(b"TTA1") {
+        return Some(AudioFormat::Tta);
+    }
+    if head.starts_with(b"tBaK") {
+        return Some(AudioFormat::Tak);
+    }
+    if head.starts_with(b"ajkg") {
+        return Some(AudioFormat::Shn);
+    }
+    if head.starts_with(b"RSTM") {
+        return Some(AudioFormat::Brstm);
+    }
+    if head.starts_with(b"FSTM") {
+        return Some(AudioFormat::Bfstm);
+    }
+    if head.starts_with(b"FSB3") || head.starts_with(b"FSB4") || head.starts_with(b"FSB5") {
+        return Some(AudioFormat::Fsb);
+    }
+    if head.starts_with(b"VAGp") {
+        return Some(AudioFormat::Vag);
+    }
+    if head.starts_with(b"XVAG") {
+        return Some(AudioFormat::Xvag);
+    }
+    if head.starts_with(b"STRM") {
+        return Some(AudioFormat::Ast);
+    }
+    if head.starts_with(b"qoaf") {
+        return Some(AudioFormat::Qoa);
+    }
+    if head.starts_with(b"ea3\x03") || head.starts_with(b"EA3\x03") {
+        return Some(AudioFormat::Oma);
+    }
+    if head.starts_with(b".SoX") || head.starts_with(b"XoS.") {
+        return Some(AudioFormat::Sox);
+    }
+    if head.len() >= 8 && head[4..8] == [0xF8, 0x72, 0x6F, 0xBA] {
+        return Some(AudioFormat::TrueHd);
+    }
+    if head.len() >= 8 && head[4..8] == [0xF8, 0x72, 0x6F, 0xBB] {
+        return Some(AudioFormat::Mlp);
+    }
+
+    // 17. E-AC-3 (`0B 77` with bsid 11..=16) & AC-3 syncword (`0B 77`)
+    if head.starts_with(&[0x0B, 0x77]) {
+        if head.len() >= 6 && (11..=16).contains(&(head[5] >> 3)) {
+            return Some(AudioFormat::Eac3);
+        }
+        if ext == Some("ac3")
+            || (head.len() >= 5 && (head[4] & 0xC0) != 0xC0 && (head[4] & 0x3F) < 38)
+        {
+            return Some(AudioFormat::Ac3);
+        }
+    }
+
+    // 18. ADTS AAC (`FF F1` / `FF F9`)
+    if head.len() >= 2 && head[0] == 0xFF && matches!(head[1], 0xF1 | 0xF9) {
+        return Some(AudioFormat::Aac);
+    }
+
+    // 19. MP3/MP2/MP1 MPEG frame sync (Layer 1/2 guarded by extension to avoid UTF-16LE BOM `FF FE`)
+    if head.len() >= 2 && head[0] == 0xFF {
+        if matches!(head[1], 0xFB | 0xF3 | 0xF2 | 0xFA | 0xE3 | 0xE2) {
+            return Some(AudioFormat::Mp3);
+        }
+        if matches!(ext, Some("mp2" | "mp1"))
+            && matches!(
+                head[1],
+                0xFD | 0xFC | 0xF5 | 0xF4 | 0xE5 | 0xE4 | 0xFF | 0xFE | 0xF7 | 0xF6 | 0xE7 | 0xE6
+            )
+        {
+            return Some(AudioFormat::Mp3);
+        }
+    }
+
+    None
 }
 
 fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoFormat> {
@@ -513,16 +1383,19 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         return Some(VideoFormat::Flv);
     }
 
-    // 5. MPEG-TS (0x47 sync byte at 0, 188, 376)
-    if (head.len() >= 377 && head[0] == 0x47 && head[188] == 0x47 && head[376] == 0x47)
-        || (head.len() >= 189 && head[0] == 0x47 && head[188] == 0x47 && ext == Some("ts"))
+    // 5. MPEG-TS (0x47 sync byte at 0, 188[, 376]) & M2TS (0x47 at 4, 196[, 388])
+    if (head.len() > 376 && head[0] == 0x47 && head[188] == 0x47 && head[376] == 0x47)
+        || ((189..=376).contains(&head.len())
+            && head[0] == 0x47
+            && head[188] == 0x47
+            && matches!(ext, Some("ts" | "trp" | "tp")))
     {
         return Some(VideoFormat::Ts);
     }
 
-    // 6. M2TS / MTS (4-byte timestamp prefix + 0x47 sync byte at 4, 196, 388)
-    if (head.len() >= 389 && head[4] == 0x47 && head[196] == 0x47 && head[388] == 0x47)
-        || (head.len() >= 197
+    // 6. M2TS / MTS (4-byte timestamp prefix + 0x47 sync byte at 4, 196[, 388])
+    if (head.len() > 388 && head[4] == 0x47 && head[196] == 0x47 && head[388] == 0x47)
+        || ((197..=388).contains(&head.len())
             && head[4] == 0x47
             && head[196] == 0x47
             && matches!(ext, Some("m2ts" | "mts")))
@@ -530,7 +1403,7 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         return Some(VideoFormat::M2ts);
     }
 
-    // 7. MPEG-PS / VOB: 00 00 01 BA
+    // 7. MPEG-PS / VOB: 00 00 01 BA (must precede generic Annex-B check!)
     if head.starts_with(&[0x00, 0x00, 0x01, 0xBA]) {
         return Some(match ext {
             Some("vob") => VideoFormat::Vob,
@@ -538,9 +1411,91 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         });
     }
 
-    // 8. Ogg Theora (.ogv): "OggS" + "\x80theora"
+    // 7b. Broadcast, DVR, Cinema, Astronomy & Game Video magic bytes
+    if head.starts_with(&[0x00, 0x00, 0x00, 0x00, 0x01, 0xBC]) {
+        return Some(VideoFormat::Gxf);
+    }
+    const WTV_GUID: [u8; 16] = [
+        0xB7, 0xD8, 0x00, 0x20, 0x37, 0x49, 0xDA, 0x11, 0xA6, 0x4E, 0x00, 0x07, 0xE9, 0x5E, 0xAD,
+        0x8D,
+    ];
+    if head.starts_with(&WTV_GUID) {
+        return Some(VideoFormat::Wtv);
+    }
+    if head.starts_with(b"DKIF") {
+        return Some(VideoFormat::Ivf);
+    }
+    if head.starts_with(b"BIK") || head.starts_with(b"KB2") {
+        return Some(VideoFormat::Bink);
+    }
+    if head.starts_with(b"SMK2") || head.starts_with(b"SMK4") {
+        return Some(VideoFormat::Smacker);
+    }
+    if head.len() >= 8 && (&head[4..8] == b"RED1" || &head[4..8] == b"RED2") {
+        return Some(VideoFormat::R3d);
+    }
+    if head.len() >= 4 && matches!(&head[0..3], b"FWS" | b"CWS" | b"ZWS") && head[3] <= 60 {
+        return Some(VideoFormat::Swf);
+    }
+    if head.starts_with(&[0x84, 0x10, 0xFF, 0xFF, 0xFF, 0xFF]) {
+        return Some(VideoFormat::Roq);
+    }
+    if head.starts_with(b"nut/multimedia container\0") {
+        return Some(VideoFormat::Nut);
+    }
+    if head.starts_with(b"NSVf") || head.starts_with(b"NSVs") {
+        return Some(VideoFormat::Nsv);
+    }
+    if head.starts_with(b"MythTVVideo\0") || head.starts_with(b"NuppelVideo\0") {
+        return Some(VideoFormat::Nuv);
+    }
+    if head.starts_with(b"CRID") {
+        return Some(VideoFormat::Usm);
+    }
+    if head.starts_with(b"THP\0") {
+        return Some(VideoFormat::Thp);
+    }
+    if head.starts_with(b"LUCAM-RECORDER") {
+        return Some(VideoFormat::Ser);
+    }
+    if head.starts_with(b"DHAV") {
+        return Some(VideoFormat::Dav);
+    }
+    if head.len() >= 6 && matches!(u16::from_le_bytes([head[4], head[5]]), 0xAF11 | 0xAF12) {
+        let ext_ok = matches!(ext, Some("fli" | "flc" | "flx"));
+        let hdr_ok = head.len() >= 12
+            && u16::from_le_bytes([head[6], head[7]]) > 0
+            && u16::from_le_bytes([head[8], head[9]]) > 0
+            && u16::from_le_bytes([head[10], head[11]]) > 0;
+        if ext_ok || hdr_ok {
+            return Some(VideoFormat::Flic);
+        }
+    }
+    // Elementary MJPEG stream with explicit `.mjpg`/`.mjpeg` extension
+    if head.len() >= 3
+        && head[0] == 0xFF
+        && head[1] == 0xD8
+        && head[2] == 0xFF
+        && matches!(ext, Some("mjpg" | "mjpeg"))
+    {
+        return Some(VideoFormat::RawBitstream);
+    }
+    // Annex-B elementary video bitstreams (strictly extension-gated & non-MPEG-PS/non-ICO)
+    if matches!(
+        ext,
+        Some("h264" | "264" | "h265" | "hevc" | "265" | "vvc" | "h266" | "vc1" | "avs2" | "avs3")
+    ) && (head.starts_with(&[0x00, 0x00, 0x00, 0x01])
+        || (head.len() >= 4
+            && head.starts_with(&[0x00, 0x00, 0x01])
+            && head[3] != 0x00
+            && head[3] != 0xBA))
+    {
+        return Some(VideoFormat::RawBitstream);
+    }
+
+    // 8. Ogg Theora (.ogv / .ogm): "OggS" + "\x80theora"
     if head.starts_with(b"OggS")
-        && (find_subslice(head, b"\x80theora").is_some() || ext == Some("ogv"))
+        && (find_subslice(head, b"\x80theora").is_some() || matches!(ext, Some("ogv" | "ogm")))
     {
         return Some(VideoFormat::Ogv);
     }
@@ -577,6 +1532,7 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
             major,
             b"avif"
                 | b"avis"
+                | b"avci"
                 | b"heic"
                 | b"heix"
                 | b"hevc"
@@ -594,9 +1550,10 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         if is_image_major {
             return None;
         }
-        // Also bail if compatible brands declare an image container (e.g., avif/heic/crx)
+        // Also bail if compatible brands declare an image container (e.g., avif/avci/heic/crx)
         if contains_brand(brands, b"avif")
             || contains_brand(brands, b"avis")
+            || contains_brand(brands, b"avci")
             || contains_brand(brands, b"heic")
             || contains_brand(brands, b"heix")
             || contains_brand(brands, b"crx ")
@@ -608,6 +1565,12 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         if major == b"qt  " {
             return Some(VideoFormat::Mov);
         }
+        if major == b"mjp2" || contains_brand(brands, b"mjp2") {
+            return Some(VideoFormat::Mj2);
+        }
+        if major == b"f4v " {
+            return Some(VideoFormat::F4v);
+        }
         if major == b"M4V " || major == b"M4VH" || major == b"M4VP" {
             return Some(VideoFormat::M4v);
         }
@@ -616,7 +1579,7 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
         }
         if matches!(
             major,
-            b"mp41" | b"mp42" | b"isom" | b"iso2" | b"avc1" | b"mp4v" | b"f4v " | b"dash" | b"MSNV"
+            b"mp41" | b"mp42" | b"isom" | b"iso2" | b"avc1" | b"mp4v" | b"dash" | b"MSNV"
         ) || contains_brand(brands, b"mp41")
             || contains_brand(brands, b"mp42")
             || contains_brand(brands, b"isom")
@@ -626,6 +1589,7 @@ fn detect_video_format_magic(head: &[u8], ext: Option<&str>) -> Option<VideoForm
             return Some(match ext {
                 Some("m4v") => VideoFormat::M4v,
                 Some("mov") => VideoFormat::Mov,
+                Some("f4v") => VideoFormat::F4v,
                 Some("3gp" | "3g2") => VideoFormat::ThreeGp,
                 _ => VideoFormat::Mp4,
             });
@@ -652,6 +1616,14 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
             return ImageFormat::Apng;
         }
         return ImageFormat::Png;
+    }
+
+    // 1b. JNG (JPEG Network Graphics) & JBIG2
+    if head.starts_with(&[0x8B, b'J', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return ImageFormat::Jng;
+    }
+    if head.starts_with(&[0x97, b'J', b'B', b'2', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return ImageFormat::Jbig2;
     }
 
     // 2. JPEG
@@ -757,6 +1729,26 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         return ImageFormat::Jp2;
     }
 
+    // 17b2. Kodak Cineon (.cin), Amiga IFF/ILBM (.iff/.ilbm/.lbm), MIFF, VIFF, MRW, X3F
+    if head.starts_with(&[0x80, 0x2A, 0x5F, 0xD7]) {
+        return ImageFormat::Cin;
+    }
+    if head.len() >= 12
+        && &head[0..4] == b"FORM"
+        && (&head[8..12] == b"ILBM" || &head[8..12] == b"PBM ")
+    {
+        return ImageFormat::Ilbm;
+    }
+    if head.starts_with(b"id=ImageMagick") {
+        return ImageFormat::Miff;
+    }
+    if head.len() >= 2 && head[0] == 0xAB && head[1] == 0x01 && ext == Some("viff") {
+        return ImageFormat::Viff;
+    }
+    if head.starts_with(&[0x00, b'M', b'R', b'M']) || head.starts_with(b"FOVb") {
+        return ImageFormat::Raw;
+    }
+
     // 17c. Aseprite (.ase / .aseprite): 128-byte header with magic 0xA5E0 LE at offset 4
     if is_likely_aseprite(head) {
         return ImageFormat::Aseprite;
@@ -778,7 +1770,7 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         return ImageFormat::Sgi;
     }
 
-    // 17f. WMF (Aldus placeable or standard WMF) / EMF / EPS / PS
+    // 17f. WMF (Aldus placeable or standard WMF) / EMF (PostScript `.ps`/`.eps` strictly excluded)
     if head.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
         || (head.len() >= 6
             && matches!(head[0], 0x01 | 0x02)
@@ -795,9 +1787,6 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         && &head[40..44] == b" EMF"
     {
         return ImageFormat::Emf;
-    }
-    if head.starts_with(b"%!PS") || head.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]) {
-        return ImageFormat::Eps;
     }
 
     // 18. GIMP XCF
@@ -835,7 +1824,10 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         {
             return ImageFormat::Jp2;
         }
-        if contains_brand(brands, b"avif") || contains_brand(brands, b"avis") {
+        if contains_brand(brands, b"avif")
+            || contains_brand(brands, b"avis")
+            || contains_brand(brands, b"avci")
+        {
             return ImageFormat::Avif;
         }
         if contains_brand(brands, b"heic")
@@ -851,7 +1843,10 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         }
     }
 
-    // 23. TIFF and TIFF-based Camera RAWs (CR2, DNG, NEF, ARW)
+    // 23. TIFF, BigTIFF (`II+\0` / `MM\0+`), and TIFF-based Camera RAWs
+    if head.starts_with(&[b'I', b'I', 0x2B, 0x00]) || head.starts_with(&[b'M', b'M', 0x00, 0x2B]) {
+        return ImageFormat::Tiff;
+    }
     if head.starts_with(&[b'I', b'I', 0x2A, 0x00]) || head.starts_with(&[b'M', b'M', 0x00, 0x2A]) {
         // Canon CR2 has `CR\x02` at offset 8..11
         if head.len() >= 11 && &head[8..10] == b"CR" && head[10] == 0x02 {
@@ -863,6 +1858,9 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
             Some("nef") => return ImageFormat::Nef,
             Some("arw") => return ImageFormat::Arw,
             Some("cr2") => return ImageFormat::Cr2,
+            Some("dcr" | "pef" | "srw" | "3fr" | "erf" | "kdc" | "mos" | "iiq") => {
+                return ImageFormat::Raw
+            }
             _ => {}
         }
         // Detect DNGVersion tag (0xC612) in IFD0 even if extension is wrong
@@ -972,6 +1970,10 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
     // 33. Extension fallback for formats that couldn't be uniquely identified from header alone
     if let Some(e) = ext {
         return match e {
+            "jpe" | "jfif" | "pjpeg" | "jps" | "mpo" => ImageFormat::Jpeg,
+            "gif87" => ImageFormat::Gif,
+            "bmp2" | "bmp3" => ImageFormat::Bmp,
+            "ptif" | "tiff64" => ImageFormat::Tiff,
             "dng" => ImageFormat::Dng,
             "cr2" => ImageFormat::Cr2,
             "cr3" => ImageFormat::Cr3,
@@ -980,19 +1982,36 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
             "raf" => ImageFormat::Raf,
             "orf" => ImageFormat::Orf,
             "rw2" => ImageFormat::Rw2,
+            "dcr" | "pef" | "srw" | "3fr" | "mrw" | "erf" | "kdc" | "mos" | "x3f" | "iiq" => {
+                ImageFormat::Raw
+            }
             "dib" => ImageFormat::Dib,
             "ase" | "aseprite" => ImageFormat::Aseprite,
             "ani" => ImageFormat::Ani,
             "vtf" => ImageFormat::Vtf,
-            "avif" => ImageFormat::Avif,
+            "avif" | "avci" => ImageFormat::Avif,
             "heic" | "heif" | "hif" => ImageFormat::Heic,
             "jxl" => ImageFormat::Jxl,
-            "jp2" | "j2k" | "j2c" | "jpc" | "jpm" => ImageFormat::Jp2,
+            "jp2" | "j2k" | "j2c" | "jpc" | "jpm" | "jpt" | "jpx" => ImageFormat::Jp2,
+            "jng" => ImageFormat::Jng,
+            "jb2" | "jbig2" => ImageFormat::Jbig2,
+            "cin" => ImageFormat::Cin,
+            "iff" | "ilbm" | "lbm" => ImageFormat::Ilbm,
+            "pct" | "pict" => ImageFormat::Pict,
+            "g3" | "group4" | "fax" => ImageFormat::Fax,
+            "otb" => ImageFormat::Otb,
+            "pdb" => ImageFormat::Pdb,
+            "xwd" => ImageFormat::Xwd,
+            "miff" => ImageFormat::Miff,
+            "viff" => ImageFormat::Viff,
+            "cut" => ImageFormat::Cut,
+            "tim" => ImageFormat::Tim,
+            "rla" => ImageFormat::Rla,
+            "palm" => ImageFormat::Palm,
             "wmf" => ImageFormat::Wmf,
             "emf" => ImageFormat::Emf,
-            "eps" | "ps" => ImageFormat::Eps,
             "ras" | "sun" => ImageFormat::Ras,
-            "sgi" | "rgb" | "rgba" | "bw" => ImageFormat::Sgi,
+            "sgi" | "bw" => ImageFormat::Sgi,
             "wbmp" => ImageFormat::Wbmp,
             "xbm" => ImageFormat::Xbm,
             "xpm" => ImageFormat::Xpm,
@@ -1266,7 +2285,7 @@ fn is_likely_tga(head: &[u8], ext: Option<&str>) -> bool {
     }
 
     // Otherwise check extension or strict zero colormap fields when color_map_type == 0
-    if matches!(ext, Some("tga" | "icb" | "vda" | "vst")) {
+    if matches!(ext, Some("tga" | "icb" | "vda")) {
         return true;
     }
     color_map_type == 0

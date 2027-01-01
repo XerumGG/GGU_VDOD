@@ -656,7 +656,6 @@ fn test_layer_b_exotic_formats_need_optional_imagemagick_backend() {
         ("a.wbmp", vec![0x00, 0x00, 0x81, 0x00, 0xFF], ImageFormat::Wbmp),
         ("a.xbm", b"#define img_width 2\n#define img_height 2\n".to_vec(), ImageFormat::Xbm),
         ("a.xpm", b"/* XPM */\nstatic char *test[] = {};\n".to_vec(), ImageFormat::Xpm),
-        ("a.eps", b"%!PS-Adobe-3.0 EPSF-3.0\n".to_vec(), ImageFormat::Eps),
         ("a.xcf", b"gimp xcf file\0".to_vec(), ImageFormat::Xcf),
         ("a.fits", b"SIMPLE  =                    T".to_vec(), ImageFormat::Fits),
         ("a.dpx", b"SDPX\x00\x00\x00\x00".to_vec(), ImageFormat::Dpx),
@@ -1252,6 +1251,259 @@ fn test_all_54_real_suite_files_decode_when_present() {
         failures.join("\n")
     );
     assert_eq!(ok, files.len());
+}
+
+#[test]
+fn test_expanded_image_formats_sniffing_and_exclusions() {
+    use viewer_core::ContainerKind;
+
+    // 1. Magic-byte + extension sniff cases for expanded Layer B, native aliases, BigTIFF & RAWs
+    let mut dcm = vec![0u8; 136];
+    dcm[128..132].copy_from_slice(b"DICM");
+
+    let cases: &[(&str, Vec<u8>, ImageFormat, bool)] = &[
+        ("a.xcf", b"gimp xcf file\0".to_vec(), ImageFormat::Xcf, true),
+        ("a.psb", b"8BPS\x00\x02\x00\x00\x00\x00".to_vec(), ImageFormat::Psb, true),
+        ("a.dcm", dcm.clone(), ImageFormat::Dcm, true),
+        ("a.dicom", dcm, ImageFormat::Dcm, true),
+        ("a.heif", b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic".to_vec(), ImageFormat::Heic, true),
+        ("a.hif", b"\x00\x00\x00\x18ftypheix\x00\x00\x00\x00mif1heix".to_vec(), ImageFormat::Heic, true),
+        ("a.avci", b"\x00\x00\x00\x18ftypavci\x00\x00\x00\x00mif1avci".to_vec(), ImageFormat::Avif, true),
+        ("a.j2k", vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29], ImageFormat::Jp2, true),
+        ("a.jpt", b"\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A".to_vec(), ImageFormat::Jp2, true),
+        ("a.jpx", b"\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A".to_vec(), ImageFormat::Jp2, true),
+        ("a.jxr", vec![0x49, 0x49, 0xBC, 0x01, 0x08, 0x00], ImageFormat::Jxr, true),
+        ("a.wdp", vec![0x49, 0x49, 0xBC, 0x01, 0x08, 0x00], ImageFormat::Jxr, true),
+        ("a.hdp", vec![0x49, 0x49, 0xBC, 0x01, 0x08, 0x00], ImageFormat::Jxr, true),
+        ("a.jng", vec![0x8B, b'J', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A], ImageFormat::Jng, true),
+        ("a.jb2", vec![0x97, b'J', b'B', b'2', 0x0D, 0x0A, 0x1A, 0x0A], ImageFormat::Jbig2, true),
+        ("a.jbig2", vec![0x97, b'J', b'B', b'2', 0x0D, 0x0A, 0x1A, 0x0A], ImageFormat::Jbig2, true),
+        ("a.cin", vec![0x80, 0x2A, 0x5F, 0xD7, 0x00, 0x00], ImageFormat::Cin, true),
+        ("a.iff", b"FORM\x00\x00\x00\x20ILBM".to_vec(), ImageFormat::Ilbm, true),
+        ("a.ilbm", b"FORM\x00\x00\x00\x20ILBM".to_vec(), ImageFormat::Ilbm, true),
+        ("a.lbm", b"FORM\x00\x00\x00\x20PBM ".to_vec(), ImageFormat::Ilbm, true),
+        ("a.ptif", vec![b'I', b'I', 0x2B, 0x00, 0x08, 0x00], ImageFormat::Tiff, false),
+        ("a.tiff64", vec![b'M', b'M', 0x00, 0x2B, 0x00, 0x08], ImageFormat::Tiff, false),
+        ("a.mpo", vec![0xFF, 0xD8, 0xFF, 0xE1], ImageFormat::Jpeg, false),
+        ("a.jpe", vec![0xFF, 0xD8, 0xFF, 0xE0], ImageFormat::Jpeg, false),
+        ("a.jfif", vec![0xFF, 0xD8, 0xFF, 0xE0], ImageFormat::Jpeg, false),
+        ("a.pjpeg", vec![0xFF, 0xD8, 0xFF, 0xE0], ImageFormat::Jpeg, false),
+        ("a.jps", vec![0xFF, 0xD8, 0xFF, 0xE0], ImageFormat::Jpeg, false),
+        ("a.gif87", b"GIF87a\x01\x00".to_vec(), ImageFormat::Gif, false),
+        ("a.bmp2", b"BM\x00\x00".to_vec(), ImageFormat::Bmp, false),
+        ("a.bmp3", b"BM\x00\x00".to_vec(), ImageFormat::Bmp, false),
+        ("a.pct", vec![0u8; 16], ImageFormat::Pict, true),
+        ("a.pict", vec![0u8; 16], ImageFormat::Pict, true),
+        ("a.g3", vec![0u8; 16], ImageFormat::Fax, true),
+        ("a.group4", vec![0u8; 16], ImageFormat::Fax, true),
+        ("a.fax", vec![0u8; 16], ImageFormat::Fax, true),
+        ("a.otb", vec![0u8; 16], ImageFormat::Otb, true),
+        ("a.pdb", vec![0u8; 16], ImageFormat::Pdb, true),
+        ("a.xwd", vec![0u8; 16], ImageFormat::Xwd, true),
+        ("a.miff", b"id=ImageMagick\n".to_vec(), ImageFormat::Miff, true),
+        ("a.viff", vec![0xAB, 0x01, 0x00, 0x00], ImageFormat::Viff, true),
+        ("a.cut", vec![0u8; 16], ImageFormat::Cut, true),
+        ("a.tim", vec![0u8; 16], ImageFormat::Tim, true),
+        ("a.rla", vec![0u8; 16], ImageFormat::Rla, true),
+        ("a.palm", vec![0u8; 16], ImageFormat::Palm, true),
+        ("a.cr2", b"II\x2A\x00\x10\x00\x00\x00CR\x02\x00".to_vec(), ImageFormat::Cr2, false),
+        ("a.nef", b"MM\x00\x2A\x00\x00\x00\x08".to_vec(), ImageFormat::Nef, false),
+        ("a.arw", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Arw, false),
+        ("a.orf", b"IIRO\x08\x00\x00\x00".to_vec(), ImageFormat::Orf, false),
+        ("a.rw2", b"II\x55\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Rw2, false),
+        ("a.raf", b"FUJIFILMCCD-RAW ".to_vec(), ImageFormat::Raf, false),
+        ("a.dcr", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.pef", b"MM\x00\x2A\x00\x00\x00\x08".to_vec(), ImageFormat::Raw, false),
+        ("a.srw", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.3fr", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.mrw", vec![0x00, b'M', b'R', b'M', 0x00, 0x00], ImageFormat::Raw, false),
+        ("a.erf", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.kdc", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.mos", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.x3f", b"FOVb\x00\x00\x02\x00".to_vec(), ImageFormat::Raw, false),
+        ("a.iiq", b"II\x2A\x00\x08\x00\x00\x00".to_vec(), ImageFormat::Raw, false),
+    ];
+
+    for (name, bytes, expected_fmt, expected_layer_b) in cases {
+        let res = sniff_bytes(bytes, Some(Path::new(name)));
+        assert_eq!(
+            res.container_kind,
+            ContainerKind::Image,
+            "{name} must classify as ContainerKind::Image"
+        );
+        assert_eq!(res.format, *expected_fmt, "wrong format for {name}");
+        assert_eq!(
+            res.format.is_layer_b_exotic(),
+            *expected_layer_b,
+            "wrong is_layer_b_exotic for {name}"
+        );
+        assert!(!res.extension_mismatch, "unexpected mismatch for {name}");
+    }
+
+    // 2. Negative checks: excluded sidecar/doc/font/pseudo/media formats must NOT classify as valid Image
+    let excluded: &[(&str, &[u8])] = &[
+        ("video.mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42"),
+        ("audio.m4a", b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00isommp42"),
+        ("lyrics.lrc", b"[00:01.00]hello"),
+        ("notes.txt", b"plain text"),
+        ("doc.xps", b"PK\x03\x04"),
+        ("font.pfa", b"%!PS-AdobeFont-1.0"),
+        ("font.pfb", b"\x80\x01\x00\x00"),
+        ("script.msl", b"<image/>"),
+        ("audio.mpc", b"MPCK"),
+        ("print.pcl", b"\x1bE"),
+        ("synth.vst", b"\x00\x00\x00\x00"),
+        ("raw.rgb", b"\x00\x00\x00\x00"),
+        ("raw.rgba", b"\x00\x00\x00\x00"),
+        ("pseudo.png24", b""),
+        ("pseudo.png32", b""),
+    ];
+    for (name, bytes) in excluded {
+        let res = sniff_bytes(bytes, Some(Path::new(name)));
+        assert!(
+            res.container_kind != ContainerKind::Image || res.format == ImageFormat::Unknown,
+            "{name} must NOT be classified as a known Image format, got {:?}",
+            res
+        );
+    }
+
+    // 3. Universal sweep: ALL 28 excluded extensions MUST NOT classify as Image, Video, or Audio
+    assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 28);
+    for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
+        let fname = format!("blocked.{ext}");
+        let payload: &[u8] = match ext {
+            "eps" | "ps" => b"%!PS-Adobe-3.0 EPSF-3.0\n",
+            "pfa" => b"%!PS-AdobeFont-1.0\n",
+            "lrc" => b"[00:01.00]lyric",
+            "srt" => b"1\n00:00:01,000 --> 00:00:02,000\nhi\n",
+            "ass" => b"[Script Info]\n",
+            "mid" | "midi" => b"MThd\x00\x00\x00\x06",
+            "xps" => b"PK\x03\x04",
+            _ => b"not a media file\x00\x00",
+        };
+        let res = sniff_bytes(payload, Some(Path::new(&fname)));
+        assert_eq!(
+            res.format,
+            ImageFormat::Unknown,
+            "excluded .{ext} leaked as Image: {res:?}"
+        );
+        assert_eq!(
+            res.video_format, None,
+            "excluded .{ext} leaked as Video: {res:?}"
+        );
+        assert_eq!(
+            res.audio_format, None,
+            "excluded .{ext} leaked as Audio: {res:?}"
+        );
+    }
+
+    // 4. Cross-container collision guards
+    let ppm = sniff_bytes(b"P6\n1 1\n255\n\xFF\x00\x00", Some(Path::new("img.ppm")));
+    assert_eq!((ppm.container_kind, ppm.format), (ContainerKind::Image, ImageFormat::Pnm));
+    let mpc = sniff_bytes(b"MPCK\x00\x00\x00\x00", Some(Path::new("snd.mpc")));
+    assert_eq!(
+        (mpc.container_kind, mpc.audio_format),
+        (ContainerKind::Audio, Some(viewer_core::AudioFormat::Mpc))
+    );
+    let iff = sniff_bytes(b"FORM\x00\x00\x00\x20ILBM", Some(Path::new("pic.iff")));
+    assert_eq!((iff.container_kind, iff.format), (ContainerKind::Image, ImageFormat::Ilbm));
+    let qoi = sniff_bytes(b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00", Some(Path::new("tex.qoi")));
+    assert_eq!((qoi.container_kind, qoi.format), (ContainerKind::Image, ImageFormat::Qoi));
+    let qoa = sniff_bytes(b"qoaf\x00\x00\x00\x10", Some(Path::new("sfx.qoa")));
+    assert_eq!(
+        (qoa.container_kind, qoa.audio_format),
+        (ContainerKind::Audio, Some(viewer_core::AudioFormat::Qoa))
+    );
+    let heif_hevc_brand = sniff_bytes(
+        b"\x00\x00\x00\x18ftyphevc\x00\x00\x00\x00mif1hevc",
+        Some(Path::new("photo.heic")),
+    );
+    assert_eq!(
+        (heif_hevc_brand.container_kind, heif_hevc_brand.format),
+        (ContainerKind::Image, ImageFormat::Heic)
+    );
+    let raw_hevc = sniff_bytes(
+        &[0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01],
+        Some(Path::new("stream.hevc")),
+    );
+    assert_eq!(
+        (raw_hevc.container_kind, raw_hevc.video_format),
+        (ContainerKind::Video, Some(viewer_core::VideoFormat::RawBitstream))
+    );
+}
+
+#[test]
+fn test_build_magick_args_format_specific_flags() {
+    let xcf = viewer_core::build_magick_args(Path::new("art.xcf"), ImageFormat::Xcf);
+    assert!(xcf.contains(&"-layers".to_string()) && xcf.contains(&"merge".to_string()));
+    assert!(xcf.contains(&"art.xcf".to_string()));
+
+    let psb = viewer_core::build_magick_args(Path::new("big.psb"), ImageFormat::Psb);
+    assert!(psb.contains(&"-layers".to_string()) && psb.contains(&"merge".to_string()));
+    assert!(psb.contains(&"big.psb".to_string()));
+
+    let dcm = viewer_core::build_magick_args(Path::new("scan.dcm"), ImageFormat::Dcm);
+    assert!(dcm.contains(&"scan.dcm[0]".to_string()));
+    assert!(dcm.contains(&"-auto-level".to_string()));
+
+    let ptif = viewer_core::build_magick_args(Path::new("pyr.ptif"), ImageFormat::Tiff);
+    assert!(ptif.contains(&"pyr.ptif[0]".to_string()));
+
+    let mpo = viewer_core::build_magick_args(Path::new("stereo.mpo"), ImageFormat::Jpeg);
+    assert!(mpo.contains(&"stereo.mpo[0]".to_string()));
+}
+
+#[test]
+fn test_live_magick_roundtrip_psb_j2k_cin_ptif_heif_miff_xwd() {
+    let Some(magick_exe) = viewer_core::discover_magick_path() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_png = dir.path().join("src.png");
+    let png_bytes = make_rgba_png(16, 12, &[40, 180, 220, 255].repeat(16 * 12));
+    std::fs::write(&src_png, &png_bytes).expect("write src png");
+
+    let targets: &[(&str, &str, ImageFormat)] = &[
+        ("out.psb", "psb", ImageFormat::Psb),
+        ("out.j2k", "j2k", ImageFormat::Jp2),
+        ("out.cin", "cin", ImageFormat::Cin),
+        ("out.ptif", "ptif", ImageFormat::Tiff),
+        ("out.heif", "heif", ImageFormat::Heic),
+        ("out.miff", "miff", ImageFormat::Miff),
+        ("out.xwd", "xwd", ImageFormat::Xwd),
+    ];
+
+    let opts = DecodeOptions {
+        magick_path: Some(magick_exe.clone()),
+        ..Default::default()
+    };
+
+    let mut decoded_ok = Vec::new();
+    for (filename, magick_fmt, expected_fmt) in targets {
+        let out_path = dir.path().join(filename);
+        let gen = std::process::Command::new(&magick_exe)
+            .arg(&src_png)
+            .arg(format!("{magick_fmt}:{}", out_path.display()))
+            .output()
+            .expect("spawn magick to generate synthetic sample");
+        if !gen.status.success() {
+            println!(
+                "SKIP_MAGICK_GEN {filename}: {}",
+                String::from_utf8_lossy(&gen.stderr).trim()
+            );
+            continue;
+        }
+        let img = decode_file(&out_path, &opts)
+            .unwrap_or_else(|e| panic!("failed to decode generated {filename}: {e}"));
+        assert_eq!(img.format, *expected_fmt, "format mismatch for {filename}");
+        assert!(img.width() > 0 && img.height() > 0, "zero dims for {filename}");
+        decoded_ok.push(format!("{filename}({}x{})", img.width(), img.height()));
+    }
+    println!("MAGICK_ROUNDTRIP_OK={}", decoded_ok.join(", "));
+    assert!(
+        decoded_ok.len() >= 5,
+        "expected >=5 generated Layer B formats to round-trip via magick.exe, got {decoded_ok:?}"
+    );
 }
 
 #[test]

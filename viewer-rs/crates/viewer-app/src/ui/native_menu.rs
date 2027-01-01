@@ -272,6 +272,74 @@ pub fn show_video_native_menu(
     None
 }
 
+/// Display a native Win32 dark/light popup menu for selecting audio playback speed (`0.25x..4x`).
+#[cfg(windows)]
+pub fn show_audio_speed_menu(
+    parent_hwnd: isize,
+    current_speed: f64,
+    theme: ViewerTheme,
+) -> Option<f64> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 {
+        return None;
+    }
+
+    apply_win32_menu_theme(theme);
+
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+
+    for &spd in &VIDEO_SPEEDS {
+        let active = (current_speed - spd).abs() < 0.01;
+        let lbl = if (spd - spd.round()).abs() < 0.01 {
+            format!("{}x", spd.round() as u32)
+        } else {
+            format!("{spd}x")
+        };
+        append_item(root, &lbl, NativeMenuAction::SetSpeed(spd), active);
+    }
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        if cmd > 0 {
+            if let Some(NativeMenuAction::SetSpeed(spd)) = decode_menu_command(cmd as u32) {
+                return Some(spd);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_audio_speed_menu(
+    _parent_hwnd: isize,
+    _current_speed: f64,
+    _theme: ViewerTheme,
+) -> Option<f64> {
+    None
+}
+
 #[cfg(windows)]
 fn to_menu_wide(label: &str) -> Vec<u16> {
     use std::ffi::OsStr;

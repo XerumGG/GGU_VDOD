@@ -145,10 +145,46 @@ fn candidate_magick_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Build format-aware `magick.exe` CLI arguments.
+///
+/// * Layered containers (`.xcf`, `.psb`): passes `-layers merge` so multi-layer files flatten cleanly.
+/// * Medical scans (`.dcm`, `.dicom`): passes `[0]` + `-auto-level` so 12/16-bit grayscale normalizes.
+/// * Multi-page / pyramid / default (`.ptif`, `.tiff64`, `.mpo`, etc.): selects frame `[0]`.
+pub fn build_magick_args(path: &Path, original_format: ImageFormat) -> Vec<String> {
+    let raw = path.display().to_string();
+    match original_format {
+        ImageFormat::Xcf | ImageFormat::Psb => vec![
+            "-background".into(),
+            "none".into(),
+            raw,
+            "-layers".into(),
+            "merge".into(),
+            "-auto-orient".into(),
+            "png:-".into(),
+        ],
+        ImageFormat::Dcm => vec![
+            "-background".into(),
+            "none".into(),
+            format!("{raw}[0]"),
+            "-auto-level".into(),
+            "-auto-orient".into(),
+            "png:-".into(),
+        ],
+        _ => vec![
+            "-background".into(),
+            "none".into(),
+            format!("{raw}[0]"),
+            "-auto-orient".into(),
+            "png:-".into(),
+        ],
+    }
+}
+
 /// Optional Layer B ImageMagick subprocess fallback.
 ///
 /// Uses `options.magick_path` if provided and existing, otherwise auto-discovers via
-/// [`discover_magick_path`]. Runs `magick -background none <path>[0] -auto-orient png:-`
+/// [`discover_magick_path`]. Uses [`build_magick_args`] for format-specific flags (`-layers merge`
+/// for `.xcf`/`.psb`, `-auto-level` for `.dcm`/`.dicom`, `[0]` for `.ptif`/`.tiff64`/`.mpo`/etc.)
 /// piping stdout with a strict timeout, maximum byte cap, and `CREATE_NO_WINDOW` on Windows.
 /// Never crashes if `magick` is absent — returns
 /// `ViewerError::NeedsOptionalBackend("imagemagick".into())`.
@@ -169,13 +205,9 @@ pub fn decode_with_magick(
         }
     };
 
-    let input_spec = format!("{}[0]", path.display());
+    let args = build_magick_args(path, original_format);
     let mut cmd = Command::new(magick_exe);
-    cmd.arg("-background")
-        .arg("none")
-        .arg(&input_spec)
-        .arg("-auto-orient")
-        .arg("png:-")
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

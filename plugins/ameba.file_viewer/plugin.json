@@ -6,7 +6,7 @@
   "tier": "official",
   "category": "media",
   "surface": "workspace_tab",
-  "description": "Fast GPU-accelerated native image and video viewer powered by GGU Viewer.",
+  "description": "Fast GPU-accelerated native image, video, and audio viewer powered by GGU Viewer.",
   "icon": "icon.svg",
   "runtime": "python_sdk",
   "entry": "main:Plugin",
@@ -25,7 +25,7 @@
   "i18n": {
     "en": {
       "name": "GGU Viewer",
-      "description": "Fast GPU-accelerated native image and video viewer powered by GGU Viewer.",
+      "description": "Fast GPU-accelerated native image, video, and audio viewer powered by GGU Viewer.",
       "cmd_launch": "Launch GGU Viewer",
       "cmd_open_path": "Open File in GGU Viewer",
       "cmd_open_paths": "Open Files in GGU Viewer",
@@ -55,7 +55,7 @@
     },
     "ar": {
       "name": "عارض GGU",
-      "description": "عارض صور وفيديو أصلي سريع بتسريع الرسوميات مدعوم من GGU Viewer.",
+      "description": "عارض صور وفيديو وصوت أصلي سريع بتسريع الرسوميات مدعوم من GGU Viewer.",
       "cmd_launch": "تشغيل عارض GGU",
       "cmd_open_path": "فتح ملف في عارض GGU",
       "cmd_open_paths": "فتح ملفات في عارض GGU",
@@ -85,7 +85,7 @@
     },
     "bn": {
       "name": "GGU ভিউয়ার",
-      "description": "GGU Viewer দ্বারা চালিত দ্রুত GPU-ত্বরিত নেটিভ ছবি ও ভিডিও ভিউয়ার।",
+      "description": "GGU Viewer দ্বারা চালিত দ্রুত GPU-ত্বরিত নেটিভ ছবি, ভিডিও ও অডিও ভিউয়ার।",
       "cmd_launch": "GGU ভিউয়ার চালু করুন",
       "cmd_open_path": "GGU ভিউয়ারে ফাইল খুলুন",
       "cmd_open_paths": "GGU ভিউয়ারে ফাইলসমূহ খুলুন",
@@ -115,7 +115,7 @@
     },
     "de": {
       "name": "GGU Viewer",
-      "description": "Schneller GPU-beschleunigter nativer Bild- und Videobetrachter auf Basis von GGU Viewer.",
+      "description": "Schneller GPU-beschleunigter nativer Bild-, Video- und Audiobetrachter auf Basis von GGU Viewer.",
       "cmd_launch": "GGU Viewer starten",
       "cmd_open_path": "Datei in GGU Viewer öffnen",
       "cmd_open_paths": "Dateien in GGU Viewer öffnen",
@@ -145,7 +145,7 @@
     },
     "es": {
       "name": "GGU Viewer",
-      "description": "Visor nativo rápido de imágenes y video acelerado por GPU con GGU Viewer.",
+      "description": "Visor nativo rápido de imágenes, video y audio acelerado por GPU con GGU Viewer.",
       "cmd_launch": "Iniciar GGU Viewer",
       "cmd_open_path": "Abrir archivo en GGU Viewer",
       "cmd_open_paths": "Abrir archivos en GGU Viewer",
@@ -175,7 +175,7 @@
     },
     "fr": {
       "name": "GGU Viewer",
-      "description": "Visionneuse native rapide d'images et de vidéos accélérée par GPU avec GGU Viewer.",
+      "description": "Visionneuse native rapide d'images, de vidéos et d'audio accélérée par GPU avec GGU Viewer.",
       "cmd_launch": "Lancer GGU Viewer",
       "cmd_open_path": "Ouvrir le fichier dans GGU Viewer",
       "cmd_open_paths": "Ouvrir des fichiers dans GGU Viewer",
@@ -205,7 +205,7 @@
     },
     "hi": {
       "name": "GGU व्यूअर",
-      "description": "GGU Viewer द्वारा संचालित तेज़ GPU-त्वरित नेटिव छवि और वीडियो व्यूअर।",
+      "description": "GGU Viewer द्वारा संचालित तेज़ GPU-त्वरित नेटिव छवि, वीडियो और ऑडियो व्यूअर।",
       "cmd_launch": "GGU व्यूअर लॉन्च करें",
       "cmd_open_path": "GGU व्यूअर में फ़ाइल खोलें",
       "cmd_open_paths": "GGU व्यूअर में फ़ाइलें खोलें",
@@ -235,7 +235,7 @@
     },
     "ja": {
       "name": "GGU Viewer",
-      "description": "GGU Viewer による高速な GPU アクセラレーション対応ネイティブ画像・動画ビューアー。",
+      "description": "GGU Viewer による高速な GPU アクセラレーション対応ネイティブ画像・動画・音声ビューアー。",
       "cmd_launch": "GGU Viewer を起動",
       "cmd_open_path": "GGU Viewer でファイルを開く",
       "cmd_open_paths": "GGU Viewer で複数のファイルを開く",
@@ -265,7 +265,7 @@
     },
     "pt": {
       "name": "GGU Viewer",
-      "description": "Visualizador nativo rápido de imagens e vídeos com aceleração por GPU via GGU Viewer.",
+      "description": "Visualizador nativo rápido de imagens, vídeos e áudio com aceleração por GPU via GGU Viewer.",
       "cmd_launch": "Iniciar GGU Viewer",
       "cmd_open_path": "Abrir arquivo no GGU Viewer",
       "cmd_open_paths": "Abrir arquivos no GGU Viewer",
@@ -295,7 +295,7 @@
     },
     "ru": {
       "name": "GGU Viewer",
-      "description": "Быстрый нативный просмотрщик изображений и видео с ускорением GPU на базе GGU Viewer.",
+      "description": "Быстрый нативный просмотрщик изображений, видео и аудио с ускорением GPU на базе GGU Viewer.",
       "cmd_launch": "Запустить GGU Viewer",
       "cmd_open_path": "Открыть файл в GGU Viewer",
       "cmd_open_paths": "Открыть файлы в GGU Viewer",
@@ -325,7 +325,7 @@
     },
     "zh": {
       "name": "GGU Viewer",
-      "description": "由 GGU Viewer 驱动的高速 GPU 加速原生图像与视频查看器。",
+      "description": "由 GGU Viewer 驱动的高速 GPU 加速原生图像、视频与音频查看器。",
       "cmd_launch": "启动 GGU Viewer",
       "cmd_open_path": "在 GGU Viewer 中打开文件",
       "cmd_open_paths": "在 GGU Viewer 中打开多个文件",

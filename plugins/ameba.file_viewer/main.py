@@ -158,6 +158,49 @@ def resolve_mpv_binary(
     return None
 
 
+def resolve_ffmpeg_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+) -> Path | None:
+    """Resolve ffmpeg binary from Layer B first, then bundled app/repo dir, then PATH."""
+    if ctx is not None:
+        for bin_name in ("ffmpeg", None):
+            try:
+                candidate = ctx.deps.get_binary("ffmpeg", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        for frozen_candidate in (
+            app_dir / "ffmpeg" / "ffmpeg.exe",
+            app_dir / "_internal" / "ffmpeg" / "ffmpeg.exe",
+        ):
+            if frozen_candidate.is_file():
+                return frozen_candidate
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mei_candidate = Path(meipass) / "ffmpeg" / "ffmpeg.exe"
+        if mei_candidate.is_file():
+            return mei_candidate
+
+    root = Path(repo_root) if repo_root is not None else resolve_repo_root()
+    repo_candidate = root / "ffmpeg" / "ffmpeg.exe"
+    if repo_candidate.is_file():
+        return repo_candidate
+
+    which_ffmpeg = shutil.which("ffmpeg")
+    if which_ffmpeg:
+        path = Path(which_ffmpeg)
+        if path.is_file():
+            return path
+    return None
+
+
 def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
     """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
     if isinstance(explicit_palette, dict) and explicit_palette:
@@ -260,6 +303,7 @@ def build_ipc_payload(
     locale: str = "en",
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
+    ffmpeg_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
@@ -270,6 +314,7 @@ def build_ipc_payload(
         "locale": str(locale or "en").strip() or "en",
         "magick_path": str(magick_path) if magick_path else None,
         "mpv_path": str(mpv_path) if mpv_path else None,
+        "ffmpeg_path": str(ffmpeg_path) if ffmpeg_path else None,
         "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
     }
 
@@ -314,6 +359,7 @@ def build_launch_command(
     locale: str = "en",
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
+    ffmpeg_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> list[str]:
     """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
@@ -328,6 +374,8 @@ def build_launch_command(
         cmd.extend(["--magick-path", str(magick_path)])
     if mpv_path:
         cmd.extend(["--mpv-path", str(mpv_path)])
+    if ffmpeg_path:
+        cmd.extend(["--ffmpeg-path", str(ffmpeg_path)])
     if ameba_ipc:
         cmd.extend(["--ameba-ipc", str(ameba_ipc)])
     for raw in paths:
@@ -345,6 +393,7 @@ def launch_viewer_process(
     locale: str = "en",
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
+    ffmpeg_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> subprocess.Popen[Any]:
     """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
@@ -355,6 +404,7 @@ def launch_viewer_process(
         locale=locale,
         magick_path=magick_path,
         mpv_path=mpv_path,
+        ffmpeg_path=ffmpeg_path,
         ameba_ipc=ameba_ipc,
     )
     return subprocess.Popen(
@@ -527,6 +577,7 @@ class Plugin(AmebaPlugin):
         active_locale = locale if locale is not None else _resolve_active_locale(ctx)
         magick_path = resolve_magick_binary(ctx)
         mpv_path = resolve_mpv_binary(ctx, repo_root=repo_root)
+        ffmpeg_path = resolve_ffmpeg_binary(ctx, repo_root=repo_root)
         ameba_ipc = self._current_ameba_ipc()
 
         payload = build_ipc_payload(
@@ -535,6 +586,7 @@ class Plugin(AmebaPlugin):
             locale=active_locale,
             magick_path=magick_path,
             mpv_path=mpv_path,
+            ffmpeg_path=ffmpeg_path,
             ameba_ipc=ameba_ipc,
         )
         pipe_name = get_viewer_pipe_name()
@@ -554,6 +606,7 @@ class Plugin(AmebaPlugin):
             locale=active_locale,
             magick_path=magick_path,
             mpv_path=mpv_path,
+            ffmpeg_path=ffmpeg_path,
             ameba_ipc=ameba_ipc,
         )
         self._record_recent_paths(normalized_paths)
@@ -835,7 +888,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.subtitle_label.setText(
                 self._t(
                     "description",
-                    "Fast GPU-accelerated native image and media viewer powered by GGU Viewer.",
+                    "Fast GPU-accelerated native image, video, and audio viewer powered by GGU Viewer.",
                 )
             )
             self.launch_btn.setText(self._t("btn_launch", "Launch GGU Viewer"))

@@ -20,11 +20,12 @@ use iced::widget::{column, container, row, stack, text_input, Space};
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
-    apply_transforms, compute_histogram, compute_sha256, discover_mpv_path, encode_jpeg,
-    encode_png, encode_webp, extract_metadata, extract_palette, BackdropMode, CropRect,
-    DecodeOptions, DecodeScheduler, DecodedImageCache, Histogram, ImageMetadata, MpvEngine,
-    MpvEventKind, PaletteSwatch, PixelSample, TabId, TabMeta, VideoLoopMode, VideoTabState,
-    ViewerError,
+    apply_transforms, compute_histogram, compute_sha256, decode_bytes, discover_ffmpeg_path,
+    discover_mpv_path, encode_jpeg, encode_png, encode_webp, extract_metadata, extract_palette,
+    parse_lrc, render_spectrogram_rgba, AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler,
+    AudioMetadata, AudioTabState, BackdropMode, CropRect, DecodeOptions, DecodeScheduler,
+    DecodedImageCache, Histogram, ImageMetadata, MpvEngine, MpvEventKind, PaletteSwatch,
+    PixelSample, TabId, TabMeta, VideoLoopMode, VideoTabState, ViewerError,
 };
 
 use crate::cli::CliArgs;
@@ -33,24 +34,28 @@ use crate::ipc::{
     current_user_pipe_name, send_open_in_converter_async, start_pipe_server,
     try_forward_to_existing, IpcMessage,
 };
-use crate::message::{CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
+use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::{
     active_pixel_buffer, compute_fit_zoom, compute_tab_strip_available_width,
     compute_visible_tab_window, effective_image_size, expand_input_paths, format_timecode,
-    fuzzy_match_tab, parse_timecode, Sha256State, TabEntry, SUPPORTED_MEDIA_EXTENSIONS,
-    VIDEO_EXTENSIONS,
+    fuzzy_match_tab, is_lyrics_extension, parse_timecode, slice_spectrogram_rgba, Sha256State,
+    TabEntry, AUDIO_EXTENSIONS, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
+    supported_media_extensions,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::audio_transport::view_audio_transport;
+use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
-    view_animation_pill, view_context_bar, view_libmpv_banner, view_magick_banner,
-    view_video_context_bar, CONTEXT_BAR_HEIGHT,
+    view_animation_pill, view_audio_context_bar, view_context_bar, view_libmpv_banner,
+    view_magick_banner, view_video_context_bar, CONTEXT_BAR_HEIGHT,
 };
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
 use crate::ui::inspector::{
-    jump_to_time_input_id, view_inspector, view_video_drawer, INSPECTOR_WIDTH,
+    jump_to_time_input_id, view_audio_drawer, view_inspector, view_video_drawer, INSPECTOR_WIDTH,
 };
 use crate::ui::native_menu::{
-    apply_win32_menu_theme, show_video_native_menu, NativeMenuAction, VideoMenuKind,
+    apply_win32_menu_theme, show_audio_speed_menu, show_video_native_menu, NativeMenuAction,
+    VideoMenuKind,
 };
 use crate::ui::tab_strip::{
     view_new_tab, view_tab_search_panel, view_tab_strip, TITLEBAR_HEIGHT,
@@ -124,6 +129,7 @@ struct ViewerApp {
     i18n: I18n,
     magick_path: Option<PathBuf>,
     mpv_path: Option<PathBuf>,
+    ffmpeg_path: Option<PathBuf>,
     ameba_ipc: Option<String>,
 
     tabs: Vec<TabEntry>,
@@ -141,11 +147,12 @@ struct ViewerApp {
     ref_decoded: Option<(TabId, Arc<viewer_core::DecodedImage>)>,
     scheduler: DecodeScheduler,
 
-    // Video engine & Win32 child HWND host (single shared engine for 1,000+ tab safety)
+    // Video / Audio shared engine & Win32 child HWND host (single shared engine for 1,000+ tab safety)
     parent_hwnd: Option<isize>,
     video_host: Option<VideoHostWindow>,
     video_host_rx: Option<mpsc::Receiver<VideoHostEvent>>,
     mpv_engine: Option<MpvEngine>,
+    mpv_is_audio_only: bool,
     mpv_loaded_tab: Option<TabId>,
     mpv_banner_dismissed: bool,
     video_drawer_tab: VideoDrawerTab,
@@ -153,6 +160,18 @@ struct ViewerApp {
     video_show_remaining: bool,
     video_timeline_hover: Option<(f64, String)>,
     last_mpv_poll: Instant,
+
+    // Audio analysis cache (64 MiB LRU) & background scheduler
+    audio_cache: AudioAnalysisCache,
+    active_audio_analysis: Option<(TabId, Arc<AudioAnalysis>)>,
+    active_spec_rgba: Option<(TabId, u32, u32, Vec<u8>)>,
+    active_spec_slice_cache: Option<(TabId, u32, u32, iced::widget::image::Handle)>,
+    audio_scheduler: AudioAnalysisScheduler,
+    audio_drawer_tab: AudioDrawerTab,
+    audio_show_remaining: bool,
+    audio_canvas_hover: Option<(f64, Option<f32>)>,
+    audio_transport_hover: Option<f64>,
+    audio_tag_search: String,
 
     // UI toggles
     fullscreen_canvas: bool,
@@ -217,6 +236,7 @@ impl ViewerApp {
             i18n,
             magick_path: cli.resolved_magick_path(),
             mpv_path: cli.resolved_mpv_path(),
+            ffmpeg_path: cli.resolved_ffmpeg_path(),
             ameba_ipc: cli.ameba_ipc,
 
             tabs: Vec::new(),
@@ -238,6 +258,7 @@ impl ViewerApp {
             video_host: None,
             video_host_rx: None,
             mpv_engine: None,
+            mpv_is_audio_only: false,
             mpv_loaded_tab: None,
             mpv_banner_dismissed: false,
             video_drawer_tab: VideoDrawerTab::Info,
@@ -245,6 +266,17 @@ impl ViewerApp {
             video_show_remaining: false,
             video_timeline_hover: None,
             last_mpv_poll: Instant::now(),
+
+            audio_cache: AudioAnalysisCache::with_default_budget(),
+            active_audio_analysis: None,
+            active_spec_rgba: None,
+            active_spec_slice_cache: None,
+            audio_scheduler: AudioAnalysisScheduler::new(),
+            audio_drawer_tab: AudioDrawerTab::InfoTags,
+            audio_show_remaining: false,
+            audio_canvas_hover: None,
+            audio_transport_hover: None,
+            audio_tag_search: String::new(),
 
             fullscreen_canvas: false,
             inspector_open: false,
@@ -408,17 +440,23 @@ impl ViewerApp {
 
         self.active_tab = Some(id);
         self.cache.set_active_tab(Some(id));
+        self.audio_cache.set_active_tab(Some(id));
         self.active_decoded = self.cache.get(id).map(|img| (id, img));
+        self.active_audio_analysis = self.audio_cache.get(id).map(|an| (id, an));
         self.hover_sample = None;
         self.crop_mode = false;
         self.draft_crop = None;
         self.magick_banner_dismissed = false;
         self.mpv_banner_dismissed = false;
         self.video_timeline_hover = None;
+        self.audio_canvas_hover = None;
+        self.audio_transport_hover = None;
         self.ensure_tab_visible_in_strip(idx);
 
         if self.tabs[idx].is_video() {
             self.activate_video_tab(id);
+        } else if self.tabs[idx].is_audio() {
+            self.activate_audio_tab(id);
         } else {
             self.schedule_active_window();
         }
@@ -437,6 +475,9 @@ impl ViewerApp {
                 if prev.is_video() {
                     let vstate = prev.meta.video_state_mut();
                     engine.snapshot_state(vstate);
+                } else if prev.is_audio() {
+                    let astate = prev.meta.audio_state_mut();
+                    engine.snapshot_audio_state(astate);
                 }
             }
             let _ = engine.stop_and_clear();
@@ -485,6 +526,14 @@ impl ViewerApp {
             host.force_rect_and_show(rect);
         }
 
+        // If an audio tab opened first before parent_hwnd existed (audio-only vo=null engine),
+        // recreate MpvEngine attached to the real Win32 child HWND for Video rendering!
+        if self.mpv_is_audio_only {
+            self.mpv_engine = None;
+            self.mpv_loaded_tab = None;
+            self.mpv_is_audio_only = false;
+        }
+
         if self.mpv_engine.is_none() {
             let Some(host) = self.video_host.as_ref() else {
                 return Ok(());
@@ -494,8 +543,118 @@ impl ViewerApp {
                 Some(host.hwnd() as i64),
             )?;
             self.mpv_engine = Some(engine);
+            self.mpv_is_audio_only = false;
         }
         Ok(())
+    }
+
+    fn activate_audio_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_audio() {
+            return;
+        }
+
+        // 1. Restore cached waveform/spectrogram instantly, or schedule cancellable background analysis
+        // (runs independently of libmpv so tags, cover art, waveform, and lyrics work even without libmpv!).
+        if let Some(cached) = self.audio_cache.get(id) {
+            let (sw, sh, rgba) = render_spectrogram_rgba(&cached);
+            self.active_spec_rgba = Some((id, sw, sh, rgba));
+            self.active_spec_slice_cache = None;
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.audio_analysis_loading = false;
+                entry.audio_waveform_unavailable = None;
+                if entry.meta.audio_state().is_some_and(|a| a.duration_sec <= 0.0)
+                    && cached.duration_sec > 0.0
+                {
+                    entry.meta.audio_state_mut().duration_sec = cached.duration_sec;
+                }
+            }
+            self.active_audio_analysis = Some((id, cached));
+            self.refresh_active_spectrogram_slice(id);
+        } else {
+            let path = self.tabs[idx].meta.path.clone();
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.audio_analysis_loading = true;
+                entry.audio_waveform_unavailable = None;
+            }
+            self.active_audio_analysis = None;
+            self.active_spec_rgba = None;
+            self.active_spec_slice_cache = None;
+            self.audio_scheduler
+                .schedule(id, path, self.ffmpeg_path.clone());
+        }
+
+        // 2. Initialize single shared MpvEngine if absent (use existing video HWND if available,
+        // otherwise open audio-only engine with live speaker output).
+        if self.mpv_engine.is_none() {
+            let init_res = if let Some(host) = self.video_host.as_ref() {
+                MpvEngine::open_discovered(self.mpv_path.as_deref(), Some(host.hwnd() as i64))
+                    .map(|e| (e, false))
+            } else {
+                MpvEngine::open_audio_discovered(self.mpv_path.as_deref()).map(|e| (e, true))
+            };
+            match init_res {
+                Ok((engine, audio_only)) => {
+                    self.mpv_engine = Some(engine);
+                    self.mpv_is_audio_only = audio_only;
+                }
+                Err(err) => {
+                    if let Some(entry) = self.tabs.get_mut(idx) {
+                        entry.needs_libmpv = matches!(
+                            &err,
+                            ViewerError::NeedsOptionalBackend(b) if b == "libmpv"
+                        );
+                        if !entry.needs_libmpv {
+                            entry.error = Some(err.to_string());
+                        }
+                    }
+                    self.sync_video_host_layout();
+                    return;
+                }
+            }
+        }
+
+        // 3. Load audio file with `vid=no` so embedded cover art never opens a video surface
+        let path = self.tabs[idx].meta.path.clone();
+        let astate = self.tabs[idx]
+            .meta
+            .audio_state()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(engine) = self.mpv_engine.as_ref() {
+            match engine.load_audio_file(&path, &astate) {
+                Ok(()) => {
+                    self.mpv_loaded_tab = Some(id);
+                    if let Some(entry) = self.tabs.get_mut(idx) {
+                        entry.error = None;
+                        entry.needs_libmpv = false;
+                    }
+                }
+                Err(err) => {
+                    if let Some(entry) = self.tabs.get_mut(idx) {
+                        entry.error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn with_active_audio_mut(
+        &mut self,
+        f: impl FnOnce(&mut AudioTabState, Option<&MpvEngine>),
+    ) {
+        let Some(idx) = self.active_index() else {
+            return;
+        };
+        if !self.tabs[idx].is_audio() {
+            return;
+        }
+        let engine = self.mpv_engine.as_ref();
+        let astate = self.tabs[idx].meta.audio_state_mut();
+        f(astate, engine);
     }
 
     fn activate_video_tab(&mut self, id: TabId) {
@@ -741,8 +900,18 @@ impl ViewerApp {
             }
         }
         self.cache.remove(id);
+        self.audio_cache.remove(id);
         if self.active_decoded.as_ref().is_some_and(|(tid, _)| *tid == id) {
             self.active_decoded = None;
+        }
+        if self
+            .active_audio_analysis
+            .as_ref()
+            .is_some_and(|(tid, _)| *tid == id)
+        {
+            self.active_audio_analysis = None;
+            self.active_spec_rgba = None;
+            self.active_spec_slice_cache = None;
         }
         if self.reference_tab == Some(id) {
             self.reference_tab = None;
@@ -947,6 +1116,13 @@ impl ViewerApp {
         } else if !self.mpv_path.as_ref().is_some_and(|p| p.exists()) {
             self.mpv_path = discover_mpv_path(None);
         }
+        if let Some(ff) = msg.ffmpeg_path.as_deref() {
+            if !ff.is_empty() {
+                self.ffmpeg_path = discover_ffmpeg_path(Some(Path::new(ff)));
+            }
+        } else if !self.ffmpeg_path.as_ref().is_some_and(|p| p.exists()) {
+            self.ffmpeg_path = discover_ffmpeg_path(None);
+        }
 
         if let Some(ameba_pipe) = msg.ameba_ipc {
             if !ameba_pipe.is_empty() {
@@ -1046,7 +1222,11 @@ impl ViewerApp {
                 return window::get_latest().and_then(window::close);
             }
             Message::FileDropped(path) => {
-                if self.active_entry().is_some_and(TabEntry::is_video)
+                if self.active_entry().is_some_and(TabEntry::is_audio)
+                    && is_lyrics_extension(&path)
+                {
+                    self.load_lrc_sidecar_path(path);
+                } else if self.active_entry().is_some_and(TabEntry::is_video)
                     && is_subtitle_extension(&path)
                 {
                     self.load_external_subtitle_path(path);
@@ -1143,9 +1323,12 @@ impl ViewerApp {
 
             // File dialogs
             Message::OpenFilesDialog => {
+                let all_media = supported_media_extensions();
                 if let Some(files) = rfd::FileDialog::new()
-                    .add_filter("Images & Videos", SUPPORTED_MEDIA_EXTENSIONS)
+                    .add_filter("Supported Media", &all_media)
+                    .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
+                    .add_filter("Audio", AUDIO_EXTENSIONS)
                     .add_filter("All Files", &["*"])
                     .pick_files()
                 {
@@ -1488,13 +1671,19 @@ impl ViewerApp {
                 self.mpv_path = discover_mpv_path(self.mpv_path.as_deref());
                 self.mpv_banner_dismissed = false;
                 self.mpv_engine = None;
+                self.mpv_is_audio_only = false;
                 self.mpv_loaded_tab = None;
                 if let Some(active_id) = self.active_tab {
+                    let is_aud = self.active_entry().is_some_and(TabEntry::is_audio);
                     if let Some(entry) = self.active_entry_mut() {
                         entry.error = None;
                         entry.needs_libmpv = false;
                     }
-                    self.activate_video_tab(active_id);
+                    if is_aud {
+                        self.activate_audio_tab(active_id);
+                    } else {
+                        self.activate_video_tab(active_id);
+                    }
                 }
                 self.sync_video_host_layout();
             }
@@ -1986,6 +2175,257 @@ impl ViewerApp {
                 self.video_timeline_hover = hover;
             }
 
+            // Audio playback, visualization & drawer controls
+            Message::AudioTogglePause => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.paused = !a.paused;
+                    if let Some(e) = eng {
+                        let _ = e.set_paused(a.paused);
+                    }
+                });
+            }
+            Message::AudioSeekAbsolute(sec) => {
+                self.with_active_audio_mut(|a, eng| {
+                    let target = if a.duration_sec > 0.0 {
+                        sec.clamp(0.0, a.duration_sec)
+                    } else {
+                        sec.max(0.0)
+                    };
+                    a.position_sec = target;
+                    if let Some(e) = eng {
+                        let _ = e.seek_absolute(target);
+                    }
+                });
+            }
+            Message::AudioSeekRelative(delta) => {
+                self.with_active_audio_mut(|a, eng| {
+                    let target = (a.position_sec + delta).max(0.0);
+                    a.position_sec = if a.duration_sec > 0.0 {
+                        target.min(a.duration_sec)
+                    } else {
+                        target
+                    };
+                    if let Some(e) = eng {
+                        let _ = e.seek_relative(delta);
+                    }
+                });
+            }
+            Message::AudioSetSpeed(spd) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.set_speed(spd);
+                    if let Some(e) = eng {
+                        let _ = e.set_speed(a.speed);
+                    }
+                });
+            }
+            Message::AudioOpenSpeedMenu => {
+                if let (Some(parent), Some(entry)) = (self.parent_hwnd, self.active_entry()) {
+                    if let Some(astate) = entry.meta.audio_state() {
+                        if let Some(spd) =
+                            show_audio_speed_menu(parent, astate.speed, self.theme)
+                        {
+                            return self.update(Message::AudioSetSpeed(spd));
+                        }
+                    }
+                }
+            }
+            Message::AudioSetVolume(vol) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.set_volume(vol);
+                    if a.volume > 0.0 && a.muted {
+                        a.muted = false;
+                        if let Some(e) = eng {
+                            let _ = e.set_muted(false);
+                        }
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_volume(a.volume);
+                    }
+                });
+            }
+            Message::AudioAdjustVolume(delta) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.set_volume(a.volume + delta);
+                    if let Some(e) = eng {
+                        let _ = e.set_volume(a.volume);
+                    }
+                });
+            }
+            Message::AudioToggleMute => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.muted = !a.muted;
+                    if let Some(e) = eng {
+                        let _ = e.set_muted(a.muted);
+                    }
+                });
+            }
+            Message::AudioCycleLoop => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.loop_mode = match a.loop_mode {
+                        VideoLoopMode::Off => VideoLoopMode::One,
+                        VideoLoopMode::One => {
+                            if a.ab_a.is_some() && a.ab_b.is_some() {
+                                VideoLoopMode::Ab
+                            } else {
+                                VideoLoopMode::Off
+                            }
+                        }
+                        VideoLoopMode::Ab => VideoLoopMode::Off,
+                    };
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(a.loop_mode, a.ab_a, a.ab_b);
+                    }
+                });
+            }
+            Message::AudioToggleAbLoop => {
+                self.with_active_audio_mut(|a, eng| {
+                    match (a.ab_a, a.ab_b) {
+                        (None, _) => {
+                            a.ab_a = Some(a.position_sec);
+                            a.ab_b = None;
+                        }
+                        (Some(p_a), None) => {
+                            let p_b = a.position_sec;
+                            if p_b > p_a + 0.05 {
+                                a.ab_b = Some(p_b);
+                            } else {
+                                a.ab_a = Some(p_b);
+                                a.ab_b = Some(p_a);
+                            }
+                            a.loop_mode = VideoLoopMode::Ab;
+                        }
+                        (Some(_), Some(_)) => {
+                            a.ab_a = None;
+                            a.ab_b = None;
+                            if a.loop_mode == VideoLoopMode::Ab {
+                                a.loop_mode = VideoLoopMode::Off;
+                            }
+                        }
+                    }
+                    if let Some(e) = eng {
+                        let _ = e.set_loop_mode(a.loop_mode, a.ab_a, a.ab_b);
+                    }
+                });
+            }
+            Message::AudioSetViewMode(mode) => {
+                self.with_active_audio_mut(|a, _eng| {
+                    a.view_mode = mode;
+                });
+            }
+            Message::AudioSetChannelMode(ch_mode) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.channel_mode = ch_mode;
+                    if let Some(e) = eng {
+                        let _ = e.apply_audio_state(a);
+                    }
+                });
+            }
+            Message::AudioSetEqBand(idx, db) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.set_audio_eq_band(idx, db);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_eq(&a.audio_eq_bands);
+                    }
+                });
+            }
+            Message::AudioApplyEqPreset(preset) => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.apply_audio_eq_preset(preset);
+                    if let Some(e) = eng {
+                        let _ = e.set_audio_eq(&a.audio_eq_bands);
+                    }
+                });
+            }
+            Message::AudioTogglePitchPreserve => {
+                self.with_active_audio_mut(|a, eng| {
+                    a.pitch_preserve = !a.pitch_preserve;
+                    if let Some(e) = eng {
+                        let _ = e.set_pitch_correction(a.pitch_preserve);
+                    }
+                });
+            }
+            Message::AudioSelectDrawerTab(tab) => {
+                self.audio_drawer_tab = tab;
+            }
+            Message::AudioOpenEffectsDrawer => {
+                if self.inspector_open && self.audio_drawer_tab == AudioDrawerTab::EqLoudness {
+                    self.inspector_open = false;
+                } else {
+                    self.audio_drawer_tab = AudioDrawerTab::EqLoudness;
+                    self.inspector_open = true;
+                }
+            }
+            Message::AudioOpenInspectorDrawer => {
+                if self.inspector_open
+                    && matches!(
+                        self.audio_drawer_tab,
+                        AudioDrawerTab::InfoTags | AudioDrawerTab::LyricsCues
+                    )
+                {
+                    self.inspector_open = false;
+                } else {
+                    self.audio_drawer_tab = AudioDrawerTab::InfoTags;
+                    self.inspector_open = true;
+                }
+            }
+            Message::AudioToggleRemainingTime => {
+                self.audio_show_remaining = !self.audio_show_remaining;
+            }
+            Message::AudioZoomAt {
+                cursor_norm,
+                factor,
+            } => {
+                self.with_active_audio_mut(|a, _eng| {
+                    let (nz, ns) =
+                        crate::state::zoom_audio_at(a.zoom, a.scroll_offset, cursor_norm, factor);
+                    a.set_zoom(nz);
+                    a.set_scroll_offset(ns);
+                });
+                if let Some(id) = self.active_tab {
+                    self.refresh_active_spectrogram_slice(id);
+                }
+            }
+            Message::AudioPan(scroll) => {
+                self.with_active_audio_mut(|a, _eng| {
+                    let max_s = (1.0 - 1.0 / a.zoom.max(1.0)).max(0.0);
+                    a.set_scroll_offset(scroll.clamp(0.0, max_s));
+                });
+                if let Some(id) = self.active_tab {
+                    self.refresh_active_spectrogram_slice(id);
+                }
+            }
+            Message::AudioResetZoom => {
+                self.with_active_audio_mut(|a, _eng| {
+                    a.set_zoom(1.0);
+                    a.set_scroll_offset(0.0);
+                });
+                if let Some(id) = self.active_tab {
+                    self.refresh_active_spectrogram_slice(id);
+                }
+            }
+            Message::AudioCanvasHover(hover) => {
+                self.audio_canvas_hover = hover;
+            }
+            Message::AudioTransportHover(hover) => {
+                self.audio_transport_hover = hover;
+            }
+            Message::AudioAddBookmark => {
+                self.with_active_audio_mut(|a, _eng| {
+                    let label = format!("Cue {}", a.bookmarks.len() + 1);
+                    a.add_bookmark(a.position_sec, label);
+                });
+            }
+            Message::AudioDeleteBookmark(idx) => {
+                self.with_active_audio_mut(|a, _eng| {
+                    if idx < a.bookmarks.len() {
+                        a.bookmarks.remove(idx);
+                    }
+                });
+            }
+            Message::AudioTagSearchChanged(q) => {
+                self.audio_tag_search = q;
+            }
+
             // Outbound AMEBA IPC
             Message::OpenInConverter => {
                 if let (Some(pipe), Some(entry)) =
@@ -2099,7 +2539,93 @@ impl ViewerApp {
                     }
                 }
 
-                // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~100ms)
+                // 4b. Drain background AudioAnalysisScheduler events
+                for ev in self.audio_scheduler.drain_events() {
+                    let cover_handle = ev
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.cover_art.as_deref())
+                        .and_then(decode_cover_art_handle);
+
+                    match ev.result {
+                        Ok(analysis) => {
+                            self.audio_cache.insert(ev.tab_id, Arc::clone(&analysis));
+                            let is_active = Some(ev.tab_id) == self.active_tab;
+                            if is_active {
+                                let (sw, sh, rgba) = render_spectrogram_rgba(&analysis);
+                                self.active_audio_analysis = Some((ev.tab_id, Arc::clone(&analysis)));
+                                self.active_spec_rgba = Some((ev.tab_id, sw, sh, rgba));
+                                self.active_spec_slice_cache = None;
+                            }
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == ev.tab_id)
+                            {
+                                entry.audio_analysis_loading = false;
+                                entry.audio_waveform_unavailable = None;
+                                if let Some(meta) = ev.metadata {
+                                    if entry
+                                        .meta
+                                        .audio_state()
+                                        .is_some_and(|a| a.duration_sec <= 0.0)
+                                        && meta.duration_sec > 0.0
+                                    {
+                                        entry.meta.audio_state_mut().duration_sec =
+                                            meta.duration_sec;
+                                    }
+                                    entry.audio_metadata = Some(meta);
+                                }
+                                if entry
+                                    .meta
+                                    .audio_state()
+                                    .is_some_and(|a| a.duration_sec <= 0.0)
+                                    && analysis.duration_sec > 0.0
+                                {
+                                    entry.meta.audio_state_mut().duration_sec =
+                                        analysis.duration_sec;
+                                }
+                                if cover_handle.is_some() {
+                                    entry.cover_art_handle = cover_handle;
+                                }
+                            }
+                            if is_active {
+                                self.refresh_active_spectrogram_slice(ev.tab_id);
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == ev.tab_id)
+                            {
+                                entry.audio_analysis_loading = false;
+                                let msg = if matches!(
+                                    &err,
+                                    ViewerError::NeedsOptionalBackend(b) if b == "ffmpeg"
+                                ) {
+                                    self.i18n.t("audio_waveform_unavailable_hint").to_string()
+                                } else {
+                                    err.to_string()
+                                };
+                                entry.audio_waveform_unavailable = Some(msg);
+                                if let Some(meta) = ev.metadata {
+                                    if entry
+                                        .meta
+                                        .audio_state()
+                                        .is_some_and(|a| a.duration_sec <= 0.0)
+                                        && meta.duration_sec > 0.0
+                                    {
+                                        entry.meta.audio_state_mut().duration_sec =
+                                            meta.duration_sec;
+                                    }
+                                    entry.audio_metadata = Some(meta);
+                                }
+                                if cover_handle.is_some() {
+                                    entry.cover_art_handle = cover_handle;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~80ms)
                 let host_events: Vec<VideoHostEvent> = self
                     .video_host_rx
                     .as_ref()
@@ -2135,7 +2661,7 @@ impl ViewerApp {
                     }
                 }
 
-                if self.last_mpv_poll.elapsed() >= Duration::from_millis(100) {
+                if self.last_mpv_poll.elapsed() >= Duration::from_millis(80) {
                     self.last_mpv_poll = Instant::now();
                     if let (Some(loaded_id), Some(engine)) =
                         (self.mpv_loaded_tab, self.mpv_engine.as_ref())
@@ -2153,9 +2679,19 @@ impl ViewerApp {
                                     vstate.duration_sec = dur;
                                 }
                                 vstate.paused = paused;
-                            }
-                            if entry.video_info.as_ref().is_none_or(|m| m.width == 0) && dur > 0.0 {
-                                refresh_info = true;
+                                if entry.video_info.as_ref().is_none_or(|m| m.width == 0)
+                                    && dur > 0.0
+                                {
+                                    refresh_info = true;
+                                }
+                            } else if entry.is_audio() {
+                                let astate = entry.meta.audio_state_mut();
+                                astate.position_sec = pos;
+                                if dur > 0.0 {
+                                    astate.duration_sec = dur;
+                                }
+                                astate.paused = paused;
+                                refresh_info = false;
                             }
                         }
                         if refresh_info {
@@ -2163,10 +2699,12 @@ impl ViewerApp {
                             if let Some(entry) =
                                 self.tabs.iter_mut().find(|t| t.meta.id == loaded_id)
                             {
-                                if info.width > 0 && info.height > 0 {
-                                    entry.dimensions = Some((info.width, info.height));
+                                if entry.is_video() {
+                                    if info.width > 0 && info.height > 0 {
+                                        entry.dimensions = Some((info.width, info.height));
+                                    }
+                                    entry.video_info = Some(info);
                                 }
-                                entry.video_info = Some(info);
                             }
                         }
                     }
@@ -2220,6 +2758,7 @@ impl ViewerApp {
         let ctrl = mods.command();
         let shift = mods.shift();
         let is_video = self.active_entry().is_some_and(TabEntry::is_video);
+        let is_audio = self.active_entry().is_some_and(TabEntry::is_audio);
 
         match key {
             Key::Named(Named::Tab) => {
@@ -2241,6 +2780,8 @@ impl ViewerApp {
             Key::Named(Named::Space) => {
                 if is_video {
                     return self.update(Message::VideoTogglePause);
+                } else if is_audio {
+                    return self.update(Message::AudioTogglePause);
                 } else if self.compare_mode == CompareMode::Blink {
                     self.blink_show_ref = true;
                 } else {
@@ -2250,12 +2791,16 @@ impl ViewerApp {
             Key::Named(Named::ArrowLeft) => {
                 if is_video {
                     return self.update(Message::VideoSeekRelative(-5.0));
+                } else if is_audio {
+                    return self.update(Message::AudioSeekRelative(-5.0));
                 }
                 return self.update(Message::StepFrame(-1));
             }
             Key::Named(Named::ArrowRight) => {
                 if is_video {
                     return self.update(Message::VideoSeekRelative(5.0));
+                } else if is_audio {
+                    return self.update(Message::AudioSeekRelative(5.0));
                 }
                 return self.update(Message::StepFrame(1));
             }
@@ -2264,6 +2809,12 @@ impl ViewerApp {
             }
             Key::Named(Named::ArrowDown) if is_video => {
                 return self.update(Message::VideoAdjustVolume(-5.0));
+            }
+            Key::Named(Named::ArrowUp) if is_audio => {
+                return self.update(Message::AudioAdjustVolume(5.0));
+            }
+            Key::Named(Named::ArrowDown) if is_audio => {
+                return self.update(Message::AudioAdjustVolume(-5.0));
             }
             Key::Character(ref ch) => match ch.as_str().to_ascii_lowercase().as_str() {
                 "w" if ctrl => {
@@ -2280,13 +2831,13 @@ impl ViewerApp {
                 "o" if ctrl => {
                     return self.update(Message::OpenFilesDialog);
                 }
-                "s" if ctrl => {
+                "s" if ctrl && !is_audio => {
                     if is_video {
                         return self.update(Message::VideoSnapshot);
                     }
                     return self.update(Message::SaveCopyAs);
                 }
-                "c" if ctrl && !is_video => {
+                "c" if ctrl && !is_video && !is_audio => {
                     return self.update(Message::CopyImageToClipboard);
                 }
                 "k" if ctrl => {
@@ -2303,6 +2854,9 @@ impl ViewerApp {
                 }
                 "m" if !ctrl && is_video => {
                     return self.update(Message::VideoToggleMute);
+                }
+                "m" if !ctrl && is_audio => {
+                    return self.update(Message::AudioToggleMute);
                 }
                 "," if !ctrl && is_video => {
                     return self.update(Message::VideoFrameBackStep);
@@ -2322,13 +2876,13 @@ impl ViewerApp {
                 "h" if !ctrl && is_video => {
                     return self.update(Message::VideoAdjustSubDelay(50));
                 }
-                "r" if !ctrl && !is_video => {
+                "r" if !ctrl && !is_video && !is_audio => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" if !is_video => {
+                "0" if !is_video && !is_audio => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" if !is_video => {
+                "1" if !is_video && !is_audio => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -2357,10 +2911,21 @@ impl ViewerApp {
 
         let mut root_col: Vec<Element<'_, Message>> = vec![tab_bar];
 
-        // Context-sensitive bar (morphs between Image mode and Video mode; hidden in fullscreen)
+        // Context-sensitive bar (morphs between Image, Video, and Audio modes; hidden in fullscreen)
         if let Some(entry) = active_entry {
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                if entry.is_video() {
+                if entry.is_audio() {
+                    if let Some(astate) = entry.meta.audio_state() {
+                        root_col.push(view_audio_context_bar(
+                            astate,
+                            self.inspector_open,
+                            self.audio_drawer_tab,
+                            self.ameba_ipc.is_some(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_video() {
                     if let Some(vstate) = entry.meta.video_state() {
                         root_col.push(view_video_context_bar(
                             vstate,
@@ -2403,6 +2968,112 @@ impl ViewerApp {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_audio() => {
+                let astate = entry.meta.audio_state();
+                let analysis_ref = self
+                    .active_audio_analysis
+                    .as_ref()
+                    .filter(|(tid, _)| *tid == entry.meta.id)
+                    .map(|(_, an)| an);
+                let sliced_spec = self
+                    .active_spec_slice_cache
+                    .as_ref()
+                    .filter(|(tid, _, _, _)| *tid == entry.meta.id)
+                    .map(|(_, _, _, h)| h);
+                let audio_surface: Element<'_, Message> = if let Some(ast) = astate {
+                    view_audio_canvas(
+                        entry,
+                        ast,
+                        analysis_ref,
+                        sliced_spec,
+                        self.audio_canvas_hover,
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(ast)) = (self.inspector_open, astate) {
+                        main_row.push(view_audio_drawer(
+                            entry,
+                            ast,
+                            entry.audio_metadata.as_ref(),
+                            analysis_ref.map(|a| a.as_ref()),
+                            self.audio_drawer_tab,
+                            &self.audio_tag_search,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(audio_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(audio_surface);
+                    if let (true, Some(ast)) = (self.inspector_open, astate) {
+                        main_row.push(view_audio_drawer(
+                            entry,
+                            ast,
+                            entry.audio_metadata.as_ref(),
+                            analysis_ref.map(|a| a.as_ref()),
+                            self.audio_drawer_tab,
+                            &self.audio_tag_search,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+
+                let audio_with_panels: Element<'_, Message> = row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+
+                if !self.fullscreen_canvas {
+                    if let Some(ast) = astate {
+                        let transport = view_audio_transport(
+                            ast,
+                            self.audio_show_remaining,
+                            self.audio_transport_hover,
+                            self.theme,
+                            &self.i18n,
+                        );
+                        column![audio_with_panels, transport]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    } else {
+                        audio_with_panels
+                    }
+                } else {
+                    audio_with_panels
+                }
             }
             Some(entry) if entry.is_video() => {
                 let vstate = entry.meta.video_state();
@@ -2741,4 +3412,82 @@ impl ViewerApp {
         }
         None
     }
+
+    fn load_lrc_sidecar_path(&mut self, lrc_path: PathBuf) {
+        let Ok(raw_text) = std::fs::read_to_string(&lrc_path) else {
+            return;
+        };
+        let cues = parse_lrc(&raw_text);
+        if cues.is_empty() {
+            return;
+        }
+        if let Some(entry) = self.active_entry_mut() {
+            if entry.is_audio() {
+                let meta = entry
+                    .audio_metadata
+                    .get_or_insert_with(AudioMetadata::default);
+                meta.synced_lyrics = cues;
+                self.audio_drawer_tab = AudioDrawerTab::LyricsCues;
+                self.show_toast(self.i18n.t("audio_section_lyrics").to_string());
+            }
+        }
+    }
+
+    fn refresh_active_spectrogram_slice(&mut self, id: TabId) {
+        let Some((spec_tid, full_w, full_h, ref rgba)) = self.active_spec_rgba else {
+            self.active_spec_slice_cache = None;
+            return;
+        };
+        if spec_tid != id {
+            return;
+        }
+        let (zoom, scroll) = self
+            .tabs
+            .iter()
+            .find(|t| t.meta.id == id)
+            .and_then(|t| t.meta.audio_state())
+            .map(|a| (a.zoom, a.scroll_offset))
+            .unwrap_or((1.0, 0.0));
+        let (start_col, end_col, slice_w, slice_h, slice_bytes) =
+            slice_spectrogram_rgba(rgba, full_w, full_h, zoom, scroll);
+        if slice_w == 0 || slice_h == 0 {
+            self.active_spec_slice_cache = None;
+            return;
+        }
+        let already_cached = self
+            .active_spec_slice_cache
+            .as_ref()
+            .is_some_and(|(tid, sc, ec, _)| *tid == id && *sc == start_col && *ec == end_col);
+        if already_cached {
+            return;
+        }
+        let handle = iced::widget::image::Handle::from_rgba(slice_w, slice_h, slice_bytes);
+        self.active_spec_slice_cache = Some((id, start_col, end_col, handle));
+    }
+}
+
+fn decode_cover_art_handle(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
+    let decoded = decode_bytes(bytes, None, &DecodeOptions::default()).ok()?;
+    let (w, h, rgba) = decoded.buffer.to_rgba8_preview();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let max_dim = 192u32;
+    if w <= max_dim && h <= max_dim {
+        return Some(iced::widget::image::Handle::from_rgba(w, h, rgba));
+    }
+    let scale = (w.max(h) as f32) / (max_dim as f32);
+    let dw = ((w as f32 / scale).round() as u32).max(1);
+    let dh = ((h as f32 / scale).round() as u32).max(1);
+    let mut small = vec![0u8; (dw * dh * 4) as usize];
+    for y in 0..dh {
+        let sy = ((y as f32 * h as f32 / dh as f32).floor() as u32).min(h - 1);
+        for x in 0..dw {
+            let sx = ((x as f32 * w as f32 / dw as f32).floor() as u32).min(w - 1);
+            let s_idx = ((sy * w + sx) * 4) as usize;
+            let d_idx = ((y * dw + x) * 4) as usize;
+            small[d_idx..d_idx + 4].copy_from_slice(&rgba[s_idx..s_idx + 4]);
+        }
+    }
+    Some(iced::widget::image::Handle::from_rgba(dw, dh, small))
 }

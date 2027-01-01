@@ -48,6 +48,11 @@ pub const BOOKMARK: &[u8] = include_bytes!("../assets/icons/bookmark.svg");
 pub const CLOCK: &[u8] = include_bytes!("../assets/icons/clock.svg");
 pub const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
 pub const SPEED: &[u8] = include_bytes!("../assets/icons/speed.svg");
+pub const MUSIC: &[u8] = include_bytes!("../assets/icons/music.svg");
+pub const WAVEFORM: &[u8] = include_bytes!("../assets/icons/waveform.svg");
+pub const SPECTROGRAM: &[u8] = include_bytes!("../assets/icons/spectrogram.svg");
+pub const SPLIT_VIEW: &[u8] = include_bytes!("../assets/icons/split_view.svg");
+pub const LYRICS: &[u8] = include_bytes!("../assets/icons/lyrics.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

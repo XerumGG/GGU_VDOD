@@ -431,3 +431,103 @@ fn test_live_libmpv_headless_smoke_when_installed() {
     engine.stop_and_clear().expect("stop_and_clear");
     drop(engine);
 }
+
+#[test]
+fn test_universal_video_formats_sniffing_and_ts_guard() {
+    // 1. Every registered extension in ALL_VIDEO_EXTENSIONS (except `.ts`, which requires sync bytes)
+    //    must classify cleanly as ContainerKind::Video without extension mismatch.
+    for &ext in viewer_core::ALL_VIDEO_EXTENSIONS {
+        if ext == "ts" {
+            continue;
+        }
+        let name = format!("clip.{ext}");
+        let res = sniff_bytes(&[0u8; 32], Some(Path::new(&name)));
+        assert_eq!(
+            res.container_kind,
+            ContainerKind::Video,
+            "expected Video for .{ext}, got {res:?}"
+        );
+        assert!(res.video_format.is_some(), "missing video_format for .{ext}");
+        assert!(!res.extension_mismatch, "unexpected mismatch for .{ext}: {res:?}");
+    }
+
+    // 2. Deterministic magic-byte sniffing for new broadcast, DVR, raw, cinema & game video formats
+    let wtv_guid: Vec<u8> = vec![
+        0xB7, 0xD8, 0x00, 0x20, 0x37, 0x49, 0xDA, 0x11, 0xA6, 0x4E, 0x00, 0x07, 0xE9, 0x5E, 0xAD,
+        0x8D,
+    ];
+    let cases: &[(&str, Vec<u8>, VideoFormat)] = &[
+        ("phone.3g2", b"\x00\x00\x00\x14ftyp3g2a\x00\x00\x02\x003g2a".to_vec(), VideoFormat::ThreeGp),
+        ("flash.f4v", b"\x00\x00\x00\x14ftypf4v \x00\x00\x02\x00isom".to_vec(), VideoFormat::F4v),
+        ("mj2.mj2", b"\x00\x00\x00\x14ftypmjp2\x00\x00\x00\x00mjp2".to_vec(), VideoFormat::Mj2),
+        ("dvr.wtv", wtv_guid, VideoFormat::Wtv),
+        ("dv.dv", vec![0x1F, 0x07, 0x00, 0x00, 0x00, 0x00], VideoFormat::Dv),
+        ("raw.h264", vec![0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E], VideoFormat::RawBitstream),
+        ("raw.h265", vec![0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01], VideoFormat::RawBitstream),
+        ("raw.hevc", vec![0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01, 0xFF], VideoFormat::RawBitstream),
+        ("cam.mjpg", vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10], VideoFormat::RawBitstream),
+        ("vp9.ivf", b"DKIF\x00\x00\x20\x00VP90".to_vec(), VideoFormat::Ivf),
+        ("intro.bik", b"BIKi\x00\x01\x00\x00".to_vec(), VideoFormat::Bink),
+        ("intro.bk2", b"KB2j\x00\x01\x00\x00".to_vec(), VideoFormat::Bink),
+        ("game.smk", b"SMK2\x00\x01\x00\x00".to_vec(), VideoFormat::Smacker),
+        ("cine.r3d", b"\x00\x00\x01\x00RED1\x00\x00".to_vec(), VideoFormat::R3d),
+        ("anim.swf", b"CWS\x09\x00\x01\x00\x00".to_vec(), VideoFormat::Swf),
+        ("quake.roq", vec![0x84, 0x10, 0xFF, 0xFF, 0xFF, 0xFF, 0x1E, 0x00], VideoFormat::Roq),
+        ("open.nut", b"nut/multimedia container\0\x01".to_vec(), VideoFormat::Nut),
+        ("null.nsv", b"NSVf\x00\x00\x00\x00".to_vec(), VideoFormat::Nsv),
+        ("myth.nuv", b"MythTVVideo\0\x00".to_vec(), VideoFormat::Nuv),
+        ("smpte.gxf", vec![0x00, 0x00, 0x00, 0x00, 0x01, 0xBC, 0x00, 0x00], VideoFormat::Gxf),
+        ("cri.usm", b"CRID\x00\x00\x00\x20".to_vec(), VideoFormat::Usm),
+        ("gc.thp", b"THP\0\x00\x01\x00\x00".to_vec(), VideoFormat::Thp),
+        ("astro.ser", b"LUCAM-RECORDER\x00".to_vec(), VideoFormat::Ser),
+        ("real.rm", b".RMF\x00\x00\x00\x12".to_vec(), VideoFormat::Rmvb),
+        ("cctv.dav", b"DHAV\xF0\x00\x00\x00".to_vec(), VideoFormat::Dav),
+        ("flic.fli", vec![0x00, 0x01, 0x00, 0x00, 0x11, 0xAF, 0x02, 0x00], VideoFormat::Flic),
+        ("flic.flc", vec![0x00, 0x01, 0x00, 0x00, 0x12, 0xAF, 0x02, 0x00], VideoFormat::Flic),
+    ];
+
+    for (name, bytes, expected) in cases {
+        let res = sniff_bytes(bytes, Some(Path::new(name)));
+        assert_eq!(res.container_kind, ContainerKind::Video, "expected Video for {name}");
+        assert_eq!(res.video_format, Some(*expected), "wrong VideoFormat for {name}");
+        assert!(!res.extension_mismatch, "unexpected mismatch for {name}: {res:?}");
+    }
+
+    // 3. CRITICAL `.ts` collision guard: TypeScript `.ts` MUST be rejected, MPEG-TS `.ts` accepted!
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ts_src = dir.path().join("app.ts");
+    std::fs::write(&ts_src, b"export const answer: number = 42;\n").expect("write app.ts");
+    assert!(!viewer_core::is_mpeg_ts_bytes(b"export const answer: number = 42;\n"));
+    let src_sniff = sniff_bytes(b"export const answer: number = 42;\n", Some(&ts_src));
+    assert_eq!(src_sniff.video_format, None);
+    assert_eq!(src_sniff.format, ImageFormat::Unknown);
+    match viewer_core::sniff_file(&ts_src) {
+        Err(ViewerError::UnsupportedFormat(_)) => {}
+        other => panic!("expected UnsupportedFormat for TypeScript app.ts, got {other:?}"),
+    }
+    match viewer_core::decode_file(&ts_src, &viewer_core::DecodeOptions::default()) {
+        Err(ViewerError::UnsupportedFormat(_)) => {}
+        other => panic!("decode_file must reject TypeScript app.ts, got {other:?}"),
+    }
+
+    // Short text starting with ASCII 'G' (0x47) must NOT trigger MPEG-TS detection!
+    let g_src = dir.path().join("global.ts");
+    std::fs::write(&g_src, b"GlobalConfig = { debug: true };\n").expect("write global.ts");
+    assert!(!viewer_core::is_mpeg_ts_bytes(b"GlobalConfig = { debug: true };\n"));
+    assert!(matches!(
+        viewer_core::sniff_file(&g_src),
+        Err(ViewerError::UnsupportedFormat(_))
+    ));
+
+    // Valid MPEG-TS with repeating 0x47 sync bytes at 0, 188, 376 MUST classify as VideoFormat::Ts!
+    let ts_vid = dir.path().join("stream.ts");
+    let mut ts_bytes = vec![0u8; 400];
+    ts_bytes[0] = 0x47;
+    ts_bytes[188] = 0x47;
+    ts_bytes[376] = 0x47;
+    std::fs::write(&ts_vid, &ts_bytes).expect("write stream.ts");
+    assert!(viewer_core::is_mpeg_ts_bytes(&ts_bytes));
+    let vid_sniff = viewer_core::sniff_file(&ts_vid).expect("sniff valid MPEG-TS");
+    assert_eq!(vid_sniff.container_kind, ContainerKind::Video);
+    assert_eq!(vid_sniff.video_format, Some(VideoFormat::Ts));
+}

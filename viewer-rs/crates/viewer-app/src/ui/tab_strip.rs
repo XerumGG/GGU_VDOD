@@ -13,7 +13,7 @@ use crate::icons;
 use crate::message::Message;
 use crate::state::{
     compute_tab_strip_available_width, compute_visible_tab_window, fuzzy_match_tab,
-    guess_video_format_from_extension, TabEntry,
+    guess_audio_format_from_extension, guess_video_format_from_extension, TabEntry,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 
@@ -281,6 +281,8 @@ fn build_single_tab<'a>(
 
     let tab_icon = if entry.is_new_tab {
         icons::icon(icons::PLUS, 12.0, icon_color)
+    } else if entry.is_audio() {
+        icons::icon(icons::MUSIC, 12.0, icon_color)
     } else if entry.is_video() {
         icons::icon(icons::VIDEO, 12.0, icon_color)
     } else {
@@ -582,6 +584,8 @@ pub fn view_tab_search_panel<'a>(
             icons::icon(
                 if entry.is_new_tab {
                     icons::PLUS
+                } else if entry.is_audio() {
+                    icons::MUSIC
                 } else if entry.is_video() {
                     icons::VIDEO
                 } else {
@@ -749,7 +753,9 @@ pub fn view_new_tab<'a>(
             let path_display = p.to_string_lossy().into_owned();
             let path_clone = p.clone();
 
-            let recent_icon = if guess_video_format_from_extension(p).is_some() {
+            let recent_icon = if guess_audio_format_from_extension(p).is_some() {
+                icons::MUSIC
+            } else if guess_video_format_from_extension(p).is_some() {
                 icons::VIDEO
             } else {
                 icons::IMAGE

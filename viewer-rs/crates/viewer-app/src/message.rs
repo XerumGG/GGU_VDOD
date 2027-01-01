@@ -3,11 +3,20 @@ use std::path::PathBuf;
 use iced::keyboard;
 use iced::window;
 use viewer_core::{
-    AudioEqPreset, ChannelMode, CropRect, DeinterlaceMode, PixelSample, TabId, TonemapMode,
-    VideoAspectMode,
+    AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DeinterlaceMode,
+    PixelSample, TabId, TonemapMode, VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
+
+/// Active tab inside the 320px right drawer when viewing an audio track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioDrawerTab {
+    #[default]
+    InfoTags,
+    EqLoudness,
+    LyricsCues,
+}
 
 /// Active tab inside the 320px right drawer when viewing a video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -210,6 +219,38 @@ pub enum Message {
     VideoJumpInputChanged(String),
     VideoJumpSubmit,
     VideoTimelineHover(Option<(f64, String)>),
+
+    // Audio playback, visualization & drawer controls
+    AudioTogglePause,
+    AudioSeekAbsolute(f64),
+    AudioSeekRelative(f64),
+    AudioSetSpeed(f64),
+    AudioOpenSpeedMenu,
+    AudioSetVolume(f64),
+    AudioAdjustVolume(f64),
+    AudioToggleMute,
+    AudioCycleLoop,
+    AudioToggleAbLoop,
+    AudioSetViewMode(AudioViewMode),
+    AudioSetChannelMode(AudioChannelMode),
+    AudioSetEqBand(usize, f32),
+    AudioApplyEqPreset(AudioEqPreset),
+    AudioTogglePitchPreserve,
+    AudioSelectDrawerTab(AudioDrawerTab),
+    AudioOpenEffectsDrawer,
+    AudioOpenInspectorDrawer,
+    AudioToggleRemainingTime,
+    AudioZoomAt {
+        cursor_norm: f32,
+        factor: f32,
+    },
+    AudioPan(f32),
+    AudioResetZoom,
+    AudioCanvasHover(Option<(f64, Option<f32>)>),
+    AudioTransportHover(Option<f64>),
+    AudioAddBookmark,
+    AudioDeleteBookmark(usize),
+    AudioTagSearchChanged(String),
 
     // Outbound AMEBA IPC
     OpenInConverter,

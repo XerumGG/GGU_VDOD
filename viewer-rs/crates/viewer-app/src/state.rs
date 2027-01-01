@@ -1,13 +1,15 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use viewer_core::{
-    ContainerKind, CropRect, DecodedImage, Histogram, ImageFormat, ImageMetadata, PaletteSwatch,
-    PixelBuffer, PixelSample, Rotation, TabId, TabMeta, TransformState, VideoFormat,
-    VideoMediaInfo,
+    is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
+    DecodedImage, Histogram, ImageFormat, ImageMetadata, LrcLine, PaletteSwatch, PixelBuffer,
+    PixelSample, Rotation, TabId, TabMeta, TransformState, VideoFormat, VideoMediaInfo,
+    ALL_AUDIO_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
 
 /// Virtualized horizontal tab-strip layout window with guaranteed active-tab expansion
@@ -172,6 +174,10 @@ pub struct TabEntry {
     pub dimensions: Option<(u32, u32)>,
     pub metadata: Option<ImageMetadata>,
     pub video_info: Option<VideoMediaInfo>,
+    pub audio_metadata: Option<AudioMetadata>,
+    pub audio_analysis_loading: bool,
+    pub audio_waveform_unavailable: Option<String>,
+    pub cover_art_handle: Option<iced::widget::image::Handle>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -193,6 +199,10 @@ impl TabEntry {
             dimensions: None,
             metadata: None,
             video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -213,6 +223,10 @@ impl TabEntry {
             dimensions: None,
             metadata: None,
             video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -221,9 +235,65 @@ impl TabEntry {
         }
     }
 
-    /// Create either a Video or Image tab depending on extension / container classification.
+    pub fn new_audio(id: TabId, path: PathBuf, afmt: AudioFormat) -> Self {
+        let meta = TabMeta::new_audio(id, path, afmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: true,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create an Audio, Video, or Image tab using magic-byte sniffing when the file exists
+    /// (accurately routing `.ts`, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, etc.), falling
+    /// back to O(1) extension classification for non-existent paths.
     pub fn new_media(id: TabId, path: PathBuf) -> Self {
-        if let Some(vfmt) = guess_video_format_from_extension(&path) {
+        if path.is_file() {
+            if let Ok(sniff) = sniff_file(&path) {
+                return match sniff.container_kind {
+                    ContainerKind::Audio => {
+                        let afmt = sniff
+                            .audio_format
+                            .or_else(|| guess_audio_format_from_extension(&path))
+                            .unwrap_or(AudioFormat::Mp3);
+                        Self::new_audio(id, path, afmt)
+                    }
+                    ContainerKind::Video => {
+                        let vfmt = sniff
+                            .video_format
+                            .or_else(|| guess_video_format_from_extension(&path))
+                            .unwrap_or(VideoFormat::Ts);
+                        Self::new_video(id, path, vfmt)
+                    }
+                    ContainerKind::Image => {
+                        let mut entry = Self::new_image(id, path);
+                        if sniff.format != ImageFormat::Unknown {
+                            entry.meta.format = sniff.format;
+                        }
+                        entry
+                    }
+                };
+            }
+        }
+
+        if let Some(afmt) = guess_audio_format_from_extension(&path) {
+            Self::new_audio(id, path, afmt)
+        } else if let Some(vfmt) = guess_video_format_from_extension(&path) {
             Self::new_video(id, path, vfmt)
         } else {
             Self::new_image(id, path)
@@ -232,6 +302,10 @@ impl TabEntry {
 
     pub fn is_video(&self) -> bool {
         !self.is_new_tab && self.meta.container_kind == ContainerKind::Video
+    }
+
+    pub fn is_audio(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Audio
     }
 
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
@@ -247,6 +321,10 @@ impl TabEntry {
             dimensions: None,
             metadata: None,
             video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -257,16 +335,21 @@ impl TabEntry {
 
     pub fn from_restored_meta(meta: TabMeta) -> Self {
         let is_vid = meta.container_kind == ContainerKind::Video;
+        let is_aud = meta.container_kind == ContainerKind::Audio;
         Self {
             meta,
             is_new_tab: false,
-            loading: !is_vid,
+            loading: !is_vid && !is_aud,
             error: None,
             needs_magick: false,
             needs_libmpv: false,
             dimensions: None,
             metadata: None,
             video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: is_aud,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -427,18 +510,48 @@ pub fn fuzzy_match_tab(query: &str, entry: &TabEntry) -> bool {
     false
 }
 
-/// Expand mixed file & directory inputs into a flat list of image files without reading contents.
+/// Expand mixed file & directory inputs into a flat list of supported media files
+/// (strictly filtered against supported Image/Video/Audio formats, with a 512-byte
+/// `is_mpeg_ts_bytes` magic check for `.ts` files so UTF-8 TypeScript sources are skipped!).
 pub fn expand_input_paths(inputs: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for path in inputs {
         if path.is_dir() {
             collect_dir_images(path, 0, &mut seen, &mut out);
-        } else if path.is_file() && seen.insert(path.clone()) {
+        } else if path.is_file() && is_accepted_media_file(path) && seen.insert(path.clone()) {
             out.push(path.clone());
         }
     }
     out
+}
+
+/// True if an on-disk file should be accepted into viewer tabs.
+/// For `.ts` files, inspects the first 512 bytes (WinError 32 safe: handle dropped immediately)
+/// and accepts ONLY valid MPEG-TS / M2TS sync streams via `viewer_core::is_mpeg_ts_bytes`.
+pub fn is_accepted_media_file(path: &Path) -> bool {
+    let is_ts = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ts"));
+    if is_ts {
+        let Ok(file) = fs::File::open(path) else {
+            return false;
+        };
+        let mut head = Vec::with_capacity(512);
+        if file.take(512).read_to_end(&mut head).is_err() {
+            return false;
+        }
+        return is_mpeg_ts_bytes(&head);
+    }
+    is_known_media_extension(path)
+}
+
+/// True if `path` is a synchronized lyrics sidecar file (`.lrc`).
+pub fn is_lyrics_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
 }
 
 fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
@@ -454,7 +567,7 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
         let p = entry.path();
         if p.is_dir() {
             subdirs.push(p);
-        } else if is_known_media_extension(&p) {
+        } else if is_accepted_media_file(&p) {
             files.push(p);
         }
     }
@@ -470,61 +583,339 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
     }
 }
 
-/// All 20 supported video container extensions.
-pub const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "asf", "flv", "ts", "m2ts", "mts", "vob",
-    "mpg", "mpeg", "ogv", "3gp", "mxf", "rmvb", "y4m",
+/// Canonical Audio extensions synced directly with `viewer_core::ALL_AUDIO_EXTENSIONS` (125).
+pub const AUDIO_EXTENSIONS: &[&str] = ALL_AUDIO_EXTENSIONS;
+
+/// Canonical Video extensions synced directly with `viewer_core::ALL_VIDEO_EXTENSIONS` (84).
+pub const VIDEO_EXTENSIONS: &[&str] = ALL_VIDEO_EXTENSIONS;
+
+/// All recognized image extensions (native + Camera RAW + optional Layer B ImageMagick).
+/// Strictly excludes all 28 `viewer_core::EXCLUDED_MEDIA_EXTENSIONS` (including `eps`, `ps`,
+/// `vst`, `rgb`, `rgba`, `xps`, `pfa`, `pfb`, `msl`, `pcl`, `png24`, `png32`, `lrc`, `txt`).
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+    // Standard, Animated & Native Aliases
+    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "pjpeg", "jps", "mpo", "webp", "gif", "gif87",
+    "bmp", "bmp2", "bmp3", "dib", "tif", "tiff", "ptif", "tiff64", "ico", "cur", "ani", "icns",
+    "qoi", "tga", "icb", "vda", "pnm", "pbm", "pgm", "ppm", "pam", "pcx",
+    // VFX, HDR & Game Textures
+    "exr", "hdr", "pic", "rgbe", "pfm", "dds", "ktx2", "vtf",
+    // Layered & Creative
+    "psd", "psb", "kra", "ora", "piskel", "ase", "aseprite", "rpgmvp", "png_",
+    // Vector
+    "svg", "svgz", "xml",
+    // Camera RAW
+    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "dcr", "pef", "srw", "3fr", "mrw",
+    "erf", "kdc", "mos", "x3f", "iiq",
+    // Modern / Layer B ImageMagick
+    "avif", "avci", "heic", "heif", "hif", "jxl", "jp2", "j2k", "j2c", "jpc", "jpm", "jpt", "jpx",
+    "wmf", "emf", "ras", "sun", "sgi", "bw", "wbmp", "xbm", "xpm", "xcf", "dcm", "dicom", "fits",
+    "fit", "fts", "dpx", "jxr", "wdp", "hdp", "jng", "jb2", "jbig2", "cin", "iff", "ilbm", "lbm",
+    "pct", "pict", "g3", "group4", "fax", "otb", "pdb", "xwd", "miff", "viff", "cut", "tim",
+    "rla", "palm",
 ];
 
-/// All recognized image + video extensions for file-open dialogs and mixed folder drops.
-pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
-    // Images
-    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "dib", "tif", "tiff",
-    "ico", "cur", "ani", "icns", "qoi", "tga", "icb", "vda", "vst", "pnm", "pbm", "pgm", "ppm",
-    "pam", "pcx", "exr", "hdr", "pic", "rgbe", "pfm", "dds", "ktx2", "vtf", "psd", "psb", "kra",
-    "ora", "piskel", "ase", "aseprite", "rpgmvp", "png_", "svg", "svgz", "xml", "dng", "cr2",
-    "cr3", "nef", "arw", "raf", "orf", "rw2", "avif", "heic", "heif", "hif", "jxl", "jp2", "j2k",
-    "j2c", "jpc", "jpm", "wmf", "emf", "eps", "ps", "ras", "sun", "sgi", "rgb", "rgba", "bw",
-    "wbmp", "xbm", "xpm", "xcf", "dcm", "dicom", "fits", "fit", "fts", "dpx", "jxr", "wdp", "hdp",
-    // Videos
-    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "asf", "flv", "ts", "m2ts", "mts", "vob",
-    "mpg", "mpeg", "ogv", "3gp", "mxf", "rmvb", "y4m",
-];
+/// Build the deduplicated union of `SUPPORTED_IMAGE_EXTENSIONS`, `ALL_VIDEO_EXTENSIONS`, and
+/// `ALL_AUDIO_EXTENSIONS` (single source of truth; zero drift).
+pub fn supported_media_extensions() -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(
+        SUPPORTED_IMAGE_EXTENSIONS.len() + ALL_VIDEO_EXTENSIONS.len() + ALL_AUDIO_EXTENSIONS.len(),
+    );
+    let mut seen = HashSet::new();
+    for &ext in SUPPORTED_IMAGE_EXTENSIONS
+        .iter()
+        .chain(ALL_VIDEO_EXTENSIONS.iter())
+        .chain(ALL_AUDIO_EXTENSIONS.iter())
+    {
+        if seen.insert(ext) {
+            out.push(ext);
+        }
+    }
+    out
+}
 
 /// Supported image extensions matching `viewer-core`'s 50+ image formats.
 pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
 }
 
-/// True if `path` has a recognized image OR video container extension.
+/// True if `path` has a recognized image, video, OR audio container extension.
 pub fn is_known_media_extension(path: &Path) -> bool {
-    guess_video_format_from_extension(path).is_some() || is_known_image_extension(path)
+    guess_audio_format_from_extension(path).is_some()
+        || guess_video_format_from_extension(path).is_some()
+        || is_known_image_extension(path)
 }
 
-/// O(1) extension-only video container classification for all 20 supported video extensions.
+/// O(1) extension-only audio container classification for all 25+ supported audio extensions.
+pub fn guess_audio_format_from_extension(path: &Path) -> Option<AudioFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    AudioFormat::from_extension(ext)
+}
+
+/// Format seconds into `MM:SS.ms` (centiseconds), or `HH:MM:SS.ms` when `>= 1 hour`.
+pub fn format_audio_timecode(secs: f64) -> String {
+    let clamped = if secs.is_finite() {
+        secs.max(0.0)
+    } else {
+        0.0
+    };
+    let total_cs = (clamped * 100.0).floor() as u64;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let ss = total_s % 60;
+    let mm = (total_s / 60) % 60;
+    let hh = total_s / 3600;
+    if hh > 0 {
+        format!("{hh:02}:{mm:02}:{ss:02}.{cs:02}")
+    } else {
+        format!("{mm:02}:{ss:02}.{cs:02}")
+    }
+}
+
+/// Return the index of the active synchronized `.lrc` line for `position_sec`.
+pub fn active_lrc_line_index(lines: &[LrcLine], position_sec: f64) -> Option<usize> {
+    if lines.is_empty() || !position_sec.is_finite() {
+        return None;
+    }
+    let pos = position_sec.max(0.0) + 0.05;
+    lines.iter().rposition(|line| line.time_sec <= pos)
+}
+
+/// Compute the normalized visible time range `(start, end)` in `[0.0, 1.0]` for an audio
+/// waveform/spectrogram viewport given `zoom` (`1.0..=64.0`) and `scroll_offset` (`0.0..=1.0`).
+pub fn audio_view_window(zoom: f32, scroll_offset: f32) -> (f32, f32) {
+    let z = if zoom.is_finite() {
+        zoom.clamp(1.0, 64.0)
+    } else {
+        1.0
+    };
+    let span = 1.0 / z;
+    let max_start = (1.0 - span).max(0.0);
+    let raw_off = if scroll_offset.is_finite() {
+        scroll_offset.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let start = raw_off.min(max_start);
+    (start, (start + span).min(1.0))
+}
+
+/// Zoom an audio waveform/spectrogram around normalized viewport cursor position `cursor_norm`.
+pub fn zoom_audio_at(
+    current_zoom: f32,
+    current_scroll: f32,
+    cursor_norm: f32,
+    factor: f32,
+) -> (f32, f32) {
+    let (old_start, old_end) = audio_view_window(current_zoom, current_scroll);
+    let old_span = old_end - old_start;
+    let c = if cursor_norm.is_finite() {
+        cursor_norm.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let anchor = old_start + c * old_span;
+    let f = if factor.is_finite() && factor > 0.0 {
+        factor
+    } else {
+        1.0
+    };
+    let new_zoom = (current_zoom * f).clamp(1.0, 64.0);
+    let new_span = 1.0 / new_zoom;
+    let max_start = (1.0 - new_span).max(0.0);
+    let new_scroll = (anchor - c * new_span).clamp(0.0, max_start);
+    (new_zoom, new_scroll)
+}
+
+/// Pan an audio viewport by a delta fraction of the total track duration.
+pub fn pan_audio(zoom: f32, current_scroll: f32, delta_track_norm: f32) -> f32 {
+    let z = if zoom.is_finite() {
+        zoom.clamp(1.0, 64.0)
+    } else {
+        1.0
+    };
+    let max_start = (1.0 - 1.0 / z).max(0.0);
+    let base = if current_scroll.is_finite() {
+        current_scroll
+    } else {
+        0.0
+    };
+    let delta = if delta_track_norm.is_finite() {
+        delta_track_norm
+    } else {
+        0.0
+    };
+    (base + delta).clamp(0.0, max_start)
+}
+
+/// Map normalized `0.0..=1.0` vertical spectrogram coordinate (0 = top 20 kHz, 1 = bottom 20 Hz)
+/// to frequency in Hz on the log scale matching `viewer-core::audio::analyze`.
+pub fn spectrogram_y_to_hz(y_norm: f32, sample_rate: u32) -> f32 {
+    let nyquist = (sample_rate.max(40) as f32 * 0.5).max(20.0);
+    let max_freq = 20_000.0_f32.min(nyquist);
+    let min_freq = 20.0_f32.min(max_freq * 0.5).max(1.0);
+    let inv = 1.0 - y_norm.clamp(0.0, 1.0);
+    (min_freq.ln() + (max_freq.ln() - min_freq.ln()) * inv).exp()
+}
+
+/// Strict non-overlapping gutter widths & heights for Waveform / Spectrogram / Split panes.
+pub const AUDIO_GUTTER_LEFT_W: f32 = 44.0;
+pub const AUDIO_GUTTER_RIGHT_W: f32 = 48.0;
+pub const AUDIO_GUTTER_TOP_H: f32 = 12.0;
+pub const AUDIO_GUTTER_BOTTOM_H: f32 = 24.0;
+
+/// Non-overlapping layout rectangles inside an Audio visualization canvas pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioPlotLayout {
+    pub left_gutter: iced::Rectangle,
+    pub plot_rect: iced::Rectangle,
+    pub right_gutter: iced::Rectangle,
+    pub bottom_gutter: iced::Rectangle,
+}
+
+/// Compute strictly non-overlapping left Y-axis, center plot, right colorbar, and bottom
+/// time-axis rectangles so Waveform, Spectrogram, and Split panes share identical X-axes.
+pub fn compute_audio_plot_layout(bounds_size: iced::Size) -> AudioPlotLayout {
+    let w = bounds_size.width.max(AUDIO_GUTTER_LEFT_W + AUDIO_GUTTER_RIGHT_W + 16.0);
+    let h = bounds_size.height.max(AUDIO_GUTTER_TOP_H + AUDIO_GUTTER_BOTTOM_H + 16.0);
+    let plot_w = (w - AUDIO_GUTTER_LEFT_W - AUDIO_GUTTER_RIGHT_W).max(16.0);
+    let plot_h = (h - AUDIO_GUTTER_TOP_H - AUDIO_GUTTER_BOTTOM_H).max(16.0);
+
+    let plot_rect = iced::Rectangle {
+        x: AUDIO_GUTTER_LEFT_W,
+        y: AUDIO_GUTTER_TOP_H,
+        width: plot_w,
+        height: plot_h,
+    };
+    let left_gutter = iced::Rectangle {
+        x: 0.0,
+        y: plot_rect.y,
+        width: AUDIO_GUTTER_LEFT_W,
+        height: plot_rect.height,
+    };
+    let right_gutter = iced::Rectangle {
+        x: plot_rect.x + plot_rect.width,
+        y: plot_rect.y,
+        width: AUDIO_GUTTER_RIGHT_W,
+        height: plot_rect.height,
+    };
+    let bottom_gutter = iced::Rectangle {
+        x: plot_rect.x,
+        y: plot_rect.y + plot_rect.height,
+        width: plot_rect.width,
+        height: AUDIO_GUTTER_BOTTOM_H,
+    };
+
+    AudioPlotLayout {
+        left_gutter,
+        plot_rect,
+        right_gutter,
+        bottom_gutter,
+    }
+}
+
+/// Slice a row-major pre-baked spectrogram RGBA buffer (`full_w x full_h`) to the visible
+/// horizontal column range `[start_col..end_col]` for zoomed/panned rendering.
+/// Returns `(start_col, end_col, slice_w, slice_h, rgba_bytes)`.
+pub fn slice_spectrogram_rgba(
+    full_rgba: &[u8],
+    full_w: u32,
+    full_h: u32,
+    zoom: f32,
+    scroll_offset: f32,
+) -> (u32, u32, u32, u32, Vec<u8>) {
+    if full_w == 0 || full_h == 0 || full_rgba.len() < (full_w as usize) * (full_h as usize) * 4 {
+        return (0, 0, 0, 0, Vec::new());
+    }
+    let (ws, we) = audio_view_window(zoom, scroll_offset);
+    let start_col = ((ws * full_w as f32).floor() as u32).min(full_w.saturating_sub(1));
+    let end_col = ((we * full_w as f32).ceil() as u32).clamp(start_col + 1, full_w);
+    let slice_w = end_col - start_col;
+
+    if start_col == 0 && end_col == full_w {
+        return (0, full_w, full_w, full_h, full_rgba.to_vec());
+    }
+
+    let mut out = vec![0u8; (slice_w as usize) * (full_h as usize) * 4];
+    let src_row_bytes = (full_w as usize) * 4;
+    let dst_row_bytes = (slice_w as usize) * 4;
+    let col_byte_off = (start_col as usize) * 4;
+
+    for y in 0..(full_h as usize) {
+        let src_start = y * src_row_bytes + col_byte_off;
+        let dst_start = y * dst_row_bytes;
+        out[dst_start..dst_start + dst_row_bytes]
+            .copy_from_slice(&full_rgba[src_start..src_start + dst_row_bytes]);
+    }
+
+    (start_col, end_col, slice_w, full_h, out)
+}
+
+/// Format an audio sample rate in kHz (`44100` -> `"44.1 kHz"`, `96000` -> `"96 kHz"`).
+pub fn format_audio_sample_rate(hz: u32) -> String {
+    if hz == 0 {
+        return String::new();
+    }
+    if hz.is_multiple_of(1000) {
+        format!("{} kHz", hz / 1000)
+    } else {
+        let khz = hz as f64 / 1000.0;
+        let s = format!("{khz:.1}");
+        format!("{} kHz", s.trim_end_matches('0').trim_end_matches('.'))
+    }
+}
+
+/// Format an audio bitrate in kbps with thousands separator (`1411` -> `"1,411 kbps"`).
+pub fn format_audio_kbps(kbps: u32) -> String {
+    if kbps == 0 {
+        return String::new();
+    }
+    if kbps >= 1000 {
+        format!("{},{:03} kbps", kbps / 1000, kbps % 1000)
+    } else {
+        format!("{kbps} kbps")
+    }
+}
+
+/// Build the compact technical specification pill for an audio header
+/// (e.g. `FLAC • 24-bit / 96 kHz • Stereo • 1,411 kbps`), omitting unknown fields cleanly.
+pub fn format_audio_tech_pill(entry: &TabEntry, meta: Option<&AudioMetadata>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let container = meta
+        .map(|m| m.container.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| entry.ext_badge());
+    if !container.is_empty() {
+        parts.push(container.to_ascii_uppercase());
+    }
+    if let Some(m) = meta {
+        let sr = format_audio_sample_rate(m.sample_rate);
+        if m.bit_depth > 0 && !sr.is_empty() {
+            parts.push(format!("{}-bit / {sr}", m.bit_depth));
+        } else if !sr.is_empty() {
+            parts.push(sr);
+        } else if m.bit_depth > 0 {
+            parts.push(format!("{}-bit", m.bit_depth));
+        }
+        match m.channels {
+            0 => {}
+            1 => parts.push("Mono".to_string()),
+            2 => parts.push("Stereo".to_string()),
+            n => parts.push(format!("{n} ch")),
+        }
+        let br = format_audio_kbps(m.bitrate_kbps);
+        if !br.is_empty() {
+            parts.push(br);
+        }
+    }
+    parts.join(" \u{2022} ")
+}
+
+/// O(1) extension-only video container classification delegating directly to `viewer_core`.
+/// Note: returns `None` for `.ts` because `.ts` requires MPEG-TS sync byte sniffing.
 pub fn guess_video_format_from_extension(path: &Path) -> Option<VideoFormat> {
     let ext = path.extension().and_then(|e| e.to_str())?;
-    match ext.to_ascii_lowercase().as_str() {
-        "mp4" => Some(VideoFormat::Mp4),
-        "m4v" => Some(VideoFormat::M4v),
-        "mkv" => Some(VideoFormat::Mkv),
-        "webm" => Some(VideoFormat::Webm),
-        "mov" => Some(VideoFormat::Mov),
-        "avi" => Some(VideoFormat::Avi),
-        "wmv" => Some(VideoFormat::Wmv),
-        "asf" => Some(VideoFormat::Asf),
-        "flv" => Some(VideoFormat::Flv),
-        "ts" => Some(VideoFormat::Ts),
-        "m2ts" | "mts" => Some(VideoFormat::M2ts),
-        "vob" => Some(VideoFormat::Vob),
-        "mpg" | "mpeg" => Some(VideoFormat::Mpeg),
-        "ogv" => Some(VideoFormat::Ogv),
-        "3gp" => Some(VideoFormat::ThreeGp),
-        "mxf" => Some(VideoFormat::Mxf),
-        "rmvb" => Some(VideoFormat::Rmvb),
-        "y4m" => Some(VideoFormat::Y4m),
-        _ => None,
-    }
+    VideoFormat::from_extension(ext)
 }
 
 /// Format seconds into `HH:MM:SS` (handles negative remaining time cleanly if `show_minus` is true).
@@ -590,18 +981,18 @@ pub fn guess_format_from_extension(path: &Path) -> ImageFormat {
     match ext.to_ascii_lowercase().as_str() {
         "png" => ImageFormat::Png,
         "apng" => ImageFormat::Apng,
-        "jpg" | "jpeg" | "jpe" | "jfif" => ImageFormat::Jpeg,
+        "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "jps" | "mpo" => ImageFormat::Jpeg,
         "webp" => ImageFormat::WebP,
-        "gif" => ImageFormat::Gif,
-        "bmp" => ImageFormat::Bmp,
+        "gif" | "gif87" => ImageFormat::Gif,
+        "bmp" | "bmp2" | "bmp3" => ImageFormat::Bmp,
         "dib" => ImageFormat::Dib,
-        "tif" | "tiff" => ImageFormat::Tiff,
+        "tif" | "tiff" | "ptif" | "tiff64" => ImageFormat::Tiff,
         "ico" => ImageFormat::Ico,
         "cur" => ImageFormat::Cur,
         "ani" => ImageFormat::Ani,
         "icns" => ImageFormat::Icns,
         "qoi" => ImageFormat::Qoi,
-        "tga" | "icb" | "vda" | "vst" => ImageFormat::Tga,
+        "tga" | "icb" | "vda" => ImageFormat::Tga,
         "pnm" | "pbm" | "pgm" | "ppm" | "pam" => ImageFormat::Pnm,
         "pcx" => ImageFormat::Pcx,
         "exr" => ImageFormat::Exr,
@@ -627,15 +1018,17 @@ pub fn guess_format_from_extension(path: &Path) -> ImageFormat {
         "raf" => ImageFormat::Raf,
         "orf" => ImageFormat::Orf,
         "rw2" => ImageFormat::Rw2,
-        "avif" => ImageFormat::Avif,
+        "dcr" | "pef" | "srw" | "3fr" | "mrw" | "erf" | "kdc" | "mos" | "x3f" | "iiq" => {
+            ImageFormat::Raw
+        }
+        "avif" | "avci" => ImageFormat::Avif,
         "heic" | "heif" | "hif" => ImageFormat::Heic,
         "jxl" => ImageFormat::Jxl,
-        "jp2" | "j2k" | "j2c" | "jpc" | "jpm" => ImageFormat::Jp2,
+        "jp2" | "j2k" | "j2c" | "jpc" | "jpm" | "jpt" | "jpx" => ImageFormat::Jp2,
         "wmf" => ImageFormat::Wmf,
         "emf" => ImageFormat::Emf,
-        "eps" | "ps" => ImageFormat::Eps,
         "ras" | "sun" => ImageFormat::Ras,
-        "sgi" | "rgb" | "rgba" | "bw" => ImageFormat::Sgi,
+        "sgi" | "bw" => ImageFormat::Sgi,
         "wbmp" => ImageFormat::Wbmp,
         "xbm" => ImageFormat::Xbm,
         "xpm" => ImageFormat::Xpm,
@@ -645,6 +1038,21 @@ pub fn guess_format_from_extension(path: &Path) -> ImageFormat {
         "dpx" => ImageFormat::Dpx,
         "jxr" | "wdp" | "hdp" => ImageFormat::Jxr,
         "psb" => ImageFormat::Psb,
+        "jng" => ImageFormat::Jng,
+        "jb2" | "jbig2" => ImageFormat::Jbig2,
+        "cin" => ImageFormat::Cin,
+        "iff" | "ilbm" | "lbm" => ImageFormat::Ilbm,
+        "pct" | "pict" => ImageFormat::Pict,
+        "g3" | "group4" | "fax" => ImageFormat::Fax,
+        "otb" => ImageFormat::Otb,
+        "pdb" => ImageFormat::Pdb,
+        "xwd" => ImageFormat::Xwd,
+        "miff" => ImageFormat::Miff,
+        "viff" => ImageFormat::Viff,
+        "cut" => ImageFormat::Cut,
+        "tim" => ImageFormat::Tim,
+        "rla" => ImageFormat::Rla,
+        "palm" => ImageFormat::Palm,
         _ => ImageFormat::Unknown,
     }
 }
@@ -791,13 +1199,9 @@ mod tests {
             ("a.jpm", ImageFormat::Jp2),
             ("a.wmf", ImageFormat::Wmf),
             ("a.emf", ImageFormat::Emf),
-            ("a.eps", ImageFormat::Eps),
-            ("a.ps", ImageFormat::Eps),
             ("a.ras", ImageFormat::Ras),
             ("a.sun", ImageFormat::Ras),
             ("a.sgi", ImageFormat::Sgi),
-            ("a.rgb", ImageFormat::Sgi),
-            ("a.rgba", ImageFormat::Sgi),
             ("a.bw", ImageFormat::Sgi),
             ("a.wbmp", ImageFormat::Wbmp),
             ("a.xbm", ImageFormat::Xbm),
@@ -807,6 +1211,62 @@ mod tests {
             ("a.ani", ImageFormat::Ani),
             ("a.cr3", ImageFormat::Cr3),
             ("a.vtf", ImageFormat::Vtf),
+            // Expanded native aliases
+            ("a.jpe", ImageFormat::Jpeg),
+            ("a.jfif", ImageFormat::Jpeg),
+            ("a.pjpeg", ImageFormat::Jpeg),
+            ("a.jps", ImageFormat::Jpeg),
+            ("a.mpo", ImageFormat::Jpeg),
+            ("a.gif87", ImageFormat::Gif),
+            ("a.bmp2", ImageFormat::Bmp),
+            ("a.bmp3", ImageFormat::Bmp),
+            ("a.ptif", ImageFormat::Tiff),
+            ("a.tiff64", ImageFormat::Tiff),
+            // Expanded Camera RAW
+            ("a.dcr", ImageFormat::Raw),
+            ("a.pef", ImageFormat::Raw),
+            ("a.srw", ImageFormat::Raw),
+            ("a.3fr", ImageFormat::Raw),
+            ("a.mrw", ImageFormat::Raw),
+            ("a.erf", ImageFormat::Raw),
+            ("a.kdc", ImageFormat::Raw),
+            ("a.mos", ImageFormat::Raw),
+            ("a.x3f", ImageFormat::Raw),
+            ("a.iiq", ImageFormat::Raw),
+            // Expanded Layer B ImageMagick
+            ("a.avci", ImageFormat::Avif),
+            ("a.jpt", ImageFormat::Jp2),
+            ("a.jpx", ImageFormat::Jp2),
+            ("a.jng", ImageFormat::Jng),
+            ("a.jb2", ImageFormat::Jbig2),
+            ("a.jbig2", ImageFormat::Jbig2),
+            ("a.cin", ImageFormat::Cin),
+            ("a.iff", ImageFormat::Ilbm),
+            ("a.ilbm", ImageFormat::Ilbm),
+            ("a.lbm", ImageFormat::Ilbm),
+            ("a.pct", ImageFormat::Pict),
+            ("a.pict", ImageFormat::Pict),
+            ("a.g3", ImageFormat::Fax),
+            ("a.group4", ImageFormat::Fax),
+            ("a.fax", ImageFormat::Fax),
+            ("a.otb", ImageFormat::Otb),
+            ("a.pdb", ImageFormat::Pdb),
+            ("a.xwd", ImageFormat::Xwd),
+            ("a.miff", ImageFormat::Miff),
+            ("a.viff", ImageFormat::Viff),
+            ("a.cut", ImageFormat::Cut),
+            ("a.tim", ImageFormat::Tim),
+            ("a.rla", ImageFormat::Rla),
+            ("a.palm", ImageFormat::Palm),
+            ("a.xcf", ImageFormat::Xcf),
+            ("a.psb", ImageFormat::Psb),
+            ("a.dcm", ImageFormat::Dcm),
+            ("a.dicom", ImageFormat::Dcm),
+            ("a.heif", ImageFormat::Heic),
+            ("a.hif", ImageFormat::Heic),
+            ("a.jxr", ImageFormat::Jxr),
+            ("a.wdp", ImageFormat::Jxr),
+            ("a.hdp", ImageFormat::Jxr),
         ];
 
         for (file, fmt) in expected {
@@ -815,7 +1275,45 @@ mod tests {
             assert_eq!(guess_format_from_extension(p), fmt, "wrong format for {file}");
         }
 
-        for &ext in SUPPORTED_MEDIA_EXTENSIONS {
+        // Verify SUPPORTED_IMAGE_EXTENSIONS matches supported_media_extensions()
+        let all_media = supported_media_extensions();
+        for &ext in SUPPORTED_IMAGE_EXTENSIONS {
+            let p = PathBuf::from(format!("sample.{ext}"));
+            assert!(
+                is_known_image_extension(&p),
+                "image filter extension .{ext} not mapped in guess_format_from_extension"
+            );
+            assert!(
+                all_media.contains(&ext),
+                "image filter extension .{ext} missing from supported_media_extensions()"
+            );
+        }
+
+        // Exact parity with viewer-core canonical lists & ZERO overlap with all 28 exclusions
+        assert_eq!(VIDEO_EXTENSIONS, ALL_VIDEO_EXTENSIONS);
+        assert_eq!(AUDIO_EXTENSIONS, ALL_AUDIO_EXTENSIONS);
+        assert_eq!(VIDEO_EXTENSIONS.len(), 84);
+        assert_eq!(AUDIO_EXTENSIONS.len(), 125);
+        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 28);
+
+        for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
+            let p = PathBuf::from(format!("skip.{ext}"));
+            assert!(!is_known_image_extension(&p), ".{ext} must NOT be Image");
+            assert!(
+                !SUPPORTED_IMAGE_EXTENSIONS.contains(&ext),
+                ".{ext} must NOT be in SUPPORTED_IMAGE_EXTENSIONS"
+            );
+            assert!(!is_known_media_extension(&p), ".{ext} must NOT be media");
+            assert!(
+                !all_media.contains(&ext),
+                ".{ext} must NOT be in supported_media_extensions()"
+            );
+        }
+
+        for &ext in &all_media {
+            if ext == "ts" {
+                continue; // `.ts` requires MPEG-TS sync byte sniffing
+            }
             let p = PathBuf::from(format!("sample.{ext}"));
             assert!(
                 is_known_media_extension(&p),
@@ -825,9 +1323,43 @@ mod tests {
     }
 
     #[test]
-    fn classifies_all_20_video_extensions_and_parses_timecodes() {
-        assert_eq!(VIDEO_EXTENSIONS.len(), 20);
+    fn enforces_mpeg_ts_magic_guard_and_collision_rules() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Plain UTF-8 TypeScript `.ts` MUST be skipped cleanly
+        let ts_code = dir.path().join("app.ts");
+        std::fs::write(&ts_code, b"export const answer: number = 42;\n").expect("write ts");
+        assert!(!is_accepted_media_file(&ts_code));
+
+        // Synthetic MPEG-TS `.ts` (`0x47` sync byte at 0, 188, 376) MUST be accepted as Video
+        let mpeg_ts = dir.path().join("stream.ts");
+        let mut ts_bytes = vec![0u8; 564];
+        ts_bytes[0] = 0x47;
+        ts_bytes[188] = 0x47;
+        ts_bytes[376] = 0x47;
+        std::fs::write(&mpeg_ts, &ts_bytes).expect("write mpeg-ts");
+        assert!(is_accepted_media_file(&mpeg_ts));
+
+        let filtered = expand_input_paths(&[ts_code, mpeg_ts.clone()]);
+        assert_eq!(filtered, vec![mpeg_ts.clone()]);
+        let ts_entry = TabEntry::new_media(TabId(5), mpeg_ts);
+        assert!(ts_entry.is_video());
+
+        // Strict collision rules
+        assert!(TabEntry::new_media(TabId(1), PathBuf::from("img.ppm")).meta.container_kind == ContainerKind::Image);
+        assert!(TabEntry::new_media(TabId(2), PathBuf::from("aud.mpc")).is_audio());
+        assert!(TabEntry::new_media(TabId(3), PathBuf::from("img.iff")).meta.container_kind == ContainerKind::Image);
+        assert!(TabEntry::new_media(TabId(4), PathBuf::from("img.qoi")).meta.container_kind == ContainerKind::Image);
+        assert!(TabEntry::new_media(TabId(5), PathBuf::from("aud.qoa")).is_audio());
+    }
+
+    #[test]
+    fn classifies_all_video_extensions_and_parses_timecodes() {
+        assert_eq!(VIDEO_EXTENSIONS.len(), 84);
         for &ext in VIDEO_EXTENSIONS {
+            if ext == "ts" {
+                continue; // magic-only guard tested above
+            }
             let p = PathBuf::from(format!("clip.{ext}"));
             assert!(
                 guess_video_format_from_extension(&p).is_some(),
@@ -847,5 +1379,199 @@ mod tests {
         assert_eq!(parse_timecode("45"), Some(45.0));
         assert_eq!(parse_timecode("invalid"), None);
         assert_eq!(parse_timecode("01:75:00"), None);
+    }
+
+    #[test]
+    fn classifies_all_audio_extensions_and_disambiguates_containers() {
+        assert_eq!(AUDIO_EXTENSIONS.len(), 125);
+        for &ext in AUDIO_EXTENSIONS {
+            let p = PathBuf::from(format!("track.{ext}"));
+            assert!(
+                guess_audio_format_from_extension(&p).is_some(),
+                "audio extension .{ext} not recognized"
+            );
+            assert!(is_known_media_extension(&p));
+            let entry = TabEntry::new_media(TabId(10), p);
+            assert!(entry.is_audio(), "entry for .{ext} must be Audio");
+            assert!(!entry.is_video(), "entry for .{ext} must not be Video");
+        }
+
+        // Strict container disambiguation
+        for aud in ["a.m4a", "a.opus", "a.ogg", "a.mka", "a.wma", "a.alac"] {
+            let entry = TabEntry::new_media(TabId(11), PathBuf::from(aud));
+            assert!(entry.is_audio(), "{aud} must classify as Audio");
+        }
+        for vid in ["v.mp4", "v.mkv", "v.webm", "v.ogv", "v.wmv"] {
+            let entry = TabEntry::new_media(TabId(12), PathBuf::from(vid));
+            assert!(entry.is_video(), "{vid} must classify as Video");
+            assert!(!entry.is_audio(), "{vid} must not classify as Audio");
+        }
+    }
+
+    #[test]
+    fn formats_audio_timecodes_and_matches_active_lrc_line() {
+        assert_eq!(format_audio_timecode(0.0), "00:00.00");
+        assert_eq!(format_audio_timecode(83.459), "01:23.45");
+        assert_eq!(format_audio_timecode(3665.2), "01:01:05.20");
+        assert_eq!(format_audio_timecode(-5.0), "00:00.00");
+
+        let cues = vec![
+            LrcLine {
+                time_sec: 1.5,
+                text: "Line one".into(),
+            },
+            LrcLine {
+                time_sec: 4.0,
+                text: "Line two".into(),
+            },
+            LrcLine {
+                time_sec: 9.25,
+                text: "Line three".into(),
+            },
+        ];
+        assert_eq!(active_lrc_line_index(&cues, 0.5), None);
+        assert_eq!(active_lrc_line_index(&cues, 1.48), Some(0));
+        assert_eq!(active_lrc_line_index(&cues, 3.8), Some(0));
+        assert_eq!(active_lrc_line_index(&cues, 4.0), Some(1));
+        assert_eq!(active_lrc_line_index(&cues, 12.0), Some(2));
+        assert_eq!(active_lrc_line_index(&[], 5.0), None);
+    }
+
+    #[test]
+    fn computes_audio_zoom_scroll_and_builds_spectrogram_rgba() {
+        assert_eq!(audio_view_window(1.0, 0.0), (0.0, 1.0));
+        assert_eq!(audio_view_window(4.0, 0.9), (0.75, 1.0));
+
+        let (z, s) = zoom_audio_at(1.0, 0.0, 0.5, 2.0);
+        assert!((z - 2.0).abs() < 1e-4);
+        assert!((s - 0.25).abs() < 1e-4);
+        let panned = pan_audio(z, s, 10.0);
+        assert!((panned - 0.5).abs() < 1e-4);
+
+        let mut spec = vec![0u8; viewer_core::SPECTROGRAM_SLICES * viewer_core::SPECTROGRAM_BINS];
+        // Bright peak at slice 0, highest frequency bin (top row y=0)
+        spec[viewer_core::SPECTROGRAM_BINS - 1] = 255;
+        let analysis = viewer_core::AudioAnalysis {
+            sample_rate: 48_000,
+            channels: 2,
+            duration_sec: 10.0,
+            left_peaks: vec![(0.0, 0.0); viewer_core::WAVEFORM_BUCKETS],
+            right_peaks: vec![(0.0, 0.0); viewer_core::WAVEFORM_BUCKETS],
+            mono_peaks: vec![(0.0, 0.0); viewer_core::WAVEFORM_BUCKETS],
+            spectrogram: spec,
+            peak_dbfs: -3.0,
+            rms_dbfs: -14.0,
+            integrated_lufs: -12.5,
+            dynamic_range_db: 11.0,
+            clipped_samples: 0,
+            used_ffmpeg_fallback: false,
+        };
+        let (sw, sh, rgba) = viewer_core::render_spectrogram_rgba(&analysis);
+        assert_eq!(sw, viewer_core::SPECTROGRAM_SLICES as u32);
+        assert_eq!(sh, viewer_core::SPECTROGRAM_BINS as u32);
+        assert_eq!(rgba.len(), (sw * sh * 4) as usize);
+        // Pixel (0, 0) should be hot peak (brighter than pixel (0, 127) silent)
+        assert!(rgba[0] > 230 && rgba[3] == 255);
+        let bot = ((sh - 1) * sw * 4) as usize;
+        assert!(rgba[bot] < 40 && rgba[bot + 3] == 255);
+    }
+
+    #[test]
+    fn formats_audio_tech_pill_omitting_missing_fields() {
+        let entry = TabEntry::new_media(TabId(1), PathBuf::from("master.flac"));
+        let meta = AudioMetadata {
+            container: "FLAC".into(),
+            sample_rate: 96_000,
+            bit_depth: 24,
+            channels: 2,
+            bitrate_kbps: 1411,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_audio_tech_pill(&entry, Some(&meta)),
+            "FLAC \u{2022} 24-bit / 96 kHz \u{2022} Stereo \u{2022} 1,411 kbps"
+        );
+        assert_eq!(format_audio_tech_pill(&entry, None), "FLAC");
+    }
+
+    #[test]
+    fn audio_plot_layout_gutters_never_overlap_and_split_shares_x_range() {
+        for &(w, h) in &[(640.0_f32, 240.0_f32), (1280.0, 320.0), (1920.0, 480.0)] {
+            let top = compute_audio_plot_layout(iced::Size::new(w, h * 0.5));
+            let bot = compute_audio_plot_layout(iced::Size::new(w, h * 0.5));
+            assert_eq!(top.left_gutter.width, AUDIO_GUTTER_LEFT_W);
+            assert_eq!(top.right_gutter.width, AUDIO_GUTTER_RIGHT_W);
+            assert_eq!(top.bottom_gutter.height, AUDIO_GUTTER_BOTTOM_H);
+            // Zero horizontal overlap
+            assert!(top.left_gutter.x + top.left_gutter.width <= top.plot_rect.x + 0.001);
+            assert!(top.plot_rect.x + top.plot_rect.width <= top.right_gutter.x + 0.001);
+            // Zero vertical overlap
+            assert!(top.plot_rect.y + top.plot_rect.height <= top.bottom_gutter.y + 0.001);
+            // Split mode top and bottom share pixel-exact X bounds
+            assert_eq!(top.plot_rect.x, bot.plot_rect.x);
+            assert_eq!(top.plot_rect.width, bot.plot_rect.width);
+        }
+    }
+
+    #[test]
+    fn slices_spectrogram_rgba_columns_for_zoom_and_pan() {
+        let w = 8u32;
+        let h = 4u32;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i] = x as u8;
+                buf[i + 1] = y as u8;
+                buf[i + 2] = 0;
+                buf[i + 3] = 255;
+            }
+        }
+        let (s0, e0, sw0, sh0, full) = slice_spectrogram_rgba(&buf, w, h, 1.0, 0.0);
+        assert_eq!((s0, e0, sw0, sh0), (0, 8, 8, 4));
+        assert_eq!(full.len(), buf.len());
+
+        // 2x zoom scrolled to 0.25 -> columns 2..6
+        let (s1, e1, sw1, sh1, cropped) = slice_spectrogram_rgba(&buf, w, h, 2.0, 0.25);
+        assert_eq!((s1, e1, sw1, sh1), (2, 6, 4, 4));
+        assert_eq!(cropped.len(), (4 * 4 * 4));
+        // Top-left pixel of slice must be source col 2, row 0
+        assert_eq!(&cropped[0..4], &[2, 0, 0, 255]);
+        // Bottom-right pixel of slice must be source col 5, row 3
+        let last = ((3 * 4 + 3) * 4) as usize;
+        assert_eq!(&cropped[last..last + 4], &[5, 3, 0, 255]);
+    }
+
+    #[test]
+    fn filters_sidecar_and_unsupported_files_from_folder_and_batch_inputs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let valid_files = ["song.flac", "clip.mp4", "art.png"];
+        let sidecars = [
+            "song.lrc", "clip.srt", "clip.ass", "clip.ssa", "clip.vtt", "clip.sub", "clip.sup",
+            "readme.txt", "notes.md", "album.nfo", "config.ini", "Thumbs.db",
+        ];
+        let mut inputs = Vec::new();
+        for name in valid_files.iter().chain(sidecars.iter()) {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"test").expect("write");
+            inputs.push(p);
+        }
+
+        // Batch file drop filters out all sidecars/unsupported extensions
+        let batch = expand_input_paths(&inputs);
+        let batch_names: Vec<String> = batch
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(batch_names.len(), 3);
+        for v in valid_files {
+            assert!(batch_names.contains(&v.to_string()), "missing {v}");
+        }
+
+        // Folder scan filters out all sidecars/unsupported extensions
+        let folder = expand_input_paths(&[dir.path().to_path_buf()]);
+        assert_eq!(folder.len(), 3);
+        assert!(is_lyrics_extension(Path::new("track.LRC")));
+        assert!(!is_lyrics_extension(Path::new("track.srt")));
     }
 }

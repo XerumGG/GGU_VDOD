@@ -70,6 +70,15 @@ pub fn decode_bytes(
     let format = sniff.format;
 
     if format == ImageFormat::Unknown {
+        // Non-MPEG-TS `.ts` files (e.g. TypeScript) and excluded extensions must never fall back to `magick`.
+        if let Some(ext) = sniff.declared_extension.as_deref() {
+            if ext == "ts" || crate::sniff::EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
+                return Err(ViewerError::UnsupportedFormat(
+                    path.map(|p| p.display().to_string())
+                        .unwrap_or_else(|| format!("excluded format .{ext}")),
+                ));
+            }
+        }
         if let Some(p) = path {
             if options.magick_path.is_some() || magick_fallback::discover_magick_path().is_some() {
                 return magick_fallback::decode_with_magick(p, format, options);
@@ -160,9 +169,25 @@ pub fn decode_bytes(
         | ImageFormat::Raf
         | ImageFormat::Orf
         | ImageFormat::Rw2
+        | ImageFormat::Raw
         | ImageFormat::Avif
         | ImageFormat::Heic
         | ImageFormat::Jp2
+        | ImageFormat::Jng
+        | ImageFormat::Jbig2
+        | ImageFormat::Cin
+        | ImageFormat::Ilbm
+        | ImageFormat::Pict
+        | ImageFormat::Fax
+        | ImageFormat::Otb
+        | ImageFormat::Pdb
+        | ImageFormat::Xwd
+        | ImageFormat::Miff
+        | ImageFormat::Viff
+        | ImageFormat::Cut
+        | ImageFormat::Tim
+        | ImageFormat::Rla
+        | ImageFormat::Palm
         | ImageFormat::Wmf
         | ImageFormat::Emf
         | ImageFormat::Eps

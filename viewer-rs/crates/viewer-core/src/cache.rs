@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::buffer::DecodedImage;
 use crate::decoders::{decode_file, DecodeOptions};
 use crate::error::ViewerError;
+use crate::audio::AudioTabState;
 use crate::ops::TransformState;
-use crate::sniff::{ContainerKind, ImageFormat, VideoFormat};
+use crate::sniff::{AudioFormat, ContainerKind, ImageFormat, VideoFormat};
 use crate::video::VideoTabState;
 
 /// Default decoded-image LRU memory budget: 512 MiB.
@@ -53,7 +54,7 @@ pub enum BackdropMode {
     SolidGray,
 }
 
-/// Lightweight per-tab metadata (~220 bytes) allowing 1,000+ open tabs with negligible RAM.
+/// Lightweight per-tab metadata (~240 bytes) allowing 1,000+ open tabs with negligible RAM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabMeta {
     pub id: TabId,
@@ -62,6 +63,7 @@ pub struct TabMeta {
     pub container_kind: ContainerKind,
     pub format: ImageFormat,
     pub video_format: Option<VideoFormat>,
+    pub audio_format: Option<AudioFormat>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub channel: ChannelMode,
@@ -76,6 +78,8 @@ pub struct TabMeta {
     pub transform: TransformState,
     /// Boxed video state (only allocated for Video tabs — 8 bytes inline on `TabMeta`).
     pub video: Option<Box<VideoTabState>>,
+    /// Boxed audio state (only allocated for Audio tabs — 8 bytes inline on `TabMeta`).
+    pub audio: Option<Box<AudioTabState>>,
 }
 
 impl TabMeta {
@@ -92,6 +96,7 @@ impl TabMeta {
             container_kind: ContainerKind::Image,
             format,
             video_format: None,
+            audio_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -105,6 +110,7 @@ impl TabMeta {
             pixel_art_lock: false,
             transform: TransformState::default(),
             video: None,
+            audio: None,
         }
     }
 
@@ -121,6 +127,7 @@ impl TabMeta {
             container_kind: ContainerKind::Video,
             format: ImageFormat::Unknown,
             video_format: Some(video_format),
+            audio_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -134,11 +141,47 @@ impl TabMeta {
             pixel_art_lock: false,
             transform: TransformState::default(),
             video: Some(Box::new(VideoTabState::default())),
+            audio: None,
+        }
+    }
+
+    pub fn new_audio(id: TabId, path: PathBuf, audio_format: AudioFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Audio,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: Some(audio_format),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidBlack,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: Some(Box::new(AudioTabState::default())),
         }
     }
 
     pub fn is_video(&self) -> bool {
         self.container_kind == ContainerKind::Video
+    }
+
+    pub fn is_audio(&self) -> bool {
+        self.container_kind == ContainerKind::Audio
     }
 
     pub fn video_state(&self) -> Option<&VideoTabState> {
@@ -148,6 +191,15 @@ impl TabMeta {
     pub fn video_state_mut(&mut self) -> &mut VideoTabState {
         self.video
             .get_or_insert_with(|| Box::new(VideoTabState::default()))
+    }
+
+    pub fn audio_state(&self) -> Option<&AudioTabState> {
+        self.audio.as_deref()
+    }
+
+    pub fn audio_state_mut(&mut self) -> &mut AudioTabState {
+        self.audio
+            .get_or_insert_with(|| Box::new(AudioTabState::default()))
     }
 }
 

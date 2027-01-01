@@ -2,13 +2,13 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, pick_list, row, slider, text, Space};
 use iced::{Background, Border, Element, Length, Padding, Shadow};
 use viewer_core::{
-    BackdropMode, ChannelMode, CropRect, DecodedImage, DeinterlaceMode, PixelBuffer, TonemapMode,
-    VideoAspectMode, VideoTabState,
+    AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode, CropRect,
+    DecodedImage, DeinterlaceMode, PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
-use crate::message::{CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
+use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::TabEntry;
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::native_menu::VideoMenuKind;
@@ -701,6 +701,176 @@ pub fn view_video_context_bar<'a>(
     .into()
 }
 
+/// Exclusive `(effects_active, inspector_active)` highlight state for Audio drawers.
+pub fn audio_drawer_highlights(inspector_open: bool, tab: AudioDrawerTab) -> (bool, bool) {
+    if !inspector_open {
+        (false, false)
+    } else if tab == AudioDrawerTab::EqLoudness {
+        (true, false)
+    } else {
+        (false, true)
+    }
+}
+
+/// Morphing 36px Audio Context Bar (`View`, `Channels`, `Speed`, `A-B Loop`, `Effects`,
+/// `Inspector`, optional `Open in Converter`) with full Arabic RTL mirroring.
+#[allow(clippy::too_many_arguments)]
+pub fn view_audio_context_bar<'a>(
+    astate: &'a AudioTabState,
+    inspector_open: bool,
+    audio_drawer_tab: AudioDrawerTab,
+    ameba_ipc_active: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let view_group = row![
+        pill_btn(
+            Some(icons::WAVEFORM),
+            i18n.t("audio_view_waveform"),
+            astate.view_mode == AudioViewMode::Waveform,
+            theme,
+            Message::AudioSetViewMode(AudioViewMode::Waveform),
+        ),
+        pill_btn(
+            Some(icons::SPECTROGRAM),
+            i18n.t("audio_view_spectrogram"),
+            astate.view_mode == AudioViewMode::Spectrogram,
+            theme,
+            Message::AudioSetViewMode(AudioViewMode::Spectrogram),
+        ),
+        pill_btn(
+            Some(icons::SPLIT_VIEW),
+            i18n.t("audio_view_split"),
+            astate.view_mode == AudioViewMode::Split,
+            theme,
+            Message::AudioSetViewMode(AudioViewMode::Split),
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let channel_group = row![
+        pill_btn(
+            None,
+            i18n.t("audio_ch_stereo"),
+            astate.channel_mode == AudioChannelMode::Stereo,
+            theme,
+            Message::AudioSetChannelMode(AudioChannelMode::Stereo),
+        ),
+        pill_btn(
+            None,
+            i18n.t("audio_ch_mono"),
+            astate.channel_mode == AudioChannelMode::Mono,
+            theme,
+            Message::AudioSetChannelMode(AudioChannelMode::Mono),
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let speed_label = if (astate.speed - astate.speed.round()).abs() < 0.01 {
+        format!("{}x", astate.speed.round() as u32)
+    } else {
+        let num = format!("{:.2}", astate.speed);
+        let trimmed = num.trim_end_matches('0').trim_end_matches('.');
+        format!("{trimmed}x")
+    };
+    let speed_btn = pill_btn_owned(
+        Some(icons::SPEED),
+        speed_label,
+        (astate.speed - 1.0).abs() >= 0.01,
+        theme,
+        Message::AudioOpenSpeedMenu,
+    );
+
+    let ab_label = match (astate.ab_a, astate.ab_b) {
+        (None, _) => i18n.t("video_ab_set_a"),
+        (Some(_), None) => i18n.t("video_ab_set_b"),
+        (Some(_), Some(_)) => i18n.t("video_ab_clear"),
+    };
+    let ab_btn = pill_btn(
+        Some(icons::LOOP_ICON),
+        ab_label,
+        astate.ab_a.is_some(),
+        theme,
+        Message::AudioToggleAbLoop,
+    );
+
+    let (effects_active, inspector_active) =
+        audio_drawer_highlights(inspector_open, audio_drawer_tab);
+
+    let mut right_items: Vec<Element<'a, Message>> = vec![
+        pill_btn(
+            Some(icons::SLIDERS),
+            i18n.t("video_effects"),
+            effects_active,
+            theme,
+            Message::AudioOpenEffectsDrawer,
+        ),
+        pill_btn(
+            Some(icons::INSPECTOR),
+            i18n.t("inspector"),
+            inspector_active,
+            theme,
+            Message::AudioOpenInspectorDrawer,
+        ),
+    ];
+    if ameba_ipc_active {
+        right_items.push(pill_btn(
+            Some(icons::CONVERTER),
+            i18n.t("open_in_converter"),
+            false,
+            theme,
+            Message::OpenInConverter,
+        ));
+    }
+    let right_group = row(right_items).spacing(3).align_y(Vertical::Center);
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            right_group.into(),
+            Space::with_width(Length::Fill).into(),
+            ab_btn,
+            speed_btn,
+            v_sep(theme),
+            channel_group.into(),
+            v_sep(theme),
+            view_group.into(),
+        ]
+    } else {
+        vec![
+            view_group.into(),
+            v_sep(theme),
+            channel_group.into(),
+            v_sep(theme),
+            speed_btn,
+            ab_btn,
+            Space::with_width(Length::Fill).into(),
+            right_group.into(),
+        ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 fn pill_btn_owned<'a>(
     svg_bytes: Option<&'static [u8]>,
     label: String,
@@ -915,4 +1085,33 @@ fn v_sep<'a>(theme: ViewerTheme) -> Element<'a, Message> {
             ..Default::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_drawer_effects_and_inspector_highlights_are_mutually_exclusive() {
+        assert_eq!(
+            audio_drawer_highlights(false, AudioDrawerTab::EqLoudness),
+            (false, false)
+        );
+        assert_eq!(
+            audio_drawer_highlights(false, AudioDrawerTab::InfoTags),
+            (false, false)
+        );
+        assert_eq!(
+            audio_drawer_highlights(true, AudioDrawerTab::EqLoudness),
+            (true, false)
+        );
+        assert_eq!(
+            audio_drawer_highlights(true, AudioDrawerTab::InfoTags),
+            (false, true)
+        );
+        assert_eq!(
+            audio_drawer_highlights(true, AudioDrawerTab::LyricsCues),
+            (false, true)
+        );
+    }
 }

@@ -21,6 +21,8 @@ pub struct IpcMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpv_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffmpeg_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ameba_ipc: Option<String>,
 }
 
@@ -46,6 +48,10 @@ impl IpcMessage {
                 .mpv_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            ffmpeg_path: cli
+                .ffmpeg_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             ameba_ipc: cli.ameba_ipc.clone(),
         }
     }
@@ -58,6 +64,7 @@ impl IpcMessage {
             locale: None,
             magick_path: None,
             mpv_path: None,
+            ffmpeg_path: None,
             ameba_ipc: None,
         }
     }
@@ -313,6 +320,7 @@ mod tests {
             locale: Some("ar".to_string()),
             magick_path: Some(PathBuf::from("C:\\magick.exe")),
             mpv_path: Some(PathBuf::from("C:\\libmpv-2.dll")),
+            ffmpeg_path: Some(PathBuf::from("C:\\ffmpeg.exe")),
             ameba_ipc: Some(r"\\.\pipe\ameba_main".to_string()),
             paths: vec![PathBuf::from("a.png"), PathBuf::from("b.exr")],
         };
@@ -352,6 +360,7 @@ mod tests {
             locale: Some("ar".to_string()),
             magick_path: None,
             mpv_path: Some("C:\\samples\\libmpv-2.dll".to_string()),
+            ffmpeg_path: Some("C:\\samples\\ffmpeg.exe".to_string()),
             ameba_ipc: Some(r"\\.\pipe\ameba_parent".to_string()),
         };
 

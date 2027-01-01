@@ -4,15 +4,17 @@ use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, column, container, row, scrollable, slider, text, text_input, Canvas, Space};
 use iced::{Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 use viewer_core::{
-    AudioEqPreset, DeinterlaceMode, Histogram, PixelSample, VideoAspectMode, VideoMediaInfo,
-    VideoTabState, AUDIO_EQ_FREQUENCIES,
+    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DeinterlaceMode, Histogram,
+    PixelSample, VideoAspectMode, VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
-use crate::message::{Message, VideoDrawerTab};
+use crate::message::{AudioDrawerTab, Message, VideoDrawerTab};
 use crate::state::{
-    format_bitrate, format_file_size, format_timecode, format_unix_timestamp, Sha256State, TabEntry,
+    active_lrc_line_index, format_audio_kbps, format_audio_sample_rate, format_audio_timecode,
+    format_bitrate, format_file_size, format_timecode, format_unix_timestamp, Sha256State,
+    TabEntry,
 };
 use crate::theme::{format_rgb_hex, rgb8, ui_text, with_alpha, ViewerTheme};
 
@@ -1295,6 +1297,586 @@ fn view_video_chapters_sections<'a>(
                         .padding(4)
                         .style(move |_t, status| theme.icon_button_style(false, true, status))
                         .on_press(Message::VideoDeleteBookmark(idx)),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center)
+                .into(),
+            );
+        }
+    }
+    sections.push(section_card(
+        i18n.t("video_section_bookmarks"),
+        bm_rows,
+        theme,
+    ));
+
+    sections
+}
+
+/// 3-tab Audio Right Drawer (`Info & Tags` | `EQ & Loudness` | `Lyrics & Cues`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_audio_drawer<'a>(
+    entry: &'a TabEntry,
+    astate: &'a AudioTabState,
+    meta: Option<&'a AudioMetadata>,
+    analysis: Option<&'a AudioAnalysis>,
+    active_tab: AudioDrawerTab,
+    tag_search: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = match active_tab {
+        AudioDrawerTab::InfoTags => icons::MUSIC,
+        AudioDrawerTab::EqLoudness => icons::SLIDERS,
+        AudioDrawerTab::LyricsCues => icons::LYRICS,
+    };
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("audio_tab_info_tags"),
+            active_tab == AudioDrawerTab::InfoTags,
+            theme,
+            Message::AudioSelectDrawerTab(AudioDrawerTab::InfoTags),
+        ),
+        drawer_tab_btn(
+            i18n.t("audio_tab_eq_loudness"),
+            active_tab == AudioDrawerTab::EqLoudness,
+            theme,
+            Message::AudioSelectDrawerTab(AudioDrawerTab::EqLoudness),
+        ),
+        drawer_tab_btn(
+            i18n.t("audio_tab_lyrics_cues"),
+            active_tab == AudioDrawerTab::LyricsCues,
+            theme,
+            Message::AudioSelectDrawerTab(AudioDrawerTab::LyricsCues),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match active_tab {
+        AudioDrawerTab::InfoTags => view_audio_info_tags_sections(entry, meta, tag_search, theme, i18n),
+        AudioDrawerTab::EqLoudness => {
+            view_audio_eq_loudness_sections(astate, analysis, theme, i18n)
+        }
+        AudioDrawerTab::LyricsCues => view_audio_lyrics_cues_sections(astate, meta, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_audio_info_tags_sections<'a>(
+    entry: &'a TabEntry,
+    meta: Option<&'a AudioMetadata>,
+    tag_search: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+    let mut spec_rows: Vec<Element<'a, Message>> = Vec::new();
+
+    if let Some(m) = meta {
+        let container_val = if m.container.is_empty() {
+            entry.ext_badge()
+        } else {
+            m.container.clone()
+        };
+        spec_rows.push(kv_row(i18n.t("video_label_container"), container_val, theme));
+        if !m.codec.is_empty() {
+            spec_rows.push(kv_row(i18n.t("video_label_codec"), m.codec.clone(), theme));
+        }
+        let sr = format_audio_sample_rate(m.sample_rate);
+        if !sr.is_empty() {
+            spec_rows.push(kv_row(i18n.t("audio_label_sample_rate"), sr, theme));
+        }
+        if m.bit_depth > 0 {
+            spec_rows.push(kv_row(
+                i18n.t("label_bit_depth"),
+                format!("{}-bit", m.bit_depth),
+                theme,
+            ));
+        }
+        if m.channels > 0 {
+            let ch_lbl = match m.channels {
+                1 => i18n.t("audio_ch_mono").to_string(),
+                2 => i18n.t("audio_ch_stereo").to_string(),
+                n => format!("{n} ch"),
+            };
+            spec_rows.push(kv_row(i18n.t("audio_label_channels"), ch_lbl, theme));
+        }
+        let br = format_audio_kbps(m.bitrate_kbps);
+        if !br.is_empty() {
+            spec_rows.push(kv_row(i18n.t("video_label_bitrate"), br, theme));
+        }
+        if m.duration_sec > 0.0 {
+            spec_rows.push(kv_row(
+                i18n.t("audio_label_duration"),
+                format_audio_timecode(m.duration_sec),
+                theme,
+            ));
+        }
+        if let Some((cw, ch)) = m.cover_art_dims {
+            spec_rows.push(kv_row(
+                i18n.t("audio_label_cover_art"),
+                format!("{cw} x {ch}"),
+                theme,
+            ));
+        }
+    } else {
+        spec_rows.push(kv_row(
+            i18n.t("video_label_container"),
+            entry.ext_badge(),
+            theme,
+        ));
+    }
+    sections.push(section_card(i18n.t("video_section_stream"), spec_rows, theme));
+
+    // Searchable click-to-copy tags card (deduplicated against canonical named fields)
+    let mut tag_rows: Vec<Element<'a, Message>> = Vec::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::<String>::new();
+    if let Some(m) = meta {
+        let mut push_opt = |k: &str, v: &Option<String>| {
+            if let Some(val) = v.as_deref().filter(|s| !s.trim().is_empty()) {
+                seen_keys.insert(k.to_ascii_lowercase());
+                pairs.push((k.to_string(), val.to_string()));
+            }
+        };
+        push_opt("Title", &m.title);
+        push_opt("Artist", &m.artist);
+        push_opt("Album", &m.album);
+        push_opt("Album Artist", &m.album_artist);
+        push_opt("Genre", &m.genre);
+        push_opt("Composer", &m.composer);
+        push_opt("BPM", &m.bpm);
+        push_opt("Key", &m.key);
+        push_opt("ReplayGain", &m.replay_gain);
+        push_opt("Comment", &m.comment);
+        drop(push_opt);
+        if let Some(tr) = m.track_number {
+            seen_keys.insert("track".to_string());
+            pairs.push(("Track".to_string(), tr.to_string()));
+        }
+        if let Some(yr) = m.year {
+            seen_keys.insert("year".to_string());
+            pairs.push(("Year".to_string(), yr.to_string()));
+        }
+        for (ek, ev) in &m.extra_tags {
+            let kt = ek.trim();
+            let vt = ev.trim();
+            if kt.is_empty() || vt.is_empty() {
+                continue;
+            }
+            let norm = kt.to_ascii_lowercase();
+            // Guard against canonical alias duplication even if also present in extra_tags
+            let canonical_alias = match norm.as_str() {
+                "tracktitle" | "title" => "title",
+                "trackartist" | "artist" => "artist",
+                "albumtitle" | "album" => "album",
+                "albumartist" | "album artist" => "album artist",
+                "recordingdate" | "year" | "date" => "year",
+                "tracknumber" | "track" => "track",
+                "genre" => "genre",
+                "composer" => "composer",
+                "bpm" | "integerbpm" => "bpm",
+                "initialkey" | "key" => "key",
+                "comment" => "comment",
+                other => other,
+            };
+            if seen_keys.insert(canonical_alias.to_string()) {
+                pairs.push((kt.to_string(), vt.to_string()));
+            }
+        }
+    }
+
+    if pairs.is_empty() {
+        tag_rows.push(
+            ui_text(i18n.t("audio_no_tags"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        tag_rows.push(
+            text_input(i18n.t("metadata_search"), tag_search)
+                .on_input(Message::AudioTagSearchChanged)
+                .padding([4, 8])
+                .size(11)
+                .style(move |_t, status| theme.text_input_style(status))
+                .into(),
+        );
+        let q = tag_search.trim().to_ascii_lowercase();
+        let mut shown = 0usize;
+        for (k, v) in pairs {
+            if !q.is_empty()
+                && !k.to_ascii_lowercase().contains(&q)
+                && !v.to_ascii_lowercase().contains(&q)
+            {
+                continue;
+            }
+            let copy_val = v.clone();
+            let item = button(
+                column![
+                    ui_text(k).size(10).color(theme.text_muted),
+                    ui_text(v).size(11).color(theme.text_primary),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::CopyText(copy_val));
+            tag_rows.push(item.into());
+            shown += 1;
+            if shown >= 48 {
+                break;
+            }
+        }
+    }
+    sections.push(section_card(i18n.t("audio_section_tags"), tag_rows, theme));
+
+    sections.push(view_sha256_section(entry, theme, i18n));
+    sections
+}
+
+fn view_audio_eq_loudness_sections<'a>(
+    astate: &'a AudioTabState,
+    analysis: Option<&'a AudioAnalysis>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Loudness Analysis Card
+    let mut loud_rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(an) = analysis {
+        loud_rows.push(kv_row(
+            i18n.t("audio_label_lufs"),
+            format!("{:.1} LUFS", an.integrated_lufs),
+            theme,
+        ));
+        loud_rows.push(kv_row(
+            i18n.t("audio_label_peak"),
+            format!("{:.1} dBFS", an.peak_dbfs),
+            theme,
+        ));
+        loud_rows.push(kv_row(
+            i18n.t("audio_label_rms"),
+            format!("{:.1} dBFS", an.rms_dbfs),
+            theme,
+        ));
+        loud_rows.push(kv_row(
+            i18n.t("audio_label_dr"),
+            format!("{:.1} dB", an.dynamic_range_db),
+            theme,
+        ));
+
+        let clip_color = if an.clipped_samples > 0 {
+            theme.danger
+        } else {
+            theme.text_primary
+        };
+        loud_rows.push(
+            row![
+                ui_text(i18n.t("audio_label_clipped"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .width(Length::FillPortion(2)),
+                ui_text(format!("{}", an.clipped_samples))
+                    .size(11)
+                    .color(clip_color)
+                    .width(Length::FillPortion(3)),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+        if an.used_ffmpeg_fallback {
+            loud_rows.push(badge("FFmpeg".to_string(), theme.accent, theme));
+        }
+    } else {
+        loud_rows.push(
+            ui_text(i18n.t("audio_waveform_unavailable"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+    sections.push(section_card(i18n.t("audio_section_loudness"), loud_rows, theme));
+
+    // 2. 10-Band Audio Equalizer + 6 Presets + Pitch-Preserve
+    let preset_row_1 = row![
+        small_pill(
+            i18n.t("video_preset_flat"),
+            astate.audio_eq_bands == AudioEqPreset::Flat.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::Flat),
+        ),
+        small_pill(
+            i18n.t("video_preset_bass"),
+            astate.audio_eq_bands == AudioEqPreset::BassBoost.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::BassBoost),
+        ),
+        small_pill(
+            i18n.t("video_preset_vocal"),
+            astate.audio_eq_bands == AudioEqPreset::Vocal.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::Vocal),
+        ),
+    ]
+    .spacing(3);
+
+    let preset_row_2 = row![
+        small_pill(
+            i18n.t("video_preset_cinema"),
+            astate.audio_eq_bands == AudioEqPreset::Cinema.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::Cinema),
+        ),
+        small_pill(
+            i18n.t("video_preset_headphones"),
+            astate.audio_eq_bands == AudioEqPreset::Headphones.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::Headphones),
+        ),
+        small_pill(
+            i18n.t("video_preset_rock"),
+            astate.audio_eq_bands == AudioEqPreset::Rock.bands(),
+            theme,
+            Message::AudioApplyEqPreset(AudioEqPreset::Rock),
+        ),
+    ]
+    .spacing(3);
+
+    let mut eq10_rows: Vec<Element<'a, Message>> = vec![preset_row_1.into(), preset_row_2.into()];
+    for (idx, &freq) in AUDIO_EQ_FREQUENCIES.iter().enumerate() {
+        let freq_lbl = if freq >= 1000 {
+            format!("{}kHz", freq / 1000)
+        } else {
+            format!("{freq}Hz")
+        };
+        let gain = astate.audio_eq_bands[idx];
+        eq10_rows.push(
+            row![
+                ui_text(freq_lbl)
+                    .size(10)
+                    .color(theme.text_muted)
+                    .width(Length::Fixed(38.0)),
+                slider(-12.0_f32..=12.0_f32, gain, move |v| {
+                    Message::AudioSetEqBand(idx, v)
+                })
+                .step(0.5_f32)
+                .width(Length::Fill),
+                ui_text(format!("{gain:+.1}"))
+                    .size(10)
+                    .color(if gain.abs() >= 0.05 {
+                        theme.accent
+                    } else {
+                        theme.text_muted
+                    })
+                    .width(Length::Fixed(34.0)),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    }
+
+    eq10_rows.push(
+        button(
+            row![
+                ui_text(i18n.t("video_pitch_preserve"))
+                    .size(11)
+                    .color(if astate.pitch_preserve {
+                        theme.accent
+                    } else {
+                        theme.text_primary
+                    })
+                    .width(Length::Fill),
+                ui_text(if astate.pitch_preserve {
+                    i18n.t("video_deint_on")
+                } else {
+                    i18n.t("video_deint_off")
+                })
+                .size(11)
+                .color(if astate.pitch_preserve {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                }),
+            ]
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(move |_t, status| theme.icon_button_style(astate.pitch_preserve, false, status))
+        .on_press(Message::AudioTogglePitchPreserve)
+        .into(),
+    );
+
+    sections.push(section_card(
+        i18n.t("video_section_audio_eq"),
+        eq10_rows,
+        theme,
+    ));
+
+    sections
+}
+
+fn view_audio_lyrics_cues_sections<'a>(
+    astate: &'a AudioTabState,
+    meta: Option<&'a AudioMetadata>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Synced LRC / embedded lyrics viewer
+    let mut lyric_rows: Vec<Element<'a, Message>> = Vec::new();
+    let synced = meta.map(|m| m.synced_lyrics.as_slice()).unwrap_or(&[]);
+    if !synced.is_empty() {
+        let active_idx = active_lrc_line_index(synced, astate.position_sec);
+        for (idx, cue) in synced.iter().enumerate() {
+            let is_active = active_idx == Some(idx);
+            let ts = cue.time_sec;
+            let text_line = if cue.text.is_empty() {
+                "..."
+            } else {
+                cue.text.as_str()
+            };
+            lyric_rows.push(
+                button(
+                    row![
+                        ui_text(format_audio_timecode(ts))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(if is_active {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            }),
+                        ui_text(text_line)
+                            .size(11)
+                            .color(if is_active {
+                                theme.text_primary
+                            } else {
+                                theme.text_muted
+                            })
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 6])
+                .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+                .on_press(Message::AudioSeekAbsolute(ts))
+                .into(),
+            );
+        }
+    } else if let Some(plain) = meta
+        .and_then(|m| m.embedded_lyrics.as_deref())
+        .filter(|s| !s.trim().is_empty())
+    {
+        lyric_rows.push(ui_text(plain).size(11).color(theme.text_primary).into());
+    } else {
+        lyric_rows.push(
+            ui_text(i18n.t("audio_no_lyrics"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+    sections.push(section_card(i18n.t("audio_section_lyrics"), lyric_rows, theme));
+
+    // 2. Bookmarks
+    let mut bm_rows: Vec<Element<'a, Message>> = vec![button(
+        row![
+            icons::icon(icons::BOOKMARK, 12.0, rgb8(255, 255, 255)),
+            ui_text(format!(
+                "{} ({})",
+                i18n.t("video_add_bookmark"),
+                format_audio_timecode(astate.position_sec)
+            ))
+            .size(11),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([5, 8])
+    .style(move |_t, status| theme.primary_button_style(status))
+    .on_press(Message::AudioAddBookmark)
+    .into()];
+
+    if astate.bookmarks.is_empty() {
+        bm_rows.push(
+            ui_text(i18n.t("video_no_bookmarks"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for (idx, (ts, label)) in astate.bookmarks.iter().enumerate() {
+            let seek_ts = *ts;
+            bm_rows.push(
+                row![
+                    button(
+                        row![
+                            ui_text(format_audio_timecode(seek_ts))
+                                .size(10)
+                                .wrapping(text::Wrapping::None)
+                                .color(theme.accent),
+                            ui_text(label)
+                                .size(11)
+                                .color(theme.text_primary)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(move |_t, status| theme.icon_button_style(false, false, status))
+                    .on_press(Message::AudioSeekAbsolute(seek_ts)),
+                    button(icons::icon(icons::TRASH, 12.0, theme.text_muted))
+                        .padding(4)
+                        .style(move |_t, status| theme.icon_button_style(false, true, status))
+                        .on_press(Message::AudioDeleteBookmark(idx)),
                 ]
                 .spacing(4)
                 .align_y(Vertical::Center)

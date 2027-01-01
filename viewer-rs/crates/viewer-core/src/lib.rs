@@ -5,6 +5,7 @@
 //! ZERO UI or windowing imports — strictly pure Rust core logic with Windows `WinError 32`
 //! file-handle safety (every disk read opens, reads, and immediately drops the file handle).
 
+pub mod audio;
 pub mod buffer;
 pub mod cache;
 pub mod decoders;
@@ -14,15 +15,23 @@ pub mod ops;
 pub mod sniff;
 pub mod video;
 
+pub use audio::{
+    analyze_audio_file, deduplicate_and_format_tags, discover_ffmpeg_path,
+    discover_ffmpeg_path_in, format_tag_key, parse_lrc, read_audio_metadata,
+    render_spectrogram_rgba, slice_spectrogram_rgba, spectrogram_palette_rgba, AudioAnalysis,
+    AudioAnalysisCache, AudioAnalysisEvent, AudioAnalysisScheduler, AudioChannelMode,
+    AudioMetadata, AudioTabState, AudioViewMode, LrcLine, DEFAULT_AUDIO_ANALYSIS_CACHE_BYTES,
+    SPECTROGRAM_BINS, SPECTROGRAM_SLICES, WAVEFORM_BUCKETS,
+};
 pub use buffer::{DecodedImage, FrameData, PageMeta, PixelBuffer, PixelSample};
 pub use cache::{
     BackdropMode, ChannelMode, DecodeEvent, DecodeScheduler, DecodedImageCache, TabId, TabMeta,
     TonemapMode, DEFAULT_CACHE_BUDGET_BYTES,
 };
 pub use decoders::{
-    decode_bytes, decode_file, magick_fallback::discover_magick_path,
-    magick_fallback::discover_magick_path_in, DecodeOptions, DEFAULT_MAGICK_MAX_STDOUT_BYTES,
-    DEFAULT_MAGICK_TIMEOUT_MS,
+    decode_bytes, decode_file, magick_fallback::build_magick_args,
+    magick_fallback::discover_magick_path, magick_fallback::discover_magick_path_in, DecodeOptions,
+    DEFAULT_MAGICK_MAX_STDOUT_BYTES, DEFAULT_MAGICK_TIMEOUT_MS,
 };
 pub use error::{Result, ViewerError};
 pub use inspect::{
@@ -33,8 +42,9 @@ pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
 pub use sniff::{
-    sniff_bytes, sniff_file, ContainerKind, ImageFormat, SniffResult, VideoFormat,
-    SNIFF_HEADER_BYTES,
+    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, ContainerKind, ImageFormat,
+    SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
 };
 pub use video::{
     build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,

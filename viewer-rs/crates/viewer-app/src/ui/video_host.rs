@@ -440,6 +440,12 @@ mod tests {
     fn video_host_stays_visible_with_live_side_panels_and_hides_only_on_non_video_or_error() {
         assert!(should_show_video_host(true, true, false, false));
         assert!(!should_show_video_host(false, true, false, false));
+        let audio_entry = crate::state::TabEntry::new_media(
+            viewer_core::TabId(99),
+            PathBuf::from("master.flac"),
+        );
+        assert!(audio_entry.is_audio());
+        assert!(!should_show_video_host(audio_entry.is_video(), true, false, false));
         assert!(!should_show_video_host(true, false, false, false));
         assert!(!should_show_video_host(true, true, true, false));
         assert!(!should_show_video_host(true, true, false, true));
