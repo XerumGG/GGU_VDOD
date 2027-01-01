@@ -1,12 +1,16 @@
 pub mod anim;
+pub mod audit;
+pub mod external;
 pub mod fbx_loader;
 pub mod gltf_loader;
+pub mod ibl;
 pub mod mesh_loaders;
+pub mod raycast;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
@@ -17,6 +21,18 @@ use crate::error::{Result, ViewerError};
 use crate::sniff::Model3DFormat;
 
 pub use anim::{apply_morph_targets, evaluate_pose, EvaluatedPose};
+pub use audit::{compute_mesh_audit, MeshHealthAudit};
+pub use external::{
+    discover_assimp_path, discover_assimp_path_in, discover_blender_path,
+    discover_blender_path_in, load_gltf_via_fallback, load_via_assimp, load_via_blender,
+    MAX_3D_CONVERT_CACHE_BYTES,
+};
+pub use gltf_loader::is_unsupported_gltf_extension_error;
+pub use ibl::{
+    build_ibl_from_hdri_path, build_procedural_ibl, IblEnvironment, StudioLightPreset,
+    IBL_BASE_HEIGHT, IBL_BASE_WIDTH, IBL_HDR_SCALE, IBL_MIP_COUNT,
+};
+pub use raycast::{explode_offset_for_primitive, raycast_scene, MeasurementReadout, RaycastHit};
 
 /// Maximum 3D model file size accepted by [`load_model3d_file`] (256 MiB).
 pub const MAX_MODEL3D_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -618,6 +634,16 @@ impl Model3DTabState {
     }
 }
 
+/// Active backend stage reported while loading a 3D model asynchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Model3DLoadStage {
+    #[default]
+    Loading,
+    ConvertingBlend,
+    ConvertingAssimp,
+    DecompressingGltf,
+}
+
 /// Async event emitted by [`Model3DScheduler`].
 #[derive(Debug)]
 pub enum Model3DEvent {
@@ -626,12 +652,20 @@ pub enum Model3DEvent {
         request_id: u64,
         result: std::result::Result<Arc<Scene3D>, ViewerError>,
     },
+    AuditComputed {
+        tab_id: TabId,
+        request_id: u64,
+        audit: MeshHealthAudit,
+    },
 }
 
 /// Background worker scheduler for asynchronous 3D scene parsing with monotonic generation
-/// cancellation.
+/// cancellation and optional Layer B Assimp / Blender backend overrides.
 pub struct Model3DScheduler {
     generation: Arc<AtomicU64>,
+    assimp_path: Arc<Mutex<Option<PathBuf>>>,
+    blender_path: Arc<Mutex<Option<PathBuf>>>,
+    stages: Arc<Mutex<HashMap<TabId, (u64, Model3DLoadStage)>>>,
     tx: mpsc::Sender<Model3DEvent>,
     rx: mpsc::Receiver<Model3DEvent>,
 }
@@ -647,13 +681,40 @@ impl Model3DScheduler {
         let (tx, rx) = mpsc::channel();
         Self {
             generation: Arc::new(AtomicU64::new(0)),
+            assimp_path: Arc::new(Mutex::new(None)),
+            blender_path: Arc::new(Mutex::new(None)),
+            stages: Arc::new(Mutex::new(HashMap::new())),
             tx,
             rx,
         }
     }
 
+    pub fn set_assimp_path(&self, path: Option<PathBuf>) {
+        if let Ok(mut guard) = self.assimp_path.lock() {
+            *guard = path;
+        }
+    }
+
+    pub fn set_blender_path(&self, path: Option<PathBuf>) {
+        if let Ok(mut guard) = self.blender_path.lock() {
+            *guard = path;
+        }
+    }
+
+    /// Return the active [`Model3DLoadStage`] for `tab_id` if a current load is in flight.
+    pub fn current_stage(&self, tab_id: TabId) -> Option<Model3DLoadStage> {
+        let current = self.generation.load(Ordering::SeqCst);
+        let guard = self.stages.lock().ok()?;
+        let &(req_id, stage) = guard.get(&tab_id)?;
+        (req_id == current).then_some(stage)
+    }
+
     pub fn cancel_pending(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut guard) = self.stages.lock() {
+            guard.clear();
+        }
+        next
     }
 
     pub fn schedule_load(
@@ -663,21 +724,70 @@ impl Model3DScheduler {
         format: Model3DFormat,
     ) -> u64 {
         let req_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let initial_stage = if format.is_blender_backend() {
+            Model3DLoadStage::ConvertingBlend
+        } else if format == Model3DFormat::Wrl {
+            Model3DLoadStage::Loading
+        } else if format.is_assimp_backend() {
+            Model3DLoadStage::ConvertingAssimp
+        } else {
+            Model3DLoadStage::Loading
+        };
+        if let Ok(mut guard) = self.stages.lock() {
+            guard.insert(tab_id, (req_id, initial_stage));
+        }
         let gen_ref = Arc::clone(&self.generation);
+        let assimp = self.assimp_path.lock().ok().and_then(|g| g.clone());
+        let blender = self.blender_path.lock().ok().and_then(|g| g.clone());
+        let stages_ref = Arc::clone(&self.stages);
         let tx = self.tx.clone();
         rayon::spawn(move || {
             if gen_ref.load(Ordering::SeqCst) != req_id {
                 return;
             }
-            let result = load_model3d_file(&path, format).map(Arc::new);
+            let on_stage = |stage: Model3DLoadStage| {
+                if gen_ref.load(Ordering::SeqCst) == req_id {
+                    if let Ok(mut guard) = stages_ref.lock() {
+                        guard.insert(tab_id, (req_id, stage));
+                    }
+                }
+            };
+            let result = load_model3d_file_with_backends_and_progress(
+                &path,
+                format,
+                assimp.as_deref(),
+                blender.as_deref(),
+                Some(&on_stage),
+            )
+            .map(Arc::new);
+            if let Ok(mut guard) = stages_ref.lock() {
+                if matches!(guard.get(&tab_id), Some(&(id, _)) if id == req_id) {
+                    guard.remove(&tab_id);
+                }
+            }
             if gen_ref.load(Ordering::SeqCst) != req_id {
                 return;
             }
+            let ok_scene = result.as_ref().ok().cloned();
             let _ = tx.send(Model3DEvent::Loaded {
                 tab_id,
                 request_id: req_id,
                 result,
             });
+            if let Some(scene) = ok_scene {
+                if gen_ref.load(Ordering::SeqCst) != req_id {
+                    return;
+                }
+                let audit = compute_mesh_audit(&scene);
+                if gen_ref.load(Ordering::SeqCst) != req_id {
+                    return;
+                }
+                let _ = tx.send(Model3DEvent::AuditComputed {
+                    tab_id,
+                    request_id: req_id,
+                    audit,
+                });
+            }
         });
         req_id
     }
@@ -687,7 +797,12 @@ impl Model3DScheduler {
         let mut out = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Model3DEvent::Loaded { request_id, .. } if request_id == current => out.push(ev),
+                Model3DEvent::Loaded { request_id, .. }
+                | Model3DEvent::AuditComputed { request_id, .. }
+                    if request_id == current =>
+                {
+                    out.push(ev);
+                }
                 _ => {}
             }
         }
@@ -699,29 +814,109 @@ impl Model3DScheduler {
     }
 }
 
-/// Unified entry point loading any of the 14 supported 3D formats into a [`Scene3D`].
-/// Enforces strict `WinError 32` safety (all disk reads close handles immediately) and the
-/// 256 MiB file-size guard.
+/// Unified entry point loading any supported 3D format into a [`Scene3D`] using auto-discovered
+/// Layer B backends (Assimp / Blender) when needed.
 pub fn load_model3d_file(path: &Path, format: Model3DFormat) -> Result<Scene3D> {
+    load_model3d_file_with_backends(path, format, None, None)
+}
+
+/// Unified entry point loading any of the 33 supported 3D formats (14 native + 13 Assimp Layer B
+/// and 6 Blender headless bridge) into a [`Scene3D`]. Enforces strict `WinError 32` safety (all
+/// disk reads close handles immediately) and the 256 MiB file-size guard.
+pub fn load_model3d_file_with_backends(
+    path: &Path,
+    format: Model3DFormat,
+    assimp_path: Option<&Path>,
+    blender_path: Option<&Path>,
+) -> Result<Scene3D> {
+    load_model3d_file_with_backends_and_progress(path, format, assimp_path, blender_path, None)
+}
+
+/// Variant of [`load_model3d_file_with_backends`] reporting active backend stage transitions via
+/// `on_stage` (used by [`Model3DScheduler`] for live loading UI subtitles).
+pub fn load_model3d_file_with_backends_and_progress(
+    path: &Path,
+    format: Model3DFormat,
+    assimp_path: Option<&Path>,
+    blender_path: Option<&Path>,
+    on_stage: Option<&dyn Fn(Model3DLoadStage)>,
+) -> Result<Scene3D> {
+    let report = |stage: Model3DLoadStage| {
+        if let Some(cb) = on_stage {
+            cb(stage);
+        }
+    };
+
     let file_len = std::fs::metadata(path)?.len();
     if file_len > MAX_MODEL3D_FILE_BYTES {
         return Err(ViewerError::DecodeError(format!(
             "3D file exceeds 256 MiB limit ({file_len} bytes)"
         )));
     }
-    let bytes = std::fs::read(path)?;
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Model")
         .to_string();
 
+    if format == Model3DFormat::Wrl {
+        report(Model3DLoadStage::Loading);
+        let bytes = std::fs::read(path)?;
+        match mesh_loaders::load_wrl(&bytes, &title) {
+            Ok(mut scene) => {
+                scene.recompute_bounds_and_stats();
+                return Ok(scene);
+            }
+            Err(native_err) => {
+                report(Model3DLoadStage::ConvertingAssimp);
+                let mut scene = external::load_via_assimp(path, format, &title, assimp_path)
+                    .map_err(|assimp_err| {
+                        ViewerError::DecodeError(format!(
+                            "VRML native parse failed ({native_err}); assimp fallback failed ({assimp_err})"
+                        ))
+                    })?;
+                scene.recompute_bounds_and_stats();
+                return Ok(scene);
+            }
+        }
+    }
+
+    if format.is_assimp_backend() {
+        report(Model3DLoadStage::ConvertingAssimp);
+        let mut scene = external::load_via_assimp(path, format, &title, assimp_path)?;
+        scene.recompute_bounds_and_stats();
+        return Ok(scene);
+    }
+    if format.is_blender_backend() {
+        report(Model3DLoadStage::ConvertingBlend);
+        let mut scene = external::load_via_blender(path, format, &title, blender_path)?;
+        scene.recompute_bounds_and_stats();
+        return Ok(scene);
+    }
+
+    report(Model3DLoadStage::Loading);
+    let bytes = std::fs::read(path)?;
     let mut scene = match format {
         Model3DFormat::Glb | Model3DFormat::Gltf => {
-            gltf_loader::load_gltf_or_glb(&bytes, path, format, &title)?
+            match gltf_loader::load_gltf_or_glb(&bytes, path, format, &title) {
+                Ok(scene) => scene,
+                Err(e) if gltf_loader::is_unsupported_gltf_extension_error(&e.to_string()) => {
+                    report(Model3DLoadStage::DecompressingGltf);
+                    external::load_gltf_via_fallback(
+                        path,
+                        format,
+                        &title,
+                        assimp_path,
+                        blender_path,
+                        &e,
+                        on_stage,
+                    )?
+                }
+                Err(e) => return Err(e),
+            }
         }
         Model3DFormat::Fbx => fbx_loader::load_fbx(&bytes, path, &title)?,
-        Model3DFormat::Obj => mesh_loaders::load_obj(&bytes, path, &title)?,
+        Model3DFormat::Obj => mesh_loaders::load_obj_with_backends(&bytes, path, &title, assimp_path)?,
         Model3DFormat::Stl => mesh_loaders::load_stl(&bytes, &title)?,
         Model3DFormat::Ply => mesh_loaders::load_ply(&bytes, &title)?,
         Model3DFormat::ThreeMf => mesh_loaders::load_3mf(&bytes, &title)?,
@@ -732,6 +927,11 @@ pub fn load_model3d_file(path: &Path, format: Model3DFormat) -> Result<Scene3D> 
         Model3DFormat::Xyz => mesh_loaders::load_xyz(&bytes, &title)?,
         Model3DFormat::Bbmodel => mesh_loaders::load_bbmodel(&bytes, &title)?,
         Model3DFormat::Off => mesh_loaders::load_off(&bytes, &title)?,
+        other => {
+            return Err(ViewerError::UnsupportedFormat(format!(
+                "unhandled 3D format {other:?}"
+            )));
+        }
     };
 
     scene.recompute_bounds_and_stats();

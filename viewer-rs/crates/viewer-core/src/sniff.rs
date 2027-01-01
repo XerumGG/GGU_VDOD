@@ -77,11 +77,17 @@ pub const ALL_DATA_CODE_EXTENSIONS: &[&str] = &[
     "wat", "s", "asm", "tex", "bib", "diff", "patch",
 ];
 
-/// Canonical list of all recognized 3D Model file extensions (13 unique; `.amf` is magic-gated
-/// to `Model3DFormat::Amf` for XML/ZIP vs `AudioFormat::Tracker` for ASYLUM/DSMI binary so static
-/// cross-container overlap across all 6 containers stays strictly zero).
+/// Canonical list of all recognized 3D Model file extensions (31 unique; `.amf` is magic-gated
+/// to `Model3DFormat::Amf` for XML/ZIP vs `AudioFormat::Tracker` for ASYLUM/DSMI binary, and `.ase`
+/// is magic-gated to `Model3DFormat::Ase` for `*3DSMAX_ASCIIEXPORT` vs `ImageFormat::Aseprite`,
+/// so static cross-container overlap across all 6 containers stays strictly zero).
 pub const ALL_MODEL3D_EXTENSIONS: &[&str] = &[
+    // Native pure-Rust / static ufbx (13 statically unambiguous; .amf is magic-gated)
     "glb", "gltf", "fbx", "obj", "stl", "ply", "3mf", "vox", "md2", "pcd", "xyz", "bbmodel", "off",
+    // Assimp Layer B (12 statically unambiguous; .ase is magic-gated)
+    "dae", "kmz", "3ds", "wrl", "x", "bvh", "lwo", "md3", "md5mesh", "smd", "ac", "nff",
+    // Blender headless bridge (6)
+    "blend", "usd", "usda", "usdc", "usdz", "abc",
 ];
 
 /// Strictly excluded binary/archive/font/pseudo/MIDI extensions (18 — never classified as media).
@@ -123,6 +129,7 @@ pub enum ContainerKind {
 /// Every 3D model / point-cloud / voxel format recognized by `viewer-core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Model3DFormat {
+    // Native pure-Rust / static ufbx (14)
     Glb,
     Gltf,
     Fbx,
@@ -137,9 +144,56 @@ pub enum Model3DFormat {
     Xyz,
     Bbmodel,
     Off,
+    // Assimp Layer B (13; `.ase` magic-gated against Aseprite)
+    Dae,
+    Kmz,
+    ThreeDs,
+    Wrl,
+    X,
+    Bvh,
+    Lwo,
+    Md3,
+    Md5Mesh,
+    Smd,
+    Ase,
+    Ac,
+    Nff,
+    // Blender headless bridge (6)
+    Blend,
+    Usd,
+    Usda,
+    Usdc,
+    Usdz,
+    Abc,
 }
 
 impl Model3DFormat {
+    pub fn is_assimp_backend(self) -> bool {
+        matches!(
+            self,
+            Self::Dae
+                | Self::Kmz
+                | Self::ThreeDs
+                | Self::Wrl
+                | Self::X
+                | Self::Bvh
+                | Self::Lwo
+                | Self::Md3
+                | Self::Md5Mesh
+                | Self::Smd
+                | Self::Ase
+                | Self::Ac
+                | Self::Nff
+        )
+    }
+
+    pub fn is_blender_backend(self) -> bool {
+        matches!(
+            self,
+            Self::Blend | Self::Usd | Self::Usda | Self::Usdc | Self::Usdz | Self::Abc
+        )
+    }
+
     pub fn mime(self) -> &'static str {
         match self {
             Self::Glb => "model/gltf-binary",
@@ -156,6 +210,23 @@ impl Model3DFormat {
             Self::Xyz => "chemical/x-xyz",
             Self::Bbmodel => "application/x-blockbench+json",
             Self::Off => "application/x-geomview-off",
+            Self::Dae => "model/vnd.collada+xml",
+            Self::Kmz => "application/vnd.google-earth.kmz",
+            Self::ThreeDs => "application/x-3ds",
+            Self::Wrl => "model/vrml",
+            Self::X => "model/x-directx",
+            Self::Bvh => "application/x-bvh",
+            Self::Lwo => "application/x-lwo",
+            Self::Md3 => "application/x-quake-md3",
+            Self::Md5Mesh => "application/x-idtech4-md5mesh",
+            Self::Smd => "application/x-valve-smd",
+            Self::Ase => "application/x-3dsmax-ase",
+            Self::Ac => "application/x-ac3d",
+            Self::Nff => "application/x-sense8-nff",
+            Self::Blend => "application/x-blender",
+            Self::Usd | Self::Usda | Self::Usdc => "model/vnd.usd",
+            Self::Usdz => "model/vnd.usdz+zip",
+            Self::Abc => "application/x-alembic",
         }
     }
 
@@ -175,6 +246,25 @@ impl Model3DFormat {
             Self::Xyz => "XYZ Point Cloud",
             Self::Bbmodel => "Blockbench Model",
             Self::Off => "OFF Mesh",
+            Self::Dae => "COLLADA DAE",
+            Self::Kmz => "Google Earth KMZ",
+            Self::ThreeDs => "Autodesk 3DS",
+            Self::Wrl => "VRML WRL",
+            Self::X => "DirectX X",
+            Self::Bvh => "BioVision BVH",
+            Self::Lwo => "LightWave LWO",
+            Self::Md3 => "Quake III MD3",
+            Self::Md5Mesh => "id Tech 4 MD5",
+            Self::Smd => "Valve SMD",
+            Self::Ase => "3ds Max ASE",
+            Self::Ac => "AC3D",
+            Self::Nff => "Sense8 NFF",
+            Self::Blend => "Blender Scene",
+            Self::Usd => "Universal Scene Description",
+            Self::Usda => "USD ASCII",
+            Self::Usdc => "USD Crate",
+            Self::Usdz => "USDZ Package",
+            Self::Abc => "Alembic Cache",
         }
     }
 
@@ -194,12 +284,31 @@ impl Model3DFormat {
             Self::Xyz => &["xyz"],
             Self::Bbmodel => &["bbmodel"],
             Self::Off => &["off"],
+            Self::Dae => &["dae"],
+            Self::Kmz => &["kmz"],
+            Self::ThreeDs => &["3ds"],
+            Self::Wrl => &["wrl"],
+            Self::X => &["x"],
+            Self::Bvh => &["bvh"],
+            Self::Lwo => &["lwo"],
+            Self::Md3 => &["md3"],
+            Self::Md5Mesh => &["md5mesh"],
+            Self::Smd => &["smd"],
+            Self::Ase => &["ase"],
+            Self::Ac => &["ac"],
+            Self::Nff => &["nff"],
+            Self::Blend => &["blend"],
+            Self::Usd => &["usd"],
+            Self::Usda => &["usda"],
+            Self::Usdc => &["usdc"],
+            Self::Usdz => &["usdz"],
+            Self::Abc => &["abc"],
         }
     }
 
     /// Map a lowercase file extension (without leading dot) to a `Model3DFormat`, if statically
-    /// unambiguous. Note: `"amf"` intentionally returns `None` here because `.amf` is magic-gated
-    /// between XML/ZIP 3D meshes and ASYLUM/DSMI audio trackers.
+    /// unambiguous. Note: `"amf"` (AMF XML/ZIP vs tracker audio) and `"ase"` (3ds Max ASCII export
+    /// vs Aseprite pixel art) intentionally return `None` here and are magic-gated in `sniff_bytes`.
     pub fn from_extension(ext: &str) -> Option<Self> {
         match ext.to_ascii_lowercase().trim_start_matches('.') {
             "glb" => Some(Self::Glb),
@@ -215,6 +324,24 @@ impl Model3DFormat {
             "xyz" => Some(Self::Xyz),
             "bbmodel" => Some(Self::Bbmodel),
             "off" => Some(Self::Off),
+            "dae" => Some(Self::Dae),
+            "kmz" => Some(Self::Kmz),
+            "3ds" => Some(Self::ThreeDs),
+            "wrl" => Some(Self::Wrl),
+            "x" => Some(Self::X),
+            "bvh" => Some(Self::Bvh),
+            "lwo" => Some(Self::Lwo),
+            "md3" => Some(Self::Md3),
+            "md5mesh" => Some(Self::Md5Mesh),
+            "smd" => Some(Self::Smd),
+            "ac" => Some(Self::Ac),
+            "nff" => Some(Self::Nff),
+            "blend" => Some(Self::Blend),
+            "usd" => Some(Self::Usd),
+            "usda" => Some(Self::Usda),
+            "usdc" => Some(Self::Usdc),
+            "usdz" => Some(Self::Usdz),
+            "abc" => Some(Self::Abc),
             _ => None,
         }
     }
@@ -1772,6 +1899,8 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     let mut has_odt_content = false;
     let mut has_3mf = false;
     let mut has_amf_entry = false;
+    let mut has_dae_entry = false;
+    let mut has_usd_entry = false;
     let mut has_image_entry = false;
 
     for i in 0..archive.len().min(2048) {
@@ -1795,6 +1924,13 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
                     } else if name.ends_with(".amf") || (ext == Some("amf") && name.ends_with(".xml"))
                     {
                         has_amf_entry = true;
+                    } else if name.ends_with(".dae") {
+                        has_dae_entry = true;
+                    } else if name.ends_with(".usd")
+                        || name.ends_with(".usda")
+                        || name.ends_with(".usdc")
+                    {
+                        has_usd_entry = true;
                     } else if is_cbz_image_entry_name(&name) {
                         has_image_entry = true;
                     }
@@ -1825,6 +1961,12 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     }
     if has_amf_entry {
         return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
+    }
+    if has_dae_entry && ext == Some("kmz") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Kmz, declared_ext));
+    }
+    if has_usd_entry {
+        return Some(make_model3d_sniff_result(Model3DFormat::Usdz, declared_ext));
     }
     if has_xlsx {
         return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
@@ -1988,6 +2130,17 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         if let Some(res) = detect_amf_disambiguation(bytes, head, declared_ext.clone()) {
             return res;
         }
+    }
+
+    // 0b. Magic-gated `.ase` disambiguation: `*3DSMAX_ASCIIEXPORT` -> Model3D(Ase), else Image(Aseprite).
+    if declared_ext.as_deref() == Some("ase") {
+        let slice = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+        if let Ok(text) = std::str::from_utf8(&slice[..slice.len().min(512)]) {
+            if text.trim_start().starts_with("*3DSMAX_ASCIIEXPORT") {
+                return make_model3d_sniff_result(Model3DFormat::Ase, declared_ext);
+            }
+        }
+        return make_image_sniff_result(ImageFormat::Aseprite, declared_ext);
     }
 
     // 1. Check unambiguous Audio container magic bytes first (disambiguates `OggS`, `.m4a`/`.alac`,
@@ -2250,7 +2403,37 @@ fn detect_model3d_format_magic(
         return Some(make_model3d_sniff_result(Model3DFormat::Ply, declared_ext));
     }
 
-    // 6. 3MF ZIP container (`3D/3dmodel.model`)
+    // 5b. Blender, USD, Alembic, Quake III MD3, LightWave LWO, DirectX X, 3DS
+    if head.starts_with(b"BLENDER") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Blend, declared_ext));
+    }
+    if head.starts_with(b"PXR-USDC") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Usdc, declared_ext));
+    }
+    if head.starts_with(b"#usda") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Usda, declared_ext));
+    }
+    if ext == Some("abc")
+        && (head.starts_with(b"Ogawa")
+            || head.starts_with(b"\x89HDF")
+            || head.starts_with(b"HDF"))
+    {
+        return Some(make_model3d_sniff_result(Model3DFormat::Abc, declared_ext));
+    }
+    if head.starts_with(b"IDP3") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Md3, declared_ext));
+    }
+    if head.len() >= 12 && head.starts_with(b"FORM") && (&head[8..12] == b"LWO2" || &head[8..12] == b"LWOB") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Lwo, declared_ext));
+    }
+    if head.starts_with(b"xof ") {
+        return Some(make_model3d_sniff_result(Model3DFormat::X, declared_ext));
+    }
+    if ext == Some("3ds") && head.len() >= 6 && head[0] == 0x4D && head[1] == 0x4D {
+        return Some(make_model3d_sniff_result(Model3DFormat::ThreeDs, declared_ext));
+    }
+
+    // 6. 3MF / KMZ / USDZ ZIP containers
     if head.starts_with(&[b'P', b'K', 0x03, 0x04]) {
         if find_subslice(head, b"3D/3dmodel.model").is_some()
             || find_subslice(head, b"3d/3dmodel.model").is_some()
@@ -2289,7 +2472,7 @@ fn detect_model3d_format_magic(
         return Some(make_model3d_sniff_result(Model3DFormat::Stl, declared_ext));
     }
 
-    // 8. Text-based 3D headers: PCD, OFF/COFF/NOFF, glTF JSON, Blockbench JSON
+    // 8. Text-based 3D headers: PCD, OFF/COFF/NOFF, VRML, MD5Mesh, BVH, AC3D, COLLADA, 3DS ASE, glTF JSON, Blockbench JSON
     let slice = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
     if let Ok(text) = std::str::from_utf8(&slice[..slice.len().min(2048)]) {
         let trimmed = text.trim_start();
@@ -2297,6 +2480,24 @@ fn detect_model3d_format_magic(
             || (trimmed.starts_with("VERSION ") && trimmed.contains("POINTS"))
         {
             return Some(make_model3d_sniff_result(Model3DFormat::Pcd, declared_ext));
+        }
+        if trimmed.starts_with("#VRML") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Wrl, declared_ext));
+        }
+        if trimmed.starts_with("MD5Version") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Md5Mesh, declared_ext));
+        }
+        if trimmed.starts_with("HIERARCHY") && trimmed.contains("ROOT") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Bvh, declared_ext));
+        }
+        if trimmed.starts_with("AC3Db") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Ac, declared_ext));
+        }
+        if trimmed.starts_with("*3DSMAX_ASCIIEXPORT") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Ase, declared_ext));
+        }
+        if trimmed.contains("<COLLADA") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Dae, declared_ext));
         }
         if matches!(
             trimmed.lines().next().map(str::trim),

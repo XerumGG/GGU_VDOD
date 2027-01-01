@@ -8,12 +8,13 @@ use iced::mouse;
 use iced::widget::shader::{self, wgpu, Viewport};
 use iced::{Element, Length, Point, Rectangle};
 use viewer_core::{
-    apply_morph_targets, evaluate_pose, AlphaMode, EvaluatedPose, Model3DTabState,
-    PrimitiveTopologyMode, Scene3D, SceneBounds, SceneTexture, ShadingMode, TabId, UpAxis,
-    Vertex3D, MAX_JOINTS,
+    apply_morph_targets, evaluate_pose, explode_offset_for_primitive, AlphaMode, EvaluatedPose,
+    IblEnvironment, Model3DTabState, PrimitiveTopologyMode, Scene3D, SceneBounds, SceneTexture,
+    ShadingMode, TabId, UpAxis, Vertex3D, IBL_MIP_COUNT, MAX_JOINTS,
 };
 
-use crate::message::{Message, Model3DCameraPreset};
+use crate::message::{Message, Model3DCameraPreset, Model3DClipAxis, TurntableExportFormat};
+use crate::state::Model3DStudioState;
 use crate::theme::{color_to_vec4, rgb8, ViewerTheme};
 
 pub const MODEL3D_WGSL: &str = include_str!("../../shaders/model3d.wgsl");
@@ -198,6 +199,87 @@ pub fn mat4_transform_point(m: Mat4f, p: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+#[inline]
+pub fn mat4_translate(t: [f32; 3]) -> Mat4f {
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [t[0], t[1], t[2], 1.0],
+    ]
+}
+
+fn mat4_transform_vec4(m: Mat4f, p: [f32; 4]) -> [f32; 4] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0] * p[3],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1] * p[3],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+        m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3],
+    ]
+}
+
+/// Unproject a normalized viewport click `(norm_x, norm_y in 0..1)` into a world-space ray
+/// `(origin, normalized_dir)` matching `compute_view_proj` for both Perspective and Orthographic.
+pub fn screen_to_world_ray(
+    state: &Model3DTabState,
+    bounds: &SceneBounds,
+    norm_x: f32,
+    norm_y: f32,
+    aspect: f32,
+) -> ([f32; 3], [f32; 3]) {
+    let (vp, _, _, _, _) = compute_view_proj(state, bounds, aspect);
+    let inv_vp = mat4_inverse(vp);
+    let ndc_x = norm_x * 2.0 - 1.0;
+    let ndc_y = 1.0 - norm_y * 2.0;
+    let n4 = mat4_transform_vec4(inv_vp, [ndc_x, ndc_y, 0.0, 1.0]);
+    let f4 = mat4_transform_vec4(inv_vp, [ndc_x, ndc_y, 1.0, 1.0]);
+    let nw = if n4[3].abs() > 1e-6 { n4[3] } else { 1.0 };
+    let fw = if f4[3].abs() > 1e-6 { f4[3] } else { 1.0 };
+    let origin = [n4[0] / nw, n4[1] / nw, n4[2] / nw];
+    let far = [f4[0] / fw, f4[1] / fw, f4[2] / fw];
+    (origin, v3_norm(v3_sub(far, origin)))
+}
+
+/// Compute the world-space cross-section plane `vec4(nx, ny, nz, offset)` discarding fragments
+/// where `dot(world_pos, n) > offset`. Returns `[0,0,0,0]` when `Model3DClipAxis::Off`.
+pub fn compute_clip_plane(
+    axis: Model3DClipAxis,
+    flip: bool,
+    offset: f32,
+    bounds: SceneBounds,
+    root_m: Mat4f,
+) -> [f32; 4] {
+    if axis == Model3DClipAxis::Off {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    let mut wmin = [f32::INFINITY; 3];
+    let mut wmax = [f32::NEG_INFINITY; 3];
+    for &x in &[bounds.min[0], bounds.max[0]] {
+        for &y in &[bounds.min[1], bounds.max[1]] {
+            for &z in &[bounds.min[2], bounds.max[2]] {
+                let wp = mat4_transform_point(root_m, [x, y, z]);
+                for c in 0..3 {
+                    wmin[c] = wmin[c].min(wp[c]);
+                    wmax[c] = wmax[c].max(wp[c]);
+                }
+            }
+        }
+    }
+    let idx = match axis {
+        Model3DClipAxis::Off => 0,
+        Model3DClipAxis::X => 0,
+        Model3DClipAxis::Y => 1,
+        Model3DClipAxis::Z => 2,
+    };
+    let sign = if flip { -1.0f32 } else { 1.0f32 };
+    let mut n = [0.0f32; 3];
+    n[idx] = sign;
+    let center = 0.5 * (wmin[idx] + wmax[idx]);
+    let half = (0.5 * (wmax[idx] - wmin[idx])).max(1e-3);
+    let p_axis = center + offset.clamp(-1.0, 1.0) * half * 1.05;
+    [n[0], n[1], n[2], n[idx] * p_axis]
+}
+
 /// Pure orbit camera helper matching `Model3DTabState` fields (`cam_yaw`, `cam_pitch`,
 /// `cam_distance`, `cam_target`, `orthographic`).
 pub fn camera_eye_position(yaw: f32, pitch: f32, distance: f32, target: [f32; 3]) -> [f32; 3] {
@@ -298,7 +380,15 @@ pub struct CameraUniforms {
     pub border_color: [f32; 4],
     pub misc: [f32; 4],
     pub key_light_dir: [f32; 4],
+    pub sh_irradiance: [[f32; 4]; 9],
+    pub ibl_params: [f32; 4],
+    pub clip_plane: [f32; 4],
+    pub clip_cap_color: [f32; 4],
 }
+
+// Compile-time layout assertions matching shaders/model3d.wgsl
+const _: () = assert!(std::mem::size_of::<CameraUniforms>() == 496);
+const _: () = assert!(std::mem::size_of::<CameraUniforms>().is_multiple_of(16));
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -381,14 +471,18 @@ pub type SnapshotSlot = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 struct Model3DRenderer {
     target_format: wgpu::TextureFormat,
     sample_count: u32,
+    cam_bgl: wgpu::BindGroupLayout,
     mat_bgl: wgpu::BindGroupLayout,
     blit_bgl: wgpu::BindGroupLayout,
     cam_buffer: wgpu::Buffer,
     shadow_cam_bind_group: wgpu::BindGroup,
-    cam_bind_group: wgpu::BindGroup,
+    cam_bind_group: Option<(u64, wgpu::BindGroup)>,
     _shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
-    _shadow_sampler: wgpu::Sampler,
+    shadow_sampler: wgpu::Sampler,
+    ibl_sampler: wgpu::Sampler,
+    ibl_cache: HashMap<u64, GpuTexture>,
+    ibl_order: Vec<u64>,
     mat_sampler: wgpu::Sampler,
     blit_sampler: wgpu::Sampler,
     _white_tex: GpuTexture,
@@ -397,7 +491,9 @@ struct Model3DRenderer {
     opaque_cull_pipeline: wgpu::RenderPipeline,
     opaque_twoside_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
+    skybox_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    wire_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     xray_line_pipeline: wgpu::RenderPipeline,
     point_pipeline: wgpu::RenderPipeline,
@@ -457,6 +553,22 @@ impl Model3DRenderer {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -580,6 +692,15 @@ impl Model3DRenderer {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let ibl_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ggu_m3d_ibl_samp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
         let shadow_cam_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ggu_m3d_shadow_cam_bg"),
             layout: &shadow_cam_bgl,
@@ -587,24 +708,6 @@ impl Model3DRenderer {
                 binding: 0,
                 resource: cam_buffer.as_entire_binding(),
             }],
-        });
-        let cam_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ggu_m3d_cam_bg"),
-            layout: &cam_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: cam_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
         });
 
         let mat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -670,7 +773,11 @@ impl Model3DRenderer {
                 entry_point: "vs_shadow",
                 buffers: std::slice::from_ref(&vtx_layout),
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_shadow",
+                targets: &[],
+            }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: Some(wgpu::Face::Back),
@@ -737,6 +844,39 @@ impl Model3DRenderer {
         let opaque_cull_pipeline = make_mesh_pipe("ggu_m3d_opaque_cull", Some(wgpu::Face::Back), false);
         let opaque_twoside_pipeline = make_mesh_pipe("ggu_m3d_opaque_2s", None, false);
         let blend_pipeline = make_mesh_pipe("ggu_m3d_blend", None, true);
+
+        let skybox_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ggu_m3d_skybox_pipe"),
+            layout: Some(&cam_only_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_skybox",
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_skybox",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+        });
 
         let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ggu_m3d_grid_pipe"),
@@ -818,6 +958,45 @@ impl Model3DRenderer {
                 multiview: None,
             })
         };
+        let wire_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ggu_m3d_wire_pipe"),
+            layout: Some(&mesh_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_wire",
+                buffers: std::slice::from_ref(&line_layout),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_wire",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: -1,
+                    slope_scale: 0.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+        });
         let line_pipeline = make_line_pipe("ggu_m3d_line_pipe", wgpu::CompareFunction::LessEqual, -1);
         let xray_line_pipeline = make_line_pipe("ggu_m3d_xray_pipe", wgpu::CompareFunction::Always, 0);
 
@@ -886,14 +1065,18 @@ impl Model3DRenderer {
         Self {
             target_format: format,
             sample_count,
+            cam_bgl,
             mat_bgl,
             blit_bgl,
             cam_buffer,
             shadow_cam_bind_group,
-            cam_bind_group,
+            cam_bind_group: None,
             _shadow_tex: shadow_tex,
             shadow_view,
-            _shadow_sampler: shadow_sampler,
+            shadow_sampler,
+            ibl_sampler,
+            ibl_cache: HashMap::new(),
+            ibl_order: Vec::new(),
             mat_sampler,
             blit_sampler,
             _white_tex: white_tex,
@@ -902,7 +1085,9 @@ impl Model3DRenderer {
             opaque_cull_pipeline,
             opaque_twoside_pipeline,
             blend_pipeline,
+            skybox_pipeline,
             grid_pipeline,
+            wire_pipeline,
             line_pipeline,
             xray_line_pipeline,
             point_pipeline,
@@ -912,6 +1097,64 @@ impl Model3DRenderer {
             overlay_buf: None,
             xray_buf: None,
             last_snapshot_id: 0,
+        }
+    }
+
+    fn ensure_ibl_bound(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ibl_id: u64,
+        ibl: &IblEnvironment,
+    ) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.ibl_cache.entry(ibl_id) {
+            let gpu_ibl = upload_ibl_texture(device, queue, ibl);
+            e.insert(gpu_ibl);
+            self.ibl_order.push(ibl_id);
+            while self.ibl_order.len() > 6 {
+                let victim = self.ibl_order.remove(0);
+                if victim != ibl_id {
+                    self.ibl_cache.remove(&victim);
+                } else {
+                    self.ibl_order.push(victim);
+                    break;
+                }
+            }
+        }
+        let needs_bg = self
+            .cam_bind_group
+            .as_ref()
+            .is_none_or(|(id, _)| *id != ibl_id);
+        if needs_bg {
+            if let Some(tex) = self.ibl_cache.get(&ibl_id) {
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ggu_m3d_cam_bg"),
+                    layout: &self.cam_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.cam_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&self.shadow_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&tex.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.ibl_sampler),
+                        },
+                    ],
+                });
+                self.cam_bind_group = Some((ibl_id, bg));
+            }
         }
     }
 
@@ -1265,6 +1508,7 @@ impl Model3DRenderer {
         };
         self.ensure_scene_uploaded(device, queue, key, &prim.scene, &prim.live_tab_ids);
         self.ensure_targets(device, width, height);
+        self.ensure_ibl_bound(device, queue, prim.ibl_id, &prim.ibl);
 
         let root_m = up_axis_root_matrix(prim.state.up_axis);
         let bounds = prim.scene.bounds;
@@ -1281,7 +1525,6 @@ impl Model3DRenderer {
         let light_proj = mat4_ortho_rh(-light_r, light_r, -light_r, light_r, 0.05, light_r * 8.0);
         let light_vp = mat4_mul(light_proj, light_view);
 
-        let step = ((bounds.radius * 0.45).max(0.1)).powf(0.0);
         let grid_step = if bounds.radius > 20.0 {
             5.0
         } else if bounds.radius > 4.0 {
@@ -1291,9 +1534,23 @@ impl Model3DRenderer {
         } else {
             0.1
         };
-        let _ = step;
         let ground_y = mat4_transform_point(root_m, bounds.min)[1].min(bounds.min[1]);
         let bg = color_to_vec4(prim.theme.surface_bg);
+        let accent = color_to_vec4(prim.theme.accent);
+        let cap_base = color_to_vec4(prim.theme.tab_active_bg);
+        let clip_cap_color = [
+            accent[0] * 0.48 + cap_base[0] * 0.52,
+            accent[1] * 0.48 + cap_base[1] * 0.52,
+            accent[2] * 0.48 + cap_base[2] * 0.52,
+            1.0,
+        ];
+        let clip_plane = compute_clip_plane(
+            prim.studio.clip_axis,
+            prim.studio.clip_flip,
+            prim.studio.clip_offset,
+            bounds,
+            root_m,
+        );
         let clear_a = if transparent_bg { 0.0 } else { 1.0 };
 
         let cam_u = CameraUniforms {
@@ -1308,7 +1565,7 @@ impl Model3DRenderer {
                 if prim.state.show_grid && !transparent_bg { 1.0 } else { 0.0 },
             ],
             bg_color: [bg[0], bg[1], bg[2], clear_a],
-            accent_color: color_to_vec4(prim.theme.accent),
+            accent_color: accent,
             border_color: color_to_vec4(prim.theme.border),
             misc: [
                 prim.state.shading_mode.as_u32() as f32,
@@ -1317,6 +1574,15 @@ impl Model3DRenderer {
                 prim.state.point_size.clamp(1.0, 12.0),
             ],
             key_light_dir: [key_dir[0], key_dir[1], key_dir[2], 1.15],
+            sh_irradiance: prim.ibl.sh_irradiance,
+            ibl_params: [
+                prim.studio.env_rotation_deg.to_radians(),
+                prim.studio.env_exposure.clamp(0.1, 4.0),
+                if prim.studio.show_skybox && !transparent_bg { 1.0 } else { 0.0 },
+                prim.ibl.hdr_scale.max(0.01),
+            ],
+            clip_plane,
+            clip_cap_color,
         };
         queue.write_buffer(&self.cam_buffer, 0, bytemuck::bytes_of(&cam_u));
 
@@ -1358,15 +1624,23 @@ impl Model3DRenderer {
                 gp.morph_rev_uploaded = prim.morph_revision;
             }
 
+            let nw = pose
+                .world_transforms
+                .get(gp.node_index)
+                .copied()
+                .unwrap_or(MAT4_IDENTITY);
+            let prim_world_center = mat4_transform_point(nw, gp.center);
+            let explode = explode_offset_for_primitive(
+                prim_world_center,
+                bounds.center,
+                bounds.radius,
+                prim.studio.explode_factor,
+            );
+            let explode_m = mat4_translate(explode);
             let world_m = if gp.skin_index.is_some() {
-                root_m
+                mat4_mul(root_m, explode_m)
             } else {
-                let nw = pose
-                    .world_transforms
-                    .get(gp.node_index)
-                    .copied()
-                    .unwrap_or(MAT4_IDENTITY);
-                mat4_mul(root_m, nw)
+                mat4_mul(root_m, mat4_mul(explode_m, nw))
             };
 
             let mat = gp
@@ -1464,6 +1738,14 @@ impl Model3DRenderer {
                 });
             }
         }
+        if !transparent_bg && !prim.studio.measure_points.is_empty() {
+            push_ruler_lines(
+                &mut xray_lines,
+                &prim.studio.measure_points,
+                bounds.radius,
+                color_to_vec4(prim.theme.accent),
+            );
+        }
         self.xray_buf = if !xray_lines.is_empty() {
             Some((
                 create_buf_init(
@@ -1523,6 +1805,9 @@ impl Model3DRenderer {
         let Some(targets) = self.targets.as_ref() else {
             return;
         };
+        let Some((_, cam_bg)) = self.cam_bind_group.as_ref() else {
+            return;
+        };
         let (color_view, resolve_target) = if let Some(msaa) = targets.msaa_color_view.as_ref() {
             (msaa, Some(&targets.resolved_view))
         } else {
@@ -1573,7 +1858,7 @@ impl Model3DRenderer {
                     &self.opaque_cull_pipeline
                 };
                 rpass.set_pipeline(pipe);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 rpass.set_bind_group(1, &gp.bind_group, &[]);
                 rpass.set_vertex_buffer(0, gp.vertex_buffer.slice(..));
                 if let Some(ib) = gp.index_buffer.as_ref() {
@@ -1586,7 +1871,7 @@ impl Model3DRenderer {
 
             // Point Clouds
             rpass.set_pipeline(&self.point_pipeline);
-            rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+            rpass.set_bind_group(0, cam_bg, &[]);
             for (p_idx, gp) in gpu_scene.primitives.iter().enumerate() {
                 if prim.hidden_primitives.contains(&p_idx)
                     || gp.topology != PrimitiveTopologyMode::Points
@@ -1601,17 +1886,24 @@ impl Model3DRenderer {
                 }
             }
 
+            // Fullscreen Environment Skybox (early-Z rejected behind opaque geometry, z = 1.0)
+            if !transparent_bg && prim.studio.show_skybox {
+                rpass.set_pipeline(&self.skybox_pipeline);
+                rpass.set_bind_group(0, cam_bg, &[]);
+                rpass.draw(0..3, 0..1);
+            }
+
             // Infinite Anti-Aliased Ground Grid + Shadow Catcher
             if !transparent_bg && (prim.state.show_grid || gpu_scene.has_triangles) {
                 rpass.set_pipeline(&self.grid_pipeline);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 rpass.draw(0..3, 0..1);
             }
 
             // Alpha-Blend Meshes sorted back-to-front
             if !blend_idxs.is_empty() {
                 rpass.set_pipeline(&self.blend_pipeline);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 for &(_, p_idx) in &blend_idxs {
                     let gp = &gpu_scene.primitives[p_idx];
                     if gp.index_buffer.is_some() && gp.index_count == 0 {
@@ -1631,16 +1923,17 @@ impl Model3DRenderer {
                 }
             }
 
-            // Wireframe Overlay (universal LineList, ZERO POLYGON_MODE_LINE required!)
+            // Wireframe Overlay (universal LineList, exploded + clip-plane aware, ZERO POLYGON_MODE_LINE!)
             if prim.state.wireframe && !transparent_bg {
-                rpass.set_pipeline(&self.line_pipeline);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_pipeline(&self.wire_pipeline);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 for (p_idx, gp) in gpu_scene.primitives.iter().enumerate() {
                     if prim.hidden_primitives.contains(&p_idx) {
                         continue;
                     }
                     if let Some(wb) = gp.wire_buffer.as_ref() {
                         if gp.wire_vertex_count > 0 {
+                            rpass.set_bind_group(1, &gp.bind_group, &[]);
                             rpass.set_vertex_buffer(0, wb.slice(..));
                             rpass.draw(0..gp.wire_vertex_count, 0..1);
                         }
@@ -1651,15 +1944,15 @@ impl Model3DRenderer {
             // Bounding Box Overlay
             if let Some((buf, count)) = self.overlay_buf.as_ref() {
                 rpass.set_pipeline(&self.line_pipeline);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 rpass.set_vertex_buffer(0, buf.slice(..));
                 rpass.draw(0..*count, 0..1);
             }
 
-            // X-Ray Skeleton Overlay
+            // X-Ray Skeleton & 3D Ruler Overlay (CompareFunction::Always, unclipped)
             if let Some((buf, count)) = self.xray_buf.as_ref() {
                 rpass.set_pipeline(&self.xray_line_pipeline);
-                rpass.set_bind_group(0, &self.cam_bind_group, &[]);
+                rpass.set_bind_group(0, cam_bg, &[]);
                 rpass.set_vertex_buffer(0, buf.slice(..));
                 rpass.draw(0..*count, 0..1);
             }
@@ -1906,6 +2199,105 @@ fn build_wireframe_lines(verts: &[Vertex3D], indices: &[u32]) -> Vec<LineVertex>
     out
 }
 
+fn upload_ibl_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ibl: &IblEnvironment,
+) -> GpuTexture {
+    let base_w = ibl.mip_width.max(1);
+    let base_h = ibl.mip_height.max(1);
+    let mip_count = (ibl.mips_rgba8.len() as u32).clamp(1, IBL_MIP_COUNT);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ggu_m3d_ibl_tex"),
+        size: wgpu::Extent3d {
+            width: base_w,
+            height: base_h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    for (level, bytes) in ibl.mips_rgba8.iter().take(mip_count as usize).enumerate() {
+        let lw = (base_w >> level).max(1);
+        let lh = (base_h >> level).max(1);
+        let expected = (lw as usize) * (lh as usize) * 4;
+        if bytes.len() < expected {
+            continue;
+        }
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &tex,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes[..expected],
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(lw * 4),
+                rows_per_image: Some(lh),
+            },
+            wgpu::Extent3d {
+                width: lw,
+                height: lh,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    GpuTexture { _tex: tex, view }
+}
+
+fn push_ruler_lines(
+    out: &mut Vec<LineVertex>,
+    points: &[[f32; 3]],
+    scene_radius: f32,
+    accent: [f32; 4],
+) {
+    let r = (scene_radius * 0.025).max(0.015);
+    // Segments P1 -> P2 and P2 -> P3
+    for pair in points.windows(2) {
+        out.push(LineVertex {
+            position: pair[0],
+            color: accent,
+        });
+        out.push(LineVertex {
+            position: pair[1],
+            color: accent,
+        });
+    }
+    // 3D diamond (octahedron) marker at each pinned point
+    for &p in points {
+        let px_p = [p[0] + r, p[1], p[2]];
+        let px_n = [p[0] - r, p[1], p[2]];
+        let py_p = [p[0], p[1] + r, p[2]];
+        let py_n = [p[0], p[1] - r, p[2]];
+        let pz_p = [p[0], p[1], p[2] + r];
+        let pz_n = [p[0], p[1], p[2] - r];
+        let edges = [
+            (py_p, px_p), (py_p, px_n), (py_p, pz_p), (py_p, pz_n),
+            (py_n, px_p), (py_n, px_n), (py_n, pz_p), (py_n, pz_n),
+            (px_p, pz_p), (pz_p, px_n), (px_n, pz_n), (pz_n, px_p),
+        ];
+        for (a, b) in edges {
+            out.push(LineVertex {
+                position: a,
+                color: accent,
+            });
+            out.push(LineVertex {
+                position: b,
+                color: accent,
+            });
+        }
+    }
+}
+
 fn push_bbox_lines(out: &mut Vec<LineVertex>, b: SceneBounds, root_m: Mat4f, color: [f32; 4]) {
     let (mn, mx) = (b.min, b.max);
     let corners = [
@@ -1930,6 +2322,297 @@ fn push_bbox_lines(out: &mut Vec<LineVertex>, b: SceneBounds, root_m: Mat4f, col
 }
 
 // =========================================================================
+// Parameterized 360° Turntable Video Export (raw RGBA -> ffmpeg stdin pipe)
+// =========================================================================
+
+/// Progress/completion event emitted by background turntable export thread.
+#[derive(Debug, Clone)]
+pub enum TurntableEvent {
+    Progress { done: u32, total: u32 },
+    Done { path: std::path::PathBuf },
+    Failed { error: String },
+}
+
+/// Configuration for headless 360° turntable export (`1280x720`, `30 fps`, `120` frames default).
+#[derive(Debug, Clone)]
+pub struct TurntableExportConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frames: u32,
+    pub format: TurntableExportFormat,
+    pub output_path: std::path::PathBuf,
+    pub ffmpeg_path: std::path::PathBuf,
+    pub scene: Arc<Scene3D>,
+    pub state: Model3DTabState,
+    pub studio: Model3DStudioState,
+    pub ibl_id: u64,
+    pub ibl: Arc<IblEnvironment>,
+    pub theme: ViewerTheme,
+}
+
+fn readback_offscreen_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    targets: &OffscreenTargets,
+    staging: &wgpu::Buffer,
+    padded: u32,
+    out_rgba: &mut Vec<u8>,
+) -> bool {
+    let width = targets.width;
+    let height = targets.height;
+    let unpadded = width * 4;
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("ggu_m3d_turntable_copy"),
+    });
+    enc.copy_texture_to_buffer(
+        wgpu::ImageCopyTexture {
+            texture: &targets._resolved_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::ImageCopyBuffer {
+            buffer: staging,
+            layout: wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(std::iter::once(enc.finish()));
+
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    device.poll(wgpu::Maintain::Wait);
+    if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+        return false;
+    }
+    let data = slice.get_mapped_range();
+    let is_bgra = matches!(
+        targets.format,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+    );
+    out_rgba.clear();
+    out_rgba.reserve((width * height * 4) as usize);
+    for y in 0..height {
+        let row_start = (y * padded) as usize;
+        let row_end = row_start + (unpadded as usize);
+        if is_bgra {
+            for px in data[row_start..row_end].as_chunks::<4>().0 {
+                out_rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        } else {
+            out_rgba.extend_from_slice(&data[row_start..row_end]);
+        }
+    }
+    drop(data);
+    staging.unmap();
+    true
+}
+
+/// Spawn a non-blocking background thread rendering `cfg.frames` 360° turntable frames directly
+/// into `ffmpeg.exe` stdin with zero temporary image files.
+pub fn spawn_turntable_export(
+    cfg: TurntableExportConfig,
+    tx: std::sync::mpsc::Sender<TurntableEvent>,
+) {
+    std::thread::spawn(move || {
+        if let Err(err) = run_turntable_export(&cfg, &tx) {
+            let _ = tx.send(TurntableEvent::Failed { error: err });
+        }
+    });
+}
+
+fn block_on_wgpu<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    fn noop(_: *const ()) {}
+    fn clone(p: *const ()) -> RawWaker {
+        RawWaker::new(p, &VTABLE)
+    }
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(val) => return val,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+fn run_turntable_export(
+    cfg: &TurntableExportConfig,
+    tx: &std::sync::mpsc::Sender<TurntableEvent>,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let width = cfg.width.max(64) & !1;
+    let height = cfg.height.max(64) & !1;
+    let fps = cfg.fps.clamp(1, 60);
+    let frames = cfg.frames.max(1);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::all(),
+        ..Default::default()
+    });
+    let adapter = block_on_wgpu(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok_or_else(|| "No GPU adapter available for turntable export".to_string())?;
+    let (device, queue) = block_on_wgpu(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("ggu_m3d_turntable_dev"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        },
+        None,
+    ))
+    .map_err(|e| format!("Failed to open GPU device: {e}"))?;
+
+    let mut renderer = Model3DRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let unpadded = width * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded = unpadded.div_ceil(align) * align;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ggu_m3d_turntable_staging"),
+        size: (padded as u64) * (height as u64),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let mut cmd = Command::new(&cfg.ffmpeg_path);
+    cmd.arg("-y")
+        .arg("-f")
+        .arg("rawvideo")
+        .arg("-pix_fmt")
+        .arg("rgba")
+        .arg("-s")
+        .arg(format!("{width}x{height}"))
+        .arg("-r")
+        .arg(fps.to_string())
+        .arg("-i")
+        .arg("pipe:0");
+    match cfg.format {
+        TurntableExportFormat::Mp4 => {
+            cmd.args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ]);
+        }
+        TurntableExportFormat::Gif => {
+            cmd.args([
+                "-vf",
+                "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                "-loop",
+                "0",
+            ]);
+        }
+    }
+    cmd.arg(&cfg.output_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open ffmpeg stdin pipe".to_string())?;
+
+    let base_yaw = cfg.state.cam_yaw;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let dummy_slot: SnapshotSlot = Arc::new(Mutex::new(None));
+
+    for i in 0..frames {
+        let mut frame_state = cfg.state.clone();
+        frame_state.cam_yaw = base_yaw + (i as f32 / frames as f32) * std::f32::consts::TAU;
+        let prim = Model3DPrimitive {
+            tab_id: TabId(u64::MAX - 1),
+            scene_generation: 1,
+            scene: Arc::clone(&cfg.scene),
+            state: frame_state,
+            hidden_primitives: cfg.state.hidden_primitives.clone(),
+            morph_revision: 0,
+            live_tab_ids: vec![TabId(u64::MAX - 1)],
+            theme: cfg.theme,
+            studio: cfg.studio.clone(),
+            ibl_id: cfg.ibl_id,
+            ibl: Arc::clone(&cfg.ibl),
+            snapshot_request_id: 0,
+            snapshot_slot: Arc::clone(&dummy_slot),
+        };
+        renderer.render_offscreen(&device, &queue, &prim, width, height, false);
+        let Some(targets) = renderer.targets.as_ref() else {
+            return Err("Offscreen target missing".to_string());
+        };
+        if !readback_offscreen_rgba(
+            &device,
+            &queue,
+            targets,
+            &staging,
+            padded,
+            &mut rgba,
+        ) {
+            return Err("GPU frame readback failed".to_string());
+        }
+        if let Err(e) = stdin.write_all(&rgba) {
+            drop(stdin);
+            let output = child.wait_with_output().ok();
+            let detail = output
+                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                .unwrap_or_default();
+            return Err(format!("ffmpeg pipe write failed: {e} {detail}"));
+        }
+        let _ = tx.send(TurntableEvent::Progress {
+            done: i + 1,
+            total: frames,
+        });
+    }
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("ffmpeg wait failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail = stderr.lines().rev().take(3).collect::<Vec<_>>().join(" ");
+        return Err(format!("ffmpeg exited with error: {tail}"));
+    }
+    let _ = tx.send(TurntableEvent::Done {
+        path: cfg.output_path.clone(),
+    });
+    Ok(())
+}
+
+// =========================================================================
 // `iced::widget::shader::Primitive` & `Program`
 // =========================================================================
 
@@ -1943,6 +2626,9 @@ pub struct Model3DPrimitive {
     pub morph_revision: u64,
     pub live_tab_ids: Vec<TabId>,
     pub theme: ViewerTheme,
+    pub studio: Model3DStudioState,
+    pub ibl_id: u64,
+    pub ibl: Arc<IblEnvironment>,
     pub snapshot_request_id: u64,
     pub snapshot_slot: SnapshotSlot,
 }
@@ -2042,6 +2728,7 @@ impl shader::Primitive for Model3DPrimitive {
 pub struct OrbitDragState {
     dragging_orbit: bool,
     dragging_pan: bool,
+    press_pos: Option<Point>,
     last_cursor: Option<Point>,
     shift_down: bool,
 }
@@ -2051,6 +2738,9 @@ pub struct Model3DProgram {
     pub scene_generation: u64,
     pub scene: Arc<Scene3D>,
     pub state: Model3DTabState,
+    pub studio: Model3DStudioState,
+    pub ibl_id: u64,
+    pub ibl: Arc<IblEnvironment>,
     pub morph_revision: u64,
     pub live_tab_ids: Vec<TabId>,
     pub theme: ViewerTheme,
@@ -2077,6 +2767,7 @@ impl shader::Program<Message> for Model3DProgram {
             shader::Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     state.last_cursor = Some(pos);
+                    state.press_pos = Some(pos);
                     match btn {
                         mouse::Button::Left if state.shift_down => {
                             state.dragging_pan = true;
@@ -2096,13 +2787,38 @@ impl shader::Program<Message> for Model3DProgram {
             }
             shader::Event::Mouse(mouse::Event::ButtonReleased(btn)) => match btn {
                 mouse::Button::Left => {
+                    let click_msg = if self.studio.measure_mode {
+                        if let (Some(start), Some(end)) =
+                            (state.press_pos, cursor.position_in(bounds))
+                        {
+                            let dist = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
+                            if dist < 4.5 && bounds.width > 1.0 && bounds.height > 1.0 {
+                                Some(Message::Model3DMeasureClick {
+                                    norm_x: (end.x / bounds.width).clamp(0.0, 1.0),
+                                    norm_y: (end.y / bounds.height).clamp(0.0, 1.0),
+                                    aspect: bounds.width / bounds.height.max(1.0),
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     state.dragging_orbit = false;
                     state.dragging_pan = false;
                     state.last_cursor = None;
+                    state.press_pos = None;
+                    if let Some(m) = click_msg {
+                        return (event::Status::Captured, Some(m));
+                    }
                 }
                 mouse::Button::Right | mouse::Button::Middle => {
                     state.dragging_pan = false;
                     state.last_cursor = None;
+                    state.press_pos = None;
                 }
                 _ => {}
             },
@@ -2164,6 +2880,9 @@ impl shader::Program<Message> for Model3DProgram {
             morph_revision: self.morph_revision,
             live_tab_ids: self.live_tab_ids.clone(),
             theme: self.theme,
+            studio: self.studio.clone(),
+            ibl_id: self.ibl_id,
+            ibl: Arc::clone(&self.ibl),
             snapshot_request_id: self.snapshot_request_id,
             snapshot_slot: Arc::clone(&self.snapshot_slot),
         }
@@ -2245,6 +2964,26 @@ mod tests {
         assert!(!should_request_anim_frames(true, false, false));
         assert!(should_request_anim_frames(true, true, false));
         assert!(should_request_anim_frames(true, false, true));
+    }
+
+    #[test]
+    fn skeleton_root_transform_matches_mesh_up_axis() {
+        let p = [0.25f32, 1.5, -0.75];
+        for axis in [UpAxis::YUp, UpAxis::ZUp] {
+            let root_m = up_axis_root_matrix(axis);
+            let mesh_world_m = mat4_mul(root_m, mat4_translate([0.0, 0.0, 0.0]));
+            let bone_pos = mat4_transform_point(root_m, p);
+            let mesh_pos = mat4_transform_point(mesh_world_m, p);
+            for i in 0..3 {
+                assert!((bone_pos[i] - mesh_pos[i]).abs() < 1e-6);
+            }
+        }
+        // ZUp maps +Z to +Y and +Y to -Z (-90 deg around X)
+        let zup = up_axis_root_matrix(UpAxis::ZUp);
+        let mapped = mat4_transform_point(zup, [0.0, 1.0, 2.0]);
+        assert!((mapped[0] - 0.0).abs() < 1e-6);
+        assert!((mapped[1] - 2.0).abs() < 1e-6);
+        assert!((mapped[2] + 1.0).abs() < 1e-6);
     }
 
     fn block_on_future<F: std::future::Future>(fut: F) -> F::Output {
@@ -2460,6 +3199,9 @@ mod tests {
             }
         }
 
+        let default_ibl = Arc::new(viewer_core::build_procedural_ibl(
+            viewer_core::StudioLightPreset::StudioSoftbox,
+        ));
         let mut errors = Vec::new();
         for (idx, (label, scene)) in cases.iter().enumerate() {
             let mut st = Model3DTabState::new(scene.format);
@@ -2477,6 +3219,9 @@ mod tests {
                 morph_revision: 0,
                 live_tab_ids: vec![tab_id],
                 theme: ViewerTheme::soft_rose_dark(),
+                studio: Model3DStudioState::default(),
+                ibl_id: 1,
+                ibl: Arc::clone(&default_ibl),
                 snapshot_request_id: 0,
                 snapshot_slot: Arc::new(Mutex::new(None)),
             };
@@ -2517,7 +3262,7 @@ mod tests {
                 println!("CASE_OK {label} (tris={} pts={})", scene.stats.triangles, scene.stats.points);
             }
         }
-        // Also verify transparent snapshot readback on synthetic multi-mesh scene
+        // Verify transparent snapshot readback on synthetic multi-mesh scene
         let snap_slot: SnapshotSlot = Arc::new(Mutex::new(None));
         let mut snap_st = Model3DTabState::new(viewer_core::Model3DFormat::Glb);
         snap_st.frame_bounds(&cases[0].1.bounds);
@@ -2530,6 +3275,9 @@ mod tests {
             morph_revision: 0,
             live_tab_ids: vec![TabId(100)],
             theme: ViewerTheme::soft_rose_dark(),
+            studio: Model3DStudioState::default(),
+            ibl_id: 1,
+            ibl: Arc::clone(&default_ibl),
             snapshot_request_id: 1,
             snapshot_slot: Arc::clone(&snap_slot),
         };
@@ -2541,6 +3289,114 @@ mod tests {
         let snapped = snap_slot.lock().ok().and_then(|mut s| s.take());
         assert!(snapped.is_some_and(|(w, h, px)| w == 320 && h == 240 && px.len() == 320 * 240 * 4));
         println!("SNAPSHOT_READBACK_OK=320x240");
+
+        // Phase 6B Smoke: synthetic Radiance .hdr IBL, Skybox ON/OFF, X/Y/Z Clip Planes,
+        // Explode = 0.5, 3-point Ruler overlay, and turntable offscreen frame readback (320x240).
+        let hdr_dir = tempfile::tempdir().expect("hdr tempdir");
+        let hdr_path = hdr_dir.path().join("synth_env.hdr");
+        let mut hdr_bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n".to_vec();
+        for _ in 0..(4 * 8) {
+            // Uncompressed RGBE warm bright pixel
+            hdr_bytes.extend_from_slice(&[200, 170, 130, 130]);
+        }
+        std::fs::write(&hdr_path, &hdr_bytes).expect("write synth hdr");
+        let hdri_ibl = Arc::new(
+            viewer_core::build_ibl_from_hdri_path(&hdr_path).expect("build_ibl_from_hdri_path"),
+        );
+
+        let feature_cases = [
+            ("ibl_proc_skybox_on", &default_ibl, 10u64, true, Model3DClipAxis::Off, 0.0f32, 0usize),
+            ("ibl_hdri_skybox_off", &hdri_ibl, 11u64, false, Model3DClipAxis::Off, 0.0, 0),
+            ("clip_x_pass1_pass2", &default_ibl, 10u64, false, Model3DClipAxis::X, 0.0, 0),
+            ("clip_y_pass1_pass2", &default_ibl, 10u64, false, Model3DClipAxis::Y, 0.0, 0),
+            ("clip_z_pass1_pass2", &default_ibl, 10u64, true, Model3DClipAxis::Z, 0.0, 0),
+            ("explode_and_ruler3", &hdri_ibl, 11u64, true, Model3DClipAxis::X, 0.5, 3),
+        ];
+        for (lbl, ibl_arc, ibl_id, skybox, clip_axis, explode, pts) in feature_cases {
+            let mut st = Model3DTabState::new(viewer_core::Model3DFormat::Glb);
+            st.frame_bounds(&cases[0].1.bounds);
+            st.wireframe = true;
+            let studio = Model3DStudioState {
+                show_skybox: skybox,
+                clip_axis,
+                clip_offset: 0.0,
+                explode_factor: explode,
+                measure_mode: pts > 0,
+                measure_points: if pts == 3 {
+                    vec![[-0.3, 0.1, 0.0], [0.0, 0.5, 0.0], [0.3, 0.1, 0.0]]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let p = Model3DPrimitive {
+                tab_id: TabId(100),
+                scene_generation: 1,
+                scene: Arc::clone(&cases[0].1),
+                state: st,
+                hidden_primitives: HashSet::new(),
+                morph_revision: 0,
+                live_tab_ids: vec![TabId(100)],
+                theme: ViewerTheme::soft_rose_dark(),
+                studio,
+                ibl_id,
+                ibl: Arc::clone(ibl_arc),
+                snapshot_request_id: 0,
+                snapshot_slot: Arc::new(Mutex::new(None)),
+            };
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            renderer.render_offscreen(&device, &queue, &p, 320, 240, false);
+            if let Some(err) = block_on_future(device.pop_error_scope()) {
+                errors.push(format!("{lbl}: {err}"));
+            } else {
+                println!("PHASE6B_CASE_OK {lbl}");
+            }
+        }
+
+        // Turntable offscreen RGBA frame readback verification (`320x240`)
+        let padded = (320u32 * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let tt_staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smoke_tt_staging"),
+            size: (padded as u64) * 240u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut tt_st = Model3DTabState::new(viewer_core::Model3DFormat::Glb);
+        tt_st.frame_bounds(&cases[0].1.bounds);
+        tt_st.cam_yaw += 0.75;
+        let tt_prim = Model3DPrimitive {
+            tab_id: TabId(100),
+            scene_generation: 1,
+            scene: Arc::clone(&cases[0].1),
+            state: tt_st,
+            hidden_primitives: HashSet::new(),
+            morph_revision: 0,
+            live_tab_ids: vec![TabId(100)],
+            theme: ViewerTheme::soft_rose_dark(),
+            studio: Model3DStudioState {
+                show_skybox: true,
+                explode_factor: 0.25,
+                ..Default::default()
+            },
+            ibl_id: 11,
+            ibl: Arc::clone(&hdri_ibl),
+            snapshot_request_id: 0,
+            snapshot_slot: Arc::new(Mutex::new(None)),
+        };
+        let mut tt_rgba = Vec::new();
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        renderer.render_offscreen(&device, &queue, &tt_prim, 320, 240, false);
+        let ok = renderer.targets.as_ref().is_some_and(|t| {
+            readback_offscreen_rgba(&device, &queue, t, &tt_staging, padded, &mut tt_rgba)
+        });
+        if let Some(err) = block_on_future(device.pop_error_scope()) {
+            errors.push(format!("turntable_readback: {err}"));
+        }
+        assert!(ok && tt_rgba.len() == 320 * 240 * 4);
+        assert!(tt_rgba.iter().any(|&b| b > 0), "turntable RGBA buffer must be non-empty");
+        println!("TURNTABLE_READBACK_OK=320x240 bytes={}", tt_rgba.len());
+
         assert!(errors.is_empty(), "wgpu validation errors:\n{}", errors.join("\n"));
     }
 }

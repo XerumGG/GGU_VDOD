@@ -27,6 +27,10 @@ pub struct IpcMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdfium_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assimp_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blender_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ameba_ipc: Option<String>,
 }
 
@@ -64,6 +68,14 @@ impl IpcMessage {
                 .pdfium_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            assimp_path: cli
+                .assimp_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            blender_path: cli
+                .blender_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             ameba_ipc: cli.ameba_ipc.clone(),
         }
     }
@@ -79,6 +91,8 @@ impl IpcMessage {
             ffmpeg_path: None,
             mutool_path: None,
             pdfium_path: None,
+            assimp_path: None,
+            blender_path: None,
             ameba_ipc: None,
         }
     }
@@ -337,6 +351,8 @@ mod tests {
             ffmpeg_path: Some(PathBuf::from("C:\\ffmpeg.exe")),
             mutool_path: Some(PathBuf::from("C:\\mutool.exe")),
             pdfium_path: Some(PathBuf::from("C:\\pdfium.dll")),
+            assimp_path: Some(PathBuf::from("C:\\assimp.dll")),
+            blender_path: Some(PathBuf::from("C:\\blender.exe")),
             ameba_ipc: Some(r"\\.\pipe\ameba_main".to_string()),
             paths: vec![PathBuf::from("a.png"), PathBuf::from("b.exr")],
         };
@@ -379,6 +395,8 @@ mod tests {
             ffmpeg_path: Some("C:\\samples\\ffmpeg.exe".to_string()),
             mutool_path: Some("C:\\samples\\mutool.exe".to_string()),
             pdfium_path: Some("C:\\samples\\pdfium.dll".to_string()),
+            assimp_path: Some("C:\\samples\\assimp.dll".to_string()),
+            blender_path: Some("C:\\samples\\blender.exe".to_string()),
             ameba_ipc: Some(r"\\.\pipe\ameba_parent".to_string()),
         };
 

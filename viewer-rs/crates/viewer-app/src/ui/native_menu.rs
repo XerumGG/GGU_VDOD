@@ -590,6 +590,205 @@ pub fn show_model3d_clip_menu(
     None
 }
 
+/// Action returned by the native Win32 3D Lighting popup menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model3DLightingAction {
+    Preset(viewer_core::StudioLightPreset),
+    LoadHdri,
+    ToggleSkybox,
+}
+
+/// Display a native Win32 dark/light popup menu for 3D Studio IBL lighting presets, custom HDRI,
+/// and Skybox visibility toggle.
+#[cfg(windows)]
+pub fn show_model3d_lighting_menu(
+    parent_hwnd: isize,
+    active_preset: Option<viewer_core::StudioLightPreset>,
+    show_skybox: bool,
+    theme: ViewerTheme,
+    i18n: &I18n,
+) -> Option<Model3DLightingAction> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_LEFTALIGN,
+        TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 {
+        return None;
+    }
+    apply_win32_menu_theme(theme);
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+
+    let add_str = |menu, id: usize, label: &str, checked: bool| {
+        let escaped = label.replace('&', "&&");
+        let wide: Vec<u16> = OsStr::new(&escaped)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe {
+            let _ = AppendMenuW(menu, flags, id, wide.as_ptr());
+        }
+    };
+
+    add_str(
+        root,
+        1,
+        i18n.t("m3d_light_softbox"),
+        active_preset == Some(viewer_core::StudioLightPreset::StudioSoftbox),
+    );
+    add_str(
+        root,
+        2,
+        i18n.t("m3d_light_sunset"),
+        active_preset == Some(viewer_core::StudioLightPreset::WarmSunset),
+    );
+    add_str(
+        root,
+        3,
+        i18n.t("m3d_light_neutral"),
+        active_preset == Some(viewer_core::StudioLightPreset::NeutralLab),
+    );
+    unsafe {
+        let _ = AppendMenuW(root, MF_SEPARATOR, 0, ptr::null());
+    }
+    add_str(root, 4, i18n.t("m3d_load_hdri"), false);
+    add_str(root, 5, i18n.t("m3d_show_skybox"), show_skybox);
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        match cmd {
+            1 => Some(Model3DLightingAction::Preset(
+                viewer_core::StudioLightPreset::StudioSoftbox,
+            )),
+            2 => Some(Model3DLightingAction::Preset(
+                viewer_core::StudioLightPreset::WarmSunset,
+            )),
+            3 => Some(Model3DLightingAction::Preset(
+                viewer_core::StudioLightPreset::NeutralLab,
+            )),
+            4 => Some(Model3DLightingAction::LoadHdri),
+            5 => Some(Model3DLightingAction::ToggleSkybox),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_model3d_lighting_menu(
+    _parent_hwnd: isize,
+    _active_preset: Option<viewer_core::StudioLightPreset>,
+    _show_skybox: bool,
+    _theme: ViewerTheme,
+    _i18n: &I18n,
+) -> Option<Model3DLightingAction> {
+    None
+}
+
+/// Action returned by the native Win32 3D Export popup menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model3DExportAction {
+    SnapshotPng,
+    TurntableMp4,
+    TurntableGif,
+}
+
+/// Display a native Win32 dark/light popup menu for 3D PNG Snapshot and 360° Turntable MP4/GIF export.
+#[cfg(windows)]
+pub fn show_model3d_export_menu(
+    parent_hwnd: isize,
+    theme: ViewerTheme,
+    i18n: &I18n,
+) -> Option<Model3DExportAction> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+        TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 {
+        return None;
+    }
+    apply_win32_menu_theme(theme);
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+    let add_str = |menu, id: usize, label: &str| {
+        let escaped = label.replace('&', "&&");
+        let wide: Vec<u16> = OsStr::new(&escaped)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = AppendMenuW(menu, MF_STRING, id, wide.as_ptr());
+        }
+    };
+    add_str(root, 1, i18n.t("m3d_export_snapshot_png"));
+    unsafe {
+        let _ = AppendMenuW(root, MF_SEPARATOR, 0, ptr::null());
+    }
+    add_str(root, 2, i18n.t("m3d_export_turntable_mp4"));
+    add_str(root, 3, i18n.t("m3d_export_turntable_gif"));
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        match cmd {
+            1 => Some(Model3DExportAction::SnapshotPng),
+            2 => Some(Model3DExportAction::TurntableMp4),
+            3 => Some(Model3DExportAction::TurntableGif),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_model3d_export_menu(
+    _parent_hwnd: isize,
+    _theme: ViewerTheme,
+    _i18n: &I18n,
+) -> Option<Model3DExportAction> {
+    None
+}
+
 #[cfg(windows)]
 fn to_menu_wide(label: &str) -> Vec<u16> {
     use std::ffi::OsStr;

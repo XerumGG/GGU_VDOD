@@ -424,6 +424,208 @@ def resolve_pdfium_binary(
     return None
 
 
+def _find_assimp_depth(root: Path, max_depth: int = 3) -> Path | None:
+    """Breadth-first scan for Assimp DLL (preferred) or CLI executable under ``root``."""
+    if not root.is_dir():
+        return None
+    exact_names = (
+        ("assimp-vc145-mt.dll", "assimp.dll", "assimp.exe")
+        if sys.platform == "win32"
+        else ("libassimp.so", "assimp")
+    )
+    wildcard_prefix = "assimp" if sys.platform == "win32" else "libassimp"
+    wildcard_suffix = ".dll" if sys.platform == "win32" else ".so"
+
+    frontier: list[Path] = [root]
+    for depth in range(max_depth + 1):
+        next_frontier: list[Path] = []
+        for current in frontier:
+            for exact in exact_names:
+                direct = current / exact
+                if direct.is_file():
+                    return direct
+            try:
+                entries = sorted(current.iterdir(), key=lambda p: p.name.lower(), reverse=True)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if not entry.is_file():
+                        continue
+                    low = entry.name.lower()
+                    if low.startswith(wildcard_prefix) and low.endswith(wildcard_suffix):
+                        return entry
+                except OSError:
+                    continue
+            if depth < max_depth:
+                for entry in entries:
+                    try:
+                        if entry.is_dir() and not entry.is_symlink():
+                            next_frontier.append(entry)
+                    except OSError:
+                        continue
+        frontier = next_frontier
+        if not frontier:
+            break
+    return None
+
+
+def resolve_assimp_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+    deps_base_dir: Path | str | None = None,
+) -> Path | None:
+    """Resolve optional Assimp shared library (``assimp-vc145-mt.dll`` / ``assimp*.dll``) or CLI.
+
+    Lookup order:
+      1. Layer B ``ctx.deps.get_binary("assimp")``
+      2. Breadth-first depth-3 search inside ``%LOCALAPPDATA%\\AMEBA_Studio\\deps\\assimp\\``
+         (or ``deps_base_dir/assimp`` when specified)
+      3. Bundled / frozen / viewer-sibling / repo directories
+      4. System ``PATH`` (``assimp-vc145-mt.dll``, ``assimp.dll``, ``assimp.exe``)
+    """
+    if ctx is not None:
+        for bin_name in ("assimp", None):
+            try:
+                candidate = ctx.deps.get_binary("assimp", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    if deps_base_dir is not None:
+        assimp_roots = [Path(deps_base_dir) / "assimp"]
+    else:
+        assimp_roots = []
+        if ctx is not None:
+            deps_obj = getattr(ctx, "deps", None)
+            mgr = (
+                getattr(deps_obj, "_dep_manager", None)
+                or getattr(deps_obj, "_manager", None)
+                or getattr(deps_obj, "manager", None)
+            )
+            mgr_base = getattr(mgr, "_base_dir", None)
+            if mgr_base is not None:
+                assimp_roots.append(Path(mgr_base) / "assimp")
+        if not assimp_roots:
+            assimp_roots.append(_default_deps_root_dir() / "assimp")
+
+    for assimp_root in assimp_roots:
+        found = _find_assimp_depth(assimp_root, max_depth=3)
+        if found is not None:
+            return found
+
+    if sys.platform == "win32":
+        rel_candidates = (
+            Path("assimp") / "Release" / "assimp-vc145-mt.dll",
+            Path("assimp") / "assimp-vc145-mt.dll",
+            Path("assimp") / "assimp.dll",
+            Path("assimp") / "assimp.exe",
+            Path("assimp-vc145-mt.dll"),
+            Path("assimp.dll"),
+            Path("assimp.exe"),
+        )
+        which_names = ("assimp-vc145-mt.dll", "assimp.dll", "assimp.exe")
+    else:
+        rel_candidates = (
+            Path("assimp") / "libassimp.so",
+            Path("assimp") / "assimp",
+            Path("libassimp.so"),
+        )
+        which_names = ("libassimp.so", "assimp")
+
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        for base in (app_dir, app_dir / "_internal"):
+            for rel in rel_candidates:
+                frozen_candidate = base / rel
+                if frozen_candidate.is_file():
+                    return frozen_candidate
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mei_dir = Path(meipass)
+        for rel in rel_candidates:
+            mei_candidate = mei_dir / rel
+            if mei_candidate.is_file():
+                return mei_candidate
+
+    viewer_exe = resolve_viewer_binary(ctx, repo_root=repo_root)
+    if viewer_exe is not None:
+        for rel in rel_candidates:
+            sibling = viewer_exe.parent / rel
+            if sibling.is_file():
+                return sibling
+
+    root = Path(repo_root) if repo_root is not None else resolve_repo_root()
+    for rel in rel_candidates[:4]:
+        repo_candidate = root / rel
+        if repo_candidate.is_file():
+            return repo_candidate
+
+    for name in which_names:
+        found_on_path = shutil.which(name)
+        if found_on_path:
+            path = Path(found_on_path)
+            if path.is_file():
+                return path
+    return None
+
+
+def _blender_version_key(path: Path) -> tuple[int, ...]:
+    """Extract numeric version tuple from a ``Blender X.Y`` directory name."""
+    match = re.search(r"blender\s+(\d+(?:\.\d+)*)", path.parent.name, flags=re.IGNORECASE)
+    if not match:
+        return (0,)
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def resolve_blender_binary(*, blender_root: Path | str | None = None) -> Path | None:
+    """Resolve newest installed ``blender.exe`` (Program Files first, then system ``PATH``)."""
+    roots: list[Path] = []
+    if blender_root is not None:
+        roots.append(Path(blender_root))
+    elif sys.platform == "win32":
+        for env_key in ("ProgramFiles", "ProgramW6432"):
+            raw = os.environ.get(env_key, "").strip()
+            if raw:
+                candidate = Path(raw) / "Blender Foundation"
+                if candidate not in roots:
+                    roots.append(candidate)
+        default_root = Path(r"C:\Program Files\Blender Foundation")
+        if default_root not in roots:
+            roots.append(default_root)
+
+    exe_name = "blender.exe" if sys.platform == "win32" else "blender"
+    found: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                if not child.name.lower().startswith("blender"):
+                    continue
+                exe = child / exe_name
+                if exe.is_file():
+                    found.append(exe)
+        except OSError:
+            continue
+
+    if found:
+        found.sort(key=lambda p: (_blender_version_key(p), p.parent.name.lower()), reverse=True)
+        return found[0]
+
+    which_blender = shutil.which("blender")
+    if which_blender:
+        path = Path(which_blender)
+        if path.is_file():
+            return path
+    return None
+
+
 def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
     """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
     if isinstance(explicit_palette, dict) and explicit_palette:
@@ -529,6 +731,8 @@ def build_ipc_payload(
     ffmpeg_path: Path | str | None = None,
     mutool_path: Path | str | None = None,
     pdfium_path: Path | str | None = None,
+    assimp_path: Path | str | None = None,
+    blender_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
@@ -542,6 +746,8 @@ def build_ipc_payload(
         "ffmpeg_path": str(ffmpeg_path) if ffmpeg_path else None,
         "mutool_path": str(mutool_path) if mutool_path else None,
         "pdfium_path": str(pdfium_path) if pdfium_path else None,
+        "assimp_path": str(assimp_path) if assimp_path else None,
+        "blender_path": str(blender_path) if blender_path else None,
         "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
     }
 
@@ -589,6 +795,8 @@ def build_launch_command(
     ffmpeg_path: Path | str | None = None,
     mutool_path: Path | str | None = None,
     pdfium_path: Path | str | None = None,
+    assimp_path: Path | str | None = None,
+    blender_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> list[str]:
     """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
@@ -609,6 +817,10 @@ def build_launch_command(
         cmd.extend(["--mutool-path", str(mutool_path)])
     if pdfium_path:
         cmd.extend(["--pdfium-path", str(pdfium_path)])
+    if assimp_path:
+        cmd.extend(["--assimp-path", str(assimp_path)])
+    if blender_path:
+        cmd.extend(["--blender-path", str(blender_path)])
     if ameba_ipc:
         cmd.extend(["--ameba-ipc", str(ameba_ipc)])
     for raw in paths:
@@ -629,6 +841,8 @@ def launch_viewer_process(
     ffmpeg_path: Path | str | None = None,
     mutool_path: Path | str | None = None,
     pdfium_path: Path | str | None = None,
+    assimp_path: Path | str | None = None,
+    blender_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> subprocess.Popen[Any]:
     """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
@@ -642,6 +856,8 @@ def launch_viewer_process(
         ffmpeg_path=ffmpeg_path,
         mutool_path=mutool_path,
         pdfium_path=pdfium_path,
+        assimp_path=assimp_path,
+        blender_path=blender_path,
         ameba_ipc=ameba_ipc,
     )
     return subprocess.Popen(
@@ -817,6 +1033,8 @@ class Plugin(AmebaPlugin):
         ffmpeg_path = resolve_ffmpeg_binary(ctx, repo_root=repo_root)
         mutool_path = resolve_mutool_binary(ctx, repo_root=repo_root)
         pdfium_path = resolve_pdfium_binary(ctx, repo_root=repo_root)
+        assimp_path = resolve_assimp_binary(ctx, repo_root=repo_root)
+        blender_path = resolve_blender_binary()
         ameba_ipc = self._current_ameba_ipc()
 
         payload = build_ipc_payload(
@@ -828,6 +1046,8 @@ class Plugin(AmebaPlugin):
             ffmpeg_path=ffmpeg_path,
             mutool_path=mutool_path,
             pdfium_path=pdfium_path,
+            assimp_path=assimp_path,
+            blender_path=blender_path,
             ameba_ipc=ameba_ipc,
         )
         pipe_name = get_viewer_pipe_name()
@@ -850,6 +1070,8 @@ class Plugin(AmebaPlugin):
             ffmpeg_path=ffmpeg_path,
             mutool_path=mutool_path,
             pdfium_path=pdfium_path,
+            assimp_path=assimp_path,
+            blender_path=blender_path,
             ameba_ipc=ameba_ipc,
         )
         self._record_recent_paths(normalized_paths)
@@ -1122,6 +1344,24 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             pdfium_lay.addWidget(self.pdfium_install_btn, 0)
             outer.addWidget(self.pdfium_banner, 0)
 
+            # Optional 3D Extended Engine (Assimp) Layer B banner
+            self.assimp_banner = QFrame(self)
+            self.assimp_banner.setObjectName("panel")
+            assimp_lay = QHBoxLayout(self.assimp_banner)
+            assimp_lay.setContentsMargins(16, 12, 16, 12)
+            assimp_lay.setSpacing(12)
+
+            self.assimp_label = QLabel(self.assimp_banner)
+            self.assimp_label.setWordWrap(True)
+            self.assimp_install_btn = QPushButton(self.assimp_banner)
+            self.assimp_install_btn.setObjectName("primary")
+            self.assimp_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.assimp_install_btn.clicked.connect(self._on_install_assimp_clicked)
+
+            assimp_lay.addWidget(self.assimp_label, 1)
+            assimp_lay.addWidget(self.assimp_install_btn, 0)
+            outer.addWidget(self.assimp_banner, 0)
+
             # Recent files card
             self.recent_card = QFrame(self)
             self.recent_card.setObjectName("panel")
@@ -1241,6 +1481,22 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.pdfium_install_btn.setText(
                     self._t("pdfium_install_btn", "Install PDF Fast Engine (PDFium)")
                 )
+
+            self.assimp_label.setText(
+                self._t(
+                    "assimp_banner",
+                    "Install optional 3D Extended Engine (Assimp, Layer B) to enable DAE, KMZ, 3DS, WRL, X, BVH, LWO, MD3, MD5, SMD, ASE, AC, and NFF model decoding.",
+                )
+            )
+            assimp_worker = self._install_workers.get("assimp")
+            if assimp_worker is not None and assimp_worker.isRunning():
+                self.assimp_install_btn.setText(
+                    self._t("assimp_installing", "Installing 3D Extended Engine (Assimp)...")
+                )
+            else:
+                self.assimp_install_btn.setText(
+                    self._t("assimp_install_btn", "Install 3D Extended Engine (Assimp)")
+                )
             self.refresh_status()
 
         def refresh_theme(self, theme: dict[str, Any] | None = None) -> None:
@@ -1269,15 +1525,17 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             has_mpv = resolve_mpv_binary(self._ctx) is not None
             has_mupdf = resolve_mutool_binary(self._ctx) is not None
             has_pdfium = resolve_pdfium_binary(self._ctx) is not None
+            has_assimp = resolve_assimp_binary(self._ctx) is not None
             self.magick_banner.setVisible(not has_magick)
             self.mpv_banner.setVisible(not has_mpv)
             self.mupdf_banner.setVisible(not has_mupdf)
             self.pdfium_banner.setVisible(not has_pdfium)
+            self.assimp_banner.setVisible(not has_assimp)
             installed_lbl = self._t("engine_installed", "Installed")
             missing_lbl = self._t("engine_missing", "Not installed")
             status_tmpl = self._t(
                 "engines_status",
-                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv} | Document Engine (MuPDF): {mupdf} | PDF Fast Engine (PDFium): {pdfium}",
+                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv} | Document Engine (MuPDF): {mupdf} | PDF Fast Engine (PDFium): {pdfium} | 3D Extended Engine (Assimp): {assimp}",
             )
             self.engines_status_label.setText(
                 status_tmpl.format(
@@ -1285,6 +1543,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                     mpv=installed_lbl if has_mpv else missing_lbl,
                     mupdf=installed_lbl if has_mupdf else missing_lbl,
                     pdfium=installed_lbl if has_pdfium else missing_lbl,
+                    assimp=installed_lbl if has_assimp else missing_lbl,
                 )
             )
 
@@ -1362,6 +1621,11 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.pdfium_install_btn.setText(
                     self._t("pdfium_installing", "Installing PDF Fast Engine (PDFium)...")
                 )
+            elif dep_id == "assimp":
+                self.assimp_install_btn.setEnabled(False)
+                self.assimp_install_btn.setText(
+                    self._t("assimp_installing", "Installing 3D Extended Engine (Assimp)...")
+                )
             self.feedback_label.hide()
             worker = _OptionalDepInstallWorker(self._ctx, dep_id, parent=self)
             worker.finished_install.connect(self._on_install_dep_finished)
@@ -1379,6 +1643,9 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
 
         def _on_install_pdfium_clicked(self) -> None:
             self._start_optional_dep_install("pdfium")
+
+        def _on_install_assimp_clicked(self) -> None:
+            self._start_optional_dep_install("assimp")
 
         def _on_install_dep_finished(self, dep_id: str, ok: bool, error_msg: str) -> None:
             worker = self._install_workers.pop(dep_id, None)
@@ -1445,6 +1712,22 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 else:
                     tmpl = self._t(
                         "pdfium_failed", "Failed to install PDF Fast Engine (PDFium): {error}"
+                    )
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
+                self.feedback_label.show()
+            elif dep_id == "assimp":
+                self.assimp_install_btn.setEnabled(True)
+                self.assimp_install_btn.setText(
+                    self._t("assimp_install_btn", "Install 3D Extended Engine (Assimp)")
+                )
+                if ok:
+                    self.assimp_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("assimp_installed", "3D Extended Engine (Assimp) installed and ready.")
+                    )
+                else:
+                    tmpl = self._t(
+                        "assimp_failed", "Failed to install 3D Extended Engine (Assimp): {error}"
                     )
                     self.feedback_label.setText(tmpl.format(error=error_msg))
                 self.feedback_label.show()

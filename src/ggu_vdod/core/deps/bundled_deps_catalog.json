@@ -186,6 +186,20 @@
       "binaries": {
         "pdfium": "bin/pdfium.dll"
       }
+    },
+    "assimp": {
+      "id": "assimp",
+      "name": "Assimp",
+      "version": "6.0.6",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/assimp/assimp/releases/download/v6.0.6/windows-x64-v6.0.6.zip",
+      "sha256": "e610390f681f1afd3a8de88dd32162aa8e9be5a468176517db73ab0c42f75bcc",
+      "size_bytes": 18664122,
+      "extract": "zip",
+      "binaries": {
+        "assimp": "Release/assimp-vc145-mt.dll"
+      }
     }
   }
 }

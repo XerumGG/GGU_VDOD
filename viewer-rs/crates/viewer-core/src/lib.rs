@@ -69,11 +69,16 @@ pub use inspect::{
     Histogram, ImageMetadata, PaletteSwatch,
 };
 pub use model3d::{
-    apply_morph_targets, compute_missing_normals_and_tangents, evaluate_pose, load_model3d_file,
-    AlphaMode, AnimationChannel, AnimationChannelTarget, AnimationClip, AnimationInterpolation,
-    EvaluatedPose, MeshPrimitive, Model3DDrawerTab, Model3DEvent, Model3DScheduler,
-    Model3DTabState, MorphTarget, PbrMaterial, PrimitiveTopologyMode, Scene3D, SceneBounds,
-    SceneNode, SceneStats, SceneTexture, ShadingMode, SkinData, UpAxis, Vertex3D, MAX_JOINTS,
+    apply_morph_targets, build_ibl_from_hdri_path, build_procedural_ibl, compute_mesh_audit,
+    compute_missing_normals_and_tangents, discover_assimp_path, discover_assimp_path_in,
+    discover_blender_path, discover_blender_path_in, evaluate_pose, explode_offset_for_primitive,
+    load_model3d_file, load_model3d_file_with_backends, load_via_assimp, load_via_blender,
+    raycast_scene, AlphaMode, AnimationChannel, AnimationChannelTarget, AnimationClip,
+    AnimationInterpolation, EvaluatedPose, IblEnvironment, MeasurementReadout, MeshHealthAudit,
+    MeshPrimitive, Model3DDrawerTab, Model3DEvent, Model3DScheduler, Model3DTabState, MorphTarget,
+    PbrMaterial, PrimitiveTopologyMode, RaycastHit, Scene3D, SceneBounds, SceneNode, SceneStats,
+    SceneTexture, ShadingMode, SkinData, StudioLightPreset, UpAxis, Vertex3D, IBL_BASE_HEIGHT,
+    IBL_BASE_WIDTH, IBL_HDR_SCALE, IBL_MIP_COUNT, MAX_3D_CONVERT_CACHE_BYTES, MAX_JOINTS,
     MAX_MODEL3D_FILE_BYTES, MAX_TEXTURE_DIM,
 };
 pub use ops::{

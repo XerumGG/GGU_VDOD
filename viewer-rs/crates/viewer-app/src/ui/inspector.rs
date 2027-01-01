@@ -2574,7 +2574,9 @@ fn small_pill_owned<'a>(
 pub fn view_model3d_drawer<'a>(
     entry: &'a TabEntry,
     mstate: &'a Model3DTabState,
+    studio: &'a crate::state::Model3DStudioState,
     scene: Option<&'a Scene3D>,
+    audit: Option<&'a viewer_core::MeshHealthAudit>,
     theme: ViewerTheme,
     i18n: &'a I18n,
 ) -> Element<'a, Message> {
@@ -2618,9 +2620,11 @@ pub fn view_model3d_drawer<'a>(
     .padding([0, 10]);
 
     let sections: Vec<Element<'a, Message>> = match mstate.drawer_tab {
-        Model3DDrawerTab::Scene => view_m3d_scene_sections(mstate, scene, theme, i18n),
-        Model3DDrawerTab::Materials => view_m3d_materials_sections(scene, theme, i18n),
-        Model3DDrawerTab::Info => view_m3d_info_sections(entry, mstate, scene, theme, i18n),
+        Model3DDrawerTab::Scene => {
+            view_m3d_scene_sections(entry, mstate, studio, scene, theme, i18n)
+        }
+        Model3DDrawerTab::Materials => view_m3d_materials_sections(entry, scene, theme, i18n),
+        Model3DDrawerTab::Info => view_m3d_info_sections(entry, mstate, scene, audit, theme, i18n),
     };
 
     let body = scrollable(column(sections).spacing(10).padding(Padding {
@@ -2645,12 +2649,271 @@ pub fn view_model3d_drawer<'a>(
 }
 
 fn view_m3d_scene_sections<'a>(
+    entry: &'a TabEntry,
     mstate: &'a Model3DTabState,
+    studio: &'a crate::state::Model3DStudioState,
     scene: Option<&'a Scene3D>,
     theme: ViewerTheme,
     i18n: &'a I18n,
 ) -> Vec<Element<'a, Message>> {
+    use crate::message::Model3DClipAxis;
     let mut sections = Vec::new();
+
+    // Collapsible Studio & CAD Tools card (Cross-Section, Explode, Lighting, 3D Ruler)
+    let studio_hdr = button(
+        row![
+            icons::icon(icons::SLICE, 12.0, theme.accent),
+            ui_text(i18n.t("m3d_section_studio"))
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.accent)
+                .width(Length::Fill),
+            icons::icon(
+                if studio.studio_section_open {
+                    icons::CHEVRON_DOWN
+                } else {
+                    icons::STEP_NEXT
+                },
+                11.0,
+                theme.text_muted,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([2, 2])
+    .style(move |_t, status| theme.icon_button_style(false, false, status))
+    .on_press(Message::Model3DToggleStudioSection);
+
+    let mut studio_items: Vec<Element<'a, Message>> = vec![studio_hdr.into()];
+    if studio.studio_section_open {
+        // Cross-Section axis pills + Flip + Offset slider
+        studio_items.push(
+            row![
+                icons::icon(icons::SLICE, 11.0, theme.text_muted),
+                ui_text(i18n.t("m3d_slice"))
+                    .size(10.5)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted)
+                    .width(Length::Fill),
+                small_pill_owned(
+                    i18n.t("m3d_slice_flip").to_string(),
+                    studio.clip_flip,
+                    theme,
+                    Message::Model3DToggleClipFlip,
+                ),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+        studio_items.push(
+            row![
+                small_pill_owned(
+                    i18n.t("m3d_slice_off").to_string(),
+                    studio.clip_axis == Model3DClipAxis::Off,
+                    theme,
+                    Message::Model3DSetClipAxis(Model3DClipAxis::Off),
+                ),
+                small_pill_owned(
+                    "X".to_string(),
+                    studio.clip_axis == Model3DClipAxis::X,
+                    theme,
+                    Message::Model3DSetClipAxis(Model3DClipAxis::X),
+                ),
+                small_pill_owned(
+                    "Y".to_string(),
+                    studio.clip_axis == Model3DClipAxis::Y,
+                    theme,
+                    Message::Model3DSetClipAxis(Model3DClipAxis::Y),
+                ),
+                small_pill_owned(
+                    "Z".to_string(),
+                    studio.clip_axis == Model3DClipAxis::Z,
+                    theme,
+                    Message::Model3DSetClipAxis(Model3DClipAxis::Z),
+                ),
+            ]
+            .spacing(4)
+            .into(),
+        );
+        if studio.clip_axis != Model3DClipAxis::Off {
+            studio_items.push(
+                column![
+                    row![
+                        ui_text(i18n.t("m3d_slice_offset"))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_muted)
+                            .width(Length::Fill),
+                        ui_text(ltr_isolate(&format!("{:+.2}", studio.clip_offset)))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_primary),
+                    ],
+                    slider(-1.0..=1.0, studio.clip_offset, Message::Model3DSetClipOffset)
+                        .step(0.01_f32),
+                ]
+                .spacing(2)
+                .into(),
+            );
+        }
+
+        // Exploded View (0..100%)
+        studio_items.push(
+            column![
+                row![
+                    icons::icon(icons::EXPLODE, 11.0, theme.text_muted),
+                    ui_text(i18n.t("m3d_explode"))
+                        .size(10.5)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted)
+                        .width(Length::Fill),
+                    ui_text(ltr_isolate(&format!(
+                        "{}%",
+                        (studio.explode_factor * 100.0).round() as u32
+                    )))
+                    .size(10)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_primary),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center),
+                slider(0.0..=1.0, studio.explode_factor, Message::Model3DSetExplodeFactor)
+                    .step(0.01_f32),
+            ]
+            .spacing(2)
+            .into(),
+        );
+
+        // Lighting Rotation (0..360°) & Exposure (0.25..3.0)
+        studio_items.push(
+            column![
+                row![
+                    icons::icon(icons::SUN, 11.0, theme.text_muted),
+                    ui_text(i18n.t("m3d_env_rotation"))
+                        .size(10.5)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted)
+                        .width(Length::Fill),
+                    ui_text(ltr_isolate(&format!(
+                        "{} deg",
+                        studio.env_rotation_deg.round() as i32
+                    )))
+                    .size(10)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_primary),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center),
+                slider(0.0..=360.0, studio.env_rotation_deg, Message::Model3DSetEnvRotation)
+                    .step(1.0_f32),
+            ]
+            .spacing(2)
+            .into(),
+        );
+        studio_items.push(
+            column![
+                row![
+                    ui_text(i18n.t("m3d_env_exposure"))
+                        .size(10.5)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted)
+                        .width(Length::Fill),
+                    ui_text(ltr_isolate(&format!("{:.2}x", studio.env_exposure)))
+                        .size(10)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_primary),
+                ],
+                slider(0.25..=3.0, studio.env_exposure, Message::Model3DSetEnvExposure)
+                    .step(0.05_f32),
+            ]
+            .spacing(2)
+            .into(),
+        );
+
+        // Measurement Readout block
+        let mut meas_rows: Vec<Element<'a, Message>> = vec![row![
+            icons::icon(icons::RULER, 11.0, theme.accent),
+            ui_text(i18n.t("m3d_section_measure"))
+                .size(10.5)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_primary)
+                .width(Length::Fill),
+            small_pill_owned(
+                i18n.t("m3d_clear").to_string(),
+                false,
+                theme,
+                Message::Model3DClearMeasurement,
+            ),
+        ]
+        .spacing(4)
+        .align_y(Vertical::Center)
+        .into()];
+        if let Some(readout) = viewer_core::MeasurementReadout::from_points(&studio.measure_points)
+        {
+            meas_rows.push(kv_row(
+                i18n.t("m3d_distance"),
+                ltr_isolate(&format!("{:.4}", readout.distance)),
+                theme,
+            ));
+            meas_rows.push(kv_row(
+                "dX / dY / dZ",
+                ltr_isolate(&format!(
+                    "{:.3} / {:.3} / {:.3}",
+                    readout.delta[0], readout.delta[1], readout.delta[2]
+                )),
+                theme,
+            ));
+            if let Some(deg) = readout.angle_deg {
+                meas_rows.push(kv_row(
+                    i18n.t("m3d_angle"),
+                    ltr_isolate(&format!("{deg:.2} deg")),
+                    theme,
+                ));
+            }
+            if studio.measure_snapped {
+                meas_rows.push(badge(i18n.t("m3d_snap").to_string(), theme.accent, theme));
+            }
+        } else {
+            meas_rows.push(
+                ui_text(i18n.t("m3d_measure_hint"))
+                    .size(10)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+        }
+        studio_items.push(
+            container(column(meas_rows).spacing(4).padding(6))
+                .width(Length::Fill)
+                .style(move |_t| container::Style {
+                    background: Some(Background::Color(theme.surface_bg)),
+                    border: Border {
+                        color: theme.border,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    sections.push(
+        container(column(studio_items).spacing(6).padding(10))
+            .width(Length::Fill)
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(theme.tab_inactive_bg)),
+                border: Border {
+                    color: theme.border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+    );
+
     let search_bar = text_input(i18n.t("m3d_search_placeholder"), &mstate.scene_search)
         .id(model3d_scene_search_input_id())
         .on_input(Message::Model3DSceneSearchChanged)
@@ -2659,11 +2922,38 @@ fn view_m3d_scene_sections<'a>(
         .style(move |_t, status| theme.text_input_style(status));
 
     let Some(sc) = scene else {
-        return vec![section_card(
-            i18n.t("m3d_tab_scene"),
-            vec![search_bar.into(), ui_text(i18n.t("m3d_loading")).size(11).color(theme.text_muted).into()],
-            theme,
-        )];
+        let placeholder_rows: Vec<Element<'a, Message>> = if let Some(err) = entry.error.as_deref() {
+            vec![
+                row![
+                    icons::icon(icons::ALERT, 13.0, theme.danger),
+                    ui_text(i18n.t("m3d_load_failed"))
+                        .size(11)
+                        .color(theme.danger),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center)
+                .into(),
+                ui_text(ltr_isolate(err))
+                    .size(10.5)
+                    .color(theme.text_muted)
+                    .into(),
+            ]
+        } else if entry.model3d_loading {
+            vec![
+                search_bar.into(),
+                ui_text(i18n.t("m3d_loading"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .into(),
+            ]
+        } else {
+            vec![ui_text(i18n.t("m3d_scene_empty"))
+                .size(11)
+                .color(theme.text_muted)
+                .into()]
+        };
+        sections.push(section_card(i18n.t("m3d_tab_scene"), placeholder_rows, theme));
+        return sections;
     };
 
     let q = mstate.scene_search.trim().to_ascii_lowercase();
@@ -2809,14 +3099,42 @@ fn view_m3d_scene_sections<'a>(
 }
 
 fn view_m3d_materials_sections<'a>(
+    entry: &'a TabEntry,
     scene: Option<&'a Scene3D>,
     theme: ViewerTheme,
     i18n: &'a I18n,
 ) -> Vec<Element<'a, Message>> {
     let Some(sc) = scene else {
+        let placeholder_rows: Vec<Element<'a, Message>> = if let Some(err) = entry.error.as_deref() {
+            vec![
+                row![
+                    icons::icon(icons::ALERT, 13.0, theme.danger),
+                    ui_text(i18n.t("m3d_load_failed"))
+                        .size(11)
+                        .color(theme.danger),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center)
+                .into(),
+                ui_text(ltr_isolate(err))
+                    .size(10.5)
+                    .color(theme.text_muted)
+                    .into(),
+            ]
+        } else if entry.model3d_loading {
+            vec![ui_text(i18n.t("m3d_loading"))
+                .size(11)
+                .color(theme.text_muted)
+                .into()]
+        } else {
+            vec![ui_text(i18n.t("m3d_scene_empty"))
+                .size(11)
+                .color(theme.text_muted)
+                .into()]
+        };
         return vec![section_card(
             i18n.t("m3d_tab_materials"),
-            vec![ui_text(i18n.t("m3d_loading")).size(11).color(theme.text_muted).into()],
+            placeholder_rows,
             theme,
         )];
     };
@@ -2907,6 +3225,7 @@ fn view_m3d_info_sections<'a>(
     entry: &'a TabEntry,
     mstate: &'a Model3DTabState,
     scene: Option<&'a Scene3D>,
+    audit: Option<&'a viewer_core::MeshHealthAudit>,
     theme: ViewerTheme,
     i18n: &'a I18n,
 ) -> Vec<Element<'a, Message>> {
@@ -2946,10 +3265,73 @@ fn view_m3d_info_sections<'a>(
             theme,
         ));
     }
-    vec![
-        section_card(i18n.t("m3d_tab_info"), rows, theme),
-        view_sha256_section(entry, theme, i18n),
-    ]
+
+    let mut audit_rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(a) = audit {
+        let wt_lbl = if a.is_watertight {
+            i18n.t("m3d_audit_yes")
+        } else {
+            i18n.t("m3d_audit_no")
+        };
+        let wt_tint = if a.is_watertight {
+            rgb8(34, 197, 94)
+        } else {
+            rgb8(245, 158, 11)
+        };
+        audit_rows.push(
+            row![
+                ui_text(i18n.t("m3d_audit_watertight"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .width(Length::FillPortion(2)),
+                badge(wt_lbl.to_string(), wt_tint, theme),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+        audit_rows.push(kv_row(
+            i18n.t("m3d_audit_open_edges"),
+            ltr_isolate(&format!("{}", a.open_boundary_edges)),
+            theme,
+        ));
+        audit_rows.push(kv_row(
+            i18n.t("m3d_audit_non_manifold"),
+            ltr_isolate(&format!("{}", a.non_manifold_edges)),
+            theme,
+        ));
+        audit_rows.push(kv_row(
+            i18n.t("m3d_audit_degenerate"),
+            ltr_isolate(&format!("{}", a.degenerate_triangles)),
+            theme,
+        ));
+        audit_rows.push(kv_row(
+            i18n.t("m3d_audit_area"),
+            ltr_isolate(&format!("{:.4}", a.surface_area)),
+            theme,
+        ));
+        if let Some(vol) = a.signed_volume {
+            audit_rows.push(kv_row(
+                i18n.t("m3d_audit_volume"),
+                ltr_isolate(&format!("{vol:.4}")),
+                theme,
+            ));
+        }
+    } else if scene.is_some() {
+        audit_rows.push(
+            ui_text(i18n.t("m3d_audit_computing"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+
+    let mut out = vec![section_card(i18n.t("m3d_tab_info"), rows, theme)];
+    if !audit_rows.is_empty() {
+        out.push(section_card(i18n.t("m3d_section_audit"), audit_rows, theme));
+    }
+    out.push(view_sha256_section(entry, theme, i18n));
+    out
 }
 
 fn section_card_owned<'a>(

@@ -16,10 +16,19 @@ use crate::model3d::{
 use crate::sniff::Model3DFormat;
 
 // ---------------------------------------------------------------------------
-// Wavefront OBJ + MTL
+// Wavefront OBJ + MTL (tolerant with MTL-skip retry, pure-Rust & Assimp fallbacks)
 // ---------------------------------------------------------------------------
 
 pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
+    load_obj_with_backends(bytes, path, title, None)
+}
+
+pub fn load_obj_with_backends(
+    bytes: &[u8],
+    path: &Path,
+    title: &str,
+    assimp_path: Option<&Path>,
+) -> Result<Scene3D> {
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut warnings = Vec::new();
     let opts = tobj::LoadOptions {
@@ -28,27 +37,150 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
         ignore_points: true,
         ignore_lines: true,
     };
-    let mut reader = BufReader::new(Cursor::new(bytes));
-    let (models, mtls_res) = tobj::load_obj_buf(&mut reader, &opts, |mtl_path| {
-        let full = base_dir.join(mtl_path);
-        match std::fs::read(&full) {
-            Ok(data) => {
-                let mut r = BufReader::new(Cursor::new(data));
-                tobj::load_mtl_buf(&mut r)
-            }
-            Err(_) => {
-                if let Some(name) = mtl_path.file_name() {
-                    if let Ok(data) = std::fs::read(base_dir.join(name)) {
-                        let mut r = BufReader::new(Cursor::new(data));
-                        return tobj::load_mtl_buf(&mut r);
-                    }
+
+    // Strip optional UTF-8 BOM and decode lossily only if non-UTF-8 bytes exist.
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let owned_lossy: Option<String> = match std::str::from_utf8(stripped) {
+        Ok(_) => None,
+        Err(_) => {
+            warnings.push("OBJ contains non-UTF-8 bytes; decoded lossily".to_string());
+            Some(String::from_utf8_lossy(stripped).into_owned())
+        }
+    };
+    let obj_bytes: &[u8] = owned_lossy
+        .as_deref()
+        .map(str::as_bytes)
+        .unwrap_or(stripped);
+
+    // Attempt 1: tobj with .mtl loading enabled (tolerant to path slashes & non-UTF-8 .mtl).
+    let mut reader = BufReader::new(Cursor::new(obj_bytes));
+    let attempt1 = tobj::load_obj_buf(&mut reader, &opts, |mtl_path| {
+        load_obj_mtl_tolerant(base_dir, mtl_path)
+    });
+
+    match attempt1 {
+        Ok((models, mtls_res)) => {
+            let (materials, textures) = match mtls_res {
+                Ok(mtl_list) => build_obj_materials(mtl_list, base_dir, &mut warnings),
+                Err(e) => {
+                    warnings.push(format!("OBJ material load skipped ({e}); using default material"));
+                    (vec![PbrMaterial::default()], Vec::new())
                 }
-                Err(tobj::LoadError::OpenFileFailed)
+            };
+            let scene = build_obj_scene_from_tobj(models, materials, textures, title, warnings.clone());
+            if scene_has_vertices(&scene) {
+                return Ok(scene);
+            }
+            warnings.push("OBJ parser returned no geometry; trying fallback".to_string());
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "OBJ load with MTL failed ({e}); retrying without MTL"
+            ));
+        }
+    }
+
+    // Attempt 2: strip mtllib/usemtl directives and retry tobj ignoring .mtl completely.
+    let text = owned_lossy
+        .as_deref()
+        .unwrap_or_else(|| std::str::from_utf8(stripped).unwrap_or(""));
+    let sanitized = strip_obj_mtl_directives(text);
+    let mut reader2 = BufReader::new(Cursor::new(sanitized.as_bytes()));
+    let attempt2 = tobj::load_obj_buf(&mut reader2, &opts, |_mtl_path| {
+        Ok((Vec::new(), Default::default()))
+    });
+    let tobj_err_msg = match attempt2 {
+        Ok((models, _)) => {
+            let scene = build_obj_scene_from_tobj(
+                models,
+                vec![PbrMaterial::default()],
+                Vec::new(),
+                title,
+                warnings.clone(),
+            );
+            if scene_has_vertices(&scene) {
+                return Ok(scene);
+            }
+            Some("tobj returned empty geometry".to_string())
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(msg) = &tobj_err_msg {
+        warnings.push(format!(
+            "OBJ retry without MTL failed ({msg}); trying tolerant fallback parser"
+        ));
+    }
+
+    // Attempt 3: tolerant pure-Rust line-by-line OBJ fallback (negative/OOB indices, weird faces).
+    if let Ok(scene) = load_obj_tolerant(text, title, warnings.clone()) {
+        if scene_has_vertices(&scene) {
+            return Ok(scene);
+        }
+    }
+
+    // Attempt 4: Assimp Layer B fallback if file exists on disk and Assimp is installed.
+    if path.is_file() && crate::model3d::external::discover_assimp_path(assimp_path).is_some() {
+        if let Ok(mut scene) =
+            crate::model3d::external::load_via_assimp(path, Model3DFormat::Obj, title, assimp_path)
+        {
+            if scene_has_vertices(&scene) {
+                warnings.push("OBJ loaded via Assimp fallback".to_string());
+                scene.warnings.extend(warnings);
+                return Ok(scene);
             }
         }
-    })
-    .map_err(|e| ViewerError::DecodeError(format!("OBJ parse error: {e}")))?;
+    }
 
+    let detail = tobj_err_msg.unwrap_or_else(|| "no valid geometry found".to_string());
+    Err(ViewerError::DecodeError(format!("OBJ parse error: {detail}")))
+}
+
+fn scene_has_vertices(scene: &Scene3D) -> bool {
+    scene.primitives.iter().any(|p| !p.vertices.is_empty())
+}
+
+fn load_obj_mtl_tolerant(base_dir: &Path, mtl_path: &Path) -> tobj::MTLLoadResult {
+    let raw_str = mtl_path.to_string_lossy().replace('\\', "/");
+    let norm = Path::new(&raw_str);
+    let data = std::fs::read(base_dir.join(mtl_path))
+        .or_else(|_| std::fs::read(base_dir.join(norm)))
+        .or_else(|_| {
+            norm.file_name()
+                .map(|n| std::fs::read(base_dir.join(n)))
+                .unwrap_or_else(|| Err(std::io::Error::from(std::io::ErrorKind::NotFound)))
+        })
+        .map_err(|_| tobj::LoadError::OpenFileFailed)?;
+    let stripped = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&data);
+    let lossy = match std::str::from_utf8(stripped) {
+        Ok(_) => None,
+        Err(_) => Some(String::from_utf8_lossy(stripped).into_owned()),
+    };
+    let mtl_bytes: &[u8] = lossy.as_deref().map(str::as_bytes).unwrap_or(stripped);
+    let mut r = BufReader::new(Cursor::new(mtl_bytes));
+    tobj::load_mtl_buf(&mut r)
+}
+
+fn strip_obj_mtl_directives(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let lower_prefix_is_mtl = trimmed
+            .split_whitespace()
+            .next()
+            .is_some_and(|kw| kw.eq_ignore_ascii_case("mtllib") || kw.eq_ignore_ascii_case("usemtl"));
+        if !lower_prefix_is_mtl {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn build_obj_materials(
+    mtl_list: Vec<tobj::Material>,
+    base_dir: &Path,
+    warnings: &mut Vec<String>,
+) -> (Vec<PbrMaterial>, Vec<SceneTexture>) {
     let mut textures: Vec<SceneTexture> = Vec::new();
     let mut tex_cache: HashMap<(String, bool), usize> = HashMap::new();
     let mut load_tex = |rel: &str, srgb: bool| -> Option<usize> {
@@ -81,54 +213,70 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
         }
     };
 
-    let mut materials: Vec<PbrMaterial> = Vec::new();
-    if let Ok(mtl_list) = mtls_res {
-        for mtl in mtl_list {
-            let mut pbr = PbrMaterial {
-                name: mtl.name,
-                ..PbrMaterial::default()
-            };
-            if let Some(d) = mtl.diffuse {
-                pbr.base_color_factor = [d[0], d[1], d[2], 1.0];
-            }
-            if let Some(alpha) = mtl.dissolve {
-                pbr.base_color_factor[3] = alpha.clamp(0.0, 1.0);
-                if alpha < 0.999 {
-                    pbr.alpha_mode = AlphaMode::Blend;
-                }
-            }
-            if let Some(em) = mtl.emissive {
-                pbr.emissive_factor = em;
-            }
-            if let Some(ns) = mtl.shininess {
-                pbr.roughness_factor = (2.0 / (ns.max(0.0) + 2.0)).sqrt().clamp(0.04, 1.0);
-            }
-            if let Some(pm) = mtl.unknown_param.get("Pm").and_then(|v| v.parse::<f32>().ok()) {
-                pbr.metallic_factor = pm.clamp(0.0, 1.0);
-            }
-            if let Some(pr) = mtl.unknown_param.get("Pr").and_then(|v| v.parse::<f32>().ok()) {
-                pbr.roughness_factor = pr.clamp(0.04, 1.0);
-            }
-            if let Some(t) = &mtl.diffuse_texture {
-                pbr.base_color_texture = load_tex(t, true);
-            }
-            if let Some(t) = &mtl.normal_texture {
-                pbr.normal_texture = load_tex(t, false);
-            } else if let Some(t) = mtl.unknown_param.get("map_Bump").or_else(|| mtl.unknown_param.get("bump")) {
-                pbr.normal_texture = load_tex(t, false);
-            }
-            if let Some(t) = &mtl.shininess_texture {
-                pbr.metallic_roughness_texture = load_tex(t, false);
-            } else if let Some(t) = mtl.unknown_param.get("map_Pr").or_else(|| mtl.unknown_param.get("map_Pm")) {
-                pbr.metallic_roughness_texture = load_tex(t, false);
-            }
-            materials.push(pbr);
+    let mut materials: Vec<PbrMaterial> = Vec::with_capacity(mtl_list.len().max(1));
+    for mtl in mtl_list {
+        let mut pbr = PbrMaterial {
+            name: mtl.name,
+            ..PbrMaterial::default()
+        };
+        if let Some(d) = mtl.diffuse {
+            pbr.base_color_factor = [d[0], d[1], d[2], 1.0];
         }
+        if let Some(alpha) = mtl.dissolve {
+            pbr.base_color_factor[3] = alpha.clamp(0.0, 1.0);
+            if alpha < 0.999 {
+                pbr.alpha_mode = AlphaMode::Blend;
+            }
+        }
+        if let Some(em) = mtl.emissive {
+            pbr.emissive_factor = em;
+        }
+        if let Some(ns) = mtl.shininess {
+            pbr.roughness_factor = (2.0 / (ns.max(0.0) + 2.0)).sqrt().clamp(0.04, 1.0);
+        }
+        if let Some(pm) = mtl.unknown_param.get("Pm").and_then(|v| v.parse::<f32>().ok()) {
+            pbr.metallic_factor = pm.clamp(0.0, 1.0);
+        }
+        if let Some(pr) = mtl.unknown_param.get("Pr").and_then(|v| v.parse::<f32>().ok()) {
+            pbr.roughness_factor = pr.clamp(0.04, 1.0);
+        }
+        if let Some(t) = &mtl.diffuse_texture {
+            pbr.base_color_texture = load_tex(t, true);
+        }
+        if let Some(t) = &mtl.normal_texture {
+            pbr.normal_texture = load_tex(t, false);
+        } else if let Some(t) = mtl
+            .unknown_param
+            .get("map_Bump")
+            .or_else(|| mtl.unknown_param.get("bump"))
+        {
+            pbr.normal_texture = load_tex(t, false);
+        }
+        if let Some(t) = &mtl.shininess_texture {
+            pbr.metallic_roughness_texture = load_tex(t, false);
+        } else if let Some(t) = mtl
+            .unknown_param
+            .get("map_Pr")
+            .or_else(|| mtl.unknown_param.get("map_Pm"))
+        {
+            pbr.metallic_roughness_texture = load_tex(t, false);
+        }
+        materials.push(pbr);
     }
     if materials.is_empty() {
         materials.push(PbrMaterial::default());
     }
+    (materials, textures)
+}
 
+fn build_obj_scene_from_tobj(
+    models: Vec<tobj::Model>,
+    materials: Vec<PbrMaterial>,
+    textures: Vec<SceneTexture>,
+    title: &str,
+    warnings: Vec<String>,
+) -> Scene3D {
+    let mat_count = materials.len();
     let mut primitives = Vec::with_capacity(models.len());
     for model in models {
         let m = model.mesh;
@@ -169,6 +317,10 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
         let indices = m.indices;
         compute_missing_normals_and_tangents(&mut vertices, &indices, true);
         let bounds = SceneBounds::from_positions(vertices.iter().map(|v| v.position));
+        let material_index = m
+            .material_id
+            .filter(|&id| id < mat_count)
+            .or(Some(0));
         primitives.push(MeshPrimitive {
             name: if model.name.is_empty() {
                 format!("Object_{}", primitives.len())
@@ -176,7 +328,7 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
                 model.name
             },
             node_index: 0,
-            material_index: m.material_id.or(Some(0)),
+            material_index,
             topology: PrimitiveTopologyMode::Triangles,
             vertices,
             indices,
@@ -187,7 +339,7 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
     }
 
     let nodes = make_single_root_node(title, primitives.len());
-    Ok(Scene3D {
+    Scene3D {
         format: Model3DFormat::Obj,
         title: title.to_string(),
         nodes,
@@ -195,6 +347,220 @@ pub fn load_obj(bytes: &[u8], path: &Path, title: &str) -> Result<Scene3D> {
         primitives,
         materials,
         textures,
+        skins: Vec::new(),
+        animations: Vec::new(),
+        bounds: SceneBounds::default(),
+        stats: Default::default(),
+        warnings,
+    }
+}
+
+/// Tolerant line-by-line pure-Rust OBJ parser handling negative/out-of-range indices,
+/// malformed lines, trailing `//`, optional vertex colors, and missing `.mtl` files.
+fn load_obj_tolerant(text: &str, title: &str, mut warnings: Vec<String>) -> Result<Scene3D> {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<Option<[f32; 3]>> = Vec::new();
+    let mut texcoords: Vec<[f32; 2]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+
+    let mut cur_name = String::new();
+    let mut cur_verts: Vec<Vertex3D> = Vec::new();
+    let mut cur_indices: Vec<u32> = Vec::new();
+    let mut cur_dedup: HashMap<(usize, Option<usize>, Option<usize>), u32> = HashMap::new();
+    let mut primitives: Vec<MeshPrimitive> = Vec::new();
+    let mut skipped_faces = 0usize;
+
+    let flush_group = |name: &mut String,
+                       verts: &mut Vec<Vertex3D>,
+                       idxs: &mut Vec<u32>,
+                       dedup: &mut HashMap<(usize, Option<usize>, Option<usize>), u32>,
+                       prims: &mut Vec<MeshPrimitive>| {
+        if !verts.is_empty() && idxs.len() >= 3 {
+            compute_missing_normals_and_tangents(verts, idxs, true);
+            let bounds = SceneBounds::from_positions(verts.iter().map(|v| v.position));
+            let pname = if name.is_empty() {
+                format!("Object_{}", prims.len())
+            } else {
+                std::mem::take(name)
+            };
+            prims.push(MeshPrimitive {
+                name: pname,
+                node_index: 0,
+                material_index: Some(0),
+                topology: PrimitiveTopologyMode::Triangles,
+                vertices: std::mem::take(verts),
+                indices: std::mem::take(idxs),
+                morph_targets: Vec::new(),
+                skin_index: None,
+                bounds,
+            });
+        } else {
+            verts.clear();
+            idxs.clear();
+        }
+        dedup.clear();
+    };
+
+    let resolve_idx = |raw: &str, len: usize| -> Option<usize> {
+        let idx = raw.trim().parse::<isize>().ok()?;
+        if idx > 0 {
+            let i = (idx - 1) as usize;
+            (i < len).then_some(i)
+        } else if idx < 0 {
+            let resolved = (len as isize).checked_add(idx)?;
+            if resolved >= 0 && (resolved as usize) < len {
+                Some(resolved as usize)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    for line in text.lines() {
+        let no_comment = line.split('#').next().unwrap_or("").trim();
+        if no_comment.is_empty() {
+            continue;
+        }
+        let mut parts = no_comment.split_whitespace();
+        let Some(kw) = parts.next() else {
+            continue;
+        };
+        match kw {
+            "v" => {
+                let vals: Vec<f32> = parts
+                    .flat_map(|t| t.split(','))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if vals.len() >= 3 && vals[0].is_finite() && vals[1].is_finite() && vals[2].is_finite() {
+                    positions.push([vals[0], vals[1], vals[2]]);
+                    if vals.len() >= 6 && vals[3].is_finite() && vals[4].is_finite() && vals[5].is_finite() {
+                        colors.push(Some([
+                            vals[3].clamp(0.0, 1.0),
+                            vals[4].clamp(0.0, 1.0),
+                            vals[5].clamp(0.0, 1.0),
+                        ]));
+                    } else {
+                        colors.push(None);
+                    }
+                }
+            }
+            "vt" => {
+                let vals: Vec<f32> = parts
+                    .flat_map(|t| t.split(','))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if !vals.is_empty() {
+                    let u = if vals[0].is_finite() { vals[0] } else { 0.0 };
+                    let v = vals.get(1).copied().filter(|x| x.is_finite()).unwrap_or(0.0);
+                    texcoords.push([u, v]);
+                }
+            }
+            "vn" => {
+                let vals: Vec<f32> = parts
+                    .flat_map(|t| t.split(','))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if vals.len() >= 3 && vals[0].is_finite() && vals[1].is_finite() && vals[2].is_finite() {
+                    normals.push([vals[0], vals[1], vals[2]]);
+                }
+            }
+            "o" | "g" => {
+                let next_name = parts.collect::<Vec<_>>().join(" ");
+                flush_group(
+                    &mut cur_name,
+                    &mut cur_verts,
+                    &mut cur_indices,
+                    &mut cur_dedup,
+                    &mut primitives,
+                );
+                cur_name = next_name;
+            }
+            "f" => {
+                let mut poly: Vec<u32> = Vec::new();
+                for tok in parts {
+                    let mut segs = tok.split('/');
+                    let Some(v_raw) = segs.next() else {
+                        continue;
+                    };
+                    let Some(vi) = resolve_idx(v_raw, positions.len()) else {
+                        continue;
+                    };
+                    let vti = segs
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .and_then(|s| resolve_idx(s, texcoords.len()));
+                    let vni = segs
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .and_then(|s| resolve_idx(s, normals.len()));
+                    let key = (vi, vti, vni);
+                    let out_idx = if let Some(&existing) = cur_dedup.get(&key) {
+                        existing
+                    } else {
+                        let idx = cur_verts.len() as u32;
+                        let pos = positions[vi];
+                        let nrm = vni.map(|i| normals[i]).unwrap_or([0.0, 0.0, 0.0]);
+                        let uv = vti
+                            .map(|i| [texcoords[i][0], 1.0 - texcoords[i][1]])
+                            .unwrap_or([0.0, 0.0]);
+                        let col = colors
+                            .get(vi)
+                            .and_then(|c| *c)
+                            .map(|c| [c[0], c[1], c[2], 1.0])
+                            .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                        cur_verts.push(Vertex3D {
+                            position: pos,
+                            normal: nrm,
+                            uv0: uv,
+                            color: col,
+                            ..Vertex3D::default()
+                        });
+                        cur_dedup.insert(key, idx);
+                        idx
+                    };
+                    poly.push(out_idx);
+                }
+                if poly.len() >= 3 {
+                    fan_triangulate(&poly, &mut cur_indices);
+                } else {
+                    skipped_faces += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    flush_group(
+        &mut cur_name,
+        &mut cur_verts,
+        &mut cur_indices,
+        &mut cur_dedup,
+        &mut primitives,
+    );
+
+    if skipped_faces > 0 {
+        warnings.push(format!("OBJ fallback skipped {skipped_faces} malformed/out-of-range faces"));
+    }
+    if primitives.is_empty() {
+        return Err(ViewerError::DecodeError(
+            "OBJ fallback found no valid faces".to_string(),
+        ));
+    }
+
+    let nodes = make_single_root_node(title, primitives.len());
+    Ok(Scene3D {
+        format: Model3DFormat::Obj,
+        title: title.to_string(),
+        nodes,
+        roots: vec![0],
+        primitives,
+        materials: vec![PbrMaterial::default()],
+        textures: Vec::new(),
         skins: Vec::new(),
         animations: Vec::new(),
         bounds: SceneBounds::default(),
@@ -2104,6 +2470,1041 @@ pub fn load_off(bytes: &[u8], title: &str) -> Result<Scene3D> {
 }
 
 // ---------------------------------------------------------------------------
+// VRML 2.0 (`.wrl`, pure-Rust IndexedFaceSet reader)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum VrmlToken {
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Str(String),
+    Atom(String),
+}
+
+fn tokenize_vrml(input: &str) -> Vec<VrmlToken> {
+    let mut tokens = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b',' {
+            i += 1;
+            continue;
+        }
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'{' => {
+                tokens.push(VrmlToken::LBrace);
+                i += 1;
+            }
+            b'}' => {
+                tokens.push(VrmlToken::RBrace);
+                i += 1;
+            }
+            b'[' => {
+                tokens.push(VrmlToken::LBracket);
+                i += 1;
+            }
+            b']' => {
+                tokens.push(VrmlToken::RBracket);
+                i += 1;
+            }
+            b'"' => {
+                i += 1;
+                let mut s = String::new();
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                    }
+                    let ch_str = &input[i..];
+                    if let Some(ch) = ch_str.chars().next() {
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if i < bytes.len() && bytes[i] == b'"' {
+                    i += 1;
+                }
+                tokens.push(VrmlToken::Str(s));
+            }
+            _ => {
+                let start = i;
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    if c.is_ascii_whitespace()
+                        || matches!(c, b',' | b'#' | b'{' | b'}' | b'[' | b']' | b'"')
+                    {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i > start {
+                    tokens.push(VrmlToken::Atom(input[start..i].to_string()));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    tokens
+}
+
+#[derive(Clone)]
+struct VrmlIfs {
+    coords: Vec<[f32; 3]>,
+    coord_index: Vec<i32>,
+    colors: Vec<[f32; 3]>,
+    color_index: Vec<i32>,
+    color_per_vertex: bool,
+    ccw: bool,
+    solid: bool,
+    crease_angle: f32,
+}
+
+impl Default for VrmlIfs {
+    fn default() -> Self {
+        Self {
+            coords: Vec::new(),
+            coord_index: Vec::new(),
+            colors: Vec::new(),
+            color_index: Vec::new(),
+            color_per_vertex: true,
+            ccw: true,
+            solid: true,
+            crease_angle: 0.0,
+        }
+    }
+}
+
+struct VrmlParser {
+    tokens: Vec<VrmlToken>,
+    pos: usize,
+    def_materials: HashMap<String, PbrMaterial>,
+    def_appearances: HashMap<String, Option<PbrMaterial>>,
+    def_coords: HashMap<String, Vec<[f32; 3]>>,
+    def_colors: HashMap<String, Vec<[f32; 3]>>,
+    def_geoms: HashMap<String, VrmlIfs>,
+    primitives: Vec<MeshPrimitive>,
+    materials: Vec<PbrMaterial>,
+}
+
+impl VrmlParser {
+    fn new(tokens: Vec<VrmlToken>) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            def_materials: HashMap::new(),
+            def_appearances: HashMap::new(),
+            def_coords: HashMap::new(),
+            def_colors: HashMap::new(),
+            def_geoms: HashMap::new(),
+            primitives: Vec::new(),
+            materials: Vec::new(),
+        }
+    }
+
+    fn peek(&self) -> Option<&VrmlToken> {
+        self.tokens.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<VrmlToken> {
+        let tok = self.tokens.get(self.pos).cloned();
+        if tok.is_some() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn peek_atom(&self) -> Option<&str> {
+        match self.peek() {
+            Some(VrmlToken::Atom(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn eat_lbrace(&mut self) -> bool {
+        if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_rbrace(&mut self) -> bool {
+        if matches!(self.peek(), Some(VrmlToken::RBrace)) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_f32(&mut self) -> Option<f32> {
+        let s = self.peek_atom()?;
+        let v = s.parse::<f32>().ok()?;
+        self.pos += 1;
+        Some(v)
+    }
+
+    fn parse_i32(&mut self) -> Option<i32> {
+        let s = self.peek_atom()?;
+        let v = s.parse::<i32>().ok()?;
+        self.pos += 1;
+        Some(v)
+    }
+
+    fn parse_bool(&mut self) -> Option<bool> {
+        let s = self.peek_atom()?;
+        let val = if s.eq_ignore_ascii_case("TRUE") {
+            true
+        } else if s.eq_ignore_ascii_case("FALSE") {
+            false
+        } else {
+            return None;
+        };
+        self.pos += 1;
+        Some(val)
+    }
+
+    fn parse_vec3(&mut self) -> Option<[f32; 3]> {
+        let x = self.parse_f32()?;
+        let y = self.parse_f32()?;
+        let z = self.parse_f32()?;
+        Some([x, y, z])
+    }
+
+    fn parse_rotation(&mut self) -> Option<(Vec3, f32)> {
+        let x = self.parse_f32()?;
+        let y = self.parse_f32()?;
+        let z = self.parse_f32()?;
+        let angle = self.parse_f32()?;
+        Some((Vec3::new(x, y, z), angle))
+    }
+
+    fn parse_f32_array(&mut self) -> Vec<f32> {
+        let mut out = Vec::new();
+        if matches!(self.peek(), Some(VrmlToken::LBracket)) {
+            self.pos += 1;
+            while let Some(tok) = self.peek() {
+                if matches!(tok, VrmlToken::RBracket) {
+                    self.pos += 1;
+                    break;
+                }
+                if let Some(v) = self.parse_f32() {
+                    out.push(v);
+                } else {
+                    self.pos += 1;
+                }
+            }
+        } else if let Some(v) = self.parse_f32() {
+            out.push(v);
+        }
+        out
+    }
+
+    fn parse_i32_array(&mut self) -> Vec<i32> {
+        let mut out = Vec::new();
+        if matches!(self.peek(), Some(VrmlToken::LBracket)) {
+            self.pos += 1;
+            while let Some(tok) = self.peek() {
+                if matches!(tok, VrmlToken::RBracket) {
+                    self.pos += 1;
+                    break;
+                }
+                if let Some(v) = self.parse_i32() {
+                    out.push(v);
+                } else {
+                    self.pos += 1;
+                }
+            }
+        } else if let Some(v) = self.parse_i32() {
+            out.push(v);
+        }
+        out
+    }
+
+    fn skip_balanced(&mut self, open: VrmlToken, close: VrmlToken) {
+        let mut depth = 0usize;
+        while let Some(tok) = self.next() {
+            if tok == open {
+                depth += 1;
+            } else if tok == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn skip_node_or_value(&mut self) {
+        match self.peek() {
+            Some(VrmlToken::LBrace) => self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace),
+            Some(VrmlToken::LBracket) => {
+                self.skip_balanced(VrmlToken::LBracket, VrmlToken::RBracket)
+            }
+            Some(VrmlToken::Atom(kw)) if kw == "DEF" => {
+                self.pos += 1;
+                let _name = self.next();
+                self.skip_node_or_value();
+            }
+            Some(VrmlToken::Atom(kw)) if kw == "USE" => {
+                self.pos += 1;
+                let _name = self.next();
+            }
+            Some(VrmlToken::Atom(_)) => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                    self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+                }
+            }
+            Some(VrmlToken::Str(_)) => {
+                self.pos += 1;
+            }
+            Some(VrmlToken::RBrace) | Some(VrmlToken::RBracket) | None => {}
+        }
+    }
+
+    fn parse_top_level(&mut self) {
+        while self.pos < self.tokens.len() {
+            match self.peek_atom() {
+                Some("ROUTE") => {
+                    // ROUTE from.field TO to.field
+                    self.pos += 1;
+                    let _ = self.next();
+                    if self.peek_atom() == Some("TO") {
+                        self.pos += 1;
+                        let _ = self.next();
+                    }
+                }
+                Some("PROTO") | Some("EXTERNPROTO") => {
+                    self.pos += 1;
+                    let _ = self.next();
+                    if matches!(self.peek(), Some(VrmlToken::LBracket)) {
+                        self.skip_balanced(VrmlToken::LBracket, VrmlToken::RBracket);
+                    }
+                    if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                        self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+                    }
+                }
+                Some(_) => {
+                    self.parse_node(Mat4::IDENTITY);
+                }
+                None => {
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+
+    fn parse_node(&mut self, world: Mat4) {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            let _ = self.next();
+            return;
+        }
+        let Some(node_type) = (match self.next() {
+            Some(VrmlToken::Atom(s)) => Some(s),
+            _ => None,
+        }) else {
+            return;
+        };
+
+        match node_type.as_str() {
+            "Transform" => self.parse_transform(world),
+            "Group" | "Collision" | "Switch" | "Billboard" | "LOD" | "Anchor" => {
+                self.parse_group(world)
+            }
+            "Shape" => self.parse_shape(world, def_name.as_deref()),
+            _ => {
+                if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                    self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+                }
+            }
+        }
+    }
+
+    fn parse_group(&mut self, world: Mat4) {
+        if !self.eat_lbrace() {
+            return;
+        }
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            if matches!(field.as_str(), "children" | "choice" | "level") {
+                self.parse_children_field(world);
+            } else {
+                self.skip_node_or_value();
+            }
+        }
+    }
+
+    fn parse_transform(&mut self, world: Mat4) {
+        if !self.eat_lbrace() {
+            return;
+        }
+        let mut translation = Vec3::ZERO;
+        let mut rotation = (Vec3::Z, 0.0f32);
+        let mut scale = Vec3::ONE;
+        let mut scale_orientation = (Vec3::Z, 0.0f32);
+        let mut center = Vec3::ZERO;
+        let mut children_ranges: Vec<usize> = Vec::new();
+
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            match field.as_str() {
+                "translation" => {
+                    if let Some(v) = self.parse_vec3() {
+                        translation = Vec3::from_array(v);
+                    }
+                }
+                "rotation" => {
+                    if let Some(r) = self.parse_rotation() {
+                        rotation = r;
+                    }
+                }
+                "scale" => {
+                    if let Some(v) = self.parse_vec3() {
+                        scale = Vec3::from_array(v);
+                    }
+                }
+                "scaleOrientation" => {
+                    if let Some(r) = self.parse_rotation() {
+                        scale_orientation = r;
+                    }
+                }
+                "center" => {
+                    if let Some(v) = self.parse_vec3() {
+                        center = Vec3::from_array(v);
+                    }
+                }
+                "children" => {
+                    // Record token start so Transform fields declared AFTER `children` still apply.
+                    children_ranges.push(self.pos);
+                    if matches!(self.peek(), Some(VrmlToken::LBracket)) {
+                        self.skip_balanced(VrmlToken::LBracket, VrmlToken::RBracket);
+                    } else {
+                        self.skip_node_or_value();
+                    }
+                }
+                _ => self.skip_node_or_value(),
+            }
+        }
+
+        let end_pos = self.pos;
+        let m_t = Mat4::from_translation(translation);
+        let m_c = Mat4::from_translation(center);
+        let m_nc = Mat4::from_translation(-center);
+        let m_r = if rotation.0.length_squared() > 1e-10 {
+            Mat4::from_axis_angle(rotation.0.normalize(), rotation.1)
+        } else {
+            Mat4::IDENTITY
+        };
+        let m_sr = if scale_orientation.0.length_squared() > 1e-10 {
+            Mat4::from_axis_angle(scale_orientation.0.normalize(), scale_orientation.1)
+        } else {
+            Mat4::IDENTITY
+        };
+        let m_s = Mat4::from_scale(scale);
+        let local = m_t * m_c * m_r * m_sr * m_s * m_sr.inverse() * m_nc;
+        let child_world = world * local;
+
+        for start in children_ranges {
+            self.pos = start;
+            self.parse_children_field(child_world);
+        }
+        self.pos = end_pos;
+    }
+
+    fn parse_children_field(&mut self, world: Mat4) {
+        if matches!(self.peek(), Some(VrmlToken::LBracket)) {
+            self.pos += 1;
+            while self.pos < self.tokens.len() {
+                if matches!(self.peek(), Some(VrmlToken::RBracket)) {
+                    self.pos += 1;
+                    break;
+                }
+                self.parse_node(world);
+            }
+        } else {
+            self.parse_node(world);
+        }
+    }
+
+    fn parse_shape(&mut self, world: Mat4, def_name: Option<&str>) {
+        if !self.eat_lbrace() {
+            return;
+        }
+        let mut mat: Option<PbrMaterial> = None;
+        let mut ifs: Option<VrmlIfs> = None;
+
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            match field.as_str() {
+                "appearance" => {
+                    mat = self.parse_appearance_field();
+                }
+                "geometry" => {
+                    ifs = self.parse_geometry_field();
+                }
+                _ => self.skip_node_or_value(),
+            }
+        }
+
+        let Some(geom) = ifs else {
+            return;
+        };
+        self.emit_ifs(geom, mat, world, def_name);
+    }
+
+    fn parse_appearance_field(&mut self) -> Option<PbrMaterial> {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                return self.def_appearances.get(&n).cloned().flatten();
+            }
+            return None;
+        }
+        let Some(VrmlToken::Atom(node_type)) = self.next() else {
+            return None;
+        };
+        if node_type != "Appearance" {
+            if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+            }
+            return None;
+        }
+        if !self.eat_lbrace() {
+            return None;
+        }
+        let mut mat: Option<PbrMaterial> = None;
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            if field == "material" {
+                mat = self.parse_material_field();
+            } else {
+                self.skip_node_or_value();
+            }
+        }
+        if let Some(name) = def_name {
+            self.def_appearances.insert(name, mat.clone());
+        }
+        mat
+    }
+
+    fn parse_material_field(&mut self) -> Option<PbrMaterial> {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                return self.def_materials.get(&n).cloned();
+            }
+            return None;
+        }
+        let Some(VrmlToken::Atom(node_type)) = self.next() else {
+            return None;
+        };
+        if node_type != "Material" {
+            if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+            }
+            return None;
+        }
+        if !self.eat_lbrace() {
+            return None;
+        }
+        let mut mat = PbrMaterial {
+            name: def_name
+                .clone()
+                .unwrap_or_else(|| format!("VRML_Mat_{}", self.materials.len())),
+            base_color_factor: [0.8, 0.8, 0.8, 1.0],
+            roughness_factor: 0.8,
+            ..PbrMaterial::default()
+        };
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            match field.as_str() {
+                "diffuseColor" => {
+                    if let Some(rgb) = self.parse_vec3() {
+                        mat.base_color_factor[0] = rgb[0].clamp(0.0, 1.0);
+                        mat.base_color_factor[1] = rgb[1].clamp(0.0, 1.0);
+                        mat.base_color_factor[2] = rgb[2].clamp(0.0, 1.0);
+                    }
+                }
+                "emissiveColor" => {
+                    if let Some(rgb) = self.parse_vec3() {
+                        mat.emissive_factor = [
+                            rgb[0].clamp(0.0, 1.0),
+                            rgb[1].clamp(0.0, 1.0),
+                            rgb[2].clamp(0.0, 1.0),
+                        ];
+                    }
+                }
+                "specularColor" => {
+                    // Consume r g b cleanly; VRML shininess drives roughness.
+                    let _ = self.parse_vec3();
+                }
+                "shininess" => {
+                    if let Some(s) = self.parse_f32() {
+                        mat.roughness_factor = (1.0 - s.clamp(0.0, 1.0)).clamp(0.08, 1.0);
+                    }
+                }
+                "transparency" => {
+                    if let Some(t) = self.parse_f32() {
+                        let alpha = (1.0 - t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                        mat.base_color_factor[3] = alpha;
+                        if t > 0.001 {
+                            mat.alpha_mode = AlphaMode::Blend;
+                        }
+                    }
+                }
+                "ambientIntensity" => {
+                    let _ = self.parse_f32();
+                }
+                _ => self.skip_node_or_value(),
+            }
+        }
+        if let Some(name) = def_name {
+            self.def_materials.insert(name, mat.clone());
+        }
+        Some(mat)
+    }
+
+    fn parse_geometry_field(&mut self) -> Option<VrmlIfs> {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                return self.def_geoms.get(&n).cloned();
+            }
+            return None;
+        }
+        let Some(VrmlToken::Atom(node_type)) = self.next() else {
+            return None;
+        };
+        if node_type != "IndexedFaceSet" {
+            if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+            }
+            return None;
+        }
+        if !self.eat_lbrace() {
+            return None;
+        }
+        let mut ifs = VrmlIfs::default();
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            match field.as_str() {
+                "coord" => {
+                    ifs.coords = self.parse_coord_field();
+                }
+                "coordIndex" => {
+                    ifs.coord_index = self.parse_i32_array();
+                }
+                "color" => {
+                    ifs.colors = self.parse_color_field();
+                }
+                "colorIndex" => {
+                    ifs.color_index = self.parse_i32_array();
+                }
+                "colorPerVertex" => {
+                    if let Some(b) = self.parse_bool() {
+                        ifs.color_per_vertex = b;
+                    }
+                }
+                "ccw" => {
+                    if let Some(b) = self.parse_bool() {
+                        ifs.ccw = b;
+                    }
+                }
+                "solid" => {
+                    if let Some(b) = self.parse_bool() {
+                        ifs.solid = b;
+                    }
+                }
+                "creaseAngle" => {
+                    if let Some(a) = self.parse_f32() {
+                        ifs.crease_angle = a;
+                    }
+                }
+                _ => self.skip_node_or_value(),
+            }
+        }
+        if let Some(name) = def_name {
+            self.def_geoms.insert(name, ifs.clone());
+        }
+        Some(ifs)
+    }
+
+    fn parse_coord_field(&mut self) -> Vec<[f32; 3]> {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                return self.def_coords.get(&n).cloned().unwrap_or_default();
+            }
+            return Vec::new();
+        }
+        let Some(VrmlToken::Atom(node_type)) = self.next() else {
+            return Vec::new();
+        };
+        if node_type != "Coordinate" {
+            if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+            }
+            return Vec::new();
+        }
+        if !self.eat_lbrace() {
+            return Vec::new();
+        }
+        let mut points = Vec::new();
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            if field == "point" {
+                let floats = self.parse_f32_array();
+                for chunk in floats.as_chunks::<3>().0 {
+                    points.push([chunk[0], chunk[1], chunk[2]]);
+                }
+            } else {
+                self.skip_node_or_value();
+            }
+        }
+        if let Some(name) = def_name {
+            self.def_coords.insert(name, points.clone());
+        }
+        points
+    }
+
+    fn parse_color_field(&mut self) -> Vec<[f32; 3]> {
+        let mut def_name: Option<String> = None;
+        if self.peek_atom() == Some("DEF") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                def_name = Some(n);
+            }
+        } else if self.peek_atom() == Some("USE") {
+            self.pos += 1;
+            if let Some(VrmlToken::Atom(n)) = self.next() {
+                return self.def_colors.get(&n).cloned().unwrap_or_default();
+            }
+            return Vec::new();
+        }
+        let Some(VrmlToken::Atom(node_type)) = self.next() else {
+            return Vec::new();
+        };
+        if node_type != "Color" {
+            if matches!(self.peek(), Some(VrmlToken::LBrace)) {
+                self.skip_balanced(VrmlToken::LBrace, VrmlToken::RBrace);
+            }
+            return Vec::new();
+        }
+        if !self.eat_lbrace() {
+            return Vec::new();
+        }
+        let mut colors = Vec::new();
+        while self.pos < self.tokens.len() && !self.eat_rbrace() {
+            let Some(field) = self.peek_atom().map(str::to_string) else {
+                self.pos += 1;
+                continue;
+            };
+            self.pos += 1;
+            if field == "color" {
+                let floats = self.parse_f32_array();
+                for chunk in floats.as_chunks::<3>().0 {
+                    colors.push([
+                        chunk[0].clamp(0.0, 1.0),
+                        chunk[1].clamp(0.0, 1.0),
+                        chunk[2].clamp(0.0, 1.0),
+                    ]);
+                }
+            } else {
+                self.skip_node_or_value();
+            }
+        }
+        if let Some(name) = def_name {
+            self.def_colors.insert(name, colors.clone());
+        }
+        colors
+    }
+
+    fn emit_ifs(
+        &mut self,
+        ifs: VrmlIfs,
+        mat_opt: Option<PbrMaterial>,
+        world: Mat4,
+        def_name: Option<&str>,
+    ) {
+        if ifs.coords.is_empty() || ifs.coord_index.is_empty() {
+            return;
+        }
+        let smooth = ifs.crease_angle > 0.5;
+        let flip_winding = (!ifs.ccw) ^ (world.determinant() < 0.0);
+        let has_colors = !ifs.colors.is_empty();
+        let mut vertices: Vec<Vertex3D> = Vec::new();
+        let mut vert_coord_ids: Vec<usize> = Vec::new();
+        let mut smooth_accum = if smooth {
+            vec![Vec3::ZERO; ifs.coords.len()]
+        } else {
+            Vec::new()
+        };
+        let mut poly_pos: Vec<u32> = Vec::new();
+        let mut poly_col_idx: Vec<usize> = Vec::new();
+        let mut face_idx = 0usize;
+
+        let flush_poly = |poly_pos: &mut Vec<u32>,
+                          poly_col_idx: &mut Vec<usize>,
+                          vertices: &mut Vec<Vertex3D>,
+                          vert_coord_ids: &mut Vec<usize>,
+                          smooth_accum: &mut [Vec3],
+                          face_idx: &mut usize| {
+            if poly_pos.len() >= 3 {
+                let fcol = if has_colors && !ifs.color_per_vertex {
+                    let ci = ifs
+                        .color_index
+                        .get(*face_idx)
+                        .copied()
+                        .filter(|&v| v >= 0)
+                        .map(|v| v as usize)
+                        .unwrap_or(*face_idx);
+                    ifs.colors
+                        .get(ci)
+                        .map(|c| [c[0], c[1], c[2], 1.0])
+                        .unwrap_or([1.0, 1.0, 1.0, 1.0])
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+
+                for i in 1..(poly_pos.len() - 1) {
+                    let corners = if flip_winding {
+                        [0, i + 1, i]
+                    } else {
+                        [0, i, i + 1]
+                    };
+                    let tri_start = vertices.len();
+                    for c in corners {
+                        let pi = poly_pos[c] as usize;
+                        let p = world.transform_point3(Vec3::from_array(ifs.coords[pi])).to_array();
+                        let col = if has_colors && ifs.color_per_vertex {
+                            let ci = poly_col_idx.get(c).copied().unwrap_or(pi);
+                            ifs.colors
+                                .get(ci)
+                                .map(|cc| [cc[0], cc[1], cc[2], 1.0])
+                                .unwrap_or([1.0, 1.0, 1.0, 1.0])
+                        } else {
+                            fcol
+                        };
+                        vertices.push(Vertex3D {
+                            position: p,
+                            normal: [0.0, 0.0, 0.0],
+                            color: col,
+                            ..Vertex3D::default()
+                        });
+                        if smooth {
+                            vert_coord_ids.push(pi);
+                        }
+                    }
+                    if smooth {
+                        let p0 = Vec3::from_array(vertices[tri_start].position);
+                        let p1 = Vec3::from_array(vertices[tri_start + 1].position);
+                        let p2 = Vec3::from_array(vertices[tri_start + 2].position);
+                        let fn_w = (p1 - p0).cross(p2 - p0);
+                        for c in corners {
+                            smooth_accum[poly_pos[c] as usize] += fn_w;
+                        }
+                    }
+                }
+            }
+            poly_pos.clear();
+            poly_col_idx.clear();
+            *face_idx += 1;
+        };
+
+        for (slot, &raw) in ifs.coord_index.iter().enumerate() {
+            if raw < 0 {
+                flush_poly(
+                    &mut poly_pos,
+                    &mut poly_col_idx,
+                    &mut vertices,
+                    &mut vert_coord_ids,
+                    &mut smooth_accum,
+                    &mut face_idx,
+                );
+                continue;
+            }
+            let vi = raw as usize;
+            if vi >= ifs.coords.len() {
+                continue;
+            }
+            poly_pos.push(raw as u32);
+            if has_colors && ifs.color_per_vertex {
+                let ci = ifs
+                    .color_index
+                    .get(slot)
+                    .copied()
+                    .filter(|&v| v >= 0)
+                    .map(|v| v as usize)
+                    .unwrap_or(vi);
+                poly_col_idx.push(ci);
+            }
+        }
+        if !poly_pos.is_empty() {
+            flush_poly(
+                &mut poly_pos,
+                &mut poly_col_idx,
+                &mut vertices,
+                &mut vert_coord_ids,
+                &mut smooth_accum,
+                &mut face_idx,
+            );
+        }
+        if vertices.is_empty() {
+            return;
+        }
+
+        if smooth {
+            for (v, &ci) in vertices.iter_mut().zip(&vert_coord_ids) {
+                v.normal = smooth_accum[ci].normalize_or(Vec3::Y).to_array();
+            }
+        }
+        compute_missing_normals_and_tangents(&mut vertices, &[], false);
+
+        let mut mat = mat_opt.unwrap_or_default();
+        if !ifs.solid {
+            mat.double_sided = true;
+        }
+        let mat_idx = self.materials.len();
+        self.materials.push(mat);
+
+        let bounds = SceneBounds::from_positions(vertices.iter().map(|v| v.position));
+        let name = def_name
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Shape_{}", self.primitives.len()));
+        self.primitives.push(MeshPrimitive {
+            name,
+            node_index: 0,
+            material_index: Some(mat_idx),
+            topology: PrimitiveTopologyMode::Triangles,
+            vertices,
+            indices: Vec::new(),
+            morph_targets: Vec::new(),
+            skin_index: None,
+            bounds,
+        });
+    }
+}
+
+pub fn load_wrl(bytes: &[u8], title: &str) -> Result<Scene3D> {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let text = String::from_utf8_lossy(stripped);
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let looks_vrml2 = first_line.starts_with("#VRML V2.0")
+        || text.contains("IndexedFaceSet") && !first_line.starts_with("#VRML V1.0");
+    if !looks_vrml2 {
+        return Err(ViewerError::DecodeError(format!(
+            "unsupported VRML header '{first_line}'"
+        )));
+    }
+
+    let tokens = tokenize_vrml(&text);
+    let mut parser = VrmlParser::new(tokens);
+    parser.parse_top_level();
+
+    if parser.primitives.is_empty() {
+        return Err(ViewerError::DecodeError(
+            "VRML 2.0 file contains no IndexedFaceSet geometry".to_string(),
+        ));
+    }
+
+    let mut materials = parser.materials;
+    if materials.is_empty() {
+        materials.push(PbrMaterial::default());
+    }
+    let nodes = make_single_root_node(title, parser.primitives.len());
+    Ok(Scene3D {
+        format: Model3DFormat::Wrl,
+        title: title.to_string(),
+        nodes,
+        roots: vec![0],
+        primitives: parser.primitives,
+        materials,
+        textures: Vec::new(),
+        skins: Vec::new(),
+        animations: Vec::new(),
+        bounds: SceneBounds::default(),
+        stats: Default::default(),
+        warnings: Vec::new(),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Shared binary / XML helpers
 // ---------------------------------------------------------------------------
 
@@ -2169,4 +3570,162 @@ fn read_f64_le(b: &[u8], off: usize) -> f64 {
         b[off + 6],
         b[off + 7],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obj_missing_and_spaced_mtl_falls_back_to_default_material() {
+        let obj = b"\
+mtllib my missing material file.mtl
+usemtl GhostMat
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+";
+        let scene = load_obj(obj, Path::new("C:/nonexistent/spaced.obj"), "spaced")
+            .expect("OBJ with missing spaced mtllib should still load");
+        assert_eq!(scene.format, Model3DFormat::Obj);
+        assert_eq!(scene.primitives.len(), 1);
+        assert!(!scene.materials.is_empty());
+        assert!(!scene.warnings.is_empty());
+    }
+
+    #[test]
+    fn obj_negative_and_oob_indices_use_tolerant_fallback() {
+        let obj = b"\
+mtllib broken.mtl
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 1 1 0
+f -4 -3 -2
+f 1// 2// 4//
+f 1 999 2
+";
+        let scene = load_obj(obj, Path::new("C:/nonexistent/quirky.obj"), "quirky")
+            .expect("OBJ with negative/OOB indices should load via fallback");
+        assert_eq!(scene.primitives.len(), 1);
+        let prim = &scene.primitives[0];
+        assert!(prim.vertices.len() >= 3);
+        let tri_count = if prim.indices.is_empty() {
+            prim.vertices.len() / 3
+        } else {
+            prim.indices.len() / 3
+        };
+        assert_eq!(tri_count, 2);
+    }
+
+    #[test]
+    fn obj_malformed_and_non_utf8_mtl_retries_without_mtl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mtl_path = dir.path().join("bad.mtl");
+        // Write invalid UTF-8 + broken Kd line
+        std::fs::write(&mtl_path, b"newmtl Broken\nKd \xFF\xFE not_a_float\n").expect("write mtl");
+        let obj_path = dir.path().join("model.obj");
+        let obj = b"\
+mtllib bad.mtl
+usemtl Broken
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+";
+        std::fs::write(&obj_path, obj).expect("write obj");
+        let scene = load_obj(obj, &obj_path, "model")
+            .expect("OBJ with malformed non-UTF-8 .mtl should still load");
+        assert_eq!(scene.primitives.len(), 1);
+        assert_eq!(scene.materials.len(), 1);
+    }
+
+    #[test]
+    fn wrl_pedestal_parses_geometry_and_material() {
+        let wrl = br#"#VRML V2.0 utf8
+Shape {
+  appearance Appearance {
+    material Material { diffuseColor 0.85 0.25 0.35 specularColor 0.9 0.9 0.9 shininess 0.6 }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate {
+      point [ -1 0 -1, 1 0 -1, 1 0 1, -1 0 1, -0.6 1.8 -0.6, 0.6 1.8 -0.6, 0.6 1.8 0.6, -0.6 1.8 0.6 ]
+    }
+    coordIndex [
+      0, 1, 2, 3, -1,
+      4, 7, 6, 5, -1,
+      0, 4, 5, 1, -1,
+      1, 5, 6, 2, -1,
+      2, 6, 7, 3, -1,
+      3, 7, 4, 0, -1
+    ]
+  }
+}
+"#;
+        let scene = load_wrl(wrl, "05_vrml_pedestal").expect("VRML pedestal should parse");
+        assert_eq!(scene.format, Model3DFormat::Wrl);
+        assert_eq!(scene.primitives.len(), 1);
+        // 6 quads -> 12 triangles -> 36 unindexed vertices
+        assert_eq!(scene.primitives[0].vertices.len(), 36);
+        let m = &scene.materials[0];
+        assert!((m.base_color_factor[0] - 0.85).abs() < 1e-4);
+        assert!((m.base_color_factor[1] - 0.25).abs() < 1e-4);
+        assert!((m.base_color_factor[2] - 0.35).abs() < 1e-4);
+        assert!((m.roughness_factor - 0.4).abs() < 1e-4);
+        assert!((scene.primitives[0].bounds.max[1] - 1.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn wrl_nested_transforms_and_multiple_shapes() {
+        let wrl = br#"#VRML V2.0 utf8
+# Outer transform with comment & commas
+Transform {
+  translation 10, 0, 0
+  children [
+    Group {
+      children [
+        DEF BaseShape Shape {
+          appearance Appearance {
+            material DEF SharedMat Material {
+              diffuseColor 0.2 0.7 0.4
+              emissiveColor 0.1 0.0 0.0
+              transparency 0.5
+            }
+          }
+          geometry IndexedFaceSet {
+            coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] }
+            coordIndex [ 0 1 2 -1 ]
+          }
+        }
+        Transform {
+          translation 0 2 0
+          rotation 0 0 1 1.5707963
+          scale 2 2 2
+          children [
+            Shape {
+              appearance Appearance { material USE SharedMat }
+              geometry IndexedFaceSet {
+                solid FALSE
+                coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] }
+                coordIndex [ 0, 1, 2, -1 ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+"#;
+        let scene = load_wrl(wrl, "nested").expect("nested VRML should parse");
+        assert_eq!(scene.primitives.len(), 2);
+        assert_eq!(scene.primitives[0].name, "BaseShape");
+        assert!((scene.primitives[0].bounds.min[0] - 10.0).abs() < 1e-4);
+        assert!((scene.primitives[1].bounds.max[1] - 4.0).abs() < 1e-3);
+        assert!((scene.primitives[1].bounds.min[0] - 8.0).abs() < 1e-3);
+        assert!(scene.materials[1].double_sided);
+        assert_eq!(scene.materials[0].alpha_mode, AlphaMode::Blend);
+        assert!((scene.materials[0].base_color_factor[3] - 0.5).abs() < 1e-4);
+    }
 }

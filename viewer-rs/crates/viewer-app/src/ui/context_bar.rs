@@ -449,6 +449,32 @@ pub fn view_libmpv_banner<'a>(theme: ViewerTheme, i18n: &'a I18n) -> Element<'a,
     )
 }
 
+/// Optional Layer B 3D engine banner (`assimp` | `blender`) with Retry + Dismiss.
+pub fn view_model3d_backend_banner<'a>(
+    backend: &str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let (title, body) = match backend {
+        "blender" => (
+            i18n.t("m3d_blender_banner_title"),
+            i18n.t("m3d_blender_banner_body"),
+        ),
+        _ => (
+            i18n.t("m3d_assimp_banner_title"),
+            i18n.t("m3d_assimp_banner_body"),
+        ),
+    };
+    view_optional_engine_banner(
+        title,
+        body,
+        Message::RetryActiveTabModel3DBackend,
+        Message::DismissModel3DBanner,
+        theme,
+        i18n,
+    )
+}
+
 /// Optional Layer B Document engine banner (`mupdf` | `djvulibre` | `ghostscript`) with Retry + Dismiss.
 pub fn view_doc_backend_banner<'a>(
     backend: &str,
@@ -1161,7 +1187,9 @@ pub fn view_document_context_bar<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn view_model3d_context_bar<'a>(
     mstate: &'a Model3DTabState,
+    studio: &'a crate::state::Model3DStudioState,
     scene: Option<&'a Scene3D>,
+    turntable_progress: Option<(u32, u32)>,
     inspector_open: bool,
     ameba_ipc_active: bool,
     theme: ViewerTheme,
@@ -1277,23 +1305,82 @@ pub fn view_model3d_context_bar<'a>(
             Message::Model3DToggleTurntable,
         ),
         pill_btn(
-            Some(icons::SNAPSHOT),
-            i18n.t("m3d_snapshot"),
-            false,
+            Some(icons::SUN),
+            i18n.t("m3d_lighting"),
+            studio.show_skybox || studio.custom_hdri_name.is_some(),
             theme,
-            Message::Model3DRequestSnapshot,
+            Message::Model3DOpenLightingMenu,
+        ),
+        pill_btn(
+            Some(icons::RULER),
+            i18n.t("m3d_measure"),
+            studio.measure_mode,
+            theme,
+            Message::Model3DToggleMeasureMode,
+        ),
+        pill_btn(
+            Some(icons::VIDEO_EXPORT),
+            i18n.t("m3d_export"),
+            turntable_progress.is_some(),
+            theme,
+            Message::Model3DOpenExportMenu,
         ),
         icon_only_btn(icons::RESET, false, theme, Message::Model3DResetCamera),
     ]
     .spacing(2)
     .align_y(Vertical::Center);
 
-    let mut right_items: Vec<Element<'a, Message>> = vec![icon_only_btn(
+    let mut right_items: Vec<Element<'a, Message>> = Vec::new();
+    if let Some((done, total)) = turntable_progress {
+        right_items.push(
+            container(
+                ui_text(ltr_isolate(&format!(
+                    "{} {done}/{total}",
+                    i18n.t("m3d_exporting_turntable")
+                )))
+                .size(10.5)
+                .wrapping(text::Wrapping::None)
+                .color(theme.accent),
+            )
+            .padding([3, 8])
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(with_alpha(theme.accent, 0.14))),
+                border: Border {
+                    color: with_alpha(theme.accent, 0.45),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        );
+    } else if studio.hdri_loading {
+        right_items.push(
+            container(
+                ui_text(i18n.t("m3d_hdri_loading"))
+                    .size(10.5)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.accent),
+            )
+            .padding([3, 8])
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(with_alpha(theme.accent, 0.14))),
+                border: Border {
+                    color: with_alpha(theme.accent, 0.45),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        );
+    }
+    right_items.push(icon_only_btn(
         icons::INSPECTOR,
         inspector_open,
         theme,
         Message::ToggleInspector,
-    )];
+    ));
     if ameba_ipc_active {
         right_items.push(pill_btn(
             Some(icons::CONVERTER),

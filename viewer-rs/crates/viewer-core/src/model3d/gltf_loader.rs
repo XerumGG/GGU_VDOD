@@ -12,6 +12,20 @@ use crate::model3d::{
 };
 use crate::sniff::Model3DFormat;
 
+/// Returns `true` when a `gltf` crate parse error indicates an unsupported extension (such as
+/// `KHR_mesh_quantization`, `EXT_meshopt_compression`, or `KHR_draco_mesh_compression`) that can
+/// be decoded via Layer B fallback (Blender headless or Assimp).
+pub fn is_unsupported_gltf_extension_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("unsupported extension")
+        || lower.contains("khr_mesh_quantization")
+        || lower.contains("ext_meshopt_compression")
+        || lower.contains("khr_draco_mesh_compression")
+        || lower.contains("mesh_quantization")
+        || lower.contains("meshopt")
+        || lower.contains("draco")
+}
+
 /// Load a glTF 2.0 (`.gltf`) or binary glTF (`.glb`) scene from bytes with zero persistent file
 /// locks (`WinError 32` safe).
 pub fn load_gltf_or_glb(

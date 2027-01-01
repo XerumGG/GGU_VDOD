@@ -1,17 +1,22 @@
-// GGU Viewer Native 3D PBR, Diagnostic Shading, Shadow Map, Infinite Grid & Overlay Shaders.
+// GGU Viewer Native 3D PBR, L2 SH + Prefiltered IBL, Skybox, Cross-Section Clip Plane,
+// Diagnostic Shading, Shadow Map, Infinite Grid & Overlay Shaders.
 // Zero hardcoded hex colors: all palette colors arrive via uniform buffers derived from ViewerTheme.
 
 struct CameraUniforms {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,       // xyz = world camera pos, w = far plane
-    grid_params: vec4<f32>,   // x = ground y, y = step size, z = fade radius, w = show_grid (0/1)
-    bg_color: vec4<f32>,      // rgb = studio backdrop, a = clear alpha (1 or 0 for snapshot)
-    accent_color: vec4<f32>,  // rgb = ViewerTheme.accent
-    border_color: vec4<f32>,  // rgb = ViewerTheme.border
-    misc: vec4<f32>,          // x = shading_mode (0..8), y = shadow_enabled (0/1), z = near, w = point_size
-    key_light_dir: vec4<f32>, // xyz = normalized dir TOWARD key light, w = intensity
+    cam_pos: vec4<f32>,                 // xyz = world camera pos, w = far plane
+    grid_params: vec4<f32>,             // x = ground y, y = step size, z = fade radius, w = show_grid (0/1)
+    bg_color: vec4<f32>,                // rgb = studio backdrop, a = clear alpha (1 or 0 for snapshot)
+    accent_color: vec4<f32>,            // rgb = ViewerTheme.accent
+    border_color: vec4<f32>,            // rgb = ViewerTheme.border
+    misc: vec4<f32>,                    // x = shading_mode (0..8), y = shadow_enabled (0/1), z = near, w = point_size
+    key_light_dir: vec4<f32>,           // xyz = normalized dir TOWARD key light, w = intensity
+    sh_irradiance: array<vec4<f32>, 9>, // L2 Spherical Harmonics radiance coefficients
+    ibl_params: vec4<f32>,              // x = rotation_rad, y = exposure, z = show_skybox (0/1), w = hdr_scale
+    clip_plane: vec4<f32>,              // xyz = unit normal (len > 0.5 active), w = plane offset
+    clip_cap_color: vec4<f32>,          // rgb = cross-section cap tint derived from theme
 };
 
 struct ObjectUniforms {
@@ -31,6 +36,8 @@ struct JointBuffer {
 @group(0) @binding(0) var<uniform> cam: CameraUniforms;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var ibl_tex: texture_2d<f32>;
+@group(0) @binding(4) var ibl_sampler: sampler;
 
 @group(1) @binding(0) var<uniform> obj: ObjectUniforms;
 @group(1) @binding(1) var base_tex: texture_2d<f32>;
@@ -61,6 +68,13 @@ struct VsOut {
     @location(5) light_pos: vec4<f32>,
     @location(6) view_depth: f32,
 };
+
+struct VsShadowOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+};
+
+const PI: f32 = 3.14159265359;
 
 fn compute_skin_matrix(j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
     let wsum = w.x + w.y + w.z + w.w;
@@ -94,15 +108,60 @@ fn transform_uv(uv: vec2<f32>) -> vec2<f32> {
     return rot + obj.uv_params.xy;
 }
 
+fn rotate_y(v: vec3<f32>, angle: f32) -> vec3<f32> {
+    let c = cos(angle);
+    let s = sin(angle);
+    return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
+fn dir_to_equirect_uv(d: vec3<f32>) -> vec2<f32> {
+    let n = normalize(d);
+    let phi = atan2(n.x, n.z);
+    let u = phi / (2.0 * PI) + 0.5;
+    let v = acos(clamp(n.y, -1.0, 1.0)) / PI;
+    return vec2<f32>(u, v);
+}
+
+fn eval_sh_l2(n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    let e = cam.sh_irradiance[0].rgb * 0.886227
+        + cam.sh_irradiance[1].rgb * (1.023328 * y)
+        + cam.sh_irradiance[2].rgb * (1.023328 * z)
+        + cam.sh_irradiance[3].rgb * (1.023328 * x)
+        + cam.sh_irradiance[4].rgb * (0.858086 * x * y)
+        + cam.sh_irradiance[5].rgb * (0.858086 * y * z)
+        + cam.sh_irradiance[6].rgb * (0.247708 * (3.0 * z * z - 1.0))
+        + cam.sh_irradiance[7].rgb * (0.858086 * x * z)
+        + cam.sh_irradiance[8].rgb * (0.429043 * (x * x - y * y));
+    return max(e, vec3<f32>(0.0));
+}
+
+fn clip_plane_discarded(world_pos: vec3<f32>) -> bool {
+    return length(cam.clip_plane.xyz) > 0.5
+        && dot(world_pos, cam.clip_plane.xyz) > cam.clip_plane.w;
+}
+
 @vertex
-fn vs_shadow(input: VsIn) -> @builtin(position) vec4<f32> {
+fn vs_shadow(input: VsIn) -> VsShadowOut {
     var local_pos = vec4<f32>(input.position, 1.0);
     if obj.flags.z != 0u {
         let skin_m = compute_skin_matrix(input.joints, input.weights);
         local_pos = skin_m * local_pos;
     }
     let world_pos = obj.model * local_pos;
-    return cam.light_view_proj * world_pos;
+    var out: VsShadowOut;
+    out.clip_pos = cam.light_view_proj * world_pos;
+    out.world_pos = world_pos.xyz;
+    return out;
+}
+
+@fragment
+fn fs_shadow(input: VsShadowOut) {
+    if clip_plane_discarded(input.world_pos) {
+        discard;
+    }
 }
 
 @vertex
@@ -135,8 +194,6 @@ fn vs_main(input: VsIn) -> VsOut {
     out.view_depth = length(cam.cam_pos.xyz - world_p4.xyz);
     return out;
 }
-
-const PI: f32 = 3.14159265359;
 
 fn distribution_ggx(n: vec3<f32>, h: vec3<f32>, roughness: f32) -> f32 {
     let a = roughness * roughness;
@@ -234,11 +291,28 @@ fn fs_main(input: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     let has_emis = (obj.flags.w & 8u) != 0u;
     let has_occ = (obj.flags.w & 16u) != 0u;
 
-    let base_sample = select(vec4<f32>(1.0), textureSample(base_tex, mat_sampler, uv), has_base);
+    // Sample textures in uniform control flow before any discard
+    let base_sample_raw = textureSample(base_tex, mat_sampler, uv);
+    let mr_sample_raw = textureSample(mr_tex, mat_sampler, uv);
+    let norm_sample_raw = textureSample(norm_tex, mat_sampler, uv);
+    let emis_sample_raw = textureSample(emis_tex, mat_sampler, uv);
+    let occ_sample_raw = textureSample(occ_tex, mat_sampler, uv);
+
+    let clip_active = length(cam.clip_plane.xyz) > 0.5;
+    if clip_active && dot(input.world_pos, cam.clip_plane.xyz) > cam.clip_plane.w {
+        discard;
+    }
+
+    let base_sample = select(vec4<f32>(1.0), base_sample_raw, has_base);
     let base_rgba = base_sample * obj.base_color_factor * input.color;
 
     if obj.flags.x == 1u && base_rgba.a < obj.pbr_params.w {
         discard;
+    }
+
+    // Solid cross-section cap tint on exposed clipped backfaces
+    if clip_active && !is_front {
+        return vec4<f32>(cam.clip_cap_color.rgb, 1.0);
     }
 
     var n = normalize(input.world_normal);
@@ -246,21 +320,21 @@ fn fs_main(input: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) 
         n = -n;
     }
     if has_norm {
-        let tn_raw = textureSample(norm_tex, mat_sampler, uv).xyz * 2.0 - 1.0;
+        let tn_raw = norm_sample_raw.xyz * 2.0 - 1.0;
         let tn = normalize(vec3<f32>(tn_raw.xy * obj.pbr_params.z, tn_raw.z));
         let t_orth = normalize(input.world_tangent.xyz - n * dot(n, input.world_tangent.xyz));
         let b = cross(n, t_orth) * input.world_tangent.w;
         n = normalize(t_orth * tn.x + b * tn.y + n * tn.z);
     }
 
-    let mr_sample = select(vec4<f32>(1.0), textureSample(mr_tex, mat_sampler, uv), has_mr);
+    let mr_sample = select(vec4<f32>(1.0), mr_sample_raw, has_mr);
     let roughness = clamp(mr_sample.g * obj.pbr_params.y, 0.04, 1.0);
     let metallic = clamp(mr_sample.b * obj.pbr_params.x, 0.0, 1.0);
 
-    let emis_sample = select(vec3<f32>(1.0), textureSample(emis_tex, mat_sampler, uv).rgb, has_emis);
+    let emis_sample = select(vec3<f32>(1.0), emis_sample_raw.rgb, has_emis);
     let emissive = emis_sample * obj.emissive_factor.rgb;
 
-    let occ_sample = select(1.0, textureSample(occ_tex, mat_sampler, uv).r, has_occ);
+    let occ_sample = select(1.0, occ_sample_raw.r, has_occ);
     let ao = mix(1.0, occ_sample, clamp(obj.emissive_factor.w, 0.0, 1.0));
 
     let shading_mode = u32(round(cam.misc.x));
@@ -268,7 +342,6 @@ fn fs_main(input: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) 
 
     // Diagnostic Shading Modes (1..=8)
     if shading_mode == 1u {
-        // MatCap clay shading in view-like hemisphere basis
         let v = normalize(cam.cam_pos.xyz - input.world_pos);
         let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), v));
         let up = cross(v, right);
@@ -279,39 +352,34 @@ fn fs_main(input: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) 
         let clay = mix(vec3<f32>(0.24, 0.22, 0.26), vec3<f32>(0.88, 0.84, 0.86), dome) + vec3<f32>(spec_rim);
         return vec4<f32>(clamp(clay, vec3<f32>(0.0), vec3<f32>(1.0)), out_alpha);
     } else if shading_mode == 2u {
-        // World Normals (N * 0.5 + 0.5)
         return vec4<f32>(n * 0.5 + 0.5, out_alpha);
     } else if shading_mode == 3u {
-        // UV Checker
         let cell = floor(uv * 12.0);
         let parity = (i32(cell.x) + i32(cell.y)) & 1;
         let col = select(vec3<f32>(0.86, 0.84, 0.88), vec3<f32>(0.22, 0.20, 0.26), parity == 0);
         let tint = vec3<f32>(fract(uv.x), fract(uv.y), 0.5) * 0.25;
         return vec4<f32>(col + tint, out_alpha);
     } else if shading_mode == 4u {
-        // Albedo
         return vec4<f32>(linear_to_srgb(clamp(base_rgba.rgb, vec3<f32>(0.0), vec3<f32>(1.0))), out_alpha);
     } else if shading_mode == 5u {
-        // Metallic
         return vec4<f32>(vec3<f32>(metallic), out_alpha);
     } else if shading_mode == 6u {
-        // Roughness
         return vec4<f32>(vec3<f32>(roughness), out_alpha);
     } else if shading_mode == 7u {
-        // Backface Heatmap (clay front / bright red back)
         let front_c = vec3<f32>(0.68, 0.69, 0.74) * (0.45 + 0.55 * max(dot(n, normalize(vec3<f32>(0.5, 0.8, 0.4))), 0.0));
         let back_c = vec3<f32>(0.96, 0.16, 0.22);
         return vec4<f32>(select(back_c, front_c, is_front), out_alpha);
     } else if shading_mode == 8u {
-        // Linearized Depth grayscale
         let far_d = max(cam.cam_pos.w, 1.0);
         let d_norm = clamp(1.0 - (input.view_depth / far_d), 0.0, 1.0);
         return vec4<f32>(vec3<f32>(pow(d_norm, 0.75)), out_alpha);
     }
 
-    // Mode 0: Cook-Torrance GGX PBR + 3-point studio lights + procedural hemisphere IBL + PCF shadow
+    let exposure = max(cam.ibl_params.y, 0.05);
+
+    // Mode 0: Cook-Torrance GGX PBR + Key/Fill/Rim + L2 SH diffuse IBL + prefiltered specular IBL
     if obj.flags.y != 0u {
-        let out_c = linear_to_srgb(tonemap_aces(base_rgba.rgb + emissive));
+        let out_c = linear_to_srgb(tonemap_aces((base_rgba.rgb + emissive) * exposure));
         return vec4<f32>(out_c, out_alpha);
     }
 
@@ -322,29 +390,65 @@ fn fs_main(input: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     let key_l = normalize(cam.key_light_dir.xyz);
     let key_ndl = max(dot(n, key_l), 0.0);
     let shadow = sample_shadow_pcf(input.light_pos, key_ndl);
-    let key_c = eval_dir_light(n, v, key_l, vec3<f32>(2.9, 2.78, 2.62) * cam.key_light_dir.w, albedo, metallic, roughness, f0) * shadow;
+    let key_c = eval_dir_light(n, v, key_l, vec3<f32>(2.4, 2.3, 2.18) * cam.key_light_dir.w, albedo, metallic, roughness, f0) * shadow;
 
     let fill_l = normalize(vec3<f32>(-0.75, 0.42, -0.52));
-    let fill_c = eval_dir_light(n, v, fill_l, vec3<f32>(0.78, 0.88, 1.05), albedo, metallic, roughness, f0);
+    let fill_c = eval_dir_light(n, v, fill_l, vec3<f32>(0.55, 0.62, 0.74), albedo, metallic, roughness, f0);
 
     let rim_l = normalize(vec3<f32>(0.15, 0.55, -0.82));
-    let rim_c = eval_dir_light(n, v, rim_l, vec3<f32>(0.95, 0.78, 0.92), albedo, metallic, roughness, f0);
+    let rim_c = eval_dir_light(n, v, rim_l, vec3<f32>(0.68, 0.56, 0.66), albedo, metallic, roughness, f0);
 
-    // Procedural studio hemisphere IBL approximation (diffuse + specular reflection)
-    let hemi = n.y * 0.5 + 0.5;
-    let sky_c = vec3<f32>(0.36, 0.39, 0.46);
-    let gnd_c = vec3<f32>(0.14, 0.12, 0.15);
-    let amb_diff = mix(gnd_c, sky_c, hemi) * albedo * (1.0 - metallic) * ao;
-
+    // Rotated L2 Spherical Harmonics diffuse irradiance + 6-mip prefiltered specular IBL
+    let rot_n = rotate_y(n, -cam.ibl_params.x);
     let r_dir = reflect(-v, n);
-    let r_hemi = r_dir.y * 0.5 + 0.5;
-    let env_spec = mix(gnd_c, vec3<f32>(0.72, 0.76, 0.85), r_hemi) * (1.0 - roughness * 0.75);
-    let f_ibl = fresnel_schlick(max(dot(n, v), 0.0), f0);
-    let amb_spec = env_spec * f_ibl * ao;
+    let rot_r = rotate_y(r_dir, -cam.ibl_params.x);
+    let hdr_scale = max(cam.ibl_params.w, 0.01);
 
-    let color_lin = key_c + fill_c + rim_c + amb_diff + amb_spec + emissive;
+    let sh_irrad = eval_sh_l2(rot_n);
+    let amb_diff = (sh_irrad / PI) * albedo * (1.0 - metallic) * ao * 0.9;
+
+    let spec_uv = dir_to_equirect_uv(rot_r);
+    let env_spec = textureSampleLevel(ibl_tex, ibl_sampler, spec_uv, roughness * 5.0).rgb * hdr_scale;
+    let f_ibl = fresnel_schlick(max(dot(n, v), 0.0), f0);
+    let amb_spec = env_spec * f_ibl * ao * (1.0 - roughness * 0.35) * 0.85;
+
+    let color_lin = (key_c + fill_c + rim_c + amb_diff + amb_spec + emissive) * exposure;
     let color_tm = linear_to_srgb(tonemap_aces(color_lin));
     return vec4<f32>(color_tm, out_alpha);
+}
+
+// =========================================================================
+// Fullscreen Environment Skybox (drawn at z = 1.0, LessEqual, depth write off)
+// =========================================================================
+struct SkyboxVsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) far_pt: vec3<f32>,
+};
+
+@vertex
+fn vs_skybox(@builtin(vertex_index) vid: u32) -> SkyboxVsOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[vid];
+    let f4 = cam.inv_view_proj * vec4<f32>(p, 1.0, 1.0);
+    var out: SkyboxVsOut;
+    out.clip_pos = vec4<f32>(p, 1.0, 1.0);
+    out.far_pt = f4.xyz / max(abs(f4.w), 0.00001) * select(-1.0, 1.0, f4.w >= 0.0);
+    return out;
+}
+
+@fragment
+fn fs_skybox(input: SkyboxVsOut) -> @location(0) vec4<f32> {
+    let dir = normalize(input.far_pt - cam.cam_pos.xyz);
+    let rot_d = rotate_y(dir, -cam.ibl_params.x);
+    let uv = dir_to_equirect_uv(rot_d);
+    let hdr_scale = max(cam.ibl_params.w, 0.01);
+    let exposure = max(cam.ibl_params.y, 0.05);
+    let env_lin = textureSampleLevel(ibl_tex, ibl_sampler, uv, 1.0).rgb * hdr_scale * exposure;
+    return vec4<f32>(linear_to_srgb(tonemap_aces(env_lin)), 1.0);
 }
 
 // =========================================================================
@@ -402,7 +506,6 @@ fn fs_grid(input: GridVsOut) -> GridFragOut {
     let fade = clamp(1.0 - dist / fade_rad, 0.0, 1.0);
     let fade_sq = fade * fade;
 
-    // Ground shadow catcher
     let lp = cam.light_view_proj * vec4<f32>(wp, 1.0);
     let sh = sample_shadow_pcf(lp, 1.0);
     let shadow_alpha = (1.0 - sh) * 0.34 * fade_sq;
@@ -422,7 +525,6 @@ fn fs_grid(input: GridVsOut) -> GridFragOut {
 
         grid_a = max(minor * 0.28, major * 0.55) * fade_sq;
 
-        // Subtle X / Z axis lines
         let axis_deriv = max(fwidth(wp.xz), vec2<f32>(0.0001));
         let on_x = clamp(1.0 - abs(wp.z) / (axis_deriv.y * 1.4), 0.0, 1.0);
         let on_z = clamp(1.0 - abs(wp.x) / (axis_deriv.x * 1.4), 0.0, 1.0);
@@ -449,7 +551,7 @@ fn fs_grid(input: GridVsOut) -> GridFragOut {
 }
 
 // =========================================================================
-// Wireframe / Bounding Box / X-Ray Skeleton Line Shader
+// Wireframe (exploded + clip-plane aware), BBox & X-Ray Skeleton / Ruler Lines
 // =========================================================================
 struct LineVsIn {
     @location(0) position: vec3<f32>,
@@ -459,6 +561,7 @@ struct LineVsIn {
 struct LineVsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -466,11 +569,30 @@ fn vs_line(input: LineVsIn) -> LineVsOut {
     var out: LineVsOut;
     out.clip_pos = cam.view_proj * vec4<f32>(input.position, 1.0);
     out.color = input.color;
+    out.world_pos = input.position;
     return out;
 }
 
 @fragment
 fn fs_line(input: LineVsOut) -> @location(0) vec4<f32> {
+    return input.color;
+}
+
+@vertex
+fn vs_wire(input: LineVsIn) -> LineVsOut {
+    let wp = obj.model * vec4<f32>(input.position, 1.0);
+    var out: LineVsOut;
+    out.clip_pos = cam.view_proj * wp;
+    out.color = input.color;
+    out.world_pos = wp.xyz;
+    return out;
+}
+
+@fragment
+fn fs_wire(input: LineVsOut) -> @location(0) vec4<f32> {
+    if clip_plane_discarded(input.world_pos) {
+        discard;
+    }
     return input.color;
 }
 
@@ -481,6 +603,7 @@ struct PointVsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) corner: vec2<f32>,
+    @location(2) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -506,12 +629,13 @@ fn vs_point(
     out.clip_pos = clip;
     out.color = color;
     out.corner = c;
+    out.world_pos = wp.xyz;
     return out;
 }
 
 @fragment
 fn fs_point(input: PointVsOut) -> @location(0) vec4<f32> {
-    if dot(input.corner, input.corner) > 1.0 {
+    if clip_plane_discarded(input.world_pos) || dot(input.corner, input.corner) > 1.0 {
         discard;
     }
     return vec4<f32>(input.color.rgb, 1.0);

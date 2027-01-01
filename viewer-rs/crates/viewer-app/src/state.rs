@@ -9,12 +9,60 @@ use viewer_core::{
     is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
     DataCodeFormat, DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram,
     ImageFormat, ImageMetadata, LrcLine, Model3DFormat, OutlineItem, PaletteSwatch, PixelBuffer,
-    PixelSample, Rotation, SyntaxTokenKind, TabId, TabMeta, TransformState, VideoFormat,
-    VideoMediaInfo, ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
-    ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    PixelSample, Rotation, StudioLightPreset, SyntaxTokenKind, TabId, TabMeta, TransformState,
+    VideoFormat, VideoMediaInfo, ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS,
+    ALL_DOCUMENT_EXTENSIONS, ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
 use crate::icons;
+use crate::message::Model3DClipAxis;
 use crate::theme::{rgb8, ViewerTheme};
+
+/// Per-tab Phase 6B Studio lighting, CAD cross-section, exploded view, and 3D ruler state.
+#[derive(Debug, Clone)]
+pub struct Model3DStudioState {
+    pub light_preset: StudioLightPreset,
+    pub custom_hdri_name: Option<String>,
+    pub show_skybox: bool,
+    pub env_rotation_deg: f32,
+    pub env_exposure: f32,
+    pub clip_axis: Model3DClipAxis,
+    pub clip_flip: bool,
+    pub clip_offset: f32,
+    pub explode_factor: f32,
+    pub measure_mode: bool,
+    pub measure_points: Vec<[f32; 3]>,
+    pub measure_snapped: bool,
+    pub studio_section_open: bool,
+    pub hdri_loading: bool,
+}
+
+impl Default for Model3DStudioState {
+    fn default() -> Self {
+        Self {
+            light_preset: StudioLightPreset::StudioSoftbox,
+            custom_hdri_name: None,
+            show_skybox: false,
+            env_rotation_deg: 0.0,
+            env_exposure: 1.0,
+            clip_axis: Model3DClipAxis::Off,
+            clip_flip: false,
+            clip_offset: 0.0,
+            explode_factor: 0.0,
+            measure_mode: false,
+            measure_points: Vec::new(),
+            measure_snapped: false,
+            studio_section_open: true,
+            hdri_loading: false,
+        }
+    }
+}
+
+/// True if `path` has an equirectangular HDRI extension (`.hdr` or `.exr`).
+pub fn is_hdri_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("hdr") || e.eq_ignore_ascii_case("exr"))
+}
 
 /// Virtualized horizontal tab-strip layout window with guaranteed active-tab expansion
 /// and strict width budgeting so right-pinned window controls are never clipped.
@@ -193,6 +241,7 @@ pub struct TabEntry {
     pub data_code_parse_note: Option<String>,
     pub model3d_loading: bool,
     pub model3d_loaded: bool,
+    pub model3d_needs_backend: Option<String>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -229,6 +278,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -264,6 +314,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -299,6 +350,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -334,6 +386,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -369,6 +422,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -404,6 +458,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: true,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -529,6 +584,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: false,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -568,6 +624,7 @@ impl TabEntry {
             data_code_parse_note: None,
             model3d_loading: is_m3d,
             model3d_loaded: false,
+            model3d_needs_backend: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -809,6 +866,13 @@ fn is_av_or_image_file(path: &Path) -> bool {
     if is_xml {
         return sniff_file(path).is_ok_and(|s| s.container_kind == ContainerKind::Image);
     }
+    let is_ase = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ase"));
+    if is_ase {
+        return sniff_file(path).is_ok_and(|s| s.container_kind == ContainerKind::Image);
+    }
     guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
         || is_known_image_extension(path)
@@ -849,6 +913,14 @@ pub fn is_accepted_media_file(path: &Path) -> bool {
         return sniff_file(path)
             .is_ok_and(|s| s.container_kind == ContainerKind::Model3D);
     }
+    if ext.as_deref() == Some("ase") {
+        return sniff_file(path).is_ok_and(|s| {
+            matches!(
+                s.container_kind,
+                ContainerKind::Model3D | ContainerKind::Image
+            )
+        });
+    }
     is_known_media_extension(path)
 }
 
@@ -884,8 +956,22 @@ fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Canonical 3D Model extensions synced directly with `viewer_core::ALL_MODEL3D_EXTENSIONS` (13).
+/// Canonical 3D Model extensions synced directly with `viewer_core::ALL_MODEL3D_EXTENSIONS` (31).
+#[cfg_attr(not(test), allow(dead_code))]
 pub const MODEL3D_EXTENSIONS: &[&str] = ALL_MODEL3D_EXTENSIONS;
+
+/// All 33 3D Model extensions for the Open File dialog `"3D Models"` filter (`31` unique +
+/// magic-gated `"amf"` and `"ase"`).
+pub fn model3d_dialog_extensions() -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(ALL_MODEL3D_EXTENSIONS.len() + 2);
+    out.extend_from_slice(ALL_MODEL3D_EXTENSIONS);
+    for extra in ["amf", "ase"] {
+        if !out.contains(&extra) {
+            out.push(extra);
+        }
+    }
+    out
+}
 
 /// Canonical Data, Spreadsheet, Database & Code extensions synced with `viewer_core` (132).
 pub const DATA_CODE_EXTENSIONS: &[&str] = ALL_DATA_CODE_EXTENSIONS;
@@ -2007,7 +2093,8 @@ mod tests {
         assert_eq!(AUDIO_EXTENSIONS.len(), 125);
         assert_eq!(DOCUMENT_EXTENSIONS.len(), 15);
         assert_eq!(DATA_CODE_EXTENSIONS.len(), 132);
-        assert_eq!(MODEL3D_EXTENSIONS.len(), 13);
+        assert_eq!(MODEL3D_EXTENSIONS.len(), 31);
+        assert_eq!(model3d_dialog_extensions().len(), 33);
         assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
 
         for &ext in MODEL3D_EXTENSIONS {

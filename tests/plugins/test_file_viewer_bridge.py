@@ -137,6 +137,7 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
         "libmpv": ">=2026.0.0",
         "mupdf": ">=1.24.0",
         "pdfium": ">=1.0.0",
+        "assimp": ">=5.0.0",
     }
     assert set(ALL_11_LOCALES).issubset(set(manifest.i18n.keys()))
     for loc in ALL_11_LOCALES:
@@ -152,11 +153,17 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
             "pdfium_installing",
             "pdfium_installed",
             "pdfium_failed",
+            "assimp_banner",
+            "assimp_install_btn",
+            "assimp_installing",
+            "assimp_installed",
+            "assimp_failed",
             "engines_status",
         ):
             assert key in loc_tbl and loc_tbl[key].strip(), f"Missing {key} in {loc}"
         assert "{mupdf}" in loc_tbl["engines_status"]
         assert "{pdfium}" in loc_tbl["engines_status"]
+        assert "{assimp}" in loc_tbl["engines_status"]
 
     svg_text = icon_path.read_text(encoding="utf-8")
     assert 'viewBox="0 0 24 24"' in svg_text
@@ -234,6 +241,17 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert pdfium_spec.url.startswith("https://github.com/bblanchon/pdfium-binaries/releases/download/")
     assert pdfium_spec.binaries.get("pdfium") == "bin/pdfium.dll"
 
+    assimp_spec = dep_catalog.get("assimp")
+    assert assimp_spec is not None
+    assert assimp_spec.id == "assimp"
+    assert assimp_spec.name == "Assimp"
+    assert assimp_spec.extract == "zip"
+    assert satisfies(assimp_spec.version, ">=5.0.0")
+    assert len(assimp_spec.sha256) == 64
+    assert assimp_spec.size_bytes > 0
+    assert assimp_spec.url.startswith("https://github.com/assimp/assimp/releases/download/")
+    assert assimp_spec.binaries.get("assimp") == "Release/assimp-vc145-mt.dll"
+
 
 # ---------------------------------------------------------------------------
 # 2. Theme JSON Export (10+1 Tokens), IPC Payload, Pipe Name & Binary Precedence
@@ -285,6 +303,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
     ffmpeg_exe = tmp_path / "ffmpeg.exe"
     mutool_exe = tmp_path / "mutool.exe"
     pdfium_dll = tmp_path / "pdfium.dll"
+    assimp_dll = tmp_path / "assimp-vc145-mt.dll"
+    blender_exe = tmp_path / "blender.exe"
 
     payload = mod.build_ipc_payload(
         [sample_a, sample_b],
@@ -295,6 +315,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         ffmpeg_path=ffmpeg_exe,
         mutool_path=mutool_exe,
         pdfium_path=pdfium_dll,
+        assimp_path=assimp_dll,
+        blender_path=blender_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert payload == {
@@ -307,6 +329,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "ffmpeg_path": str(ffmpeg_exe),
         "mutool_path": str(mutool_exe),
         "pdfium_path": str(pdfium_dll),
+        "assimp_path": str(assimp_dll),
+        "blender_path": str(blender_exe),
         "ameba_ipc": r"\\.\pipe\ameba_main",
     }
 
@@ -325,6 +349,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         ffmpeg_path=ffmpeg_exe,
         mutool_path=mutool_exe,
         pdfium_path=pdfium_dll,
+        assimp_path=assimp_dll,
+        blender_path=blender_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert cli == [
@@ -343,6 +369,10 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         str(mutool_exe),
         "--pdfium-path",
         str(pdfium_dll),
+        "--assimp-path",
+        str(assimp_dll),
+        "--blender-path",
+        str(blender_exe),
         "--ameba-ipc",
         r"\\.\pipe\ameba_main",
         str(sample_a),
@@ -562,6 +592,18 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
         extract="zip",
         binaries={"pdfium": "bin/pdfium.dll"},
     )
+    assimp_zip, assimp_sha = _make_dep_zip({"Release/assimp-vc145-mt.dll": b"fake-assimp"})
+    assimp_spec = DepSpec(
+        id="assimp",
+        name="Assimp",
+        version="6.0.6",
+        update_policy="pinned",
+        url="https://mock.local/deps/assimp.zip",
+        sha256=assimp_sha,
+        size_bytes=len(assimp_zip),
+        extract="zip",
+        binaries={"assimp": "Release/assimp-vc145-mt.dll"},
+    )
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == im_spec.url:
@@ -572,12 +614,14 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             return httpx.Response(200, content=mupdf_zip, headers={"Content-Length": str(len(mupdf_zip))})
         if str(request.url) == pdfium_spec.url:
             return httpx.Response(200, content=pdfium_zip, headers={"Content-Length": str(len(pdfium_zip))})
+        if str(request.url) == assimp_spec.url:
+            return httpx.Response(200, content=assimp_zip, headers={"Content-Length": str(len(assimp_zip))})
         return httpx.Response(404)
 
     current_lang = {"code": "en"}
     dep_mgr = DependencyManager(
         base_dir=tmp_path / "deps",
-        catalog=DepCatalog.from_specs([im_spec, mpv_spec, mupdf_spec, pdfium_spec]),
+        catalog=DepCatalog.from_specs([im_spec, mpv_spec, mupdf_spec, pdfium_spec, assimp_spec]),
         transport=httpx.MockTransport(_handler),
     )
     plugins_root = tmp_path / "plugins_root"
@@ -597,12 +641,13 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             widget.show()
             qt_app.processEvents()
 
-            # Status ready and ImageMagick, libmpv, MuPDF & PDFium optional banners visible
+            # Status ready and ImageMagick, libmpv, MuPDF, PDFium & Assimp optional banners visible
             assert str(viewer_exe) in widget.status_badge.text()
             assert not widget.magick_banner.isHidden()
             assert not widget.mpv_banner.isHidden()
             assert not widget.mupdf_banner.isHidden()
             assert not widget.pdfium_banner.isHidden()
+            assert not widget.assimp_banner.isHidden()
 
             # Verify all 11 locales render cleanly and Arabic enforces RTL
             for loc in ALL_11_LOCALES:
@@ -614,6 +659,7 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert widget.mpv_install_btn.text().strip()
                 assert widget.mupdf_install_btn.text().strip()
                 assert widget.pdfium_install_btn.text().strip()
+                assert widget.assimp_install_btn.text().strip()
                 assert widget.engines_status_label.text().strip()
                 if loc == "ar":
                     assert widget.layoutDirection() == Qt.LayoutDirection.RightToLeft
@@ -657,14 +703,24 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 and widget.pdfium_banner.isHidden(),
                 timeout_s=6.0,
             )
+
+            # Trigger 1-click non-blocking optional 3D Extended Engine (Assimp) Layer B install
+            widget.assimp_install_btn.click()
+            assert _wait_until(
+                qt_app,
+                lambda: dep_mgr.is_installed("assimp", ">=5.0.0")
+                and widget.assimp_banner.isHidden(),
+                timeout_s=6.0,
+            )
             rec = host.get_record("ameba.file_viewer")
             assert rec is not None
             assert "imagemagick" in rec.active_optional_deps
             assert "libmpv" in rec.active_optional_deps
             assert "mupdf" in rec.active_optional_deps
             assert "pdfium" in rec.active_optional_deps
+            assert "assimp" in rec.active_optional_deps
 
-            # Launching after installs forwards --mpv-path/--mutool-path/--pdfium-path on CLI & IPC
+            # Launching after installs forwards --mpv-path/--mutool-path/--pdfium-path/--assimp-path on CLI & IPC
             inst = host.get_active_instance("ameba.file_viewer")
             assert inst is not None
             sample_vid = tmp_path / "demo.mkv"
@@ -672,9 +728,11 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             expected_mpv = dep_mgr.get_binary("libmpv", "libmpv")
             expected_mutool = dep_mgr.get_binary("mupdf", "mutool")
             expected_pdfium = dep_mgr.get_binary("pdfium")
+            expected_assimp = dep_mgr.get_binary("assimp")
             assert expected_mpv is not None
             assert expected_mutool is not None
             assert expected_pdfium is not None
+            assert expected_assimp is not None
             with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
                     patch.object(sys.modules[inst.__class__.__module__], "send_named_pipe_message", return_value=False):
                 assert inst.open_path(sample_vid) is True
@@ -685,6 +743,8 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert argv[argv.index("--mutool-path") + 1] == str(expected_mutool)
                 assert "--pdfium-path" in argv
                 assert argv[argv.index("--pdfium-path") + 1] == str(expected_pdfium)
+                assert "--assimp-path" in argv
+                assert argv[argv.index("--assimp-path") + 1] == str(expected_assimp)
                 assert argv[-1] == str(sample_vid)
 
             captured_ipc: list[dict] = []
@@ -699,6 +759,7 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert captured_ipc[0]["mpv_path"] == str(expected_mpv)
                 assert captured_ipc[0]["mutool_path"] == str(expected_mutool)
                 assert captured_ipc[0]["pdfium_path"] == str(expected_pdfium)
+                assert captured_ipc[0]["assimp_path"] == str(expected_assimp)
                 assert captured_ipc[0]["paths"] == [str(sample_vid)]
 
             widget.shutdown()
@@ -1738,6 +1799,198 @@ def test_pdfium_binary_lookup_depth3_and_cli_ipc_forwarding(
             mock_popen.assert_not_called()
             assert captured_ipc[0]["pdfium_path"] == str(expected_pdfium)
             assert captured_ipc[0]["paths"] == [str(sample_pdf)]
+    finally:
+        host.close()
+        dep_mgr.close()
+
+
+# ---------------------------------------------------------------------------
+# 10. Phase 6B 3D Studio Bridge: Assimp Layer B & Blender Discovery/Forwarding
+# ---------------------------------------------------------------------------
+
+
+def test_assimp_and_blender_lookup_and_cli_ipc_forwarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_viewer_main_module()
+
+    repo = tmp_path / "repo"
+    repo_assimp = repo / "assimp" / "Release" / "assimp-vc145-mt.dll"
+    deps_base = tmp_path / "deps_root"
+    nested_depth2 = deps_base / "assimp" / "6.0.6" / "Release" / "assimp-vc145-mt.dll"
+    nested_depth3 = deps_base / "assimp" / "6.0.6" / "win-x64" / "Release" / "assimp.dll"
+    frozen_dir = tmp_path / "frozen_app"
+    frozen_assimp = frozen_dir / "assimp" / "Release" / "assimp-vc145-mt.dll"
+    dep_assimp = tmp_path / "dep_assimp" / "assimp-vc145-mt.dll"
+    path_assimp = tmp_path / "path_bin" / "assimp.exe"
+
+    for p in (repo_assimp, nested_depth2, nested_depth3, frozen_assimp, dep_assimp, path_assimp):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+
+    fake_ctx_with_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: dep_assimp if dep_id == "assimp" else None
+        )
+    )
+    fake_ctx_no_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(get_binary=lambda *_a, **_kw: None)
+    )
+
+    # 1. Layer B DependencyManager.get_binary wins
+    with patch("shutil.which", return_value=str(path_assimp)):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_with_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == dep_assimp
+        )
+
+    # 2. BFS depth-3 search under <deps_base>/assimp/ picks shallowest match first
+    with patch("shutil.which", return_value=str(path_assimp)):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth2
+        )
+    nested_depth2.unlink()
+    with patch("shutil.which", return_value=str(path_assimp)):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth3
+        )
+    nested_depth3.unlink()
+
+    # 3. Frozen dir beats repo & PATH
+    with patch.object(sys, "frozen", True, create=True), \
+            patch.object(sys, "executable", str(frozen_dir / "GGU_VDOD.exe")), \
+            patch("shutil.which", return_value=str(path_assimp)):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == frozen_assimp
+        )
+
+    # 4. Repo dir beats PATH
+    with patch("shutil.which", return_value=str(path_assimp)):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == repo_assimp
+        )
+
+    # 5. PATH fallback & None when completely absent
+    repo_assimp.unlink()
+    with patch("shutil.which", side_effect=lambda name: str(path_assimp) if name == "assimp.exe" else None):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == path_assimp
+        )
+    with patch("shutil.which", return_value=None):
+        assert (
+            mod.resolve_assimp_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            is None
+        )
+
+    # 6. resolve_blender_binary picks highest numeric version (10.1 > 5.3 > 4.5), then PATH
+    blender_root = tmp_path / "Blender Foundation"
+    b45 = blender_root / "Blender 4.5" / "blender.exe"
+    b53 = blender_root / "Blender 5.3" / "blender.exe"
+    b101 = blender_root / "Blender 10.1" / "blender.exe"
+    b_path = tmp_path / "path_blender" / "blender.exe"
+    for p in (b45, b53, b101, b_path):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+    assert mod.resolve_blender_binary(blender_root=blender_root) == b101
+    b101.unlink()
+    assert mod.resolve_blender_binary(blender_root=blender_root) == b53
+    b53.unlink()
+    b45.unlink()
+    with patch("shutil.which", return_value=str(b_path)):
+        assert mod.resolve_blender_binary(blender_root=blender_root) == b_path
+    with patch("shutil.which", return_value=None):
+        assert mod.resolve_blender_binary(blender_root=blender_root) is None
+
+    # 7. Plugin.open_path forwards --assimp-path + --blender-path on CLI and IPC
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    assimp_zip, assimp_sha = _make_dep_zip({"Release/assimp-vc145-mt.dll": b"fake-assimp"})
+    assimp_spec = DepSpec(
+        id="assimp",
+        name="Assimp",
+        version="6.0.6",
+        update_policy="pinned",
+        url="https://mock.local/deps/assimp.zip",
+        sha256=assimp_sha,
+        size_bytes=len(assimp_zip),
+        extract="zip",
+        binaries={"assimp": "Release/assimp-vc145-mt.dll"},
+    )
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps",
+        catalog=DepCatalog.from_specs([assimp_spec]),
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, content=assimp_zip, headers={"Content-Length": str(len(assimp_zip))}
+            )
+        ),
+    )
+    dep_mgr.acquire("ameba.file_viewer", {"assimp": ">=5.0.0"})
+    expected_assimp = dep_mgr.get_binary("assimp")
+    assert expected_assimp is not None
+
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    try:
+        inst = host.get_active_instance("ameba.file_viewer")
+        assert inst is not None
+        sample_dae = tmp_path / "model.dae"
+        sample_dae.write_bytes(b"<COLLADA/>")
+        fv_mod = sys.modules[inst.__class__.__module__]
+
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(fv_mod, "resolve_blender_binary", return_value=b_path), \
+                patch.object(fv_mod, "send_named_pipe_message", return_value=False):
+            assert inst.open_path(sample_dae) is True
+            argv = mock_popen.call_args.args[0]
+            assert "--assimp-path" in argv
+            assert argv[argv.index("--assimp-path") + 1] == str(expected_assimp)
+            assert "--blender-path" in argv
+            assert argv[argv.index("--blender-path") + 1] == str(b_path)
+            assert argv[-1] == str(sample_dae)
+
+        captured_ipc: list[dict] = []
+        with patch("subprocess.Popen") as mock_popen, \
+                patch.object(fv_mod, "resolve_blender_binary", return_value=b_path), \
+                patch.object(
+                    fv_mod,
+                    "send_named_pipe_message",
+                    side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                ):
+            assert inst.open_path(sample_dae) is True
+            mock_popen.assert_not_called()
+            assert captured_ipc[0]["assimp_path"] == str(expected_assimp)
+            assert captured_ipc[0]["blender_path"] == str(b_path)
+            assert captured_ipc[0]["paths"] == [str(sample_dae)]
     finally:
         host.close()
         dep_mgr.close()

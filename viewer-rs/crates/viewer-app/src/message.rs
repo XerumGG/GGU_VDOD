@@ -5,8 +5,8 @@ use iced::window;
 use viewer_core::{
     AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DataCodeDrawerTab,
     DataCodeViewMode, DeinterlaceMode, DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme,
-    DocumentZoomMode, Model3DDrawerTab, PixelSample, ShadingMode, TabId, TonemapMode,
-    VideoAspectMode,
+    DocumentZoomMode, Model3DDrawerTab, PixelSample, ShadingMode, StudioLightPreset, TabId,
+    TonemapMode, VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
@@ -370,6 +370,29 @@ pub enum Message {
         rgba: Vec<u8>,
     },
     Model3DAnimFrame(std::time::Instant),
+    // Phase 6B Studio, IBL, CAD Cross-Section, Explode, Measure, Turntable Export & Layer B
+    Model3DOpenLightingMenu,
+    Model3DSetLightPreset(StudioLightPreset),
+    Model3DLoadHdriDialog,
+    Model3DToggleSkybox,
+    Model3DSetEnvRotation(f32),
+    Model3DSetEnvExposure(f32),
+    Model3DToggleStudioSection,
+    Model3DSetClipAxis(Model3DClipAxis),
+    Model3DToggleClipFlip,
+    Model3DSetClipOffset(f32),
+    Model3DSetExplodeFactor(f32),
+    Model3DToggleMeasureMode,
+    Model3DMeasureClick {
+        norm_x: f32,
+        norm_y: f32,
+        aspect: f32,
+    },
+    Model3DClearMeasurement,
+    Model3DOpenExportMenu,
+    Model3DExportTurntable(TurntableExportFormat),
+    RetryActiveTabModel3DBackend,
+    DismissModel3DBanner,
 
     // Global Ctrl+F search across all 5 containers
     GlobalFind,
@@ -396,4 +419,21 @@ pub enum Model3DCameraPreset {
     Front,
     Right,
     Top,
+}
+
+/// Cross-section clipping plane axis for 3D CAD inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Model3DClipAxis {
+    #[default]
+    Off,
+    X,
+    Y,
+    Z,
+}
+
+/// Turntable video export output format (`ffmpeg.exe` stdin pipe).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurntableExportFormat {
+    Mp4,
+    Gif,
 }

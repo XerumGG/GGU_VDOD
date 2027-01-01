@@ -10,6 +10,8 @@ pub struct CliArgs {
     pub ffmpeg_path: Option<PathBuf>,
     pub mutool_path: Option<PathBuf>,
     pub pdfium_path: Option<PathBuf>,
+    pub assimp_path: Option<PathBuf>,
+    pub blender_path: Option<PathBuf>,
     pub ameba_ipc: Option<String>,
     pub paths: Vec<PathBuf>,
 }
@@ -81,6 +83,18 @@ impl CliArgs {
                 }
                 continue;
             }
+            if let Some(val) = arg.strip_prefix("--assimp-path=") {
+                if !val.is_empty() {
+                    out.assimp_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--blender-path=") {
+                if !val.is_empty() {
+                    out.blender_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
             if let Some(val) = arg.strip_prefix("--ameba-ipc=") {
                 if !val.is_empty() {
                     out.ameba_ipc = Some(val.to_string());
@@ -145,6 +159,22 @@ impl CliArgs {
                         }
                     }
                 }
+                "--assimp-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.assimp_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "--blender-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.blender_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
                 "--ameba-ipc" => {
                     if let Some(val) = args.next() {
                         let s = val.as_ref();
@@ -197,6 +227,16 @@ impl CliArgs {
     pub fn resolved_pdfium_path(&self) -> Option<PathBuf> {
         viewer_core::discover_pdfium_path(self.pdfium_path.as_deref())
     }
+
+    /// Resolve Assimp DLL/executable via explicit `--assimp-path` override or runtime auto-discovery.
+    pub fn resolved_assimp_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_assimp_path(self.assimp_path.as_deref())
+    }
+
+    /// Resolve Blender executable via explicit `--blender-path` override or runtime auto-discovery.
+    pub fn resolved_blender_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_blender_path(self.blender_path.as_deref())
+    }
 }
 
 #[cfg(test)]
@@ -220,6 +260,10 @@ mod tests {
             "C:\\tools\\mutool.exe",
             "--pdfium-path",
             "C:\\tools\\pdfium.dll",
+            "--assimp-path",
+            "C:\\tools\\assimp.dll",
+            "--blender-path",
+            "C:\\tools\\blender.exe",
             "--ameba-ipc",
             "\\\\.\\pipe\\ameba_host",
             "photo.png",
@@ -248,6 +292,14 @@ mod tests {
             parsed.pdfium_path,
             Some(PathBuf::from("C:\\tools\\pdfium.dll"))
         );
+        assert_eq!(
+            parsed.assimp_path,
+            Some(PathBuf::from("C:\\tools\\assimp.dll"))
+        );
+        assert_eq!(
+            parsed.blender_path,
+            Some(PathBuf::from("C:\\tools\\blender.exe"))
+        );
         assert_eq!(parsed.ameba_ipc.as_deref(), Some("\\\\.\\pipe\\ameba_host"));
         assert_eq!(
             parsed.paths,
@@ -264,6 +316,8 @@ mod tests {
             "--ffmpeg-path=D:\\ffmpeg\\ffmpeg.exe",
             "--mutool-path=D:\\mupdf\\mutool.exe",
             "--pdfium-path=D:\\pdfium\\bin\\pdfium.dll",
+            "--assimp-path=D:\\assimp\\assimp.dll",
+            "--blender-path=D:\\blender\\blender.exe",
             "--",
             "--weird-file.png",
         ]);
@@ -281,6 +335,14 @@ mod tests {
         assert_eq!(
             parsed.pdfium_path,
             Some(PathBuf::from("D:\\pdfium\\bin\\pdfium.dll"))
+        );
+        assert_eq!(
+            parsed.assimp_path,
+            Some(PathBuf::from("D:\\assimp\\assimp.dll"))
+        );
+        assert_eq!(
+            parsed.blender_path,
+            Some(PathBuf::from("D:\\blender\\blender.exe"))
         );
         assert_eq!(parsed.paths, vec![PathBuf::from("--weird-file.png")]);
     }

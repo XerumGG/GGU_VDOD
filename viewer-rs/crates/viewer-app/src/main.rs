@@ -22,21 +22,23 @@ use iced::widget::{column, container, row, scrollable, stack, text_input, Space}
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
-    apply_transforms, collect_all_expandable_paths, compute_histogram, compute_sha256,
-    decode_bytes, discover_ffmpeg_path, discover_mpv_path, discover_mutool_path,
-    discover_pdfium_path, encode_jpeg, encode_png, encode_webp, extract_metadata, extract_palette,
-    filter_table_indices, flatten_visible_tree, format_row_csv, line_slice, office_plain_text,
-    parse_lrc, pretty_format_json_or_xml, render_spectrogram_rgba, search_markdown,
-    search_tree_nodes, sort_table_indices, AudioAnalysis, AudioAnalysisCache,
-    AudioAnalysisScheduler, AudioMetadata, AudioTabState, BackdropMode, CropRect,
-    DataCodeDrawerTab, DataCodeEvent, DataCodeFormat, DataCodeLoadResult, DataCodeScheduler,
-    DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler, DecodedImageCache,
-    DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode, DocumentPageCache,
-    DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode, FlatTreeRow,
-    Histogram, ImageMetadata, Model3DDrawerTab, Model3DEvent, Model3DFormat, Model3DScheduler,
-    Model3DTabState, MpvEngine, MpvEventKind, PaletteSwatch, PixelSample, RenderedDocPage,
-    Scene3D, SortDir, SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, UpAxis, VideoLoopMode,
-    VideoTabState, ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
+    apply_transforms, build_ibl_from_hdri_path, build_procedural_ibl,
+    collect_all_expandable_paths, compute_histogram, compute_sha256, decode_bytes,
+    discover_assimp_path, discover_blender_path, discover_ffmpeg_path, discover_mpv_path,
+    discover_mutool_path, discover_pdfium_path, encode_jpeg, encode_png, encode_webp,
+    extract_metadata, extract_palette, filter_table_indices, flatten_visible_tree, format_row_csv,
+    line_slice, office_plain_text, parse_lrc, pretty_format_json_or_xml, raycast_scene,
+    render_spectrogram_rgba, search_markdown, search_tree_nodes, sort_table_indices,
+    AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler, AudioMetadata, AudioTabState,
+    BackdropMode, CropRect, DataCodeDrawerTab, DataCodeEvent, DataCodeFormat, DataCodeLoadResult,
+    DataCodeScheduler, DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler,
+    DecodedImageCache, DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode,
+    DocumentPageCache, DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode,
+    FlatTreeRow, Histogram, IblEnvironment, ImageMetadata, MeshHealthAudit, Model3DDrawerTab,
+    Model3DEvent, Model3DFormat, Model3DScheduler, Model3DTabState, MpvEngine, MpvEventKind,
+    PaletteSwatch, PixelSample, RenderedDocPage, Scene3D, SortDir, StudioLightPreset,
+    SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, UpAxis, VideoLoopMode, VideoTabState,
+    ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
 };
 
 use crate::cli::CliArgs;
@@ -46,18 +48,19 @@ use crate::ipc::{
     try_forward_to_existing, IpcMessage,
 };
 use crate::message::{
-    AudioDrawerTab, CompareMode, Message, Model3DCameraPreset, PlaybackSpeed, VideoDrawerTab,
+    AudioDrawerTab, CompareMode, Message, Model3DCameraPreset, PlaybackSpeed,
+    TurntableExportFormat, VideoDrawerTab,
 };
 use crate::state::{
     active_pixel_buffer, apply_sepia_tint_rgba, build_doc_page_offsets, compute_doc_effective_zoom,
     compute_fit_zoom, compute_spread_pairs, compute_tab_strip_available_width,
     compute_visible_tab_window, data_code_line_height, effective_image_size, expand_input_paths,
-    flatten_outline_pages, format_timecode, fuzzy_match_tab, is_lyrics_extension, parse_timecode,
-    quantize_doc_dpi, resolve_global_find_target, slice_spectrogram_rgba,
-    supported_media_extensions, visible_fixed_row_range, visible_page_range_from_scroll,
-    GlobalFindTarget, Sha256State, TabEntry, AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS,
-    DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, MODEL3D_EXTENSIONS,
-    SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
+    flatten_outline_pages, format_timecode, fuzzy_match_tab, is_hdri_extension,
+    is_lyrics_extension, model3d_dialog_extensions, parse_timecode, quantize_doc_dpi,
+    resolve_global_find_target, slice_spectrogram_rgba, supported_media_extensions,
+    visible_fixed_row_range, visible_page_range_from_scroll, GlobalFindTarget, Model3DStudioState,
+    Sha256State, TabEntry, AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS, DOCUMENT_EXTENSIONS,
+    DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::audio_transport::view_audio_transport;
@@ -65,7 +68,8 @@ use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
     view_animation_pill, view_audio_context_bar, view_context_bar, view_data_code_context_bar,
     view_doc_backend_banner, view_document_context_bar, view_libmpv_banner, view_magick_banner,
-    view_model3d_context_bar, view_video_context_bar, CONTEXT_BAR_HEIGHT,
+    view_model3d_backend_banner, view_model3d_context_bar, view_video_context_bar,
+    CONTEXT_BAR_HEIGHT,
 };
 use crate::ui::data_code_view::{
     data_code_goto_line_input_id, data_code_scroll_id, data_code_search_input_id,
@@ -83,14 +87,16 @@ use crate::ui::inspector::{
     view_inspector, view_model3d_drawer, view_video_drawer, INSPECTOR_WIDTH,
 };
 use crate::ui::model3d_gpu::{
-    apply_dolly, apply_orbit, apply_pan, apply_preset_view, should_request_anim_frames,
-    SnapshotSlot,
+    apply_dolly, apply_orbit, apply_pan, apply_preset_view, screen_to_world_ray,
+    should_request_anim_frames, spawn_turntable_export, SnapshotSlot, TurntableEvent,
+    TurntableExportConfig,
 };
-use crate::ui::model3d_view::view_model3d_canvas;
+use crate::ui::model3d_view::{should_request_loading_frames, view_model3d_canvas};
 use crate::ui::native_menu::{
     apply_win32_menu_theme, show_audio_speed_menu, show_data_sheet_menu,
-    show_model3d_channels_menu, show_model3d_clip_menu, show_video_native_menu, NativeMenuAction,
-    VideoMenuKind,
+    show_model3d_channels_menu, show_model3d_clip_menu, show_model3d_export_menu,
+    show_model3d_lighting_menu, show_video_native_menu, Model3DExportAction, Model3DLightingAction,
+    NativeMenuAction, VideoMenuKind,
 };
 use crate::ui::tab_strip::{
     view_new_tab, view_tab_search_panel, view_tab_strip, TITLEBAR_HEIGHT,
@@ -205,6 +211,8 @@ struct ViewerApp {
     ffmpeg_path: Option<PathBuf>,
     mutool_path: Option<PathBuf>,
     pdfium_path: Option<PathBuf>,
+    assimp_path: Option<PathBuf>,
+    blender_path: Option<PathBuf>,
     ameba_ipc: Option<String>,
     modifiers: Modifiers,
 
@@ -283,12 +291,28 @@ struct ViewerApp {
     dc_scroll_y: f32,
     dc_viewport_h: f32,
 
-    // Native wgpu 3D Model scheduler, scene cache, animation clock & snapshot capture
+    // Native wgpu 3D Model scheduler, scene cache, Studio/IBL/CAD state, animation clock & exports
     m3d_scheduler: Model3DScheduler,
     m3d_scenes: HashMap<TabId, (u64, Arc<Scene3D>)>,
+    m3d_active_req_id: HashMap<TabId, u64>,
+    m3d_audits: HashMap<TabId, MeshHealthAudit>,
+    m3d_studio: HashMap<TabId, Model3DStudioState>,
+    m3d_default_studio: Model3DStudioState,
+    m3d_ibls: HashMap<TabId, (u64, Arc<IblEnvironment>)>,
+    m3d_default_ibls: HashMap<u8, (u64, Arc<IblEnvironment>)>,
+    m3d_fallback_ibl: std::sync::OnceLock<(u64, Arc<IblEnvironment>)>,
+    m3d_next_ibl_id: u64,
+    m3d_banner_dismissed: bool,
+    m3d_ibl_tx: mpsc::Sender<(TabId, Result<IblEnvironment, String>)>,
+    m3d_ibl_rx: mpsc::Receiver<(TabId, Result<IblEnvironment, String>)>,
+    m3d_turntable_tx: mpsc::Sender<TurntableEvent>,
+    m3d_turntable_rx: mpsc::Receiver<TurntableEvent>,
+    m3d_turntable_progress: Option<(u32, u32)>,
     m3d_next_gen: u64,
     m3d_morph_revision: u64,
     m3d_last_frame: Option<Instant>,
+    m3d_loading_started: HashMap<TabId, Instant>,
+    m3d_loading_now: Instant,
     m3d_snapshot_req_id: u64,
     m3d_snapshot_slot: SnapshotSlot,
 
@@ -347,6 +371,13 @@ impl ViewerApp {
         let pdfium_path = cli.resolved_pdfium_path();
         let doc_scheduler = DocumentScheduler::new();
         doc_scheduler.set_pdfium_path(pdfium_path.clone());
+        let assimp_path = cli.resolved_assimp_path();
+        let blender_path = cli.resolved_blender_path();
+        let m3d_scheduler = Model3DScheduler::new();
+        m3d_scheduler.set_assimp_path(assimp_path.clone());
+        m3d_scheduler.set_blender_path(blender_path.clone());
+        let (m3d_ibl_tx, m3d_ibl_rx) = mpsc::channel();
+        let (m3d_turntable_tx, m3d_turntable_rx) = mpsc::channel();
 
         let mut app = Self {
             window_id: None,
@@ -362,6 +393,8 @@ impl ViewerApp {
             ffmpeg_path: cli.resolved_ffmpeg_path(),
             mutool_path: cli.resolved_mutool_path(),
             pdfium_path,
+            assimp_path,
+            blender_path,
             ameba_ipc: cli.ameba_ipc,
             modifiers: Modifiers::default(),
 
@@ -436,11 +469,27 @@ impl ViewerApp {
             dc_scroll_y: 0.0,
             dc_viewport_h: 720.0,
 
-            m3d_scheduler: Model3DScheduler::new(),
+            m3d_scheduler,
             m3d_scenes: HashMap::new(),
+            m3d_active_req_id: HashMap::new(),
+            m3d_audits: HashMap::new(),
+            m3d_studio: HashMap::new(),
+            m3d_default_studio: Model3DStudioState::default(),
+            m3d_ibls: HashMap::new(),
+            m3d_default_ibls: HashMap::new(),
+            m3d_fallback_ibl: std::sync::OnceLock::new(),
+            m3d_next_ibl_id: 1,
+            m3d_banner_dismissed: false,
+            m3d_ibl_tx,
+            m3d_ibl_rx,
+            m3d_turntable_tx,
+            m3d_turntable_rx,
+            m3d_turntable_progress: None,
             m3d_next_gen: 1,
             m3d_morph_revision: 1,
             m3d_last_frame: None,
+            m3d_loading_started: HashMap::new(),
+            m3d_loading_now: Instant::now(),
             m3d_snapshot_req_id: 0,
             m3d_snapshot_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
 
@@ -527,10 +576,20 @@ impl ViewerApp {
             _ => None,
         });
         let mut subs = vec![tick, events];
-        // Zero Idle GPU Drain: ONLY subscribe to display frames while active 3D tab animates or spins
+        // Zero Idle GPU Drain: ONLY subscribe to display frames while active 3D tab loads, animates, or spins
         if let Some(entry) = self.active_entry() {
-            if let Some(ms) = entry.meta.model3d_state() {
-                if should_request_anim_frames(entry.is_model3d(), ms.anim_playing, ms.turntable) {
+            if entry.is_model3d() {
+                let has_scene = self.m3d_scenes.contains_key(&entry.meta.id);
+                let loading_frames = should_request_loading_frames(
+                    true,
+                    entry.model3d_loading,
+                    has_scene,
+                    entry.error.is_some(),
+                );
+                let anim_frames = entry.meta.model3d_state().is_some_and(|ms| {
+                    should_request_anim_frames(true, ms.anim_playing, ms.turntable)
+                });
+                if loading_frames || anim_frames {
                     subs.push(window::frames().map(Message::Model3DAnimFrame));
                 }
             }
@@ -634,6 +693,7 @@ impl ViewerApp {
         self.magick_banner_dismissed = false;
         self.mpv_banner_dismissed = false;
         self.doc_banner_dismissed = false;
+        self.m3d_banner_dismissed = false;
         self.video_timeline_hover = None;
         self.audio_canvas_hover = None;
         self.audio_transport_hover = None;
@@ -1060,6 +1120,59 @@ impl ViewerApp {
         Some(id)
     }
 
+    fn light_preset_key(preset: StudioLightPreset) -> u8 {
+        match preset {
+            StudioLightPreset::StudioSoftbox => 0,
+            StudioLightPreset::WarmSunset => 1,
+            StudioLightPreset::NeutralLab => 2,
+        }
+    }
+
+    fn active_m3d_ibl(&self, id: TabId) -> (u64, Arc<IblEnvironment>) {
+        if let Some((ibl_id, env)) = self.m3d_ibls.get(&id) {
+            return (*ibl_id, Arc::clone(env));
+        }
+        let preset = self
+            .m3d_studio
+            .get(&id)
+            .map(|s| s.light_preset)
+            .unwrap_or(StudioLightPreset::StudioSoftbox);
+        if let Some((ibl_id, env)) = self.m3d_default_ibls.get(&Self::light_preset_key(preset)) {
+            return (*ibl_id, Arc::clone(env));
+        }
+        let (fb_id, fb_env) = self
+            .m3d_fallback_ibl
+            .get_or_init(|| (0, Arc::new(build_procedural_ibl(StudioLightPreset::StudioSoftbox))));
+        (*fb_id, Arc::clone(fb_env))
+    }
+
+    fn ensure_m3d_default_ibl(&mut self, preset: StudioLightPreset) -> (u64, Arc<IblEnvironment>) {
+        let key = Self::light_preset_key(preset);
+        if let Some((id, env)) = self.m3d_default_ibls.get(&key) {
+            return (*id, Arc::clone(env));
+        }
+        let id = self.m3d_next_ibl_id;
+        self.m3d_next_ibl_id = self.m3d_next_ibl_id.wrapping_add(1).max(1);
+        let env = Arc::new(build_procedural_ibl(preset));
+        self.m3d_default_ibls.insert(key, (id, Arc::clone(&env)));
+        (id, env)
+    }
+
+    fn load_hdri_for_active_model3d(&mut self, path: PathBuf) {
+        let Some(id) = self.active_tab else {
+            return;
+        };
+        if !self.active_entry().is_some_and(TabEntry::is_model3d) {
+            return;
+        }
+        self.m3d_studio.entry(id).or_default().hdri_loading = true;
+        let tx = self.m3d_ibl_tx.clone();
+        rayon::spawn(move || {
+            let res = build_ibl_from_hdri_path(&path).map_err(|e| e.to_string());
+            let _ = tx.send((id, res));
+        });
+    }
+
     fn activate_model3d_tab(&mut self, id: TabId) {
         let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
             return;
@@ -1068,6 +1181,7 @@ impl ViewerApp {
             return;
         }
         self.m3d_last_frame = None;
+        self.m3d_studio.entry(id).or_default();
         if !self.m3d_scenes.contains_key(&id) {
             let path = self.tabs[idx].meta.path.clone();
             let fmt = self.tabs[idx]
@@ -1076,9 +1190,14 @@ impl ViewerApp {
                 .unwrap_or(Model3DFormat::Glb);
             if let Some(entry) = self.tabs.get_mut(idx) {
                 entry.model3d_loading = true;
+                entry.model3d_needs_backend = None;
                 entry.error = None;
             }
-            self.m3d_scheduler.schedule_load(id, path, fmt);
+            let now = Instant::now();
+            self.m3d_loading_started.insert(id, now);
+            self.m3d_loading_now = now;
+            let req_id = self.m3d_scheduler.schedule_load(id, path, fmt);
+            self.m3d_active_req_id.insert(id, req_id);
         }
         self.sync_video_host_layout();
     }
@@ -1705,6 +1824,11 @@ impl ViewerApp {
         self.dc_cache.remove(&id);
         self.dc_cache_order.retain(|&tid| tid != id);
         self.m3d_scenes.remove(&id);
+        self.m3d_active_req_id.remove(&id);
+        self.m3d_loading_started.remove(&id);
+        self.m3d_audits.remove(&id);
+        self.m3d_studio.remove(&id);
+        self.m3d_ibls.remove(&id);
         if self.active_tab == Some(id) {
             self.dc_highlights.clear();
             self.dc_md_highlights.clear();
@@ -1950,6 +2074,26 @@ impl ViewerApp {
             self.pdfium_path = discover_pdfium_path(None);
             self.doc_scheduler.set_pdfium_path(self.pdfium_path.clone());
         }
+        if let Some(assimp) = msg.assimp_path.as_deref() {
+            if !assimp.is_empty() {
+                self.assimp_path = discover_assimp_path(Some(Path::new(assimp)));
+                self.m3d_scheduler.set_assimp_path(self.assimp_path.clone());
+            }
+        } else if !self.assimp_path.as_ref().is_some_and(|p| p.exists()) {
+            self.assimp_path = discover_assimp_path(None);
+            self.m3d_scheduler.set_assimp_path(self.assimp_path.clone());
+        }
+        if let Some(blender) = msg.blender_path.as_deref() {
+            if !blender.is_empty() {
+                self.blender_path = discover_blender_path(Some(Path::new(blender)));
+                self.m3d_scheduler
+                    .set_blender_path(self.blender_path.clone());
+            }
+        } else if !self.blender_path.as_ref().is_some_and(|p| p.exists()) {
+            self.blender_path = discover_blender_path(None);
+            self.m3d_scheduler
+                .set_blender_path(self.blender_path.clone());
+        }
 
         if let Some(ameba_pipe) = msg.ameba_ipc {
             if !ameba_pipe.is_empty() {
@@ -2059,7 +2203,11 @@ impl ViewerApp {
                 return window::get_latest().and_then(window::close);
             }
             Message::FileDropped(path) => {
-                if self.active_entry().is_some_and(TabEntry::is_audio)
+                if self.active_entry().is_some_and(TabEntry::is_model3d)
+                    && is_hdri_extension(&path)
+                {
+                    self.load_hdri_for_active_model3d(path);
+                } else if self.active_entry().is_some_and(TabEntry::is_audio)
                     && is_lyrics_extension(&path)
                 {
                     self.load_lrc_sidecar_path(path);
@@ -2181,10 +2329,11 @@ impl ViewerApp {
             // File dialogs
             Message::OpenFilesDialog => {
                 let all_media = supported_media_extensions();
+                let m3d_exts = model3d_dialog_extensions();
                 if let Some(files) = rfd::FileDialog::new()
                     .add_filter("Supported Media", &all_media)
                     .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
-                    .add_filter("3D Models", MODEL3D_EXTENSIONS)
+                    .add_filter("3D Models", &m3d_exts)
                     .add_filter("Documents", DOCUMENT_EXTENSIONS)
                     .add_filter("Data, Spreadsheets & Code", DATA_CODE_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
@@ -3922,36 +4071,298 @@ impl ViewerApp {
                 }
             }
             Message::Model3DAnimFrame(now) => {
+                self.m3d_loading_now = now;
                 let dt = self
                     .m3d_last_frame
                     .replace(now)
                     .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.0, 0.1))
                     .unwrap_or(0.016);
+                let has_active_scene = self
+                    .active_tab
+                    .is_some_and(|id| self.m3d_scenes.contains_key(&id));
                 let active_dur = self.active_tab.and_then(|id| {
                     let sc = &self.m3d_scenes.get(&id)?.1;
                     let idx = self.active_entry()?.meta.model3d_state()?.anim_clip.unwrap_or(0);
                     Some(sc.animations.get(idx)?.duration_sec)
                 });
-                let _ = self.with_active_model3d_mut(|m| {
-                    if m.turntable {
-                        m.cam_yaw += dt * 0.65;
-                    }
-                    if m.anim_playing {
-                        if let Some(dur) = active_dur.filter(|&d| d > 0.001) {
-                            let next = m.anim_time + dt * m.anim_speed;
-                            if next >= dur {
-                                if m.anim_loop {
-                                    m.anim_time = next % dur;
+                if has_active_scene {
+                    let _ = self.with_active_model3d_mut(|m| {
+                        if m.turntable {
+                            m.cam_yaw += dt * 0.65;
+                        }
+                        if m.anim_playing {
+                            if let Some(dur) = active_dur.filter(|&d| d > 0.001) {
+                                let next = m.anim_time + dt * m.anim_speed;
+                                if next >= dur {
+                                    if m.anim_loop {
+                                        m.anim_time = next % dur;
+                                    } else {
+                                        m.anim_time = dur;
+                                        m.anim_playing = false;
+                                    }
                                 } else {
-                                    m.anim_time = dur;
-                                    m.anim_playing = false;
+                                    m.anim_time = next;
                                 }
-                            } else {
-                                m.anim_time = next;
                             }
                         }
+                    });
+                }
+            }
+            Message::Model3DOpenLightingMenu => {
+                if let (Some(parent), Some(id)) = (self.parent_hwnd, self.active_tab) {
+                    let st = self.m3d_studio.get(&id);
+                    let active_preset = if st.is_some_and(|s| s.custom_hdri_name.is_some()) {
+                        None
+                    } else {
+                        Some(
+                            st.map(|s| s.light_preset)
+                                .unwrap_or(StudioLightPreset::StudioSoftbox),
+                        )
+                    };
+                    let show_sky = st.is_some_and(|s| s.show_skybox);
+                    if let Some(action) = show_model3d_lighting_menu(
+                        parent,
+                        active_preset,
+                        show_sky,
+                        self.theme,
+                        &self.i18n,
+                    ) {
+                        return match action {
+                            Model3DLightingAction::Preset(p) => {
+                                self.update(Message::Model3DSetLightPreset(p))
+                            }
+                            Model3DLightingAction::LoadHdri => {
+                                self.update(Message::Model3DLoadHdriDialog)
+                            }
+                            Model3DLightingAction::ToggleSkybox => {
+                                self.update(Message::Model3DToggleSkybox)
+                            }
+                        };
                     }
-                });
+                }
+            }
+            Message::Model3DSetLightPreset(preset) => {
+                if let Some(id) = self.active_tab {
+                    let _ = self.ensure_m3d_default_ibl(preset);
+                    self.m3d_ibls.remove(&id);
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.light_preset = preset;
+                    st.custom_hdri_name = None;
+                }
+            }
+            Message::Model3DLoadHdriDialog => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("HDRI Environment", &["hdr", "exr"])
+                    .pick_file()
+                {
+                    self.load_hdri_for_active_model3d(file);
+                }
+            }
+            Message::Model3DToggleSkybox => {
+                if let Some(id) = self.active_tab {
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.show_skybox = !st.show_skybox;
+                }
+            }
+            Message::Model3DSetEnvRotation(deg) => {
+                if let Some(id) = self.active_tab {
+                    self.m3d_studio.entry(id).or_default().env_rotation_deg =
+                        deg.clamp(0.0, 360.0);
+                }
+            }
+            Message::Model3DSetEnvExposure(exp) => {
+                if let Some(id) = self.active_tab {
+                    self.m3d_studio.entry(id).or_default().env_exposure = exp.clamp(0.25, 3.0);
+                }
+            }
+            Message::Model3DToggleStudioSection => {
+                if let Some(id) = self.active_tab {
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.studio_section_open = !st.studio_section_open;
+                }
+            }
+            Message::Model3DSetClipAxis(axis) => {
+                if let Some(id) = self.active_tab {
+                    self.m3d_studio.entry(id).or_default().clip_axis = axis;
+                }
+            }
+            Message::Model3DToggleClipFlip => {
+                if let Some(id) = self.active_tab {
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.clip_flip = !st.clip_flip;
+                }
+            }
+            Message::Model3DSetClipOffset(off) => {
+                if let Some(id) = self.active_tab {
+                    self.m3d_studio.entry(id).or_default().clip_offset = off.clamp(-1.0, 1.0);
+                }
+            }
+            Message::Model3DSetExplodeFactor(val) => {
+                if let Some(id) = self.active_tab {
+                    self.m3d_studio.entry(id).or_default().explode_factor = val.clamp(0.0, 1.0);
+                }
+            }
+            Message::Model3DToggleMeasureMode => {
+                if let Some(id) = self.active_tab {
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.measure_mode = !st.measure_mode;
+                }
+            }
+            Message::Model3DMeasureClick {
+                norm_x,
+                norm_y,
+                aspect,
+            } => {
+                if let Some(id) = self.active_tab {
+                    let hit_opt = (|| {
+                        let (_, scene) = self.m3d_scenes.get(&id)?;
+                        let entry = self.tabs.iter().find(|t| t.meta.id == id)?;
+                        let ms = entry.meta.model3d_state()?;
+                        let explode = self
+                            .m3d_studio
+                            .get(&id)
+                            .map(|s| s.explode_factor)
+                            .unwrap_or(0.0);
+                        let (origin, dir) =
+                            screen_to_world_ray(ms, &scene.bounds, norm_x, norm_y, aspect);
+                        raycast_scene(
+                            scene,
+                            &ms.hidden_primitives,
+                            origin,
+                            dir,
+                            ms.up_axis == UpAxis::ZUp,
+                            explode,
+                        )
+                    })();
+                    if let Some(hit) = hit_opt {
+                        let st = self.m3d_studio.entry(id).or_default();
+                        if st.measure_points.len() >= 3 {
+                            st.measure_points.clear();
+                        }
+                        st.measure_points.push(hit.position);
+                        st.measure_snapped = hit.snapped;
+                    }
+                }
+            }
+            Message::Model3DClearMeasurement => {
+                if let Some(id) = self.active_tab {
+                    let st = self.m3d_studio.entry(id).or_default();
+                    st.measure_points.clear();
+                    st.measure_snapped = false;
+                }
+            }
+            Message::Model3DOpenExportMenu => {
+                if let Some(parent) = self.parent_hwnd {
+                    if let Some(action) =
+                        show_model3d_export_menu(parent, self.theme, &self.i18n)
+                    {
+                        return match action {
+                            Model3DExportAction::SnapshotPng => {
+                                self.update(Message::Model3DRequestSnapshot)
+                            }
+                            Model3DExportAction::TurntableMp4 => {
+                                self.update(Message::Model3DExportTurntable(
+                                    TurntableExportFormat::Mp4,
+                                ))
+                            }
+                            Model3DExportAction::TurntableGif => {
+                                self.update(Message::Model3DExportTurntable(
+                                    TurntableExportFormat::Gif,
+                                ))
+                            }
+                        };
+                    }
+                }
+            }
+            Message::Model3DExportTurntable(format) => {
+                if self.m3d_turntable_progress.is_some() {
+                    return Task::none();
+                }
+                let ff = self
+                    .ffmpeg_path
+                    .clone()
+                    .filter(|p| p.exists())
+                    .or_else(|| discover_ffmpeg_path(None));
+                let Some(ffmpeg_path) = ff else {
+                    self.show_toast(self.i18n.t("m3d_ffmpeg_missing").to_string());
+                    return Task::none();
+                };
+                self.ffmpeg_path = Some(ffmpeg_path.clone());
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                let Some((_, scene)) = self.m3d_scenes.get(&id).cloned() else {
+                    return Task::none();
+                };
+                let Some(mstate) = self
+                    .active_entry()
+                    .and_then(|e| e.meta.model3d_state())
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let stem = self
+                    .active_entry()
+                    .and_then(|e| e.meta.path.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model");
+                let (ext, filter_name) = match format {
+                    TurntableExportFormat::Mp4 => ("mp4", "MP4 Video"),
+                    TurntableExportFormat::Gif => ("gif", "Animated GIF"),
+                };
+                let suggested = format!("{stem}_turntable.{ext}");
+                if let Some(output_path) = rfd::FileDialog::new()
+                    .set_file_name(&suggested)
+                    .add_filter(filter_name, &[ext])
+                    .save_file()
+                {
+                    let (ibl_id, ibl) = self.active_m3d_ibl(id);
+                    let studio = self.m3d_studio.get(&id).cloned().unwrap_or_default();
+                    let cfg = TurntableExportConfig {
+                        width: 1280,
+                        height: 720,
+                        fps: 30,
+                        frames: 120,
+                        format,
+                        output_path,
+                        ffmpeg_path,
+                        scene,
+                        state: mstate,
+                        studio,
+                        ibl_id,
+                        ibl,
+                        theme: self.theme,
+                    };
+                    self.m3d_turntable_progress = Some((0, 120));
+                    spawn_turntable_export(cfg, self.m3d_turntable_tx.clone());
+                }
+            }
+            Message::RetryActiveTabModel3DBackend => {
+                self.assimp_path = discover_assimp_path(self.assimp_path.as_deref());
+                self.blender_path = discover_blender_path(self.blender_path.as_deref());
+                self.m3d_scheduler.set_assimp_path(self.assimp_path.clone());
+                self.m3d_scheduler
+                    .set_blender_path(self.blender_path.clone());
+                self.m3d_banner_dismissed = false;
+                if let Some(id) = self.active_tab {
+                    if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == id) {
+                        if entry.is_model3d() {
+                            entry.model3d_needs_backend = None;
+                            entry.error = None;
+                            entry.model3d_loading = true;
+                            let now = Instant::now();
+                            self.m3d_loading_started.insert(id, now);
+                            self.m3d_loading_now = now;
+                            let path = entry.meta.path.clone();
+                            let fmt = entry.meta.model3d_format.unwrap_or(Model3DFormat::Glb);
+                            let req_id = self.m3d_scheduler.schedule_load(id, path, fmt);
+                            self.m3d_active_req_id.insert(id, req_id);
+                        }
+                    }
+                }
+            }
+            Message::DismissModel3DBanner => {
+                self.m3d_banner_dismissed = true;
             }
             Message::GlobalFind => {
                 return self.handle_global_find();
@@ -5080,36 +5491,110 @@ impl ViewerApp {
                     };
                 }
 
-                // 4e. Drain background Model3DScheduler events & ready transparent PNG snapshots
+                // 4e. Drain background Model3DScheduler events (Loaded + AuditComputed),
+                // async HDRI builds, turntable export progress, and ready PNG snapshots
                 for ev in self.m3d_scheduler.drain_events() {
-                    let Model3DEvent::Loaded { tab_id, result, .. } = ev;
-                    match result {
-                        Ok(scene) => {
-                            let gen = self.m3d_next_gen;
-                            self.m3d_next_gen = self.m3d_next_gen.wrapping_add(1);
-                            let bounds = scene.bounds;
-                            let has_anim = !scene.animations.is_empty();
-                            self.m3d_scenes.insert(tab_id, (gen, scene));
-                            if let Some(entry) =
-                                self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
-                            {
-                                entry.model3d_loading = false;
-                                entry.model3d_loaded = true;
-                                entry.error = None;
-                                let ms = entry.meta.model3d_state_mut();
-                                ms.frame_bounds(&bounds);
-                                if has_anim && ms.anim_clip.is_none() {
-                                    ms.anim_clip = Some(0);
+                    match ev {
+                        Model3DEvent::Loaded {
+                            tab_id,
+                            request_id,
+                            result,
+                        } => {
+                            if self.m3d_active_req_id.get(&tab_id) != Some(&request_id) {
+                                continue;
+                            }
+                            self.m3d_loading_started.remove(&tab_id);
+                            match result {
+                                Ok(scene) => {
+                                    let gen = self.m3d_next_gen;
+                                    self.m3d_next_gen = self.m3d_next_gen.wrapping_add(1);
+                                    let bounds = scene.bounds;
+                                    let has_anim = !scene.animations.is_empty();
+                                    self.m3d_scenes.insert(tab_id, (gen, scene));
+                                    self.m3d_audits.remove(&tab_id);
+                                    if let Some(entry) =
+                                        self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                    {
+                                        entry.model3d_loading = false;
+                                        entry.model3d_loaded = true;
+                                        entry.model3d_needs_backend = None;
+                                        entry.error = None;
+                                        let ms = entry.meta.model3d_state_mut();
+                                        ms.frame_bounds(&bounds);
+                                        if has_anim && ms.anim_clip.is_none() {
+                                            ms.anim_clip = Some(0);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Some(entry) =
+                                        self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                    {
+                                        entry.model3d_loading = false;
+                                        entry.model3d_needs_backend = match &err {
+                                            ViewerError::NeedsOptionalBackend(b) => {
+                                                Some(b.clone())
+                                            }
+                                            _ => None,
+                                        };
+                                        entry.error = Some(err.to_string());
+                                    }
                                 }
                             }
                         }
-                        Err(err) => {
-                            if let Some(entry) =
-                                self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
-                            {
-                                entry.model3d_loading = false;
-                                entry.error = Some(err.to_string());
+                        Model3DEvent::AuditComputed {
+                            tab_id,
+                            request_id,
+                            audit,
+                        } => {
+                            if self.m3d_active_req_id.get(&tab_id) == Some(&request_id) {
+                                self.m3d_audits.insert(tab_id, audit);
                             }
+                        }
+                    }
+                }
+                while let Ok((tab_id, res)) = self.m3d_ibl_rx.try_recv() {
+                    if let Some(st) = self.m3d_studio.get_mut(&tab_id) {
+                        st.hdri_loading = false;
+                    }
+                    match res {
+                        Ok(env) => {
+                            let name = env.name.clone();
+                            let ibl_id = self.m3d_next_ibl_id;
+                            self.m3d_next_ibl_id = self.m3d_next_ibl_id.wrapping_add(1).max(1);
+                            self.m3d_ibls.insert(tab_id, (ibl_id, Arc::new(env)));
+                            let st = self.m3d_studio.entry(tab_id).or_default();
+                            st.custom_hdri_name = Some(name);
+                            self.show_toast(self.i18n.t("m3d_hdri_loaded").to_string());
+                        }
+                        Err(e) => {
+                            self.show_toast(format!("{}: {e}", self.i18n.t("m3d_hdri_failed")));
+                        }
+                    }
+                }
+                while let Ok(tev) = self.m3d_turntable_rx.try_recv() {
+                    match tev {
+                        TurntableEvent::Progress { done, total } => {
+                            self.m3d_turntable_progress = Some((done, total));
+                        }
+                        TurntableEvent::Done { path } => {
+                            self.m3d_turntable_progress = None;
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("turntable");
+                            self.show_toast(format!(
+                                "{}: {}",
+                                self.i18n.t("m3d_turntable_saved"),
+                                ltr_isolate(name)
+                            ));
+                        }
+                        TurntableEvent::Failed { error } => {
+                            self.m3d_turntable_progress = None;
+                            self.show_toast(format!(
+                                "{}: {error}",
+                                self.i18n.t("m3d_turntable_failed")
+                            ));
                         }
                     }
                 }
@@ -5278,6 +5763,21 @@ impl ViewerApp {
             Key::Named(Named::Escape) => {
                 if self.tab_search_open {
                     return self.update(Message::CloseTabSearch);
+                } else if is_m3d {
+                    let has_measure = self
+                        .active_tab
+                        .and_then(|id| self.m3d_studio.get(&id))
+                        .is_some_and(|s| s.measure_mode || !s.measure_points.is_empty());
+                    if has_measure {
+                        if let Some(id) = self.active_tab {
+                            let st = self.m3d_studio.entry(id).or_default();
+                            st.measure_mode = false;
+                            st.measure_points.clear();
+                            st.measure_snapped = false;
+                        }
+                    } else if self.fullscreen_canvas {
+                        return self.update(Message::ToggleFullscreenCanvas);
+                    }
                 } else if self.crop_mode {
                     self.crop_mode = false;
                     self.draft_crop = None;
@@ -5429,6 +5929,9 @@ impl ViewerApp {
                 "." if !ctrl && is_m3d => {
                     return self.update(Message::Model3DStepAnim(1.0 / 30.0));
                 }
+                "m" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleMeasureMode);
+                }
                 "m" if !ctrl && is_video => {
                     return self.update(Message::VideoToggleMute);
                 }
@@ -5497,9 +6000,15 @@ impl ViewerApp {
                 if entry.is_model3d() {
                     if let Some(mstate) = entry.meta.model3d_state() {
                         let scene_ref = self.m3d_scenes.get(&entry.meta.id).map(|(_, s)| s.as_ref());
+                        let studio = self
+                            .m3d_studio
+                            .get(&entry.meta.id)
+                            .unwrap_or(&self.m3d_default_studio);
                         root_col.push(view_model3d_context_bar(
                             mstate,
+                            studio,
                             scene_ref,
+                            self.m3d_turntable_progress,
                             self.inspector_open,
                             self.ameba_ipc.is_some(),
                             self.theme,
@@ -5583,6 +6092,11 @@ impl ViewerApp {
                     root_col.push(view_doc_backend_banner(backend, self.theme, &self.i18n));
                 }
             }
+            if let Some(backend) = entry.model3d_needs_backend.as_deref() {
+                if !self.m3d_banner_dismissed {
+                    root_col.push(view_model3d_backend_banner(backend, self.theme, &self.i18n));
+                }
+            }
         }
 
         // Main workspace body (New Tab drop-zone OR Video host + transport OR Image GPU canvas)
@@ -5594,17 +6108,46 @@ impl ViewerApp {
             Some(entry) if entry.is_model3d() => {
                 let mstate = entry.meta.model3d_state();
                 let scene_pair = self.m3d_scenes.get(&entry.meta.id);
+                let studio = self
+                    .m3d_studio
+                    .get(&entry.meta.id)
+                    .unwrap_or(&self.m3d_default_studio);
+                let audit = self.m3d_audits.get(&entry.meta.id);
+                let (ibl_id, ibl) = self.active_m3d_ibl(entry.meta.id);
                 let live_ids: Vec<TabId> = self.tabs.iter().map(|t| t.meta.id).collect();
                 let m3d_surface: Element<'_, Message> = if let Some(ms) = mstate {
+                    let is_loading = entry.model3d_loading && scene_pair.is_none();
+                    let loading_stage = if is_loading {
+                        self.m3d_scheduler.current_stage(entry.meta.id)
+                    } else {
+                        None
+                    };
+                    let loading_elapsed_secs = if is_loading {
+                        self.m3d_loading_started
+                            .get(&entry.meta.id)
+                            .map(|&started| {
+                                self.m3d_loading_now
+                                    .saturating_duration_since(started)
+                                    .as_secs_f32()
+                            })
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
                     view_model3d_canvas(
                         entry,
                         ms,
+                        studio,
+                        ibl_id,
+                        ibl,
                         scene_pair.map(|(_, s)| s),
                         scene_pair.map(|(g, _)| *g).unwrap_or(0),
                         self.m3d_morph_revision,
                         live_ids,
                         self.m3d_snapshot_req_id,
                         std::sync::Arc::clone(&self.m3d_snapshot_slot),
+                        loading_stage,
+                        loading_elapsed_secs,
                         self.theme,
                         &self.i18n,
                     )
@@ -5622,7 +6165,9 @@ impl ViewerApp {
                         main_row.push(view_model3d_drawer(
                             entry,
                             ms,
+                            studio,
                             scene_pair.map(|(_, s)| s.as_ref()),
+                            audit,
                             self.theme,
                             &self.i18n,
                         ));
@@ -5654,7 +6199,9 @@ impl ViewerApp {
                         main_row.push(view_model3d_drawer(
                             entry,
                             ms,
+                            studio,
                             scene_pair.map(|(_, s)| s.as_ref()),
+                            audit,
                             self.theme,
                             &self.i18n,
                         ));
