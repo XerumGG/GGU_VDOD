@@ -3,8 +3,9 @@ use iced::widget::{button, column, container, pick_list, row, slider, text, text
 use iced::{Background, Border, Element, Length, Padding, Shadow};
 use viewer_core::{
     AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode, CropRect,
-    DecodedImage, DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState,
-    DocumentZoomMode, PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
+    DataCodeFormat, DataCodeLoadResult, DataCodeTabState, DataCodeViewMode, DecodedImage,
+    DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState, DocumentZoomMode,
+    PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
@@ -12,6 +13,7 @@ use crate::icons;
 use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::TabEntry;
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::data_code_view::{data_code_goto_line_input_id, resolve_active_sheet};
 use crate::ui::document_view::doc_page_input_id;
 use crate::ui::native_menu::VideoMenuKind;
 
@@ -1131,6 +1133,358 @@ pub fn view_document_context_bar<'a>(
                 right_group.into(),
             ]
         }
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Morphing 36px Context Bar for Data, Spreadsheet, Database & Code tabs.
+#[allow(clippy::too_many_arguments)]
+pub fn view_data_code_context_bar<'a>(
+    dstate: &'a DataCodeTabState,
+    loaded: Option<&'a DataCodeLoadResult>,
+    inspector_open: bool,
+    ameba_ipc_active: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let fmt = dstate.format;
+    let is_md_or_rtf = fmt.is_markdown() || fmt == DataCodeFormat::Rtf;
+    let is_tree = fmt.is_tree_format();
+    let is_tabular = fmt.is_tabular();
+    let is_sqlite = fmt.is_sqlite();
+    let can_pretty = matches!(
+        fmt,
+        DataCodeFormat::Json
+            | DataCodeFormat::Jsonc
+            | DataCodeFormat::Json5
+            | DataCodeFormat::Xml
+    );
+
+    // Format / language pill
+    let fmt_badge = container(
+        ui_text(ltr_isolate(fmt.display_name()))
+            .size(11)
+            .wrapping(text::Wrapping::None)
+            .color(theme.accent),
+    )
+    .padding([3, 7])
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(with_alpha(theme.accent, 0.14))),
+        border: Border {
+            color: with_alpha(theme.accent, 0.4),
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let mut left_items: Vec<Element<'a, Message>> = vec![fmt_badge.into()];
+
+    if is_tabular {
+        // Table | Raw (or Table | Schema for SQLite)
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            Some(icons::TABLE),
+            i18n.t("dc_mode_table"),
+            dstate.view_mode == DataCodeViewMode::Primary,
+            theme,
+            Message::DataCodeSetViewMode(DataCodeViewMode::Primary),
+        ));
+        if is_sqlite {
+            left_items.push(pill_btn(
+                Some(icons::DATABASE),
+                i18n.t("dc_mode_schema"),
+                dstate.view_mode == DataCodeViewMode::Schema,
+                theme,
+                Message::DataCodeSetViewMode(DataCodeViewMode::Schema),
+            ));
+        } else {
+            left_items.push(pill_btn(
+                Some(icons::CODE),
+                i18n.t("dc_mode_raw"),
+                dstate.view_mode == DataCodeViewMode::Raw,
+                theme,
+                Message::DataCodeSetViewMode(DataCodeViewMode::Raw),
+            ));
+        }
+
+        // Sheet / Table selector menu trigger + Rows x Cols pill + Filter...
+        if let Some(data) = loaded {
+            let sheet_count = if is_sqlite {
+                data.sqlite_info.as_ref().map(|s| s.tables.len()).unwrap_or(data.sheets.len())
+            } else {
+                data.sheets.len()
+            };
+            if sheet_count > 0 {
+                let active_name = dstate
+                    .selected_sheet_or_table
+                    .as_deref()
+                    .or_else(|| data.outline.first().map(|o| o.title.as_str()))
+                    .unwrap_or("Sheet1");
+                left_items.push(v_sep(theme));
+                left_items.push(pill_btn_owned(
+                    Some(if is_sqlite { icons::DATABASE } else { icons::CHEVRON_DOWN }),
+                    ltr_isolate(active_name),
+                    false,
+                    theme,
+                    Message::DataCodeOpenSheetMenu,
+                ));
+            }
+            if !data.sheets.is_empty() {
+                let sh = resolve_active_sheet(data, dstate.selected_sheet_or_table.as_deref());
+                left_items.push(
+                    container(
+                        ui_text(ltr_isolate(&format!("{} x {}", sh.total_rows, sh.headers.len())))
+                            .size(11)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_muted),
+                    )
+                    .padding([0, 4])
+                    .into(),
+                );
+            }
+        }
+
+        left_items.push(v_sep(theme));
+        left_items.push(
+            text_input(i18n.t("dc_filter_placeholder"), &dstate.filter_query)
+                .on_input(Message::DataCodeFilterChanged)
+                .width(Length::Fixed(140.0))
+                .padding([3, 8])
+                .size(11)
+                .style(move |_t, status| theme.text_input_style(status))
+                .into(),
+        );
+        left_items.push(pill_btn(
+            Some(icons::COPY),
+            i18n.t("dc_copy_cell"),
+            false,
+            theme,
+            Message::DataCodeCopyCell,
+        ));
+    } else if is_tree {
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            Some(icons::TREE),
+            i18n.t("dc_mode_tree"),
+            dstate.view_mode == DataCodeViewMode::Primary,
+            theme,
+            Message::DataCodeSetViewMode(DataCodeViewMode::Primary),
+        ));
+        left_items.push(pill_btn(
+            Some(icons::CODE),
+            i18n.t("dc_mode_raw"),
+            dstate.view_mode == DataCodeViewMode::Raw,
+            theme,
+            Message::DataCodeSetViewMode(DataCodeViewMode::Raw),
+        ));
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            None,
+            i18n.t("dc_expand_all"),
+            false,
+            theme,
+            Message::DataCodeExpandAll,
+        ));
+        left_items.push(pill_btn(
+            None,
+            i18n.t("dc_collapse_all"),
+            false,
+            theme,
+            Message::DataCodeCollapseAll,
+        ));
+        if can_pretty {
+            left_items.push(pill_btn(
+                Some(icons::COPY_TEXT),
+                i18n.t("dc_pretty_copy"),
+                false,
+                theme,
+                Message::DataCodeCopyPretty,
+            ));
+        } else {
+            left_items.push(pill_btn(
+                Some(icons::COPY),
+                i18n.t("dc_copy_all"),
+                false,
+                theme,
+                Message::DataCodeCopyAll,
+            ));
+        }
+    } else if is_md_or_rtf {
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            Some(icons::MARKDOWN),
+            i18n.t("dc_mode_rendered"),
+            dstate.view_mode == DataCodeViewMode::Primary,
+            theme,
+            Message::DataCodeSetViewMode(DataCodeViewMode::Primary),
+        ));
+        left_items.push(pill_btn(
+            Some(icons::CODE),
+            i18n.t("dc_mode_raw"),
+            dstate.view_mode == DataCodeViewMode::Raw,
+            theme,
+            Message::DataCodeSetViewMode(DataCodeViewMode::Raw),
+        ));
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            None,
+            "A-",
+            false,
+            theme,
+            Message::DataCodeFontScaleStep(-0.1),
+        ));
+        left_items.push(
+            container(
+                ui_text(ltr_isolate(&format!(
+                    "{}%",
+                    (dstate.font_scale * 100.0).round() as u32
+                )))
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_muted),
+            )
+            .padding([0, 3])
+            .into(),
+        );
+        left_items.push(pill_btn(
+            None,
+            "A+",
+            false,
+            theme,
+            Message::DataCodeFontScaleStep(0.1),
+        ));
+        left_items.push(pill_btn(
+            Some(icons::COPY),
+            i18n.t("dc_copy"),
+            false,
+            theme,
+            Message::DataCodeCopyAll,
+        ));
+    } else {
+        // Code / Text mode
+        left_items.push(v_sep(theme));
+        left_items.push(pill_btn(
+            Some(icons::WRAP),
+            i18n.t("dc_wrap"),
+            dstate.wrap_lines,
+            theme,
+            Message::DataCodeToggleWrap,
+        ));
+        left_items.push(pill_btn(
+            None,
+            "A-",
+            false,
+            theme,
+            Message::DataCodeFontScaleStep(-0.1),
+        ));
+        left_items.push(
+            container(
+                ui_text(ltr_isolate(&format!(
+                    "{}%",
+                    (dstate.font_scale * 100.0).round() as u32
+                )))
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_muted),
+            )
+            .padding([0, 3])
+            .into(),
+        );
+        left_items.push(pill_btn(
+            None,
+            "A+",
+            false,
+            theme,
+            Message::DataCodeFontScaleStep(0.1),
+        ));
+        if can_pretty {
+            left_items.push(pill_btn(
+                Some(icons::CODE),
+                i18n.t("dc_format"),
+                false,
+                theme,
+                Message::DataCodeFormatPretty,
+            ));
+        }
+        left_items.push(v_sep(theme));
+        left_items.push(
+            text_input(i18n.t("dc_goto_line"), &dstate.go_to_line_input)
+                .id(data_code_goto_line_input_id())
+                .on_input(Message::DataCodeGoToLineChanged)
+                .on_submit(Message::DataCodeGoToLineSubmit)
+                .width(Length::Fixed(64.0))
+                .padding([3, 6])
+                .size(11)
+                .style(move |_t, status| theme.text_input_style(status))
+                .into(),
+        );
+        left_items.push(pill_btn(
+            Some(icons::COPY),
+            i18n.t("dc_copy_all"),
+            false,
+            theme,
+            Message::DataCodeCopyAll,
+        ));
+    }
+
+    // Right utility group (Search, Inspector, Converter, Fullscreen)
+    let mut right_items: Vec<Element<'a, Message>> = vec![
+        icon_only_btn(icons::SEARCH, false, theme, Message::GlobalFind),
+        icon_only_btn(
+            icons::INSPECTOR,
+            inspector_open,
+            theme,
+            Message::ToggleInspector,
+        ),
+    ];
+    if ameba_ipc_active {
+        right_items.push(pill_btn(
+            Some(icons::CONVERTER),
+            i18n.t("open_in_converter"),
+            false,
+            theme,
+            Message::OpenInConverter,
+        ));
+    }
+    right_items.push(icon_only_btn(
+        icons::FULLSCREEN,
+        false,
+        theme,
+        Message::ToggleFullscreenCanvas,
+    ));
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            row(left_items).spacing(3).align_y(Vertical::Center).into(),
+        ]
+    } else {
+        vec![
+            row(left_items).spacing(3).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+        ]
     };
 
     container(

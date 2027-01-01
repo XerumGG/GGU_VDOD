@@ -62,6 +62,12 @@ pub const CONTINUOUS: &[u8] = include_bytes!("../assets/icons/continuous.svg");
 pub const SEPIA: &[u8] = include_bytes!("../assets/icons/sepia.svg");
 pub const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
 pub const COPY_TEXT: &[u8] = include_bytes!("../assets/icons/copy_text.svg");
+pub const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
+pub const TABLE: &[u8] = include_bytes!("../assets/icons/table.svg");
+pub const TREE: &[u8] = include_bytes!("../assets/icons/tree.svg");
+pub const DATABASE: &[u8] = include_bytes!("../assets/icons/database.svg");
+pub const MARKDOWN: &[u8] = include_bytes!("../assets/icons/markdown.svg");
+pub const WRAP: &[u8] = include_bytes!("../assets/icons/wrap.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

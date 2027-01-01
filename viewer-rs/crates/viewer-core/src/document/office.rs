@@ -177,7 +177,7 @@ fn parse_docx(path: &Path) -> Result<OfficeDocument> {
                     cur_is_list = false;
                 }
                 b"pStyle" if in_p => {
-                    cur_heading_level = extract_docx_heading_level(e);
+                    cur_heading_level = extract_docx_heading_level(e, reader.decoder());
                 }
                 b"numPr" if in_p => {
                     cur_is_list = true;
@@ -189,7 +189,7 @@ fn parse_docx(path: &Path) -> Result<OfficeDocument> {
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"pStyle" if in_p => {
-                    cur_heading_level = extract_docx_heading_level(e);
+                    cur_heading_level = extract_docx_heading_level(e, reader.decoder());
                 }
                 b"numPr" if in_p => {
                     cur_is_list = true;
@@ -256,10 +256,16 @@ fn parse_docx(path: &Path) -> Result<OfficeDocument> {
     })
 }
 
-fn extract_docx_heading_level(e: &quick_xml::events::BytesStart<'_>) -> Option<u8> {
+fn extract_docx_heading_level(
+    e: &quick_xml::events::BytesStart<'_>,
+    decoder: quick_xml::Decoder,
+) -> Option<u8> {
     for attr in e.attributes().flatten() {
         if attr.key.local_name().as_ref() == b"val" {
-            let val = attr.unescape_value().unwrap_or_default().to_ascii_lowercase();
+            let val = attr
+                .decode_and_unescape_value(decoder)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             let compact: String = val.chars().filter(|c| !c.is_whitespace()).collect();
             if compact == "title" || compact == "heading1" || compact == "h1" {
                 return Some(1);
@@ -344,7 +350,11 @@ fn parse_odt(path: &Path) -> Result<OfficeDocument> {
                     let mut lvl = 1u8;
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"outline-level" {
-                            if let Ok(n) = attr.unescape_value().unwrap_or_default().parse::<u8>() {
+                            if let Ok(n) = attr
+                                .decode_and_unescape_value(reader.decoder())
+                                .unwrap_or_default()
+                                .parse::<u8>()
+                            {
                                 lvl = n.clamp(1, 4);
                             }
                         }
@@ -533,7 +543,7 @@ fn parse_pptx_slide_xml(xml: &str, slide_index: usize) -> (String, Vec<OfficeBlo
                     sp_paras.clear();
                 }
                 b"ph" if in_sp => {
-                    if is_pptx_title_placeholder(e) {
+                    if is_pptx_title_placeholder(e, reader.decoder()) {
                         sp_is_title = true;
                     }
                 }
@@ -555,7 +565,7 @@ fn parse_pptx_slide_xml(xml: &str, slide_index: usize) -> (String, Vec<OfficeBlo
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"ph" if in_sp => {
-                    if is_pptx_title_placeholder(e) {
+                    if is_pptx_title_placeholder(e, reader.decoder()) {
                         sp_is_title = true;
                     }
                 }
@@ -621,10 +631,16 @@ fn parse_pptx_slide_xml(xml: &str, slide_index: usize) -> (String, Vec<OfficeBlo
     (final_title, blocks)
 }
 
-fn is_pptx_title_placeholder(e: &quick_xml::events::BytesStart<'_>) -> bool {
+fn is_pptx_title_placeholder(
+    e: &quick_xml::events::BytesStart<'_>,
+    decoder: quick_xml::Decoder,
+) -> bool {
     for attr in e.attributes().flatten() {
         if attr.key.local_name().as_ref() == b"type" {
-            let val = attr.unescape_value().unwrap_or_default().to_ascii_lowercase();
+            let val = attr
+                .decode_and_unescape_value(decoder)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             if val == "title" || val == "ctrtitle" {
                 return true;
             }
@@ -649,7 +665,10 @@ fn parse_pptx_notes_xml(xml: &str) -> Option<String> {
                 b"ph" => {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"type" {
-                            let v = attr.unescape_value().unwrap_or_default().to_ascii_lowercase();
+                            let v = attr
+                                .decode_and_unescape_value(reader.decoder())
+                                .unwrap_or_default()
+                                .to_ascii_lowercase();
                             if v == "sldnum" || v == "sldimg" {
                                 skip_shape = true;
                             }
@@ -666,7 +685,10 @@ fn parse_pptx_notes_xml(xml: &str) -> Option<String> {
             Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"ph" => {
                 for attr in e.attributes().flatten() {
                     if attr.key.local_name().as_ref() == b"type" {
-                        let v = attr.unescape_value().unwrap_or_default().to_ascii_lowercase();
+                        let v = attr
+                            .decode_and_unescape_value(reader.decoder())
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
                         if v == "sldnum" || v == "sldimg" {
                             skip_shape = true;
                         }

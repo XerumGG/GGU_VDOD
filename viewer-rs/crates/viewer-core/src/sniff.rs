@@ -51,11 +51,36 @@ pub const ALL_DOCUMENT_EXTENSIONS: &[&str] = &[
     "docx", "odt", "pptx",
 ];
 
-/// Strictly excluded sidecar/font/pseudo/MIDI extensions (never classified as media).
+/// Canonical list of all recognized Data, Spreadsheet, Database & Code extensions (incl. dotfile names).
+pub const ALL_DATA_CODE_EXTENSIONS: &[&str] = &[
+    // Text & Markup
+    "txt", "log", "lang", "pgn", "fen", "env", "gitignore", "editorconfig",
+    "md", "markdown", "rtf", "rst", "adoc", "org", "textile", "typ",
+    "srt", "vtt", "ass", "ssa", "lrc",
+    // Structured Data
+    "json", "jsonc", "json5", "jsonl", "ndjson", "yaml", "yml", "toml",
+    "xml", "xspf", "plist", "csproj", "vcxproj", "props", "targets",
+    "ini", "cfg", "conf", "properties", "bson",
+    // Spreadsheets
+    "csv", "tsv", "xlsx", "xlsm", "xlsb", "xls", "ods",
+    // Databases
+    "sqlite", "sqlite3", "db", "db3", "s3db",
+    // Code (50+ languages)
+    "rs", "py", "pyw", "pyi", "js", "jsx", "mjs", "cjs", "ts", "tsx",
+    "c", "h", "cpp", "hpp", "cc", "cxx", "hh", "cs", "java", "kt", "kts",
+    "go", "swift", "rb", "php", "lua", "sql", "r", "dart", "zig", "nim",
+    "vue", "svelte", "html", "htm", "css", "scss", "less", "sass",
+    "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1", "psm1",
+    "cmake", "gradle", "glsl", "hlsl", "wgsl", "vert", "frag",
+    "sol", "mm", "m", "pl", "pm", "ex", "exs", "erl", "hs", "ml",
+    "scala", "groovy", "tf", "hcl", "nix", "proto", "graphql", "gql",
+    "wat", "s", "asm", "tex", "bib", "diff", "patch",
+];
+
+/// Strictly excluded binary/archive/font/pseudo/MIDI extensions (18 — never classified as media).
 pub const EXCLUDED_MEDIA_EXTENSIONS: &[&str] = &[
-    "lrc", "srt", "ass", "txt", "md", "bin", "data", "sol", "mm", "pfa", "pfb", "amf", "ace",
-    "msl", "pcl", "vst", "rgb", "rgba", "rawvideo", "png24", "png32", "concat", "lavfi", "mid",
-    "midi",
+    "bin", "data", "pfa", "pfb", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo",
+    "png24", "png32", "concat", "lavfi", "mid", "midi",
 ];
 
 /// Returns `true` if `bytes` contain valid repeating MPEG-TS (`0x47` at `0, 188[, 376]`) or
@@ -76,7 +101,7 @@ pub fn is_mpeg_ts_bytes(bytes: &[u8]) -> bool {
     false
 }
 
-/// High-level media container kind (extensible for 3D in future milestones).
+/// High-level media container kind across all 5 GGU Viewer pillars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ContainerKind {
     #[default]
@@ -84,6 +109,517 @@ pub enum ContainerKind {
     Video,
     Audio,
     Document,
+    DataCode,
+}
+
+/// Programming / shader / markup / shell language recognized for `DataCodeFormat::Code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CodeLang {
+    Rust,
+    Python,
+    JavaScript,
+    Jsx,
+    TypeScript,
+    Tsx,
+    C,
+    CHeader,
+    Cpp,
+    CppHeader,
+    CSharp,
+    Java,
+    Kotlin,
+    Go,
+    Swift,
+    Ruby,
+    Php,
+    Lua,
+    Sql,
+    R,
+    Dart,
+    Zig,
+    Nim,
+    Vue,
+    Svelte,
+    Html,
+    Css,
+    Scss,
+    Less,
+    Sass,
+    Shell,
+    Batch,
+    PowerShell,
+    CMake,
+    Gradle,
+    Glsl,
+    Hlsl,
+    Wgsl,
+    Solidity,
+    ObjectiveCpp,
+    ObjectiveC,
+    Perl,
+    Elixir,
+    Erlang,
+    Haskell,
+    OCaml,
+    Scala,
+    Groovy,
+    Terraform,
+    Nix,
+    Protobuf,
+    GraphQl,
+    WebAssemblyText,
+    Assembly,
+    LaTeX,
+    BibTeX,
+    Diff,
+}
+
+impl CodeLang {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Python => "Python",
+            Self::JavaScript => "JavaScript",
+            Self::Jsx => "JSX",
+            Self::TypeScript => "TypeScript",
+            Self::Tsx => "TSX",
+            Self::C => "C",
+            Self::CHeader => "C Header",
+            Self::Cpp => "C++",
+            Self::CppHeader => "C++ Header",
+            Self::CSharp => "C#",
+            Self::Java => "Java",
+            Self::Kotlin => "Kotlin",
+            Self::Go => "Go",
+            Self::Swift => "Swift",
+            Self::Ruby => "Ruby",
+            Self::Php => "PHP",
+            Self::Lua => "Lua",
+            Self::Sql => "SQL",
+            Self::R => "R",
+            Self::Dart => "Dart",
+            Self::Zig => "Zig",
+            Self::Nim => "Nim",
+            Self::Vue => "Vue",
+            Self::Svelte => "Svelte",
+            Self::Html => "HTML",
+            Self::Css => "CSS",
+            Self::Scss => "SCSS",
+            Self::Less => "Less",
+            Self::Sass => "Sass",
+            Self::Shell => "Shell",
+            Self::Batch => "Batch",
+            Self::PowerShell => "PowerShell",
+            Self::CMake => "CMake",
+            Self::Gradle => "Gradle",
+            Self::Glsl => "GLSL",
+            Self::Hlsl => "HLSL",
+            Self::Wgsl => "WGSL",
+            Self::Solidity => "Solidity",
+            Self::ObjectiveCpp => "Objective-C++",
+            Self::ObjectiveC => "Objective-C",
+            Self::Perl => "Perl",
+            Self::Elixir => "Elixir",
+            Self::Erlang => "Erlang",
+            Self::Haskell => "Haskell",
+            Self::OCaml => "OCaml",
+            Self::Scala => "Scala",
+            Self::Groovy => "Groovy",
+            Self::Terraform => "Terraform / HCL",
+            Self::Nix => "Nix",
+            Self::Protobuf => "Protocol Buffers",
+            Self::GraphQl => "GraphQL",
+            Self::WebAssemblyText => "WebAssembly Text",
+            Self::Assembly => "Assembly",
+            Self::LaTeX => "LaTeX",
+            Self::BibTeX => "BibTeX",
+            Self::Diff => "Diff / Patch",
+        }
+    }
+
+    /// Best-matching extension recognized by `syntect::parsing::SyntaxSet::load_defaults_newlines()`.
+    pub fn syntect_extension(self) -> &'static str {
+        match self {
+            Self::Rust | Self::Wgsl | Self::Zig | Self::Solidity => "rs",
+            Self::Python | Self::Nim => "py",
+            Self::JavaScript | Self::Jsx | Self::TypeScript | Self::Tsx => "js",
+            Self::C | Self::Glsl | Self::Hlsl => "c",
+            Self::CHeader => "h",
+            Self::Cpp => "cpp",
+            Self::CppHeader => "hpp",
+            Self::CSharp => "cs",
+            Self::Java | Self::Kotlin => "java",
+            Self::Go => "go",
+            Self::Swift => "swift",
+            Self::Ruby | Self::Elixir => "rb",
+            Self::Php => "php",
+            Self::Lua => "lua",
+            Self::Sql => "sql",
+            Self::R => "r",
+            Self::Dart => "java",
+            Self::Vue | Self::Svelte | Self::Html => "html",
+            Self::Css | Self::Scss | Self::Less | Self::Sass => "css",
+            Self::Shell | Self::Nix | Self::Terraform => "sh",
+            Self::Batch => "bat",
+            Self::PowerShell => "ps1",
+            Self::CMake => "cmake",
+            Self::Gradle | Self::Groovy => "groovy",
+            Self::ObjectiveCpp => "mm",
+            Self::ObjectiveC => "m",
+            Self::Perl => "pl",
+            Self::Erlang => "erl",
+            Self::Haskell => "hs",
+            Self::OCaml => "ml",
+            Self::Scala => "scala",
+            Self::Protobuf | Self::GraphQl => "js",
+            Self::WebAssemblyText => "lisp",
+            Self::Assembly => "asm",
+            Self::LaTeX => "tex",
+            Self::BibTeX => "bib",
+            Self::Diff => "diff",
+        }
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "rs" => Some(Self::Rust),
+            "py" | "pyw" | "pyi" => Some(Self::Python),
+            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
+            "jsx" => Some(Self::Jsx),
+            "ts" => Some(Self::TypeScript),
+            "tsx" => Some(Self::Tsx),
+            "c" => Some(Self::C),
+            "h" => Some(Self::CHeader),
+            "cpp" | "cc" | "cxx" => Some(Self::Cpp),
+            "hpp" | "hh" => Some(Self::CppHeader),
+            "cs" => Some(Self::CSharp),
+            "java" => Some(Self::Java),
+            "kt" | "kts" => Some(Self::Kotlin),
+            "go" => Some(Self::Go),
+            "swift" => Some(Self::Swift),
+            "rb" => Some(Self::Ruby),
+            "php" => Some(Self::Php),
+            "lua" => Some(Self::Lua),
+            "sql" => Some(Self::Sql),
+            "r" => Some(Self::R),
+            "dart" => Some(Self::Dart),
+            "zig" => Some(Self::Zig),
+            "nim" => Some(Self::Nim),
+            "vue" => Some(Self::Vue),
+            "svelte" => Some(Self::Svelte),
+            "html" | "htm" => Some(Self::Html),
+            "css" => Some(Self::Css),
+            "scss" => Some(Self::Scss),
+            "less" => Some(Self::Less),
+            "sass" => Some(Self::Sass),
+            "sh" | "bash" | "zsh" | "fish" => Some(Self::Shell),
+            "bat" | "cmd" => Some(Self::Batch),
+            "ps1" | "psm1" => Some(Self::PowerShell),
+            "cmake" => Some(Self::CMake),
+            "gradle" => Some(Self::Gradle),
+            "glsl" | "vert" | "frag" => Some(Self::Glsl),
+            "hlsl" => Some(Self::Hlsl),
+            "wgsl" => Some(Self::Wgsl),
+            "sol" => Some(Self::Solidity),
+            "mm" => Some(Self::ObjectiveCpp),
+            "m" => Some(Self::ObjectiveC),
+            "pl" | "pm" => Some(Self::Perl),
+            "ex" | "exs" => Some(Self::Elixir),
+            "erl" => Some(Self::Erlang),
+            "hs" => Some(Self::Haskell),
+            "ml" => Some(Self::OCaml),
+            "scala" => Some(Self::Scala),
+            "groovy" => Some(Self::Groovy),
+            "tf" | "hcl" => Some(Self::Terraform),
+            "nix" => Some(Self::Nix),
+            "proto" => Some(Self::Protobuf),
+            "graphql" | "gql" => Some(Self::GraphQl),
+            "wat" => Some(Self::WebAssemblyText),
+            "s" | "asm" => Some(Self::Assembly),
+            "tex" => Some(Self::LaTeX),
+            "bib" => Some(Self::BibTeX),
+            "diff" | "patch" => Some(Self::Diff),
+            _ => None,
+        }
+    }
+}
+
+/// Every text, markup, structured-data, spreadsheet, database, and code format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DataCodeFormat {
+    // Text & Markup
+    PlainText,
+    Markdown,
+    Rtf,
+    RestructuredText,
+    Subtitle,
+    // Structured Data
+    Json,
+    Jsonc,
+    Json5,
+    Jsonl,
+    Yaml,
+    Toml,
+    Xml,
+    Ini,
+    Bson,
+    // Spreadsheets
+    Csv,
+    Tsv,
+    Xlsx,
+    Xlsb,
+    Xls,
+    Ods,
+    // Databases
+    Sqlite,
+    // Source Code
+    Code(CodeLang),
+}
+
+impl DataCodeFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::PlainText | Self::RestructuredText | Self::Subtitle => "text/plain",
+            Self::Markdown => "text/markdown",
+            Self::Rtf => "application/rtf",
+            Self::Json | Self::Jsonc | Self::Json5 => "application/json",
+            Self::Jsonl => "application/x-ndjson",
+            Self::Yaml => "application/yaml",
+            Self::Toml => "application/toml",
+            Self::Xml => "application/xml",
+            Self::Ini => "text/plain",
+            Self::Bson => "application/bson",
+            Self::Csv => "text/csv",
+            Self::Tsv => "text/tab-separated-values",
+            Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            Self::Xlsb => "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+            Self::Xls => "application/vnd.ms-excel",
+            Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
+            Self::Sqlite => "application/vnd.sqlite3",
+            Self::Code(_) => "text/plain",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::PlainText => "Plain Text",
+            Self::Markdown => "Markdown",
+            Self::Rtf => "RTF",
+            Self::RestructuredText => "Markup",
+            Self::Subtitle => "Subtitle",
+            Self::Json => "JSON",
+            Self::Jsonc => "JSONC",
+            Self::Json5 => "JSON5",
+            Self::Jsonl => "JSONL",
+            Self::Yaml => "YAML",
+            Self::Toml => "TOML",
+            Self::Xml => "XML",
+            Self::Ini => "INI / Config",
+            Self::Bson => "BSON",
+            Self::Csv => "CSV",
+            Self::Tsv => "TSV",
+            Self::Xlsx => "Excel (XLSX)",
+            Self::Xlsb => "Excel (XLSB)",
+            Self::Xls => "Excel (XLS)",
+            Self::Ods => "Spreadsheet (ODS)",
+            Self::Sqlite => "SQLite",
+            Self::Code(lang) => lang.display_name(),
+        }
+    }
+
+    pub fn syntect_extension(self) -> &'static str {
+        match self {
+            Self::Json | Self::Jsonc | Self::Json5 | Self::Jsonl | Self::Bson => "json",
+            Self::Yaml => "yaml",
+            Self::Toml => "ini",
+            Self::Xml => "xml",
+            Self::Ini => "ini",
+            Self::Markdown => "md",
+            Self::Code(lang) => lang.syntect_extension(),
+            _ => "txt",
+        }
+    }
+
+    pub fn is_tree_format(self) -> bool {
+        matches!(
+            self,
+            Self::Json
+                | Self::Jsonc
+                | Self::Json5
+                | Self::Jsonl
+                | Self::Yaml
+                | Self::Toml
+                | Self::Xml
+                | Self::Ini
+                | Self::Bson
+        )
+    }
+
+    pub fn is_spreadsheet(self) -> bool {
+        matches!(
+            self,
+            Self::Csv | Self::Tsv | Self::Xlsx | Self::Xlsb | Self::Xls | Self::Ods
+        )
+    }
+
+    pub fn is_sqlite(self) -> bool {
+        matches!(self, Self::Sqlite)
+    }
+
+    pub fn is_markdown(self) -> bool {
+        matches!(self, Self::Markdown)
+    }
+
+    pub fn is_tabular(self) -> bool {
+        self.is_spreadsheet() || self.is_sqlite()
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::PlainText => &[
+                "txt", "log", "lang", "pgn", "fen", "env", "gitignore", "editorconfig",
+            ],
+            Self::Markdown => &["md", "markdown"],
+            Self::Rtf => &["rtf"],
+            Self::RestructuredText => &["rst", "adoc", "org", "textile", "typ"],
+            Self::Subtitle => &["srt", "vtt", "ass", "ssa", "lrc"],
+            Self::Json => &["json"],
+            Self::Jsonc => &["jsonc"],
+            Self::Json5 => &["json5"],
+            Self::Jsonl => &["jsonl", "ndjson"],
+            Self::Yaml => &["yaml", "yml"],
+            Self::Toml => &["toml"],
+            Self::Xml => &[
+                "xml", "xspf", "plist", "csproj", "vcxproj", "props", "targets",
+            ],
+            Self::Ini => &["ini", "cfg", "conf", "properties"],
+            Self::Bson => &["bson"],
+            Self::Csv => &["csv"],
+            Self::Tsv => &["tsv"],
+            Self::Xlsx => &["xlsx", "xlsm"],
+            Self::Xlsb => &["xlsb"],
+            Self::Xls => &["xls"],
+            Self::Ods => &["ods"],
+            Self::Sqlite => &["sqlite", "sqlite3", "db", "db3", "s3db"],
+            Self::Code(lang) => match lang {
+                CodeLang::Rust => &["rs"],
+                CodeLang::Python => &["py", "pyw", "pyi"],
+                CodeLang::JavaScript => &["js", "mjs", "cjs"],
+                CodeLang::Jsx => &["jsx"],
+                CodeLang::TypeScript => &["ts"],
+                CodeLang::Tsx => &["tsx"],
+                CodeLang::C => &["c"],
+                CodeLang::CHeader => &["h"],
+                CodeLang::Cpp => &["cpp", "cc", "cxx"],
+                CodeLang::CppHeader => &["hpp", "hh"],
+                CodeLang::CSharp => &["cs"],
+                CodeLang::Java => &["java"],
+                CodeLang::Kotlin => &["kt", "kts"],
+                CodeLang::Go => &["go"],
+                CodeLang::Swift => &["swift"],
+                CodeLang::Ruby => &["rb"],
+                CodeLang::Php => &["php"],
+                CodeLang::Lua => &["lua"],
+                CodeLang::Sql => &["sql"],
+                CodeLang::R => &["r"],
+                CodeLang::Dart => &["dart"],
+                CodeLang::Zig => &["zig"],
+                CodeLang::Nim => &["nim"],
+                CodeLang::Vue => &["vue"],
+                CodeLang::Svelte => &["svelte"],
+                CodeLang::Html => &["html", "htm"],
+                CodeLang::Css => &["css"],
+                CodeLang::Scss => &["scss"],
+                CodeLang::Less => &["less"],
+                CodeLang::Sass => &["sass"],
+                CodeLang::Shell => &["sh", "bash", "zsh", "fish"],
+                CodeLang::Batch => &["bat", "cmd"],
+                CodeLang::PowerShell => &["ps1", "psm1"],
+                CodeLang::CMake => &["cmake"],
+                CodeLang::Gradle => &["gradle"],
+                CodeLang::Glsl => &["glsl", "vert", "frag"],
+                CodeLang::Hlsl => &["hlsl"],
+                CodeLang::Wgsl => &["wgsl"],
+                CodeLang::Solidity => &["sol"],
+                CodeLang::ObjectiveCpp => &["mm"],
+                CodeLang::ObjectiveC => &["m"],
+                CodeLang::Perl => &["pl", "pm"],
+                CodeLang::Elixir => &["ex", "exs"],
+                CodeLang::Erlang => &["erl"],
+                CodeLang::Haskell => &["hs"],
+                CodeLang::OCaml => &["ml"],
+                CodeLang::Scala => &["scala"],
+                CodeLang::Groovy => &["groovy"],
+                CodeLang::Terraform => &["tf", "hcl"],
+                CodeLang::Nix => &["nix"],
+                CodeLang::Protobuf => &["proto"],
+                CodeLang::GraphQl => &["graphql", "gql"],
+                CodeLang::WebAssemblyText => &["wat"],
+                CodeLang::Assembly => &["s", "asm"],
+                CodeLang::LaTeX => &["tex"],
+                CodeLang::BibTeX => &["bib"],
+                CodeLang::Diff => &["diff", "patch"],
+            },
+        }
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        let lower = ext.to_ascii_lowercase();
+        let s = lower.trim_start_matches('.');
+        if let Some(lang) = CodeLang::from_extension(s) {
+            return Some(Self::Code(lang));
+        }
+        match s {
+            "txt" | "log" | "lang" | "pgn" | "fen" | "env" | "gitignore" | "editorconfig" => {
+                Some(Self::PlainText)
+            }
+            "md" | "markdown" => Some(Self::Markdown),
+            "rtf" => Some(Self::Rtf),
+            "rst" | "adoc" | "org" | "textile" | "typ" => Some(Self::RestructuredText),
+            "srt" | "vtt" | "ass" | "ssa" | "lrc" => Some(Self::Subtitle),
+            "json" => Some(Self::Json),
+            "jsonc" => Some(Self::Jsonc),
+            "json5" => Some(Self::Json5),
+            "jsonl" | "ndjson" => Some(Self::Jsonl),
+            "yaml" | "yml" => Some(Self::Yaml),
+            "toml" => Some(Self::Toml),
+            "xml" | "xspf" | "plist" | "csproj" | "vcxproj" | "props" | "targets" => {
+                Some(Self::Xml)
+            }
+            "ini" | "cfg" | "conf" | "properties" => Some(Self::Ini),
+            "bson" => Some(Self::Bson),
+            "csv" => Some(Self::Csv),
+            "tsv" => Some(Self::Tsv),
+            "xlsx" | "xlsm" => Some(Self::Xlsx),
+            "xlsb" => Some(Self::Xlsb),
+            "xls" => Some(Self::Xls),
+            "ods" => Some(Self::Ods),
+            "sqlite" | "sqlite3" | "db" | "db3" | "s3db" => Some(Self::Sqlite),
+            _ => None,
+        }
+    }
+
+    /// Resolve a `DataCodeFormat` from a full file path, supporting dotfiles (`.env`,
+    /// `.gitignore`, `.editorconfig`) when `Path::extension()` returns `None`.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if let Some(fmt) = Self::from_extension(ext) {
+                return Some(fmt);
+            }
+        }
+        let file_name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        match file_name.as_str() {
+            ".env" | ".gitignore" | ".editorconfig" => Some(Self::PlainText),
+            "cmakelists.txt" => Some(Self::Code(CodeLang::CMake)),
+            _ => {
+                if file_name.starts_with(".env.") {
+                    Some(Self::PlainText)
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// Every document container format recognized by `viewer-core`.
@@ -999,16 +1535,32 @@ pub struct SniffResult {
     pub video_format: Option<VideoFormat>,
     pub audio_format: Option<AudioFormat>,
     pub document_format: Option<DocumentFormat>,
+    pub data_code_format: Option<DataCodeFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
     pub expected_extensions: &'static [&'static str],
 }
 
+/// Extract a lowercase extension from `path`, falling back to dotfile stems (`.env`, `.gitignore`,
+/// `.editorconfig`) when `Path::extension()` returns `None`.
+fn path_declared_extension(path: &Path) -> Option<String> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        return Some(ext.to_ascii_lowercase());
+    }
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    match name.as_str() {
+        ".env" => Some("env".to_string()),
+        ".gitignore" => Some("gitignore".to_string()),
+        ".editorconfig" => Some("editorconfig".to_string()),
+        _ => None,
+    }
+}
+
 /// Sniff up to [`SNIFF_HEADER_BYTES`] from a file on disk, immediately closing the handle
 /// (strict Windows `WinError 32` safety). For ZIP containers larger than 8 KiB, briefly opens
 /// the ZIP central directory to disambiguate `.epub`/`.odt`/`.docx`/`.pptx`/`.xps`/`.oxps`/`.cbz`
-/// vs `.kra`/`.ora`, dropping the file handle immediately afterward.
+/// vs `.xlsx`/`.xlsm`/`.xlsb`/`.ods` vs `.kra`/`.ora`, dropping the file handle immediately afterward.
 pub fn sniff_file(path: &Path) -> Result<SniffResult> {
     let buf = {
         let mut file = File::open(path)?;
@@ -1027,26 +1579,27 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
 
     // For ZIP archives on disk, inspect central directory if the 8 KiB header alone wasn't complete.
     if buf.starts_with(&[b'P', b'K', 0x03, 0x04]) {
-        let declared_ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase());
+        let declared_ext = path_declared_extension(path);
         if let Some(zip_res) = sniff_zip_file_on_disk(path, declared_ext) {
             return Ok(zip_res);
         }
     }
 
     let res = sniff_bytes(&buf, Some(path));
-    if res.declared_extension.as_deref() == Some("ts")
-        && res.video_format.is_none()
+    if res.video_format.is_none()
         && res.audio_format.is_none()
         && res.document_format.is_none()
+        && res.data_code_format.is_none()
         && res.format == ImageFormat::Unknown
     {
-        return Err(crate::error::ViewerError::UnsupportedFormat(format!(
-            "non-MPEG-TS .ts file: {}",
-            path.display()
-        )));
+        if let Some(ext) = res.declared_extension.as_deref() {
+            if ext == "ts" {
+                return Err(crate::error::ViewerError::UnsupportedFormat(format!(
+                    "unrecognized .ts file: {}",
+                    path.display()
+                )));
+            }
+        }
     }
     Ok(res)
 }
@@ -1079,7 +1632,7 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
         return Some(make_image_sniff_result(ImageFormat::Ora, declared_ext));
     }
 
-    // 2. Check EPUB / ODT via `mimetype`
+    // 2. Check EPUB / ODT / ODS via `mimetype`
     if matches!(mimetype_val.as_deref(), Some("application/epub+zip")) {
         return Some(make_document_sniff_result(DocumentFormat::Epub, declared_ext));
     }
@@ -1089,6 +1642,12 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     ) {
         return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
     }
+    if matches!(
+        mimetype_val.as_deref(),
+        Some("application/vnd.oasis.opendocument.spreadsheet")
+    ) {
+        return Some(make_data_code_sniff_result(DataCodeFormat::Ods, declared_ext));
+    }
 
     // 3. Inspect entry names across the central directory
     let mut has_maindoc = false;
@@ -1096,6 +1655,8 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     let mut has_merged = false;
     let mut has_docx = false;
     let mut has_pptx = false;
+    let mut has_xlsx = false;
+    let mut has_xlsb = false;
     let mut has_fdseq = false;
     let mut has_epub_container = false;
     let mut has_odt_content = false;
@@ -1110,6 +1671,8 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
                 "mergedimage.png" => has_merged = true,
                 "word/document.xml" => has_docx = true,
                 "ppt/presentation.xml" => has_pptx = true,
+                "xl/workbook.xml" => has_xlsx = true,
+                "xl/workbook.bin" => has_xlsb = true,
                 "fixeddocumentsequence.fdseq" | "fixeddocseq.fdseq" => has_fdseq = true,
                 "meta-inf/container.xml" => has_epub_container = true,
                 "content.xml" => has_odt_content = true,
@@ -1138,6 +1701,12 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
         };
         return Some(make_image_sniff_result(fmt, declared_ext));
     }
+    if has_xlsx {
+        return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
+    }
+    if has_xlsb {
+        return Some(make_data_code_sniff_result(DataCodeFormat::Xlsb, declared_ext));
+    }
     if has_docx {
         return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));
     }
@@ -1157,6 +1726,9 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     }
     if has_odt_content && ext == Some("odt") {
         return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
+    }
+    if has_odt_content && ext == Some("ods") {
+        return Some(make_data_code_sniff_result(DataCodeFormat::Ods, declared_ext));
     }
     if ext == Some("cbz") && has_image_entry {
         return Some(make_document_sniff_result(DocumentFormat::Cbz, declared_ext));
@@ -1198,6 +1770,7 @@ fn make_image_sniff_result(format: ImageFormat, declared_ext: Option<String>) ->
         video_format: None,
         audio_format: None,
         document_format: None,
+        data_code_format: None,
         mime: format.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -1220,6 +1793,7 @@ fn make_document_sniff_result(
         video_format: None,
         audio_format: None,
         document_format: Some(dfmt),
+        data_code_format: None,
         mime: dfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -1227,18 +1801,38 @@ fn make_document_sniff_result(
     }
 }
 
-/// Classify a media format (Image, Video, Audio, or Document) from its leading bytes
+fn make_data_code_sniff_result(
+    dcfmt: DataCodeFormat,
+    declared_ext: Option<String>,
+) -> SniffResult {
+    let expected = dcfmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::DataCode,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        data_code_format: Some(dcfmt),
+        mime: dcfmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+/// Classify a media format (Image, Video, Audio, Document, or DataCode) from its leading bytes
 /// (up to 8192 bytes inspected, plus full ZIP central directory if an in-memory ZIP is provided)
 /// and optional path.
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
-    let declared_ext = path
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
+    let declared_ext = path.and_then(path_declared_extension);
 
     // 1. Check unambiguous Audio container magic bytes first (disambiguates `OggS`, `.m4a`/`.alac`,
-    //    `.mka`, `.wma` cleanly without colliding with Video, Document, or Image containers).
+    //    `.mka`, `.wma` cleanly without colliding with Video, Document, DataCode, or Image containers).
     if let Some(afmt) = detect_audio_format_magic(head, declared_ext.as_deref()) {
         let expected = afmt.expected_extensions();
         let extension_mismatch = match &declared_ext {
@@ -1251,6 +1845,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             video_format: None,
             audio_format: Some(afmt),
             document_format: None,
+            data_code_format: None,
             mime: afmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -1272,6 +1867,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             video_format: Some(vfmt),
             audio_format: None,
             document_format: None,
+            data_code_format: None,
             mime: vfmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -1279,18 +1875,25 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         };
     }
 
-    // 3. Check Document container magic bytes & ZIP-entry disambiguation (KRA/ORA yield to Image).
+    // 3. Check unambiguous DataCode magic bytes (SQLite, RTF, OLE2 .xls) before Document/Image
+    if let Some(res) = detect_data_code_format_magic(head, declared_ext.clone()) {
+        return res;
+    }
+
+    // 4. Check Document container magic bytes & ZIP-entry disambiguation
+    //    (also routes XLSX/XLSB/ODS ZIPs to DataCode, while KRA/ORA yield to Image).
     if let Some(res) = detect_document_format_magic(bytes, head, declared_ext.clone()) {
         return res;
     }
 
-    // 4. Check Image magic bytes & image extension fallback
+    // 5. Check Image magic bytes & image extension fallback (keeps Android VectorDrawable `.xml`
+    //    and `.svg`/`.piskel`/`.kra`/`.ora` strictly in ContainerKind::Image!).
     let format = detect_format(head, declared_ext.as_deref());
     if format != ImageFormat::Unknown {
         return make_image_sniff_result(format, declared_ext);
     }
 
-    // 5. Extension fallback for Document / Audio / Video containers whose magic could not be identified
+    // 6. Extension fallback for Document / DataCode / Audio / Video containers whose magic could not be identified
     if let Some(ext) = declared_ext.as_deref() {
         // Strictly reject excluded extensions (never fall back on them).
         if EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
@@ -1300,6 +1903,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 video_format: None,
                 audio_format: None,
                 document_format: None,
+                data_code_format: None,
                 mime: ImageFormat::Unknown.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1313,6 +1917,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 video_format: None,
                 audio_format: None,
                 document_format: Some(dfmt),
+                data_code_format: None,
                 mime: dfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1326,6 +1931,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 video_format: None,
                 audio_format: Some(afmt),
                 document_format: None,
+                data_code_format: None,
                 mime: afmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1339,10 +1945,25 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 video_format: Some(vfmt),
                 audio_format: None,
                 document_format: None,
+                data_code_format: None,
                 mime: vfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
                 expected_extensions: vfmt.expected_extensions(),
+            };
+        }
+        if let Some(dcfmt) = DataCodeFormat::from_extension(ext) {
+            return SniffResult {
+                container_kind: ContainerKind::DataCode,
+                format: ImageFormat::Unknown,
+                video_format: None,
+                audio_format: None,
+                document_format: None,
+                data_code_format: Some(dcfmt),
+                mime: dcfmt.mime(),
+                extension_mismatch: false,
+                declared_extension: declared_ext,
+                expected_extensions: dcfmt.expected_extensions(),
             };
         }
     }
@@ -1353,11 +1974,48 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         video_format: None,
         audio_format: None,
         document_format: None,
+        data_code_format: None,
         mime: ImageFormat::Unknown.mime(),
         extension_mismatch: false,
         declared_extension: declared_ext,
         expected_extensions: &[],
     }
+}
+
+fn detect_data_code_format_magic(
+    head: &[u8],
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    if head.is_empty() {
+        return None;
+    }
+    let ext = declared_ext.as_deref();
+
+    // 1. SQLite 3 database header (`SQLite format 3\0`)
+    if head.starts_with(b"SQLite format 3\0") {
+        return Some(make_data_code_sniff_result(
+            DataCodeFormat::Sqlite,
+            declared_ext,
+        ));
+    }
+
+    // 2. RTF (`{\rtf`)
+    if head.starts_with(b"{\\rtf") {
+        return Some(make_data_code_sniff_result(
+            DataCodeFormat::Rtf,
+            declared_ext,
+        ));
+    }
+
+    // 3. OLE2 Compound File (`D0 CF 11 E0 A1 B1 1A E1`) strictly gated to `.xls`
+    if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) && ext == Some("xls") {
+        return Some(make_data_code_sniff_result(
+            DataCodeFormat::Xls,
+            declared_ext,
+        ));
+    }
+
+    None
 }
 
 fn detect_document_format_magic(
@@ -1431,6 +2089,15 @@ fn detect_document_format_magic(
         }
         if find_subslice(head, b"application/vnd.oasis.opendocument.text").is_some() {
             return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
+        }
+        if find_subslice(head, b"application/vnd.oasis.opendocument.spreadsheet").is_some() {
+            return Some(make_data_code_sniff_result(DataCodeFormat::Ods, declared_ext));
+        }
+        if find_subslice(head, b"xl/workbook.xml").is_some() {
+            return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
+        }
+        if find_subslice(head, b"xl/workbook.bin").is_some() {
+            return Some(make_data_code_sniff_result(DataCodeFormat::Xlsb, declared_ext));
         }
         if find_subslice(head, b"word/document.xml").is_some() {
             return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));

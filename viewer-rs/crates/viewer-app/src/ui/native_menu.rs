@@ -340,6 +340,81 @@ pub fn show_audio_speed_menu(
     None
 }
 
+/// Display a native Win32 dark/light popup menu for selecting a Spreadsheet sheet or SQLite table.
+#[cfg(windows)]
+pub fn show_data_sheet_menu(
+    parent_hwnd: isize,
+    names: &[String],
+    active: Option<&str>,
+    theme: ViewerTheme,
+) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, MF_CHECKED, MF_STRING, MF_UNCHECKED, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 || names.is_empty() {
+        return None;
+    }
+
+    apply_win32_menu_theme(theme);
+
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+
+    for (idx, name) in names.iter().enumerate() {
+        let is_active = active == Some(name.as_str());
+        let flags = MF_STRING | if is_active { MF_CHECKED } else { MF_UNCHECKED };
+        let label = name.replace('&', "&&");
+        let wide: Vec<u16> = OsStr::new(&label)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = AppendMenuW(root, flags, idx + 1, wide.as_ptr());
+        }
+    }
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        if cmd > 0 {
+            names.get((cmd - 1) as usize).cloned()
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_data_sheet_menu(
+    _parent_hwnd: isize,
+    _names: &[String],
+    _active: Option<&str>,
+    _theme: ViewerTheme,
+) -> Option<String> {
+    None
+}
+
 #[cfg(windows)]
 fn to_menu_wide(label: &str) -> Vec<u16> {
     use std::ffi::OsStr;

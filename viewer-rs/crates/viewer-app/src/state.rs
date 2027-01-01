@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use viewer_core::{
     is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
-    DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram, ImageFormat,
-    ImageMetadata, LrcLine, OutlineItem, PaletteSwatch, PixelBuffer, PixelSample, Rotation, TabId,
-    TabMeta, TransformState, VideoFormat, VideoMediaInfo, ALL_AUDIO_EXTENSIONS,
-    ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    DataCodeFormat, DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram,
+    ImageFormat, ImageMetadata, LrcLine, OutlineItem, PaletteSwatch, PixelBuffer, PixelSample,
+    Rotation, SyntaxTokenKind, TabId, TabMeta, TransformState, VideoFormat, VideoMediaInfo,
+    ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
+use crate::icons;
+use crate::theme::{rgb8, ViewerTheme};
 
 /// Virtualized horizontal tab-strip layout window with guaranteed active-tab expansion
 /// and strict width budgeting so right-pinned window controls are never clipped.
@@ -184,6 +186,10 @@ pub struct TabEntry {
     pub doc_searching: bool,
     pub doc_probed: bool,
     pub active_outline_index: Option<usize>,
+    pub data_code_loading: bool,
+    pub data_code_searching: bool,
+    pub data_code_loaded: bool,
+    pub data_code_parse_note: Option<String>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -214,6 +220,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -243,6 +253,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -272,6 +286,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -301,6 +319,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -309,9 +331,43 @@ impl TabEntry {
         }
     }
 
-    /// Create a Document, Audio, Video, or Image tab using magic-byte sniffing when the file exists
-    /// (accurately routing `.ts`, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, ZIP Office/EPUB/CBZ,
-    /// etc.), falling back to O(1) extension classification for non-existent paths.
+    pub fn new_data_code(id: TabId, path: PathBuf, dc_format: DataCodeFormat) -> Self {
+        let meta = TabMeta::new_data_code(id, path, dc_format);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            data_code_loading: true,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create a Document, Audio, Video, DataCode, or Image tab using magic-byte sniffing when the
+    /// file exists (accurately routing `.ts` MPEG-TS vs. TypeScript, `.xml` Android VectorDrawable
+    /// vs. XML, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, ZIP Office/EPUB/CBZ/XLSX/ODS, SQLite
+    /// magic header, etc.), falling back to O(1) extension classification for non-existent paths.
     pub fn new_media(id: TabId, path: PathBuf) -> Self {
         if path.is_file() {
             if let Ok(sniff) = sniff_file(&path) {
@@ -337,6 +393,13 @@ impl TabEntry {
                             .unwrap_or(VideoFormat::Ts);
                         Self::new_video(id, path, vfmt)
                     }
+                    ContainerKind::DataCode => {
+                        let dcfmt = sniff
+                            .data_code_format
+                            .or_else(|| guess_data_code_format_from_extension(&path))
+                            .unwrap_or(DataCodeFormat::PlainText);
+                        Self::new_data_code(id, path, dcfmt)
+                    }
                     ContainerKind::Image => {
                         let mut entry = Self::new_image(id, path);
                         if sniff.format != ImageFormat::Unknown {
@@ -354,6 +417,8 @@ impl TabEntry {
             Self::new_audio(id, path, afmt)
         } else if let Some(vfmt) = guess_video_format_from_extension(&path) {
             Self::new_video(id, path, vfmt)
+        } else if let Some(dcfmt) = guess_data_code_format_from_extension(&path) {
+            Self::new_data_code(id, path, dcfmt)
         } else {
             Self::new_image(id, path)
         }
@@ -369,6 +434,10 @@ impl TabEntry {
 
     pub fn is_document(&self) -> bool {
         !self.is_new_tab && self.meta.container_kind == ContainerKind::Document
+    }
+
+    pub fn is_data_code(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::DataCode
     }
 
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
@@ -393,6 +462,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -405,10 +478,11 @@ impl TabEntry {
         let is_vid = meta.container_kind == ContainerKind::Video;
         let is_aud = meta.container_kind == ContainerKind::Audio;
         let is_doc = meta.container_kind == ContainerKind::Document;
+        let is_dc = meta.container_kind == ContainerKind::DataCode;
         Self {
             meta,
             is_new_tab: false,
-            loading: !is_vid && !is_aud && !is_doc,
+            loading: !is_vid && !is_aud && !is_doc && !is_dc,
             error: None,
             needs_magick: false,
             needs_libmpv: false,
@@ -424,6 +498,10 @@ impl TabEntry {
             doc_searching: false,
             doc_probed: false,
             active_outline_index: None,
+            data_code_loading: is_dc,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -584,25 +662,106 @@ pub fn fuzzy_match_tab(query: &str, entry: &TabEntry) -> bool {
     false
 }
 
-/// Expand mixed file & directory inputs into a flat list of supported media files
-/// (strictly filtered against supported Image/Video/Audio formats, with a 512-byte
-/// `is_mpeg_ts_bytes` magic check for `.ts` files so UTF-8 TypeScript sources are skipped!).
+/// Expand mixed file & directory inputs into a flat list of supported media/data/code files:
+/// - In mixed media folders or multi-file batches that contain Image/Video/Audio files, ignore
+///   sidecar/text extensions (`.lrc`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, `.sup`, `.txt`,
+///   `.md`, `.nfo`, `.ini`, `.db`) so media folders never spawn dozens of readme/subtitle tabs.
+/// - On standalone file opens or pure code/text/data folders (no Image/Video/Audio files), open
+///   all supported `DataCode` files cleanly (including dotfiles like `.env`, `.gitignore`).
+/// - For `.ts` files, inspect the first 512 bytes (`WinError 32` safe): MPEG-TS routes to Video,
+///   UTF-8 non-NUL source routes to `DataCode(Code(TypeScript))`.
 pub fn expand_input_paths(inputs: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+
+    let mut direct_files: Vec<PathBuf> = Vec::new();
     for path in inputs {
         if path.is_dir() {
-            collect_dir_images(path, 0, &mut seen, &mut out);
-        } else if path.is_file() && is_accepted_media_file(path) && seen.insert(path.clone()) {
-            out.push(path.clone());
+            let mut dir_candidates = Vec::new();
+            collect_dir_media(path, 0, &mut dir_candidates);
+            let has_av_image = dir_candidates.iter().any(|p| is_av_or_image_file(p));
+            for f in dir_candidates {
+                if has_av_image && is_media_sidecar_extension(&f) {
+                    continue;
+                }
+                if seen.insert(f.clone()) {
+                    out.push(f);
+                }
+            }
+        } else if path.is_file() && is_accepted_media_file(path) {
+            direct_files.push(path.clone());
+        }
+    }
+
+    let batch_has_av_image =
+        direct_files.len() > 1 && direct_files.iter().any(|p| is_av_or_image_file(p));
+    for f in direct_files {
+        if batch_has_av_image && is_media_sidecar_extension(&f) {
+            continue;
+        }
+        if seen.insert(f.clone()) {
+            out.push(f);
         }
     }
     out
 }
 
-/// True if an on-disk file should be accepted into viewer tabs.
-/// For `.ts` files, inspects the first 512 bytes (WinError 32 safe: handle dropped immediately)
-/// and accepts ONLY valid MPEG-TS / M2TS sync streams via `viewer_core::is_mpeg_ts_bytes`.
+/// True if `path` is a sidecar/text extension ignored inside mixed Image/Video/Audio folders.
+pub fn is_media_sidecar_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "lrc"
+            | "srt"
+            | "ass"
+            | "ssa"
+            | "vtt"
+            | "sub"
+            | "sup"
+            | "txt"
+            | "md"
+            | "nfo"
+            | "ini"
+            | "db"
+    )
+}
+
+fn is_av_or_image_file(path: &Path) -> bool {
+    let is_ts = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ts"));
+    if is_ts {
+        return is_mpeg_ts_on_disk(path);
+    }
+    let is_xml = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+    if is_xml {
+        return sniff_file(path).is_ok_and(|s| s.container_kind == ContainerKind::Image);
+    }
+    guess_audio_format_from_extension(path).is_some()
+        || guess_video_format_from_extension(path).is_some()
+        || is_known_image_extension(path)
+}
+
+fn is_mpeg_ts_on_disk(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(512);
+    if file.take(512).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    is_mpeg_ts_bytes(&head)
+}
+
+/// True if an on-disk file should be accepted into viewer tabs across all 5 containers.
+/// For `.ts` files, inspects the first 512 bytes (`WinError 32` safe): accepts valid MPEG-TS
+/// sync streams as Video AND clean UTF-8 (non-NUL) TypeScript source files as DataCode.
 pub fn is_accepted_media_file(path: &Path) -> bool {
     let is_ts = path
         .extension()
@@ -616,7 +775,10 @@ pub fn is_accepted_media_file(path: &Path) -> bool {
         if file.take(512).read_to_end(&mut head).is_err() {
             return false;
         }
-        return is_mpeg_ts_bytes(&head);
+        if is_mpeg_ts_bytes(&head) {
+            return true;
+        }
+        return !head.contains(&0) && std::str::from_utf8(&head).is_ok();
     }
     is_known_media_extension(path)
 }
@@ -628,7 +790,7 @@ pub fn is_lyrics_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
 }
 
-fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 6 {
         return;
     }
@@ -647,15 +809,14 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
     }
     files.sort();
     subdirs.sort();
-    for f in files {
-        if seen.insert(f.clone()) {
-            out.push(f);
-        }
-    }
+    out.extend(files);
     for sub in subdirs {
-        collect_dir_images(&sub, depth + 1, seen, out);
+        collect_dir_media(&sub, depth + 1, out);
     }
 }
+
+/// Canonical Data, Spreadsheet, Database & Code extensions synced with `viewer_core` (132).
+pub const DATA_CODE_EXTENSIONS: &[&str] = ALL_DATA_CODE_EXTENSIONS;
 
 /// Canonical Document extensions synced directly with `viewer_core::ALL_DOCUMENT_EXTENSIONS` (15).
 pub const DOCUMENT_EXTENSIONS: &[&str] = ALL_DOCUMENT_EXTENSIONS;
@@ -667,8 +828,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = ALL_AUDIO_EXTENSIONS;
 pub const VIDEO_EXTENSIONS: &[&str] = ALL_VIDEO_EXTENSIONS;
 
 /// All recognized image extensions (native + Camera RAW + optional Layer B ImageMagick).
-/// Strictly excludes all 28 `viewer_core::EXCLUDED_MEDIA_EXTENSIONS` (including `eps`, `ps`,
-/// `vst`, `rgb`, `rgba`, `xps`, `pfa`, `pfb`, `msl`, `pcl`, `png24`, `png32`, `lrc`, `txt`).
+/// Strictly excludes all 18 `viewer_core::EXCLUDED_MEDIA_EXTENSIONS`.
 pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     // Standard, Animated & Native Aliases
     "png", "apng", "jpg", "jpeg", "jpe", "jfif", "pjpeg", "jps", "mpo", "webp", "gif", "gif87",
@@ -692,13 +852,14 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
 ];
 
 /// Build the deduplicated union of `SUPPORTED_IMAGE_EXTENSIONS`, `ALL_VIDEO_EXTENSIONS`,
-/// `ALL_AUDIO_EXTENSIONS`, and `ALL_DOCUMENT_EXTENSIONS` (single source of truth; zero drift).
+/// `ALL_AUDIO_EXTENSIONS`, `ALL_DOCUMENT_EXTENSIONS`, and `ALL_DATA_CODE_EXTENSIONS`.
 pub fn supported_media_extensions() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(
         SUPPORTED_IMAGE_EXTENSIONS.len()
             + ALL_VIDEO_EXTENSIONS.len()
             + ALL_AUDIO_EXTENSIONS.len()
-            + ALL_DOCUMENT_EXTENSIONS.len(),
+            + ALL_DOCUMENT_EXTENSIONS.len()
+            + ALL_DATA_CODE_EXTENSIONS.len(),
     );
     let mut seen = HashSet::new();
     for &ext in SUPPORTED_IMAGE_EXTENSIONS
@@ -706,6 +867,7 @@ pub fn supported_media_extensions() -> Vec<&'static str> {
         .chain(ALL_VIDEO_EXTENSIONS.iter())
         .chain(ALL_AUDIO_EXTENSIONS.iter())
         .chain(ALL_DOCUMENT_EXTENSIONS.iter())
+        .chain(ALL_DATA_CODE_EXTENSIONS.iter())
     {
         if seen.insert(ext) {
             out.push(ext);
@@ -719,12 +881,152 @@ pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
 }
 
-/// True if `path` has a recognized image, video, audio, OR document container extension.
+/// True if `path` has a recognized image, video, audio, document, OR data/code extension
+/// (including dotfiles `.env`, `.gitignore`, `.editorconfig`, `CMakeLists.txt`).
 pub fn is_known_media_extension(path: &Path) -> bool {
     guess_document_format_from_extension(path).is_some()
         || guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
+        || guess_data_code_format_from_extension(path).is_some()
         || is_known_image_extension(path)
+}
+
+/// O(1) extension/filename classification for Data, Spreadsheet, Database & Code files
+/// (delegates to `DataCodeFormat::from_path` so dotfiles like `.env` and `.gitignore` work).
+pub fn guess_data_code_format_from_extension(path: &Path) -> Option<DataCodeFormat> {
+    DataCodeFormat::from_path(path)
+}
+
+/// Semantic SVG icon bytes for a `DataCodeFormat` tab or Recent File row.
+pub fn data_code_icon_bytes(format: DataCodeFormat) -> &'static [u8] {
+    match format {
+        DataCodeFormat::Sqlite => icons::DATABASE,
+        DataCodeFormat::Csv
+        | DataCodeFormat::Tsv
+        | DataCodeFormat::Xlsx
+        | DataCodeFormat::Xlsb
+        | DataCodeFormat::Xls
+        | DataCodeFormat::Ods => icons::TABLE,
+        DataCodeFormat::Json
+        | DataCodeFormat::Jsonc
+        | DataCodeFormat::Json5
+        | DataCodeFormat::Jsonl
+        | DataCodeFormat::Yaml
+        | DataCodeFormat::Toml
+        | DataCodeFormat::Xml
+        | DataCodeFormat::Ini
+        | DataCodeFormat::Bson => icons::TREE,
+        DataCodeFormat::Markdown | DataCodeFormat::Rtf => icons::MARKDOWN,
+        DataCodeFormat::PlainText
+        | DataCodeFormat::RestructuredText
+        | DataCodeFormat::Subtitle
+        | DataCodeFormat::Code(_) => icons::CODE,
+    }
+}
+
+/// Target search drawer/input resolved by global `Ctrl+F` across all 5 containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalFindTarget {
+    ImageMetadata,
+    VideoChapters,
+    AudioTags,
+    DocumentSearch,
+    DataCodeSearch,
+}
+
+/// Pure routing helper mapping every `ContainerKind` to its `Ctrl+F` search target.
+pub fn resolve_global_find_target(container: ContainerKind) -> GlobalFindTarget {
+    match container {
+        ContainerKind::Image => GlobalFindTarget::ImageMetadata,
+        ContainerKind::Video => GlobalFindTarget::VideoChapters,
+        ContainerKind::Audio => GlobalFindTarget::AudioTags,
+        ContainerKind::Document => GlobalFindTarget::DocumentSearch,
+        ContainerKind::DataCode => GlobalFindTarget::DataCodeSearch,
+    }
+}
+
+/// Fixed line height in logical pixels for virtualized Code / Text viewports.
+pub fn data_code_line_height(font_scale: f32) -> f32 {
+    let s = if font_scale.is_finite() {
+        font_scale.clamp(0.7, 2.0)
+    } else {
+        1.0
+    };
+    20.0 * s
+}
+
+/// O(1) visible row slice `(start, end_exclusive)` for fixed-height virtualized views
+/// (Code lines, Tree rows, Table rows).
+pub fn visible_fixed_row_range(
+    total_rows: usize,
+    row_height: f32,
+    scroll_y: f32,
+    viewport_h: f32,
+    overscan: usize,
+) -> (usize, usize) {
+    if total_rows == 0 {
+        return (0, 0);
+    }
+    let rh = if row_height.is_finite() && row_height > 1.0 {
+        row_height
+    } else {
+        20.0
+    };
+    let y = if scroll_y.is_finite() {
+        scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = if viewport_h.is_finite() && viewport_h > 1.0 {
+        viewport_h
+    } else {
+        640.0
+    };
+    let first = (y / rh).floor().max(0.0) as usize;
+    let visible = (vh / rh).ceil().max(1.0) as usize + 1;
+    let start = first.saturating_sub(overscan).min(total_rows);
+    let end = first
+        .saturating_add(visible)
+        .saturating_add(overscan)
+        .min(total_rows);
+    (start, end.max(start))
+}
+
+/// Map a semantic `SyntaxTokenKind` to an accessible color derived dynamically from `ViewerTheme`
+/// surface luminance (dark vs. light themes, zero hardcoded hex strings).
+pub fn syntax_token_color(kind: SyntaxTokenKind, theme: ViewerTheme) -> iced::Color {
+    let lum =
+        0.2126 * theme.surface_bg.r + 0.7152 * theme.surface_bg.g + 0.0722 * theme.surface_bg.b;
+    let is_dark = lum < 0.5;
+    if is_dark {
+        match kind {
+            SyntaxTokenKind::Plain => theme.text_primary,
+            SyntaxTokenKind::Keyword => rgb8(244, 114, 182),
+            SyntaxTokenKind::Type => rgb8(103, 232, 249),
+            SyntaxTokenKind::StringLit => rgb8(134, 239, 172),
+            SyntaxTokenKind::NumberLit => rgb8(253, 186, 116),
+            SyntaxTokenKind::Comment => theme.text_muted,
+            SyntaxTokenKind::Function => rgb8(147, 197, 253),
+            SyntaxTokenKind::Operator => theme.accent,
+            SyntaxTokenKind::Punctuation => rgb8(196, 181, 200),
+            SyntaxTokenKind::Tag => rgb8(251, 146, 60),
+            SyntaxTokenKind::Attribute => rgb8(196, 181, 253),
+        }
+    } else {
+        match kind {
+            SyntaxTokenKind::Plain => theme.text_primary,
+            SyntaxTokenKind::Keyword => rgb8(157, 23, 77),
+            SyntaxTokenKind::Type => rgb8(14, 116, 144),
+            SyntaxTokenKind::StringLit => rgb8(21, 128, 61),
+            SyntaxTokenKind::NumberLit => rgb8(180, 83, 9),
+            SyntaxTokenKind::Comment => theme.text_muted,
+            SyntaxTokenKind::Function => rgb8(29, 78, 216),
+            SyntaxTokenKind::Operator => theme.accent,
+            SyntaxTokenKind::Punctuation => rgb8(82, 82, 91),
+            SyntaxTokenKind::Tag => rgb8(194, 65, 12),
+            SyntaxTokenKind::Attribute => rgb8(109, 40, 217),
+        }
+    }
 }
 
 /// O(1) extension-only document container classification delegating directly to `viewer_core`.
@@ -1613,14 +1915,16 @@ mod tests {
             );
         }
 
-        // Exact parity with viewer-core canonical lists & ZERO overlap with all 25 exclusions
+        // Exact parity with viewer-core canonical lists & ZERO overlap with all 18 exclusions
         assert_eq!(VIDEO_EXTENSIONS, ALL_VIDEO_EXTENSIONS);
         assert_eq!(AUDIO_EXTENSIONS, ALL_AUDIO_EXTENSIONS);
         assert_eq!(DOCUMENT_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS);
+        assert_eq!(DATA_CODE_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS);
         assert_eq!(VIDEO_EXTENSIONS.len(), 84);
         assert_eq!(AUDIO_EXTENSIONS.len(), 125);
         assert_eq!(DOCUMENT_EXTENSIONS.len(), 15);
-        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 25);
+        assert_eq!(DATA_CODE_EXTENSIONS.len(), 132);
+        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
 
         for &ext in DOCUMENT_EXTENSIONS {
             let p = PathBuf::from(format!("doc.{ext}"));
@@ -1631,7 +1935,26 @@ mod tests {
             assert!(all_media.contains(&ext), ".{ext} missing from supported_media_extensions");
             let entry = TabEntry::new_media(TabId(30), p);
             assert!(entry.is_document(), ".{ext} must classify as Document");
-            assert!(!entry.is_video() && !entry.is_audio());
+            assert!(!entry.is_video() && !entry.is_audio() && !entry.is_data_code());
+        }
+
+        for &ext in DATA_CODE_EXTENSIONS {
+            let name = if ext.starts_with('.') {
+                ext.to_string()
+            } else {
+                format!("file.{ext}")
+            };
+            let p = PathBuf::from(&name);
+            assert!(
+                guess_data_code_format_from_extension(&p).is_some(),
+                "data/code extension {name} not mapped"
+            );
+            assert!(all_media.contains(&ext), "{ext} missing from supported_media_extensions");
+            if ext == "ts" {
+                continue; // `.ts` sniffed on disk as MPEG-TS Video vs TypeScript DataCode
+            }
+            let entry = TabEntry::new_media(TabId(40), p);
+            assert!(entry.is_data_code(), "{name} must classify as DataCode");
         }
 
         for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
@@ -1664,12 +1987,18 @@ mod tests {
     fn enforces_mpeg_ts_magic_guard_and_collision_rules() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Plain UTF-8 TypeScript `.ts` MUST be skipped cleanly
+        // Plain UTF-8 TypeScript `.ts` routes cleanly to DataCode(Code(TypeScript))
         let ts_code = dir.path().join("app.ts");
         std::fs::write(&ts_code, b"export const answer: number = 42;\n").expect("write ts");
-        assert!(!is_accepted_media_file(&ts_code));
+        assert!(is_accepted_media_file(&ts_code));
+        let ts_code_entry = TabEntry::new_media(TabId(4), ts_code.clone());
+        assert!(ts_code_entry.is_data_code());
+        assert_eq!(
+            ts_code_entry.meta.data_code_format,
+            Some(DataCodeFormat::Code(viewer_core::CodeLang::TypeScript))
+        );
 
-        // Synthetic MPEG-TS `.ts` (`0x47` sync byte at 0, 188, 376) MUST be accepted as Video
+        // Synthetic MPEG-TS `.ts` (`0x47` sync byte at 0, 188, 376) routes to Video(Ts)
         let mpeg_ts = dir.path().join("stream.ts");
         let mut ts_bytes = vec![0u8; 564];
         ts_bytes[0] = 0x47;
@@ -1678,10 +2007,29 @@ mod tests {
         std::fs::write(&mpeg_ts, &ts_bytes).expect("write mpeg-ts");
         assert!(is_accepted_media_file(&mpeg_ts));
 
-        let filtered = expand_input_paths(&[ts_code, mpeg_ts.clone()]);
-        assert_eq!(filtered, vec![mpeg_ts.clone()]);
-        let ts_entry = TabEntry::new_media(TabId(5), mpeg_ts);
+        let ts_entry = TabEntry::new_media(TabId(5), mpeg_ts.clone());
         assert!(ts_entry.is_video());
+
+        // Android VectorDrawable `.xml` -> Image; generic `.xml` -> DataCode(Xml)
+        let vd_xml = dir.path().join("icon.xml");
+        std::fs::write(
+            &vd_xml,
+            b"<vector xmlns:android=\"http://schemas.android.com/apk/res/android\"></vector>",
+        )
+        .expect("write vector xml");
+        let vd_entry = TabEntry::new_media(TabId(6), vd_xml);
+        assert_eq!(vd_entry.meta.container_kind, ContainerKind::Image);
+
+        let data_xml = dir.path().join("config.xml");
+        std::fs::write(&data_xml, b"<?xml version=\"1.0\"?><root><item/></root>")
+            .expect("write data xml");
+        let xml_entry = TabEntry::new_media(TabId(7), data_xml);
+        assert!(xml_entry.is_data_code());
+        assert_eq!(xml_entry.meta.data_code_format, Some(DataCodeFormat::Xml));
+
+        // Both valid `.ts` files stay distinct when passed directly
+        let both = expand_input_paths(&[ts_code, mpeg_ts]);
+        assert_eq!(both.len(), 2);
 
         // Strict collision rules
         assert!(TabEntry::new_media(TabId(1), PathBuf::from("img.ppm")).meta.container_kind == ContainerKind::Image);
@@ -2033,5 +2381,59 @@ mod tests {
 
         // Page with no outline entries highlights none
         assert_eq!(resolve_active_outline_index(&flat_pages, 5, Some(6)), None);
+    }
+
+    #[test]
+    fn global_find_targets_all_5_containers_and_pure_code_folder_opens() {
+        assert_eq!(resolve_global_find_target(ContainerKind::Image), GlobalFindTarget::ImageMetadata);
+        assert_eq!(resolve_global_find_target(ContainerKind::Video), GlobalFindTarget::VideoChapters);
+        assert_eq!(resolve_global_find_target(ContainerKind::Audio), GlobalFindTarget::AudioTags);
+        assert_eq!(resolve_global_find_target(ContainerKind::Document), GlobalFindTarget::DocumentSearch);
+        assert_eq!(resolve_global_find_target(ContainerKind::DataCode), GlobalFindTarget::DataCodeSearch);
+
+        // Pure code/text/data folder opens all DataCode files including .md/.txt/.ini/.db/.env
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, body) in [
+            ("README.md", b"# Hello\n".as_slice()),
+            ("notes.txt", b"plain text\n".as_slice()),
+            ("app.ts", b"export const x = 1;\n".as_slice()),
+            ("config.ini", b"[core]\na=1\n".as_slice()),
+            (".env", b"FOO=bar\n".as_slice()),
+        ] {
+            std::fs::write(dir.path().join(name), body).expect("write");
+        }
+        let pure = expand_input_paths(&[dir.path().to_path_buf()]);
+        assert_eq!(pure.len(), 5, "pure code folder must keep all 5 files: {pure:?}");
+
+        // Virtualized fixed-row math for 1,000,000 lines and 100,000 rows (<1 ms)
+        let t0 = std::time::Instant::now();
+        let (c0, c1) = visible_fixed_row_range(1_000_000, data_code_line_height(1.0), 10_000_000.0, 800.0, 6);
+        let (r0, r1) = visible_fixed_row_range(100_000, 28.0, 1_400_000.0, 720.0, 4);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(c1 - c0 <= 60 && c0 > 499_900 && c1 < 500_100);
+        assert!(r1 - r0 <= 40 && r0 > 49_990 && r1 < 50_050);
+        assert!(elapsed_ms < 5.0, "O(1) range calc took {elapsed_ms:.3}ms");
+
+        // Dark and light theme syntax colors remain distinct from surface_bg
+        let dark = ViewerTheme::soft_rose_dark();
+        let mut light = ViewerTheme::soft_rose_dark();
+        light.surface_bg = rgb8(248, 248, 250);
+        light.text_primary = rgb8(24, 24, 27);
+        for kind in [
+            SyntaxTokenKind::Keyword,
+            SyntaxTokenKind::Type,
+            SyntaxTokenKind::StringLit,
+            SyntaxTokenKind::NumberLit,
+            SyntaxTokenKind::Function,
+        ] {
+            let dc = syntax_token_color(kind, dark);
+            let lc = syntax_token_color(kind, light);
+            assert_ne!(dc, dark.surface_bg);
+            assert_ne!(lc, light.surface_bg);
+            assert_ne!(dc, lc);
+        }
+
+        // DataCode video host safety invariant
+        assert!(!crate::ui::video_host::should_show_video_host(false, true, false, false));
     }
 }

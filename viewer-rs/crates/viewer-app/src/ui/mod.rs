@@ -1,6 +1,7 @@
 pub mod audio_transport;
 pub mod audio_view;
 pub mod context_bar;
+pub mod data_code_view;
 pub mod document_view;
 pub mod gpu_canvas;
 pub mod inspector;

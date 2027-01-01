@@ -12,9 +12,9 @@ use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
 use crate::message::Message;
 use crate::state::{
-    compute_tab_strip_available_width, compute_visible_tab_window, fuzzy_match_tab,
-    guess_audio_format_from_extension, guess_document_format_from_extension,
-    guess_video_format_from_extension, TabEntry,
+    compute_tab_strip_available_width, compute_visible_tab_window, data_code_icon_bytes,
+    fuzzy_match_tab, guess_audio_format_from_extension, guess_data_code_format_from_extension,
+    guess_document_format_from_extension, guess_video_format_from_extension, TabEntry,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 
@@ -282,6 +282,12 @@ fn build_single_tab<'a>(
 
     let tab_icon = if entry.is_new_tab {
         icons::icon(icons::PLUS, 12.0, icon_color)
+    } else if entry.is_data_code() {
+        let fmt = entry
+            .meta
+            .data_code_format
+            .unwrap_or(viewer_core::DataCodeFormat::PlainText);
+        icons::icon(data_code_icon_bytes(fmt), 12.0, icon_color)
     } else if entry.is_document() {
         icons::icon(icons::DOCUMENT, 12.0, icon_color)
     } else if entry.is_audio() {
@@ -764,6 +770,8 @@ pub fn view_new_tab<'a>(
                 icons::MUSIC
             } else if guess_video_format_from_extension(p).is_some() {
                 icons::VIDEO
+            } else if let Some(dcfmt) = guess_data_code_format_from_extension(p) {
+                data_code_icon_bytes(dcfmt)
             } else {
                 icons::IMAGE
             };

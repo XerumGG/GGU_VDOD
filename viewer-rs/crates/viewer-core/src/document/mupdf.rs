@@ -956,8 +956,11 @@ pub(crate) fn parse_stext_xml(xml: &str) -> PageTextData {
                 let local = e.local_name();
                 match local.as_ref() {
                     b"page" => {
+                        let decoder = reader.decoder();
                         for attr in e.attributes().flatten() {
-                            let val = attr.unescape_value().unwrap_or_default();
+                            let val = attr
+                                .decode_and_unescape_value(decoder)
+                                .unwrap_or_default();
                             match attr.key.local_name().as_ref() {
                                 b"width" => {
                                     if let Ok(w) = val.parse::<f32>() {
@@ -986,7 +989,9 @@ pub(crate) fn parse_stext_xml(xml: &str) -> PageTextData {
                         };
                         for attr in e.attributes().flatten() {
                             if attr.key.local_name().as_ref() == b"bbox" {
-                                let val = attr.unescape_value().unwrap_or_default();
+                                let val = attr
+                                    .decode_and_unescape_value(reader.decoder())
+                                    .unwrap_or_default();
                                 if let Some(b) = parse_bbox_norm(&val, page_w, page_h) {
                                     bbox = b;
                                 }
@@ -1003,7 +1008,7 @@ pub(crate) fn parse_stext_xml(xml: &str) -> PageTextData {
                     }
                     b"char" => {
                         if let Some(ref mut line) = cur_line {
-                            push_stext_char(line, e, page_w, page_h);
+                            push_stext_char(line, e, reader.decoder(), page_w, page_h);
                         }
                     }
                     _ => {}
@@ -1012,7 +1017,7 @@ pub(crate) fn parse_stext_xml(xml: &str) -> PageTextData {
             Ok(Event::Empty(ref e)) => {
                 if e.local_name().as_ref() == b"char" {
                     if let Some(ref mut line) = cur_line {
-                        push_stext_char(line, e, page_w, page_h);
+                        push_stext_char(line, e, reader.decoder(), page_w, page_h);
                     }
                 }
             }
@@ -1043,6 +1048,7 @@ pub(crate) fn parse_stext_xml(xml: &str) -> PageTextData {
 fn push_stext_char(
     line: &mut PageTextLine,
     e: &quick_xml::events::BytesStart<'_>,
+    decoder: quick_xml::Decoder,
     page_w: f32,
     page_h: f32,
 ) {
@@ -1050,7 +1056,9 @@ fn push_stext_char(
     let mut cbox: Option<SearchMatchBox> = None;
 
     for attr in e.attributes().flatten() {
-        let val = attr.unescape_value().unwrap_or_default();
+        let val = attr
+            .decode_and_unescape_value(decoder)
+            .unwrap_or_default();
         match attr.key.local_name().as_ref() {
             b"c" => ch_str = Some(val.into_owned()),
             b"quad" => cbox = parse_quad_norm(&val, page_w, page_h),

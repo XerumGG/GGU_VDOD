@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use iced::keyboard;
 use iced::window;
 use viewer_core::{
-    AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DeinterlaceMode,
-    DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme, DocumentZoomMode, PixelSample,
-    TabId, TonemapMode, VideoAspectMode,
+    AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DataCodeDrawerTab,
+    DataCodeViewMode, DeinterlaceMode, DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme,
+    DocumentZoomMode, PixelSample, TabId, TonemapMode, VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
@@ -290,7 +290,46 @@ pub enum Message {
     RetryActiveTabDocBackend,
     DismissDocBanner,
 
-    // Modifiers & global wheel (for Ctrl+Wheel document zoom)
+    // Data, Spreadsheet, Database & Code controls
+    DataCodeSetViewMode(DataCodeViewMode),
+    DataCodeToggleWrap,
+    DataCodeFontScaleStep(f32),
+    DataCodeFormatPretty,
+    DataCodeCopyAll,
+    DataCodeCopyPretty,
+    DataCodeSelectSheet(String),
+    DataCodeOpenSheetMenu,
+    DataCodeFilterChanged(String),
+    DataCodeSortColumn(usize),
+    DataCodeSelectCell(Option<(usize, usize)>),
+    DataCodeCopyCell,
+    DataCodeCopyRow,
+    DataCodeExpandAll,
+    DataCodeCollapseAll,
+    DataCodeToggleTreePath(String),
+    DataCodeScrolled(f32, f32),
+    DataCodeGoToLineChanged(String),
+    DataCodeGoToLineSubmit,
+    DataCodeFocusGoToLine,
+    DataCodeSelectDrawerTab(DataCodeDrawerTab),
+    DataCodeSearchQueryChanged(String),
+    DataCodeSearchSubmit,
+    DataCodeSearchCancel,
+    DataCodeToggleCaseSensitive,
+    DataCodeSearchNextHit,
+    DataCodeSearchPrevHit,
+    DataCodeSearchJumpHit(usize),
+    DataCodeOutlineJump {
+        line_index: Option<usize>,
+        sheet_or_table: Option<String>,
+        tree_path: Option<String>,
+    },
+    DataCodeSqlitePage(isize),
+
+    // Global Ctrl+F search across all 5 containers
+    GlobalFind,
+
+    // Modifiers & global wheel (for Ctrl+Wheel document/code zoom)
     ModifiersChanged(keyboard::Modifiers),
     GlobalWheelScrolled(f32),
 

@@ -127,7 +127,7 @@ fn build_minimal_two_page_pdf() -> Vec<u8> {
 fn test_document_magic_byte_and_zip_sniffing_zero_collisions() {
     // 1. Canonical extension counts & zero cross-container collisions
     assert_eq!(ALL_DOCUMENT_EXTENSIONS.len(), 15);
-    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 25);
+    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
 
     let doc_set: HashSet<&str> = ALL_DOCUMENT_EXTENSIONS.iter().copied().collect();
     let vid_set: HashSet<&str> = ALL_VIDEO_EXTENSIONS.iter().copied().collect();

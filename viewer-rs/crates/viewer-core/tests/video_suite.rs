@@ -493,18 +493,23 @@ fn test_universal_video_formats_sniffing_and_ts_guard() {
         assert!(!res.extension_mismatch, "unexpected mismatch for {name}: {res:?}");
     }
 
-    // 3. CRITICAL `.ts` collision guard: TypeScript `.ts` MUST be rejected, MPEG-TS `.ts` accepted!
+    // 3. CRITICAL `.ts` collision guard: TypeScript `.ts` routes to DataCode (NOT Video),
+    //    and MPEG-TS `.ts` with repeating 0x47 sync bytes routes to VideoFormat::Ts!
     let dir = tempfile::tempdir().expect("tempdir");
     let ts_src = dir.path().join("app.ts");
     std::fs::write(&ts_src, b"export const answer: number = 42;\n").expect("write app.ts");
     assert!(!viewer_core::is_mpeg_ts_bytes(b"export const answer: number = 42;\n"));
     let src_sniff = sniff_bytes(b"export const answer: number = 42;\n", Some(&ts_src));
+    assert_eq!(src_sniff.container_kind, ContainerKind::DataCode);
+    assert_eq!(
+        src_sniff.data_code_format,
+        Some(viewer_core::DataCodeFormat::Code(viewer_core::CodeLang::TypeScript))
+    );
     assert_eq!(src_sniff.video_format, None);
     assert_eq!(src_sniff.format, ImageFormat::Unknown);
-    match viewer_core::sniff_file(&ts_src) {
-        Err(ViewerError::UnsupportedFormat(_)) => {}
-        other => panic!("expected UnsupportedFormat for TypeScript app.ts, got {other:?}"),
-    }
+    let disk_src_sniff = viewer_core::sniff_file(&ts_src).expect("sniff TypeScript .ts");
+    assert_eq!(disk_src_sniff.container_kind, ContainerKind::DataCode);
+    assert_eq!(disk_src_sniff.video_format, None);
     match viewer_core::decode_file(&ts_src, &viewer_core::DecodeOptions::default()) {
         Err(ViewerError::UnsupportedFormat(_)) => {}
         other => panic!("decode_file must reject TypeScript app.ts, got {other:?}"),
@@ -514,10 +519,9 @@ fn test_universal_video_formats_sniffing_and_ts_guard() {
     let g_src = dir.path().join("global.ts");
     std::fs::write(&g_src, b"GlobalConfig = { debug: true };\n").expect("write global.ts");
     assert!(!viewer_core::is_mpeg_ts_bytes(b"GlobalConfig = { debug: true };\n"));
-    assert!(matches!(
-        viewer_core::sniff_file(&g_src),
-        Err(ViewerError::UnsupportedFormat(_))
-    ));
+    let g_sniff = viewer_core::sniff_file(&g_src).expect("sniff global.ts as DataCode");
+    assert_eq!(g_sniff.container_kind, ContainerKind::DataCode);
+    assert_eq!(g_sniff.video_format, None);
 
     // Valid MPEG-TS with repeating 0x47 sync bytes at 0, 188, 376 MUST classify as VideoFormat::Ts!
     let ts_vid = dir.path().join("stream.ts");

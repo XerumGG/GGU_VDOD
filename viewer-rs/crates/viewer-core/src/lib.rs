@@ -8,6 +8,7 @@
 pub mod audio;
 pub mod buffer;
 pub mod cache;
+pub mod data_code;
 pub mod decoders;
 pub mod document;
 pub mod error;
@@ -28,6 +29,19 @@ pub use buffer::{DecodedImage, FrameData, PageMeta, PixelBuffer, PixelSample};
 pub use cache::{
     BackdropMode, ChannelMode, DecodeEvent, DecodeScheduler, DecodedImageCache, TabId, TabMeta,
     TonemapMode, DEFAULT_CACHE_BUDGET_BYTES,
+};
+pub use data_code::{
+    build_line_starts, collect_all_expandable_paths, collect_paths_to_depth, decode_text_bytes,
+    detect_csv_delimiter, extract_text_outline, filter_table_indices, flatten_visible_tree,
+    format_row_csv, line_slice, load_data_code_file, load_spreadsheet_sheets, markdown_plain_text,
+    parse_csv_sheet, parse_data_tree, parse_markdown_gfm, pretty_format_json_or_xml, probe_sqlite,
+    query_sqlite_window, read_text_file_bounded, search_markdown, search_text_lines,
+    search_tree_nodes, sort_table_indices, strip_rtf_to_plain_text, DataCodeDrawerTab,
+    DataCodeEvent, DataCodeLoadResult, DataCodeMetadata, DataCodeOutlineItem, DataCodeScheduler,
+    DataCodeTabState, DataCodeViewMode, DataSearchHit, DataTreeNode, FlatTreeRow, LineEnding,
+    MdBlock, MdDocument, SortDir, SqliteProbeResult, SqliteTableMeta, SyntaxHighlighter,
+    SyntaxTokenKind, TableSheet, DEFAULT_SQLITE_WINDOW_LIMIT, HEAD_PREVIEW_BYTES,
+    MAX_CSV_ROWS, MAX_FULL_TEXT_BYTES, MAX_HIGHLIGHT_CACHE_LINES, MINIFIED_LINE_CLAMP_CHARS,
 };
 pub use decoders::{
     decode_bytes, decode_file, magick_fallback::build_magick_args,
@@ -57,9 +71,10 @@ pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
 pub use sniff::{
-    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, ContainerKind, DocumentFormat,
-    ImageFormat, SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
-    ALL_VIDEO_EXTENSIONS, EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
+    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, CodeLang, ContainerKind,
+    DataCodeFormat, DocumentFormat, ImageFormat, SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS,
+    ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
 };
 pub use video::{
     build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,

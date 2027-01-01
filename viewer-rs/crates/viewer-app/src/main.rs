@@ -22,15 +22,20 @@ use iced::widget::{column, container, row, scrollable, stack, text_input, Space}
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
-    apply_transforms, compute_histogram, compute_sha256, decode_bytes, discover_ffmpeg_path,
-    discover_mpv_path, discover_mutool_path, discover_pdfium_path, encode_jpeg, encode_png,
-    encode_webp, extract_metadata, extract_palette, office_plain_text, parse_lrc,
-    render_spectrogram_rgba, AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler,
-    AudioMetadata, AudioTabState, BackdropMode, CropRect, DecodeOptions, DecodeScheduler,
-    DecodedImageCache, DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode,
-    DocumentPageCache, DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode,
+    apply_transforms, collect_all_expandable_paths, compute_histogram, compute_sha256,
+    decode_bytes, discover_ffmpeg_path, discover_mpv_path, discover_mutool_path,
+    discover_pdfium_path, encode_jpeg, encode_png, encode_webp, extract_metadata, extract_palette,
+    filter_table_indices, flatten_visible_tree, format_row_csv, line_slice, office_plain_text,
+    parse_lrc, pretty_format_json_or_xml, render_spectrogram_rgba, search_markdown,
+    search_tree_nodes, sort_table_indices, AudioAnalysis, AudioAnalysisCache,
+    AudioAnalysisScheduler, AudioMetadata, AudioTabState, BackdropMode, CropRect,
+    DataCodeDrawerTab, DataCodeEvent, DataCodeFormat, DataCodeLoadResult, DataCodeScheduler,
+    DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler, DecodedImageCache,
+    DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode, DocumentPageCache,
+    DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode, FlatTreeRow,
     Histogram, ImageMetadata, MpvEngine, MpvEventKind, PaletteSwatch, PixelSample, RenderedDocPage,
-    TabId, TabMeta, VideoLoopMode, VideoTabState, ViewerError,
+    SortDir, SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, VideoLoopMode, VideoTabState,
+    ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
 };
 
 use crate::cli::CliArgs;
@@ -43,19 +48,26 @@ use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoD
 use crate::state::{
     active_pixel_buffer, apply_sepia_tint_rgba, build_doc_page_offsets, compute_doc_effective_zoom,
     compute_fit_zoom, compute_spread_pairs, compute_tab_strip_available_width,
-    compute_visible_tab_window, effective_image_size, expand_input_paths, flatten_outline_pages,
-    format_timecode, fuzzy_match_tab, is_lyrics_extension, parse_timecode, quantize_doc_dpi,
-    slice_spectrogram_rgba, supported_media_extensions, visible_page_range_from_scroll,
-    Sha256State, TabEntry, AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP,
-    DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
+    compute_visible_tab_window, data_code_line_height, effective_image_size, expand_input_paths,
+    flatten_outline_pages, format_timecode, fuzzy_match_tab, is_lyrics_extension, parse_timecode,
+    quantize_doc_dpi, resolve_global_find_target, slice_spectrogram_rgba,
+    supported_media_extensions, visible_fixed_row_range, visible_page_range_from_scroll,
+    GlobalFindTarget, Sha256State, TabEntry, AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS,
+    DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::audio_transport::view_audio_transport;
 use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
-    view_animation_pill, view_audio_context_bar, view_context_bar, view_doc_backend_banner,
-    view_document_context_bar, view_libmpv_banner, view_magick_banner, view_video_context_bar,
-    CONTEXT_BAR_HEIGHT,
+    view_animation_pill, view_audio_context_bar, view_context_bar, view_data_code_context_bar,
+    view_doc_backend_banner, view_document_context_bar, view_libmpv_banner, view_magick_banner,
+    view_video_context_bar, CONTEXT_BAR_HEIGHT,
+};
+use crate::ui::data_code_view::{
+    data_code_goto_line_input_id, data_code_scroll_id, data_code_search_input_id,
+    resolve_active_sheet, resolve_md_code_format, view_data_code_canvas, DC_TABLE_ROW_HEIGHT,
+    DC_TREE_ROW_HEIGHT,
 };
 use crate::ui::document_view::{
     doc_page_input_id, doc_password_input_id, doc_scroll_id, doc_search_input_id,
@@ -63,12 +75,13 @@ use crate::ui::document_view::{
 };
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
 use crate::ui::inspector::{
-    jump_to_time_input_id, view_audio_drawer, view_document_drawer, view_inspector,
+    audio_tag_search_input_id, image_metadata_search_input_id, jump_to_time_input_id,
+    view_audio_drawer, view_data_code_drawer, view_document_drawer, view_inspector,
     view_video_drawer, INSPECTOR_WIDTH,
 };
 use crate::ui::native_menu::{
-    apply_win32_menu_theme, show_audio_speed_menu, show_video_native_menu, NativeMenuAction,
-    VideoMenuKind,
+    apply_win32_menu_theme, show_audio_speed_menu, show_data_sheet_menu, show_video_native_menu,
+    NativeMenuAction, VideoMenuKind,
 };
 use crate::ui::tab_strip::{
     view_new_tab, view_tab_search_panel, view_tab_strip, TITLEBAR_HEIGHT,
@@ -210,6 +223,19 @@ struct ViewerApp {
     doc_collapsed_outline: HashSet<String>,
     doc_expanded_slide_notes: HashSet<usize>,
 
+    // Data, Spreadsheet, Database & Code scheduler, lazy syntax highlighter & virtualized view state
+    dc_scheduler: DataCodeScheduler,
+    dc_cache: HashMap<TabId, Arc<DataCodeLoadResult>>,
+    dc_cache_order: Vec<TabId>,
+    dc_highlighter: SyntaxHighlighter,
+    dc_highlights: HashMap<usize, Vec<(SyntaxTokenKind, String)>>,
+    dc_md_highlights: HashMap<(usize, usize), Vec<(SyntaxTokenKind, String)>>,
+    dc_flat_tree: Vec<FlatTreeRow>,
+    dc_table_indices: Vec<usize>,
+    dc_sqlite_offset: usize,
+    dc_scroll_y: f32,
+    dc_viewport_h: f32,
+
     // UI toggles
     fullscreen_canvas: bool,
     inspector_open: bool,
@@ -341,6 +367,18 @@ impl ViewerApp {
             doc_banner_dismissed: false,
             doc_collapsed_outline: HashSet::new(),
             doc_expanded_slide_notes: HashSet::new(),
+
+            dc_scheduler: DataCodeScheduler::new(),
+            dc_cache: HashMap::new(),
+            dc_cache_order: Vec::new(),
+            dc_highlighter: SyntaxHighlighter::new(),
+            dc_highlights: HashMap::new(),
+            dc_md_highlights: HashMap::new(),
+            dc_flat_tree: Vec::new(),
+            dc_table_indices: Vec::new(),
+            dc_sqlite_offset: 0,
+            dc_scroll_y: 0.0,
+            dc_viewport_h: 720.0,
 
             fullscreen_canvas: false,
             inspector_open: false,
@@ -534,6 +572,8 @@ impl ViewerApp {
             self.activate_audio_tab(id);
         } else if self.tabs[idx].is_document() {
             self.activate_document_tab(id);
+        } else if self.tabs[idx].is_data_code() {
+            self.activate_data_code_tab(id);
         } else {
             self.schedule_active_window();
         }
@@ -743,6 +783,230 @@ impl ViewerApp {
         let dstate = self.tabs[idx].meta.document_state_mut();
         f(dstate);
         Some(id)
+    }
+
+    fn with_active_data_code_mut(&mut self, f: impl FnOnce(&mut DataCodeTabState)) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_data_code() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let dstate = self.tabs[idx].meta.data_code_state_mut();
+        f(dstate);
+        Some(id)
+    }
+
+    fn store_dc_cache(&mut self, id: TabId, payload: Arc<DataCodeLoadResult>) {
+        self.dc_cache_order.retain(|&tid| tid != id);
+        self.dc_cache_order.push(id);
+        self.dc_cache.insert(id, payload);
+        while self.dc_cache_order.len() > 6 {
+            let victim = self.dc_cache_order.remove(0);
+            if Some(victim) != self.active_tab {
+                self.dc_cache.remove(&victim);
+            } else {
+                self.dc_cache_order.push(victim);
+                break;
+            }
+        }
+    }
+
+    fn activate_data_code_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_data_code() {
+            return;
+        }
+        self.dc_scroll_y = 0.0;
+        self.dc_sqlite_offset = 0;
+        self.dc_highlights.clear();
+        self.dc_md_highlights.clear();
+        self.dc_flat_tree.clear();
+        self.dc_table_indices.clear();
+
+        if self.dc_cache.contains_key(&id) {
+            self.refresh_dc_derived_state(id);
+        } else {
+            let path = self.tabs[idx].meta.path.clone();
+            let fmt = self.tabs[idx]
+                .meta
+                .data_code_format
+                .unwrap_or(DataCodeFormat::PlainText);
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.data_code_loading = true;
+                entry.error = None;
+            }
+            self.dc_scheduler.schedule_load(id, path, fmt);
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn refresh_dc_derived_state(&mut self, id: TabId) {
+        let Some(data) = self.dc_cache.get(&id).cloned() else {
+            self.dc_flat_tree.clear();
+            self.dc_table_indices.clear();
+            self.dc_highlights.clear();
+            return;
+        };
+        let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) else {
+            return;
+        };
+        let Some(ds) = entry.meta.data_code_state() else {
+            return;
+        };
+
+        if let Some(tree) = data.tree.as_ref() {
+            self.dc_flat_tree = flatten_visible_tree(tree, &ds.expanded_tree_paths);
+        } else {
+            self.dc_flat_tree.clear();
+        }
+
+        if !data.sheets.is_empty() {
+            let sheet = resolve_active_sheet(&data, ds.selected_sheet_or_table.as_deref());
+            if data.format.is_sqlite() {
+                self.dc_table_indices = (0..sheet.rows.len()).collect();
+            } else {
+                let mut indices = sort_table_indices(
+                    sheet,
+                    ds.sort_col.unwrap_or(0),
+                    ds.sort_dir,
+                );
+                if !ds.filter_query.trim().is_empty() {
+                    let allowed: HashSet<usize> =
+                        filter_table_indices(sheet, &ds.filter_query)
+                            .into_iter()
+                            .collect();
+                    indices.retain(|i| allowed.contains(i));
+                }
+                self.dc_table_indices = indices;
+            }
+        } else {
+            self.dc_table_indices.clear();
+        }
+
+        self.refresh_dc_visible_highlights(id);
+    }
+
+    fn refresh_dc_visible_highlights(&mut self, id: TabId) {
+        let Some(data) = self.dc_cache.get(&id) else {
+            self.dc_highlights.clear();
+            self.dc_md_highlights.clear();
+            return;
+        };
+        let Some(ds) = self
+            .tabs
+            .iter()
+            .find(|t| t.meta.id == id)
+            .and_then(|t| t.meta.data_code_state())
+        else {
+            return;
+        };
+
+        // Highlight Markdown fenced code blocks lazily (capped cleanly at 200 lines/block, 600 total)
+        if ds.view_mode == DataCodeViewMode::Primary && data.format.is_markdown() {
+            if self.dc_md_highlights.is_empty() {
+                if let Some(md) = data.markdown.as_ref() {
+                    let mut total_hl = 0usize;
+                    for (b_idx, block) in md.blocks.iter().enumerate() {
+                        if total_hl >= 600 {
+                            break;
+                        }
+                        if let viewer_core::MdBlock::CodeBlock { lang, code } = block {
+                            let fmt = resolve_md_code_format(lang.as_deref());
+                            if fmt == DataCodeFormat::PlainText {
+                                continue;
+                            }
+                            let doc_key = format!("dc_md_{}_{}_{:?}", id.0, b_idx, fmt);
+                            for (l_idx, line) in code.lines().enumerate().take(200) {
+                                if total_hl >= 600 {
+                                    break;
+                                }
+                                let tokens = self
+                                    .dc_highlighter
+                                    .highlight_line(&doc_key, fmt, l_idx, line);
+                                self.dc_md_highlights.insert((b_idx, l_idx), tokens);
+                                total_hl += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let should_highlight = ds.view_mode == DataCodeViewMode::Raw
+            || (ds.view_mode == DataCodeViewMode::Schema && data.format.is_sqlite())
+            || (ds.view_mode == DataCodeViewMode::Primary
+                && !data.format.is_markdown()
+                && data.format != DataCodeFormat::Rtf
+                && !(data.format.is_tree_format() && data.tree.is_some())
+                && !(data.format.is_tabular() && !data.sheets.is_empty()));
+        if !should_highlight || data.line_starts.is_empty() {
+            return;
+        }
+
+        let hl_format = if ds.view_mode == DataCodeViewMode::Schema && data.format.is_sqlite() {
+            DataCodeFormat::Code(viewer_core::CodeLang::Sql)
+        } else {
+            data.format
+        };
+
+        let line_h = data_code_line_height(ds.font_scale);
+        let vp_h = self.dc_viewport_h.max(self.canvas_viewport_size().1);
+        let (start, end) =
+            visible_fixed_row_range(data.line_starts.len(), line_h, self.dc_scroll_y, vp_h, 10);
+        let doc_key = format!("dc_{}_{:?}", id.0, hl_format);
+
+        for line_idx in start..end {
+            if !self.dc_highlights.contains_key(&line_idx) {
+                let raw = line_slice(&data.text, &data.line_starts, line_idx);
+                let tokens = self
+                    .dc_highlighter
+                    .highlight_line(&doc_key, hl_format, line_idx, raw);
+                self.dc_highlights.insert(line_idx, tokens);
+            }
+        }
+        // Keep active rendered highlight map bounded strictly to nearby lines
+        if self.dc_highlights.len() > 512 {
+            self.dc_highlights
+                .retain(|&idx, _| idx >= start.saturating_sub(128) && idx <= end.saturating_add(128));
+        }
+    }
+
+    fn handle_global_find(&mut self) -> Task<Message> {
+        let Some(entry) = self.active_entry() else {
+            return Task::none();
+        };
+        if entry.is_new_tab {
+            return Task::none();
+        }
+        let target = resolve_global_find_target(entry.meta.container_kind);
+        self.inspector_open = true;
+        self.sync_video_host_layout();
+        match target {
+            GlobalFindTarget::ImageMetadata => text_input::focus(image_metadata_search_input_id()),
+            GlobalFindTarget::VideoChapters => {
+                self.video_drawer_tab = VideoDrawerTab::Chapters;
+                text_input::focus(jump_to_time_input_id())
+            }
+            GlobalFindTarget::AudioTags => {
+                self.audio_drawer_tab = AudioDrawerTab::InfoTags;
+                text_input::focus(audio_tag_search_input_id())
+            }
+            GlobalFindTarget::DocumentSearch => {
+                let _ = self.with_active_document_mut(|d| {
+                    d.drawer_tab = DocumentDrawerTab::SearchInfo;
+                });
+                text_input::focus(doc_search_input_id())
+            }
+            GlobalFindTarget::DataCodeSearch => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.drawer_tab = DataCodeDrawerTab::Search;
+                });
+                text_input::focus(data_code_search_input_id())
+            }
+        }
     }
 
     fn active_doc_effective_zoom(&self, dstate: &DocumentTabState) -> f32 {
@@ -1323,6 +1587,15 @@ impl ViewerApp {
             self.doc_visible_range = (0, 0);
             self.doc_scroll_y = 0.0;
         }
+        self.dc_cache.remove(&id);
+        self.dc_cache_order.retain(|&tid| tid != id);
+        if self.active_tab == Some(id) {
+            self.dc_highlights.clear();
+            self.dc_md_highlights.clear();
+            self.dc_flat_tree.clear();
+            self.dc_table_indices.clear();
+            self.dc_highlighter.clear_cache();
+        }
         if self.active_decoded.as_ref().is_some_and(|(tid, _)| *tid == id) {
             self.active_decoded = None;
         }
@@ -1796,6 +2069,7 @@ impl ViewerApp {
                     .add_filter("Supported Media", &all_media)
                     .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
                     .add_filter("Documents", DOCUMENT_EXTENSIONS)
+                    .add_filter("Data, Spreadsheets & Code", DATA_CODE_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
                     .add_filter("Audio", AUDIO_EXTENSIONS)
                     .add_filter("All Files", &["*"])
@@ -3328,24 +3602,646 @@ impl ViewerApp {
             Message::DismissDocBanner => {
                 self.doc_banner_dismissed = true;
             }
+            Message::GlobalFind => {
+                return self.handle_global_find();
+            }
+            Message::DataCodeSetViewMode(mode) => {
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.view_mode = mode;
+                }) {
+                    self.dc_scroll_y = 0.0;
+                    self.dc_highlights.clear();
+                    self.dc_md_highlights.clear();
+                    self.refresh_dc_derived_state(id);
+                }
+            }
+            Message::DataCodeToggleWrap => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.wrap_lines = !d.wrap_lines;
+                });
+            }
+            Message::DataCodeFontScaleStep(delta) => {
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.set_font_scale(d.font_scale + delta);
+                }) {
+                    self.refresh_dc_visible_highlights(id);
+                }
+            }
+            Message::DataCodeFormatPretty => {
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                if let Some(data) = self.dc_cache.get(&id).cloned() {
+                    match pretty_format_json_or_xml(data.format, &data.text) {
+                        Ok(formatted) => {
+                            let mut updated = (*data).clone();
+                            updated.line_starts = viewer_core::build_line_starts(&formatted);
+                            updated.text = formatted;
+                            updated.metadata.line_count = updated.line_starts.len();
+                            self.store_dc_cache(id, Arc::new(updated));
+                            self.dc_highlights.clear();
+                            self.refresh_dc_visible_highlights(id);
+                            self.show_toast(self.i18n.t("dc_formatted_toast").to_string());
+                        }
+                        Err(_) => {
+                            self.show_toast(self.i18n.t("dc_format_error_toast").to_string());
+                        }
+                    }
+                }
+            }
+            Message::DataCodeCopyAll => {
+                if let Some(id) = self.active_tab {
+                    if let Some(txt) = self.dc_cache.get(&id).map(|d| d.text.clone()) {
+                        self.copy_text_to_clipboard(txt);
+                    }
+                }
+            }
+            Message::DataCodeCopyPretty => {
+                if let Some(id) = self.active_tab {
+                    if let Some(data) = self.dc_cache.get(&id) {
+                        let txt = pretty_format_json_or_xml(data.format, &data.text)
+                            .unwrap_or_else(|_| data.text.clone());
+                        self.copy_text_to_clipboard(txt);
+                    }
+                }
+            }
+            Message::DataCodeOpenSheetMenu => {
+                if let (Some(parent), Some(id)) = (self.parent_hwnd, self.active_tab) {
+                    let names: Vec<String> = self
+                        .dc_cache
+                        .get(&id)
+                        .map(|d| {
+                            if d.format.is_sqlite() {
+                                d.sqlite_info
+                                    .as_ref()
+                                    .map(|s| s.tables.iter().map(|t| t.name.clone()).collect())
+                                    .unwrap_or_default()
+                            } else {
+                                d.sheets.iter().map(|s| s.name.clone()).collect()
+                            }
+                        })
+                        .unwrap_or_default();
+                    let active_name = self
+                        .active_entry()
+                        .and_then(|e| e.meta.data_code_state())
+                        .and_then(|d| d.selected_sheet_or_table.clone())
+                        .or_else(|| names.first().cloned());
+                    if let Some(chosen) = show_data_sheet_menu(
+                        parent,
+                        &names,
+                        active_name.as_deref(),
+                        self.theme,
+                    ) {
+                        return self.update(Message::DataCodeSelectSheet(chosen));
+                    }
+                }
+            }
+            Message::DataCodeSelectSheet(name) => {
+                let mut sqlite_req: Option<(TabId, PathBuf, String)> = None;
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.selected_sheet_or_table = Some(name.clone());
+                    d.selected_cell = None;
+                    d.sort_col = None;
+                    d.sort_dir = SortDir::None;
+                }) {
+                    self.dc_sqlite_offset = 0;
+                    self.dc_scroll_y = 0.0;
+                    if let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) {
+                        if self.dc_cache.get(&id).is_some_and(|d| d.format.is_sqlite()) {
+                            sqlite_req = Some((id, entry.meta.path.clone(), name.clone()));
+                        }
+                    }
+                    if let Some((tid, path, tbl)) = sqlite_req {
+                        self.dc_scheduler.schedule_sqlite_window(
+                            tid,
+                            path,
+                            tbl,
+                            0,
+                            DEFAULT_SQLITE_WINDOW_LIMIT,
+                            None,
+                            None,
+                            SortDir::None,
+                        );
+                    } else {
+                        self.refresh_dc_derived_state(id);
+                    }
+                }
+            }
+            Message::DataCodeFilterChanged(q) => {
+                let mut sqlite_req: Option<(TabId, PathBuf, String, Option<usize>, SortDir)> = None;
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.filter_query = q.clone();
+                    d.selected_cell = None;
+                }) {
+                    self.dc_sqlite_offset = 0;
+                    self.dc_scroll_y = 0.0;
+                    if let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) {
+                        if self.dc_cache.get(&id).is_some_and(|d| d.format.is_sqlite()) {
+                            let tbl = entry
+                                .meta
+                                .data_code_state()
+                                .and_then(|d| d.selected_sheet_or_table.clone())
+                                .or_else(|| {
+                                    self.dc_cache
+                                        .get(&id)
+                                        .and_then(|d| d.outline.first().map(|o| o.title.clone()))
+                                });
+                            if let (Some(tbl_name), Some(ds)) = (tbl, entry.meta.data_code_state())
+                            {
+                                sqlite_req = Some((
+                                    id,
+                                    entry.meta.path.clone(),
+                                    tbl_name,
+                                    ds.sort_col,
+                                    ds.sort_dir,
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((tid, path, tbl, sc, sd)) = sqlite_req {
+                        let filt = (!q.trim().is_empty()).then_some(q);
+                        self.dc_scheduler.schedule_sqlite_window(
+                            tid,
+                            path,
+                            tbl,
+                            0,
+                            DEFAULT_SQLITE_WINDOW_LIMIT,
+                            filt,
+                            sc,
+                            sd,
+                        );
+                    } else {
+                        self.refresh_dc_derived_state(id);
+                    }
+                }
+            }
+            Message::DataCodeSortColumn(col) => {
+                struct SqliteWindowReq {
+                    tab_id: TabId,
+                    path: PathBuf,
+                    table: String,
+                    filter: Option<String>,
+                    sort_col: Option<usize>,
+                    sort_dir: SortDir,
+                }
+                let mut sqlite_req: Option<SqliteWindowReq> = None;
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.toggle_sort(col);
+                }) {
+                    self.dc_sqlite_offset = 0;
+                    if let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) {
+                        if self.dc_cache.get(&id).is_some_and(|d| d.format.is_sqlite()) {
+                            let tbl = entry
+                                .meta
+                                .data_code_state()
+                                .and_then(|d| d.selected_sheet_or_table.clone())
+                                .or_else(|| {
+                                    self.dc_cache
+                                        .get(&id)
+                                        .and_then(|d| d.outline.first().map(|o| o.title.clone()))
+                                });
+                            if let (Some(tbl_name), Some(ds)) = (tbl, entry.meta.data_code_state())
+                            {
+                                let filt = (!ds.filter_query.trim().is_empty())
+                                    .then(|| ds.filter_query.clone());
+                                sqlite_req = Some(SqliteWindowReq {
+                                    tab_id: id,
+                                    path: entry.meta.path.clone(),
+                                    table: tbl_name,
+                                    filter: filt,
+                                    sort_col: ds.sort_col,
+                                    sort_dir: ds.sort_dir,
+                                });
+                            }
+                        }
+                    }
+                    if let Some(req) = sqlite_req {
+                        self.dc_scheduler.schedule_sqlite_window(
+                            req.tab_id,
+                            req.path,
+                            req.table,
+                            0,
+                            DEFAULT_SQLITE_WINDOW_LIMIT,
+                            req.filter,
+                            req.sort_col,
+                            req.sort_dir,
+                        );
+                    } else {
+                        self.refresh_dc_derived_state(id);
+                    }
+                }
+            }
+            Message::DataCodeSelectCell(cell) => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.selected_cell = cell;
+                });
+            }
+            Message::DataCodeCopyCell => {
+                let val = self.active_tab.and_then(|id| {
+                    let data = self.dc_cache.get(&id)?;
+                    let ds = self.active_entry()?.meta.data_code_state()?;
+                    let (r, c) = ds.selected_cell?;
+                    let sh = resolve_active_sheet(data, ds.selected_sheet_or_table.as_deref());
+                    sh.rows.get(r)?.get(c).cloned()
+                });
+                if let Some(txt) = val {
+                    self.copy_text_to_clipboard(txt);
+                }
+            }
+            Message::DataCodeCopyRow => {
+                let csv_line = self.active_tab.and_then(|id| {
+                    let data = self.dc_cache.get(&id)?;
+                    let ds = self.active_entry()?.meta.data_code_state()?;
+                    let (r, _) = ds.selected_cell?;
+                    let sh = resolve_active_sheet(data, ds.selected_sheet_or_table.as_deref());
+                    let row_cells = sh.rows.get(r)?;
+                    Some(format_row_csv(row_cells))
+                });
+                if let Some(txt) = csv_line {
+                    self.copy_text_to_clipboard(txt);
+                }
+            }
+            Message::DataCodeExpandAll => {
+                if let Some(id) = self.active_tab {
+                    let all_paths = self
+                        .dc_cache
+                        .get(&id)
+                        .and_then(|d| d.tree.as_ref())
+                        .map(collect_all_expandable_paths)
+                        .unwrap_or_default();
+                    let _ = self.with_active_data_code_mut(|d| {
+                        d.expanded_tree_paths = all_paths;
+                        d.expanded_tree_paths.insert("$".to_string());
+                    });
+                    self.refresh_dc_derived_state(id);
+                }
+            }
+            Message::DataCodeCollapseAll => {
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    d.expanded_tree_paths.clear();
+                    d.expanded_tree_paths.insert("$".to_string());
+                }) {
+                    self.dc_scroll_y = 0.0;
+                    self.refresh_dc_derived_state(id);
+                }
+            }
+            Message::DataCodeToggleTreePath(path) => {
+                if let Some(id) = self.with_active_data_code_mut(|d| {
+                    if !d.expanded_tree_paths.remove(&path) {
+                        d.expanded_tree_paths.insert(path);
+                    }
+                }) {
+                    self.refresh_dc_derived_state(id);
+                }
+            }
+            Message::DataCodeScrolled(scroll_y, viewport_h) => {
+                self.dc_scroll_y = scroll_y.max(0.0);
+                if viewport_h.is_finite() && viewport_h > 32.0 {
+                    self.dc_viewport_h = viewport_h;
+                }
+                if let Some(id) = self.active_tab {
+                    if self.active_entry().is_some_and(TabEntry::is_data_code) {
+                        self.refresh_dc_visible_highlights(id);
+                    }
+                }
+            }
+            Message::DataCodeGoToLineChanged(s) => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.go_to_line_input = s;
+                });
+            }
+            Message::DataCodeGoToLineSubmit => {
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                let parsed = self
+                    .active_entry()
+                    .and_then(|e| e.meta.data_code_state())
+                    .and_then(|d| d.go_to_line_input.trim().parse::<usize>().ok());
+                if let Some(one_based) = parsed.filter(|&n| n >= 1) {
+                    let target_line = one_based - 1;
+                    let line_h = self
+                        .active_entry()
+                        .and_then(|e| e.meta.data_code_state())
+                        .map(|d| data_code_line_height(d.font_scale))
+                        .unwrap_or(20.0);
+                    let y = (target_line as f32) * line_h;
+                    self.dc_scroll_y = y;
+                    self.refresh_dc_visible_highlights(id);
+                    return scrollable::scroll_to(
+                        data_code_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y },
+                    );
+                }
+            }
+            Message::DataCodeFocusGoToLine => {
+                if self.active_entry().is_some_and(TabEntry::is_data_code) {
+                    return text_input::focus(data_code_goto_line_input_id());
+                }
+            }
+            Message::DataCodeSelectDrawerTab(tab) => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.drawer_tab = tab;
+                });
+            }
+            Message::DataCodeSearchQueryChanged(q) => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    if d.search_query != q {
+                        d.search_query = q;
+                        d.search_hits.clear();
+                        d.active_hit = 0;
+                    }
+                });
+            }
+            Message::DataCodeToggleCaseSensitive => {
+                let _ = self.with_active_data_code_mut(|d| {
+                    d.case_sensitive = !d.case_sensitive;
+                    d.search_hits.clear();
+                    d.active_hit = 0;
+                });
+            }
+            Message::DataCodeSearchCancel => {
+                let _ = self.dc_scheduler.cancel_search();
+                if let Some(entry) = self.active_entry_mut() {
+                    entry.data_code_searching = false;
+                }
+            }
+            Message::DataCodeSearchSubmit => {
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                let has_existing_hits = self.active_entry().is_some_and(|e| {
+                    e.is_data_code()
+                        && !e.data_code_searching
+                        && e.meta.data_code_state().is_some_and(|d| {
+                            !d.search_hits.is_empty() && !d.search_query.trim().is_empty()
+                        })
+                });
+                if has_existing_hits {
+                    if self.modifiers.shift() {
+                        return self.update(Message::DataCodeSearchPrevHit);
+                    }
+                    return self.update(Message::DataCodeSearchNextHit);
+                }
+                let Some(data) = self.dc_cache.get(&id).cloned() else {
+                    return Task::none();
+                };
+                let (query, case_sens, view_mode, active_sheet_name) = {
+                    let Some(ds) = self.active_entry().and_then(|e| e.meta.data_code_state())
+                    else {
+                        return Task::none();
+                    };
+                    (
+                        ds.search_query.clone(),
+                        ds.case_sensitive,
+                        ds.view_mode,
+                        ds.selected_sheet_or_table.clone(),
+                    )
+                };
+                if query.trim().is_empty() {
+                    return Task::none();
+                }
+
+                // Inline search for Markdown / Tree / Table; background rayon search for large text/code
+                if view_mode == DataCodeViewMode::Primary && data.format.is_markdown() {
+                    if let Some(md) = data.markdown.as_ref() {
+                        let hits = search_markdown(md, &query, case_sens);
+                        let _ = self.with_active_data_code_mut(|d| {
+                            d.search_hits = hits;
+                            d.active_hit = 0;
+                        });
+                    }
+                } else if view_mode == DataCodeViewMode::Primary
+                    && data.format.is_tree_format()
+                    && data.tree.is_some()
+                {
+                    if let Some(tree) = data.tree.as_ref() {
+                        let hits = search_tree_nodes(tree, &query, case_sens);
+                        let _ = self.with_active_data_code_mut(|d| {
+                            d.search_hits = hits;
+                            d.active_hit = 0;
+                        });
+                    }
+                } else if view_mode == DataCodeViewMode::Primary
+                    && data.format.is_tabular()
+                    && !data.sheets.is_empty()
+                {
+                    let sheet = resolve_active_sheet(&data, active_sheet_name.as_deref());
+                    let needle = if case_sens {
+                        query.clone()
+                    } else {
+                        query.to_lowercase()
+                    };
+                    let mut hits = Vec::new();
+                    for (r_i, row_cells) in sheet.rows.iter().enumerate() {
+                        for (c_i, cell) in row_cells.iter().enumerate() {
+                            let hay = if case_sens {
+                                cell.clone()
+                            } else {
+                                cell.to_lowercase()
+                            };
+                            if hay.contains(&needle) {
+                                hits.push(viewer_core::DataSearchHit {
+                                    line_index: None,
+                                    row_index: Some(r_i),
+                                    col_index: Some(c_i),
+                                    char_offset: 0,
+                                    snippet: cell.chars().take(80).collect(),
+                                });
+                                if hits.len() >= 1000 {
+                                    break;
+                                }
+                            }
+                        }
+                        if hits.len() >= 1000 {
+                            break;
+                        }
+                    }
+                    let has_hit = !hits.is_empty();
+                    let _ = self.with_active_data_code_mut(|d| {
+                        d.search_hits = hits;
+                        d.active_hit = 0;
+                    });
+                    if has_hit {
+                        return self.update(Message::DataCodeSearchJumpHit(0));
+                    }
+                } else {
+                    if let Some(entry) = self.active_entry_mut() {
+                        entry.data_code_searching = true;
+                        let ds = entry.meta.data_code_state_mut();
+                        ds.search_hits.clear();
+                        ds.active_hit = 0;
+                    }
+                    self.dc_scheduler.schedule_text_search(
+                        id,
+                        Arc::new(data.text.clone()),
+                        Arc::new(data.line_starts.clone()),
+                        query,
+                        case_sens,
+                    );
+                }
+            }
+            Message::DataCodeSearchNextHit => {
+                let target = self.active_entry().and_then(|e| {
+                    let ds = e.meta.data_code_state()?;
+                    (!ds.search_hits.is_empty()).then(|| (ds.active_hit + 1) % ds.search_hits.len())
+                });
+                if let Some(idx) = target {
+                    return self.update(Message::DataCodeSearchJumpHit(idx));
+                }
+            }
+            Message::DataCodeSearchPrevHit => {
+                let target = self.active_entry().and_then(|e| {
+                    let ds = e.meta.data_code_state()?;
+                    let len = ds.search_hits.len();
+                    (len > 0).then(|| (ds.active_hit + len - 1) % len)
+                });
+                if let Some(idx) = target {
+                    return self.update(Message::DataCodeSearchJumpHit(idx));
+                }
+            }
+            Message::DataCodeSearchJumpHit(hit_idx) => {
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                let mut scroll_target: Option<f32> = None;
+                let mut hit_row_idx: Option<usize> = None;
+                if let Some(ds) = self.active_entry_mut().map(|e| e.meta.data_code_state_mut()) {
+                    if let Some(hit) = ds.search_hits.get(hit_idx) {
+                        ds.active_hit = hit_idx;
+                        if let (Some(ri), Some(ci)) = (hit.row_index, hit.col_index) {
+                            hit_row_idx = Some(ri);
+                            ds.selected_cell = Some((ri, ci));
+                        } else if let Some(li) = hit.line_index {
+                            let row_h = if ds.view_mode == DataCodeViewMode::Primary
+                                && ds.format.is_tree_format()
+                            {
+                                DC_TREE_ROW_HEIGHT
+                            } else {
+                                data_code_line_height(ds.font_scale)
+                            };
+                            scroll_target = Some((li as f32) * row_h);
+                        }
+                    }
+                }
+                if let Some(ri) = hit_row_idx {
+                    let pos = self
+                        .dc_table_indices
+                        .iter()
+                        .position(|&r| r == ri)
+                        .unwrap_or(0);
+                    scroll_target = Some((pos as f32) * DC_TABLE_ROW_HEIGHT);
+                }
+                if let Some(y) = scroll_target {
+                    self.dc_scroll_y = y;
+                    self.refresh_dc_visible_highlights(id);
+                    return scrollable::scroll_to(
+                        data_code_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y },
+                    );
+                }
+            }
+            Message::DataCodeOutlineJump {
+                line_index,
+                sheet_or_table,
+                tree_path,
+            } => {
+                if let Some(sheet) = sheet_or_table {
+                    return self.update(Message::DataCodeSelectSheet(sheet));
+                }
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                if let Some(path) = tree_path {
+                    if let Some(pos) = self.dc_flat_tree.iter().position(|r| r.path == path) {
+                        let y = (pos as f32) * DC_TREE_ROW_HEIGHT;
+                        self.dc_scroll_y = y;
+                        return scrollable::scroll_to(
+                            data_code_scroll_id(id),
+                            scrollable::AbsoluteOffset { x: 0.0, y },
+                        );
+                    }
+                }
+                if let Some(li) = line_index {
+                    let line_h = self
+                        .active_entry()
+                        .and_then(|e| e.meta.data_code_state())
+                        .map(|d| data_code_line_height(d.font_scale))
+                        .unwrap_or(20.0);
+                    let y = (li as f32) * line_h;
+                    self.dc_scroll_y = y;
+                    self.refresh_dc_visible_highlights(id);
+                    return scrollable::scroll_to(
+                        data_code_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y },
+                    );
+                }
+            }
+            Message::DataCodeSqlitePage(delta) => {
+                let Some(id) = self.active_tab else {
+                    return Task::none();
+                };
+                let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) else {
+                    return Task::none();
+                };
+                let Some(data) = self.dc_cache.get(&id) else {
+                    return Task::none();
+                };
+                let Some(ds) = entry.meta.data_code_state() else {
+                    return Task::none();
+                };
+                if !data.format.is_sqlite() || data.sheets.is_empty() {
+                    return Task::none();
+                }
+                let sheet = resolve_active_sheet(data, ds.selected_sheet_or_table.as_deref());
+                let max_offset = sheet.total_rows.saturating_sub(1);
+                let step = DEFAULT_SQLITE_WINDOW_LIMIT as isize;
+                let next_off = (self.dc_sqlite_offset as isize + delta * step)
+                    .clamp(0, max_offset as isize) as usize;
+                let tbl = sheet.name.clone();
+                let filt = (!ds.filter_query.trim().is_empty()).then(|| ds.filter_query.clone());
+                self.dc_sqlite_offset = next_off;
+                self.dc_scroll_y = 0.0;
+                self.dc_scheduler.schedule_sqlite_window(
+                    id,
+                    entry.meta.path.clone(),
+                    tbl,
+                    next_off,
+                    DEFAULT_SQLITE_WINDOW_LIMIT,
+                    filt,
+                    ds.sort_col,
+                    ds.sort_dir,
+                );
+            }
             Message::ModifiersChanged(mods) => {
                 self.modifiers = mods;
             }
             Message::GlobalWheelScrolled(dy) => {
-                if self.modifiers.command() && self.active_entry().is_some_and(TabEntry::is_document)
-                {
-                    let is_office = self
-                        .active_entry()
-                        .and_then(|e| e.meta.document_state())
-                        .is_some_and(|d| d.format.is_office());
-                    if is_office {
-                        return self.update(Message::DocFontScaleStep(if dy > 0.0 {
+                if self.modifiers.command() {
+                    if self.active_entry().is_some_and(TabEntry::is_document) {
+                        let is_office = self
+                            .active_entry()
+                            .and_then(|e| e.meta.document_state())
+                            .is_some_and(|d| d.format.is_office());
+                        if is_office {
+                            return self.update(Message::DocFontScaleStep(if dy > 0.0 {
+                                0.1
+                            } else {
+                                -0.1
+                            }));
+                        }
+                        return self.update(Message::DocZoomStep(if dy > 0.0 {
+                            0.15
+                        } else {
+                            -0.15
+                        }));
+                    } else if self.active_entry().is_some_and(TabEntry::is_data_code) {
+                        return self.update(Message::DataCodeFontScaleStep(if dy > 0.0 {
                             0.1
                         } else {
                             -0.1
                         }));
                     }
-                    return self.update(Message::DocZoomStep(if dy > 0.0 { 0.15 } else { -0.15 }));
                 }
             }
 
@@ -3728,6 +4624,111 @@ impl ViewerApp {
                     focus_task = Some(Task::batch(tick_tasks));
                 }
 
+                // 4d. Drain background DataCodeScheduler events
+                let dc_events = self.dc_scheduler.drain_events();
+                let mut dc_scroll_task: Option<Task<Message>> = None;
+                for ev in dc_events {
+                    match ev {
+                        DataCodeEvent::Loaded { tab_id, result, .. } => match result {
+                            Ok(payload) => {
+                                let is_active = Some(tab_id) == self.active_tab;
+                                let first_sheet = payload.outline.first().and_then(|o| {
+                                    o.sheet_or_table.clone()
+                                });
+                                let parse_note = payload.parse_note.clone();
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.data_code_loading = false;
+                                    entry.data_code_loaded = true;
+                                    entry.data_code_parse_note = parse_note;
+                                    entry.error = None;
+                                    let ds = entry.meta.data_code_state_mut();
+                                    if ds.selected_sheet_or_table.is_none() {
+                                        ds.selected_sheet_or_table = first_sheet;
+                                    }
+                                    if let Some(ref tree) = payload.tree {
+                                        let initial = viewer_core::collect_paths_to_depth(tree, 1);
+                                        ds.expanded_tree_paths.extend(initial);
+                                    }
+                                }
+                                self.store_dc_cache(tab_id, Arc::from(*payload));
+                                if is_active {
+                                    self.dc_highlights.clear();
+                                    self.dc_md_highlights.clear();
+                                    self.refresh_dc_derived_state(tab_id);
+                                }
+                            }
+                            Err(err) => {
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.data_code_loading = false;
+                                    entry.error = Some(err.to_string());
+                                }
+                            }
+                        },
+                        DataCodeEvent::SqliteWindowLoaded {
+                            tab_id,
+                            table_name,
+                            result,
+                            ..
+                        } => {
+                            if let Ok(sheet) = result {
+                                if let Some(existing) = self.dc_cache.get(&tab_id).cloned() {
+                                    let mut updated = (*existing).clone();
+                                    if let Some(slot) = updated
+                                        .sheets
+                                        .iter_mut()
+                                        .find(|s| s.name == table_name)
+                                    {
+                                        *slot = sheet.clone();
+                                    } else {
+                                        updated.sheets.push(sheet.clone());
+                                    }
+                                    updated.metadata.row_count = Some(sheet.total_rows);
+                                    updated.metadata.col_count = Some(sheet.headers.len());
+                                    self.store_dc_cache(tab_id, Arc::new(updated));
+                                    if Some(tab_id) == self.active_tab {
+                                        self.refresh_dc_derived_state(tab_id);
+                                    }
+                                }
+                            }
+                        }
+                        DataCodeEvent::SearchCompleted {
+                            tab_id,
+                            query,
+                            result,
+                            ..
+                        } => {
+                            let mut has_hit = false;
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                            {
+                                entry.data_code_searching = false;
+                                if let Ok(hits) = result {
+                                    let ds = entry.meta.data_code_state_mut();
+                                    if ds.search_query == query {
+                                        has_hit = !hits.is_empty();
+                                        ds.search_hits = hits;
+                                        ds.active_hit = 0;
+                                    }
+                                }
+                            }
+                            if Some(tab_id) == self.active_tab && has_hit {
+                                dc_scroll_task =
+                                    Some(self.update(Message::DataCodeSearchJumpHit(0)));
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = dc_scroll_task {
+                    focus_task = match focus_task.take() {
+                        Some(prev) => Some(Task::batch([prev, t])),
+                        None => Some(t),
+                    };
+                }
+
                 // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~80ms)
                 let host_events: Vec<VideoHostEvent> = self
                     .video_host_rx
@@ -3863,6 +4864,7 @@ impl ViewerApp {
         let is_video = self.active_entry().is_some_and(TabEntry::is_video);
         let is_audio = self.active_entry().is_some_and(TabEntry::is_audio);
         let is_doc = self.active_entry().is_some_and(TabEntry::is_document);
+        let is_dc = self.active_entry().is_some_and(TabEntry::is_data_code);
         let doc_rtl = self
             .active_entry()
             .and_then(|e| e.meta.document_state())
@@ -3903,7 +4905,7 @@ impl ViewerApp {
                     return self.update(Message::DocGotoPage(last));
                 }
             }
-            Key::Named(Named::Space) if !is_doc => {
+            Key::Named(Named::Space) if !is_doc && !is_dc => {
                 if is_video {
                     return self.update(Message::VideoTogglePause);
                 } else if is_audio {
@@ -3914,7 +4916,7 @@ impl ViewerApp {
                     return self.update(Message::ToggleAnimationPlay);
                 }
             }
-            Key::Named(Named::ArrowLeft) => {
+            Key::Named(Named::ArrowLeft) if !is_dc => {
                 if is_doc {
                     return self.update(Message::DocStepPage(if doc_rtl { 1 } else { -1 }));
                 } else if is_video {
@@ -3924,7 +4926,7 @@ impl ViewerApp {
                 }
                 return self.update(Message::StepFrame(-1));
             }
-            Key::Named(Named::ArrowRight) => {
+            Key::Named(Named::ArrowRight) if !is_dc => {
                 if is_doc {
                     return self.update(Message::DocStepPage(if doc_rtl { -1 } else { 1 }));
                 } else if is_video {
@@ -3961,19 +4963,22 @@ impl ViewerApp {
                 "o" if ctrl => {
                     return self.update(Message::OpenFilesDialog);
                 }
-                "f" if ctrl && is_doc => {
-                    return self.update(Message::DocFocusSearch);
+                "f" if ctrl => {
+                    return self.update(Message::GlobalFind);
                 }
                 "g" if ctrl && is_doc => {
                     return self.update(Message::DocFocusPageInput);
                 }
-                "s" if ctrl && !is_audio && !is_doc => {
+                "g" if ctrl && is_dc => {
+                    return self.update(Message::DataCodeFocusGoToLine);
+                }
+                "s" if ctrl && !is_audio && !is_doc && !is_dc => {
                     if is_video {
                         return self.update(Message::VideoSnapshot);
                     }
                     return self.update(Message::SaveCopyAs);
                 }
-                "c" if ctrl && !is_video && !is_audio && !is_doc => {
+                "c" if ctrl && !is_video && !is_audio && !is_doc && !is_dc => {
                     return self.update(Message::CopyImageToClipboard);
                 }
                 "k" if ctrl => {
@@ -4015,13 +5020,13 @@ impl ViewerApp {
                 "h" if !ctrl && is_video => {
                     return self.update(Message::VideoAdjustSubDelay(50));
                 }
-                "r" if !ctrl && !is_video && !is_audio && !is_doc => {
+                "r" if !ctrl && !is_video && !is_audio && !is_doc && !is_dc => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" if !is_video && !is_audio && !is_doc => {
+                "0" if !is_video && !is_audio && !is_doc && !is_dc => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" if !is_video && !is_audio && !is_doc => {
+                "1" if !is_video && !is_audio && !is_doc && !is_dc => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -4050,10 +5055,22 @@ impl ViewerApp {
 
         let mut root_col: Vec<Element<'_, Message>> = vec![tab_bar];
 
-        // Context-sensitive bar (morphs between Image, Video, Audio, and Document modes; hidden in fullscreen)
+        // Context-sensitive bar (morphs between Image, Video, Audio, Document, and DataCode modes; hidden in fullscreen)
         if let Some(entry) = active_entry {
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                if entry.is_document() {
+                if entry.is_data_code() {
+                    if let Some(dstate) = entry.meta.data_code_state() {
+                        let loaded = self.dc_cache.get(&entry.meta.id).map(|a| a.as_ref());
+                        root_col.push(view_data_code_context_bar(
+                            dstate,
+                            loaded,
+                            self.inspector_open,
+                            self.ameba_ipc.is_some(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_document() {
                     if let Some(dstate) = entry.meta.document_state() {
                         let eff_zoom = self.active_doc_effective_zoom(dstate);
                         root_col.push(view_document_context_bar(
@@ -4125,6 +5142,81 @@ impl ViewerApp {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_data_code() => {
+                let dstate = entry.meta.data_code_state();
+                let loaded = self.dc_cache.get(&entry.meta.id).map(|a| a.as_ref());
+                let dc_surface: Element<'_, Message> = if let Some(ds) = dstate {
+                    view_data_code_canvas(
+                        entry,
+                        ds,
+                        loaded,
+                        &self.dc_highlights,
+                        &self.dc_md_highlights,
+                        &self.dc_flat_tree,
+                        &self.dc_table_indices,
+                        self.dc_sqlite_offset,
+                        self.dc_scroll_y,
+                        self.dc_viewport_h.max(self.canvas_viewport_size().1),
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(ds)) = (self.inspector_open, dstate) {
+                        main_row.push(view_data_code_drawer(
+                            entry,
+                            ds,
+                            loaded,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(dc_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(dc_surface);
+                    if let (true, Some(ds)) = (self.inspector_open, dstate) {
+                        main_row.push(view_data_code_drawer(
+                            entry,
+                            ds,
+                            loaded,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             }
             Some(entry) if entry.is_document() => {
                 let dstate = entry.meta.document_state();

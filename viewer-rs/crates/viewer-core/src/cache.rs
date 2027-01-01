@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioTabState;
 use crate::buffer::DecodedImage;
+use crate::data_code::DataCodeTabState;
 use crate::decoders::{decode_file, DecodeOptions};
 use crate::document::DocumentTabState;
 use crate::error::ViewerError;
 use crate::ops::TransformState;
-use crate::sniff::{AudioFormat, ContainerKind, DocumentFormat, ImageFormat, VideoFormat};
+use crate::sniff::{
+    AudioFormat, ContainerKind, DataCodeFormat, DocumentFormat, ImageFormat, VideoFormat,
+};
 use crate::video::VideoTabState;
 
 /// Default decoded-image LRU memory budget: 512 MiB.
@@ -66,6 +69,7 @@ pub struct TabMeta {
     pub video_format: Option<VideoFormat>,
     pub audio_format: Option<AudioFormat>,
     pub document_format: Option<DocumentFormat>,
+    pub data_code_format: Option<DataCodeFormat>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub channel: ChannelMode,
@@ -84,6 +88,8 @@ pub struct TabMeta {
     pub audio: Option<Box<AudioTabState>>,
     /// Boxed document state (only allocated for Document tabs — 8 bytes inline on `TabMeta`).
     pub document: Option<Box<DocumentTabState>>,
+    /// Boxed data/code state (only allocated for DataCode tabs — 8 bytes inline on `TabMeta`).
+    pub data_code: Option<Box<DataCodeTabState>>,
 }
 
 impl TabMeta {
@@ -102,6 +108,7 @@ impl TabMeta {
             video_format: None,
             audio_format: None,
             document_format: None,
+            data_code_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -117,6 +124,7 @@ impl TabMeta {
             video: None,
             audio: None,
             document: None,
+            data_code: None,
         }
     }
 
@@ -135,6 +143,7 @@ impl TabMeta {
             video_format: Some(video_format),
             audio_format: None,
             document_format: None,
+            data_code_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -150,6 +159,7 @@ impl TabMeta {
             video: Some(Box::new(VideoTabState::default())),
             audio: None,
             document: None,
+            data_code: None,
         }
     }
 
@@ -168,6 +178,7 @@ impl TabMeta {
             video_format: None,
             audio_format: Some(audio_format),
             document_format: None,
+            data_code_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -183,6 +194,7 @@ impl TabMeta {
             video: None,
             audio: Some(Box::new(AudioTabState::default())),
             document: None,
+            data_code: None,
         }
     }
 
@@ -201,6 +213,7 @@ impl TabMeta {
             video_format: None,
             audio_format: None,
             document_format: Some(doc_format),
+            data_code_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -216,6 +229,42 @@ impl TabMeta {
             video: None,
             audio: None,
             document: Some(Box::new(DocumentTabState::new(doc_format))),
+            data_code: None,
+        }
+    }
+
+    pub fn new_data_code(id: TabId, path: PathBuf, fmt: DataCodeFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::DataCode,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: None,
+            data_code_format: Some(fmt),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidBlack,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: None,
+            data_code: Some(Box::new(DataCodeTabState::new(fmt))),
         }
     }
 
@@ -229,6 +278,10 @@ impl TabMeta {
 
     pub fn is_document(&self) -> bool {
         self.container_kind == ContainerKind::Document
+    }
+
+    pub fn is_data_code(&self) -> bool {
+        self.container_kind == ContainerKind::DataCode
     }
 
     pub fn video_state(&self) -> Option<&VideoTabState> {
@@ -257,6 +310,16 @@ impl TabMeta {
         let fmt = self.document_format.unwrap_or(DocumentFormat::Pdf);
         self.document
             .get_or_insert_with(|| Box::new(DocumentTabState::new(fmt)))
+    }
+
+    pub fn data_code_state(&self) -> Option<&DataCodeTabState> {
+        self.data_code.as_deref()
+    }
+
+    pub fn data_code_state_mut(&mut self) -> &mut DataCodeTabState {
+        let fmt = self.data_code_format.unwrap_or(DataCodeFormat::PlainText);
+        self.data_code
+            .get_or_insert_with(|| Box::new(DataCodeTabState::new(fmt)))
     }
 }
 

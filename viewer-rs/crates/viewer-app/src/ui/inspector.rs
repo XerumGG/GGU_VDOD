@@ -11,23 +11,35 @@ use iced::{
     Size, Theme,
 };
 use viewer_core::{
-    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DeinterlaceMode,
-    DocumentDrawerTab, DocumentTabState, Histogram, OutlineItem, PixelSample, VideoAspectMode,
-    VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
+    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DataCodeDrawerTab,
+    DataCodeLoadResult, DataCodeTabState, DeinterlaceMode, DocumentDrawerTab, DocumentTabState,
+    Histogram, OutlineItem, PixelSample, VideoAspectMode, VideoMediaInfo, VideoTabState,
+    AUDIO_EQ_FREQUENCIES,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
 use crate::message::{AudioDrawerTab, Message, VideoDrawerTab};
 use crate::state::{
-    active_lrc_line_index, flatten_outline_pages, format_audio_kbps, format_audio_sample_rate,
-    format_audio_timecode, format_bitrate, format_file_size, format_timecode,
-    format_unix_timestamp, resolve_active_outline_index, Sha256State, TabEntry,
+    active_lrc_line_index, data_code_icon_bytes, flatten_outline_pages, format_audio_kbps,
+    format_audio_sample_rate, format_audio_timecode, format_bitrate, format_file_size,
+    format_timecode, format_unix_timestamp, resolve_active_outline_index, Sha256State, TabEntry,
 };
 use crate::theme::{format_rgb_hex, rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::data_code_view::data_code_search_input_id;
 use crate::ui::document_view::doc_search_input_id;
 
 pub const INSPECTOR_WIDTH: f32 = 320.0;
+
+/// Stable widget ID for the Image EXIF/AI metadata search input (`Ctrl+F`).
+pub fn image_metadata_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_img_meta_search_input")
+}
+
+/// Stable widget ID for the Audio tag search input (`Ctrl+F`).
+pub fn audio_tag_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_audio_tag_search_input")
+}
 
 /// Stable widget ID for the `Jump to Time` text input in the `Chapters` drawer tab
 /// so `Ctrl+G` focuses it directly without overlaying or hiding the video surface.
@@ -382,6 +394,7 @@ fn view_metadata_section<'a>(
 
     rows.push(
         text_input(i18n.t("metadata_search"), search_query)
+            .id(image_metadata_search_input_id())
             .on_input(Message::MetadataSearchChanged)
             .padding([4, 8])
             .size(11)
@@ -1540,6 +1553,7 @@ fn view_audio_info_tags_sections<'a>(
     } else {
         tag_rows.push(
             text_input(i18n.t("metadata_search"), tag_search)
+                .id(audio_tag_search_input_id())
                 .on_input(Message::AudioTagSearchChanged)
                 .padding([4, 8])
                 .size(11)
@@ -2548,6 +2562,377 @@ fn small_pill_owned<'a>(
     .style(move |_t, status| theme.icon_button_style(active, false, status))
     .on_press(msg)
     .into()
+}
+
+/// 3-tab Data, Spreadsheet, Database & Code Right Drawer (`Outline` | `Search` | `Info`,
+/// 320px, mirrored left in Arabic RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_data_code_drawer<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DataCodeTabState,
+    loaded: Option<&'a DataCodeLoadResult>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = data_code_icon_bytes(dstate.format);
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .wrapping(text::Wrapping::None)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("dc_tab_outline"),
+            dstate.drawer_tab == DataCodeDrawerTab::Outline,
+            theme,
+            Message::DataCodeSelectDrawerTab(DataCodeDrawerTab::Outline),
+        ),
+        drawer_tab_btn(
+            i18n.t("dc_tab_search"),
+            dstate.drawer_tab == DataCodeDrawerTab::Search,
+            theme,
+            Message::DataCodeSelectDrawerTab(DataCodeDrawerTab::Search),
+        ),
+        drawer_tab_btn(
+            i18n.t("dc_tab_info"),
+            dstate.drawer_tab == DataCodeDrawerTab::Info,
+            theme,
+            Message::DataCodeSelectDrawerTab(DataCodeDrawerTab::Info),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match dstate.drawer_tab {
+        DataCodeDrawerTab::Outline => view_data_code_outline_sections(dstate, loaded, theme, i18n),
+        DataCodeDrawerTab::Search => view_data_code_search_sections(entry, dstate, theme, i18n),
+        DataCodeDrawerTab::Info => view_data_code_info_sections(entry, dstate, loaded, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_data_code_outline_sections<'a>(
+    dstate: &'a DataCodeTabState,
+    loaded: Option<&'a DataCodeLoadResult>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    let Some(data) = loaded else {
+        rows.push(
+            ui_text(i18n.t("dc_loading"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+        return vec![section_card(i18n.t("dc_tab_outline"), rows, theme)];
+    };
+
+    if data.outline.is_empty() {
+        rows.push(
+            ui_text(i18n.t("dc_no_outline"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for item in data.outline.iter().take(400) {
+            let indent = (item.level.min(6) as f32) * 10.0;
+            let is_active = item
+                .sheet_or_table
+                .as_deref()
+                .is_some_and(|s| dstate.selected_sheet_or_table.as_deref() == Some(s));
+            let suffix = if let Some(li) = item.line_index {
+                format!("L{}", li + 1)
+            } else {
+                String::new()
+            };
+            let msg = Message::DataCodeOutlineJump {
+                line_index: item.line_index,
+                sheet_or_table: item.sheet_or_table.clone(),
+                tree_path: item.tree_path.clone(),
+            };
+            let mut line_parts: Vec<Element<'a, Message>> = vec![
+                Space::with_width(Length::Fixed(indent)).into(),
+                container(
+                    ui_text(ltr_isolate(&item.title))
+                        .size(11)
+                        .wrapping(text::Wrapping::None)
+                        .color(if is_active {
+                            theme.accent
+                        } else {
+                            theme.text_primary
+                        }),
+                )
+                .width(Length::Fill)
+                .clip(true)
+                .into(),
+            ];
+            if !suffix.is_empty() {
+                line_parts.push(
+                    ui_text(ltr_isolate(&suffix))
+                        .size(10)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted)
+                        .into(),
+                );
+            }
+            rows.push(
+                button(row(line_parts).spacing(4).align_y(Vertical::Center))
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+                    .on_press(msg)
+                    .into(),
+            );
+        }
+    }
+
+    vec![section_card(i18n.t("dc_tab_outline"), rows, theme)]
+}
+
+fn view_data_code_search_sections<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DataCodeTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    rows.push(
+        text_input(i18n.t("dc_search_placeholder"), &dstate.search_query)
+            .id(data_code_search_input_id())
+            .on_input(Message::DataCodeSearchQueryChanged)
+            .on_submit(Message::DataCodeSearchSubmit)
+            .padding([5, 8])
+            .size(11)
+            .style(move |_t, status| theme.text_input_style(status))
+            .into(),
+    );
+
+    let hit_count_label = if dstate.search_hits.is_empty() {
+        ltr_isolate("0 / 0")
+    } else {
+        ltr_isolate(&format!(
+            "{} / {}",
+            dstate.active_hit + 1,
+            dstate.search_hits.len()
+        ))
+    };
+
+    rows.push(
+        row![
+            small_pill_owned(
+                "Aa".to_string(),
+                dstate.case_sensitive,
+                theme,
+                Message::DataCodeToggleCaseSensitive,
+            ),
+            button(icons::icon(icons::STEP_PREV, 12.0, theme.text_primary))
+                .padding([3, 6])
+                .style(move |_t, status| theme.icon_button_style(false, false, status))
+                .on_press(Message::DataCodeSearchPrevHit),
+            button(icons::icon(icons::STEP_NEXT, 12.0, theme.text_primary))
+                .padding([3, 6])
+                .style(move |_t, status| theme.icon_button_style(false, false, status))
+                .on_press(Message::DataCodeSearchNextHit),
+            ui_text(hit_count_label)
+                .size(10)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_muted)
+                .width(Length::Fill),
+            if entry.data_code_searching {
+                small_pill_owned(
+                    i18n.t("sha256_cancel").to_string(),
+                    false,
+                    theme,
+                    Message::DataCodeSearchCancel,
+                )
+            } else {
+                small_pill_owned(
+                    i18n.t("dc_find_btn").to_string(),
+                    false,
+                    theme,
+                    Message::DataCodeSearchSubmit,
+                )
+            },
+        ]
+        .spacing(4)
+        .align_y(Vertical::Center)
+        .into(),
+    );
+
+    if entry.data_code_searching {
+        rows.push(
+            ui_text(i18n.t("dc_searching"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else if !dstate.search_query.trim().is_empty() && dstate.search_hits.is_empty() {
+        rows.push(
+            ui_text(i18n.t("doc_no_hits"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for (idx, hit) in dstate.search_hits.iter().enumerate().take(200) {
+            let is_active = dstate.active_hit == idx;
+            let loc = if let (Some(r), Some(c)) = (hit.row_index, hit.col_index) {
+                format!("R{}, C{}", r + 1, c + 1)
+            } else if let Some(l) = hit.line_index {
+                format!("Line {}", l + 1)
+            } else {
+                format!("#{}", idx + 1)
+            };
+            rows.push(
+                button(
+                    column![
+                        ui_text(ltr_isolate(&loc))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(if is_active {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            }),
+                        ui_text(ltr_isolate(&hit.snippet))
+                            .size(11)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_primary),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 6])
+                .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+                .on_press(Message::DataCodeSearchJumpHit(idx))
+                .into(),
+            );
+        }
+    }
+
+    vec![section_card(i18n.t("dc_section_search"), rows, theme)]
+}
+
+fn view_data_code_info_sections<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DataCodeTabState,
+    loaded: Option<&'a DataCodeLoadResult>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    rows.push(kv_row(
+        i18n.t("dc_label_format"),
+        ltr_isolate(dstate.format.display_name()),
+        theme,
+    ));
+    rows.push(kv_row(
+        "MIME",
+        ltr_isolate(dstate.format.mime()),
+        theme,
+    ));
+
+    if let Some(data) = loaded {
+        let m = &data.metadata;
+        rows.push(kv_row(
+            i18n.t("dc_encoding"),
+            ltr_isolate(&m.encoding),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("dc_line_endings"),
+            ltr_isolate(m.line_ending.label()),
+            theme,
+        ));
+        rows.push(kv_row(
+            i18n.t("label_file_size"),
+            ltr_isolate(&format_file_size(m.total_file_bytes)),
+            theme,
+        ));
+        if let Some(sc) = m.sheet_count {
+            rows.push(kv_row(
+                i18n.t("dc_tables"),
+                ltr_isolate(&format!("{sc}")),
+                theme,
+            ));
+        }
+        if let Some(rc) = m.row_count {
+            rows.push(kv_row(
+                i18n.t("dc_label_rows"),
+                ltr_isolate(&format!("{rc}")),
+                theme,
+            ));
+        }
+        if let Some(cc) = m.col_count {
+            rows.push(kv_row(
+                i18n.t("dc_label_cols"),
+                ltr_isolate(&format!("{cc}")),
+                theme,
+            ));
+        }
+        if m.line_count > 0 && !dstate.format.is_spreadsheet() {
+            rows.push(kv_row(
+                i18n.t("dc_label_lines"),
+                ltr_isolate(&format!("{}", m.line_count)),
+                theme,
+            ));
+            rows.push(kv_row(
+                i18n.t("dc_label_words"),
+                ltr_isolate(&format!("{}", m.word_count)),
+                theme,
+            ));
+            rows.push(kv_row(
+                i18n.t("dc_label_chars"),
+                ltr_isolate(&format!("{}", m.char_count)),
+                theme,
+            ));
+        }
+        if m.is_truncated {
+            rows.push(badge(
+                i18n.t("dc_truncated_badge").to_string(),
+                rgb8(245, 158, 11),
+                theme,
+            ));
+        }
+    }
+
+    vec![
+        section_card(i18n.t("dc_section_info"), rows, theme),
+        view_sha256_section(entry, theme, i18n),
+    ]
 }
 
 fn section_card<'a>(
