@@ -1108,8 +1108,9 @@ class ImagesWorkspaceWidget(QWidget):
 
     discovered_count_changed = Signal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, plugin_host=None) -> None:
         super().__init__(parent)
+        self._plugin_host = plugin_host
         self._shutting_down = False
         self._applying_theme = False
         self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
@@ -1592,14 +1593,12 @@ class ImagesWorkspaceWidget(QWidget):
         self.strip_exif_lbl = QLabel(card)
         self.strip_exif_toggle = AnimatedToggleSwitch("", card)
         self.strip_exif_toggle.setChecked(False)
-        self.strip_exif_toggle.toggled.connect(self._on_strip_exif_toggled)
         self.strip_exif_toggle.toggled.connect(self._update_options_summary)
         grid.addLayout(_toggle_row(self.strip_exif_lbl, self.strip_exif_toggle), 4, 0, 1, 2)
 
         self.dedupe_lbl = QLabel(card)
         self.dedupe_toggle = AnimatedToggleSwitch("", card)
         self.dedupe_toggle.setChecked(True)
-        self.dedupe_toggle.toggled.connect(self._on_dedupe_toggled)
         grid.addLayout(_toggle_row(self.dedupe_lbl, self.dedupe_toggle), 5, 0, 1, 2)
 
         vbox.addLayout(grid)
@@ -1687,6 +1686,9 @@ class ImagesWorkspaceWidget(QWidget):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(6, 92)
         header.sectionResized.connect(self._on_queue_section_resized)
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self.queue_table.itemSelectionChanged.connect(self.refresh_viewer_integration)
 
         self.queue_empty_overlay = QWidget(queue_page)
         self.queue_empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1717,12 +1719,22 @@ class ImagesWorkspaceWidget(QWidget):
             log_label=t("images.tab_log_base", "Log Stream"),
             log_object_name="LogStream",
         )
+        self.open_in_viewer_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.open_in_viewer_btn.setObjectName("ImagesOpenInViewerBtn")
+        self.open_in_viewer_btn.setAutoDefault(False)
+        self.open_in_viewer_btn.setDefault(False)
+        self.open_in_viewer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_in_viewer_btn.setEnabled(False)
+        self.open_in_viewer_btn.hide()
+        self.open_in_viewer_btn.clicked.connect(self._open_selected_output_in_viewer)
+
         self.clear_queue_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
         self.clear_queue_btn.setObjectName("ConverterCompactBtn")
         self.clear_queue_btn.setAutoDefault(False)
         self.clear_queue_btn.setDefault(False)
         self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
+        self.queue_log_panel.add_queue_toolbar_widget(self.open_in_viewer_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
         self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
 
@@ -1821,61 +1833,6 @@ class ImagesWorkspaceWidget(QWidget):
             dedupe_sha256=bool(self.dedupe_toggle.isChecked()),
         )
 
-    def _prompt_gate_decision(self, decision) -> bool:
-        if decision.allowed:
-            return True
-        win = self.window()
-        if win is not None and hasattr(win, "_check_gate_or_prompt"):
-            return win._check_gate_or_prompt(decision)
-        from .account_popover import UpgradeOrSignInDialog
-
-        UpgradeOrSignInDialog(decision, self).exec()
-        return False
-
-    def sync_auth_tier(self) -> None:
-        """Disable EXIF strip / SHA-256 toggles by default when Anonymous."""
-        try:
-            from ...auth.models import AccountTier
-            from ...auth.service import get_auth_service
-
-            if get_auth_service().tier == AccountTier.ANONYMOUS:
-                with QSignalBlocker(self.strip_exif_toggle):
-                    self.strip_exif_toggle.setChecked(False)
-                with QSignalBlocker(self.dedupe_toggle):
-                    self.dedupe_toggle.setChecked(False)
-                self._update_options_summary()
-        except Exception:
-            pass
-
-    def _on_strip_exif_toggled(self, checked: bool) -> None:
-        if not checked:
-            return
-        try:
-            from ...auth.service import get_auth_service
-
-            dec = get_auth_service().entitlements.check_feature("exif_strip")
-            if not dec.allowed:
-                with QSignalBlocker(self.strip_exif_toggle):
-                    self.strip_exif_toggle.setChecked(False)
-                self._update_options_summary()
-                self._prompt_gate_decision(dec)
-        except Exception:
-            pass
-
-    def _on_dedupe_toggled(self, checked: bool) -> None:
-        if not checked:
-            return
-        try:
-            from ...auth.service import get_auth_service
-
-            dec = get_auth_service().entitlements.check_feature("sha256_dedupe")
-            if not dec.allowed:
-                with QSignalBlocker(self.dedupe_toggle):
-                    self.dedupe_toggle.setChecked(False)
-                self._prompt_gate_decision(dec)
-        except Exception:
-            pass
-
     def _on_url_text_changed(self) -> None:
         if self._shutting_down or not _is_qt_valid(self):
             return
@@ -1902,16 +1859,6 @@ class ImagesWorkspaceWidget(QWidget):
         if not urls:
             self._append_log("[Images] No valid HTTP/HTTPS URLs to scan.")
             return
-        try:
-            from ...auth.service import get_auth_service
-
-            min_res = str(self.min_res_combo.currentData() or "any") if hasattr(self, "min_res_combo") else "any"
-            dec = get_auth_service().entitlements.check_image_scan(min_res)
-            if not dec.allowed:
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            pass
 
         self._scan_cancel_event.set()
         self._scan_cancel_event = threading.Event()
@@ -1940,17 +1887,9 @@ class ImagesWorkspaceWidget(QWidget):
             return
         self._is_scanning = False
         self._scan_error_reason = ""
-        capped_assets = list(assets or [])
-        try:
-            from ...auth.service import get_auth_service
-
-            cap = get_auth_service().entitlements.effective_limits()["max_images_per_scan"]
-            if cap > 0 and len(capped_assets) > cap:
-                capped_assets = capped_assets[:cap]
-        except Exception:
-            pass
-        self.set_discovered_assets(capped_assets, tier_label=tier_label)
-        self._append_log(f"[Images] Discovered {len(capped_assets)} asset(s) ({tier_label or 'ready'}).")
+        discovered_assets = list(assets or [])
+        self.set_discovered_assets(discovered_assets, tier_label=tier_label)
+        self._append_log(f"[Images] Discovered {len(discovered_assets)} asset(s) ({tier_label or 'ready'}).")
 
     def _on_scan_failed(self, err: str, *, gen: int | None = None) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -2253,22 +2192,6 @@ class ImagesWorkspaceWidget(QWidget):
             return
 
         options = self._build_options_from_ui()
-        svc = None
-        try:
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            dec = svc.entitlements.check_image_download(
-                count=len(chosen),
-                strip_exif=bool(options.strip_exif),
-                dedupe_sha256=bool(options.dedupe_sha256),
-                min_resolution=str(options.min_resolution or "any"),
-            )
-            if not dec.allowed:
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            svc = None
         self._download_cancel_event = threading.Event()
         self._paused = False
         self.pause_btn.setEnabled(True)
@@ -2285,6 +2208,7 @@ class ImagesWorkspaceWidget(QWidget):
 
         self._update_queue_empty_state()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
         worker = _ImageDownloadWorker(chosen, options, self._download_cancel_event, parent=self)
         worker.item_progress.connect(self._on_download_progress)
@@ -2297,11 +2221,6 @@ class ImagesWorkspaceWidget(QWidget):
         self._download_worker = worker
         self._download_active = True
         worker.start()
-        if svc is not None:
-            try:
-                svc.consume_quota("images", len(chosen))
-            except Exception as q_exc:
-                logger.debug("Image quota consume skipped: %s", q_exc)
 
     def _upsert_queue_row(self, asset: object) -> int:
         key = _asset_key(asset)
@@ -2362,6 +2281,125 @@ class ImagesWorkspaceWidget(QWidget):
         out_path = self._queue_outputs.get(asset_key)
         if out_path is not None:
             _reveal_path_in_explorer(out_path)
+
+    def set_plugin_host(self, plugin_host) -> None:
+        """Attach (or detach) the active ``PluginHost`` for optional GGU Viewer integration."""
+        self._plugin_host = plugin_host
+        self.refresh_viewer_integration()
+
+    def _resolve_plugin_host(self):
+        if self._plugin_host is not None:
+            return self._plugin_host
+        win = self.window()
+        return getattr(win, "plugin_host", None) if win is not None else None
+
+    def _find_file_viewer_command(self):
+        host = self._resolve_plugin_host()
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _key_for_queue_row(self, row_idx: int) -> str:
+        if not hasattr(self, "queue_table") or row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return ""
+        idx_item = self.queue_table.item(row_idx, 0)
+        if idx_item is not None:
+            stored = str(idx_item.data(Qt.ItemDataRole.UserRole) or "")
+            if stored:
+                return stored
+        for key, mapped_row in self._queue_rows.items():
+            if mapped_row == row_idx:
+                return key
+        return ""
+
+    def _selected_or_latest_completed_output(self) -> Path | None:
+        if hasattr(self, "queue_table") and _is_qt_valid(self.queue_table):
+            cur_row = self.queue_table.currentRow()
+            if cur_row >= 0:
+                key = self._key_for_queue_row(cur_row)
+                out_path = self._queue_outputs.get(key)
+                if out_path is not None and out_path.exists():
+                    return out_path
+            for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
+                key = self._key_for_queue_row(row_idx)
+                out_path = self._queue_outputs.get(key)
+                if out_path is not None and out_path.exists():
+                    return out_path
+        return None
+
+    def refresh_viewer_integration(self) -> None:
+        """Show/enable optional Open in GGU Viewer toolbar button when registered."""
+        btn = getattr(self, "open_in_viewer_btn", None)
+        if btn is None or not _is_qt_valid(btn):
+            return
+        if self._find_file_viewer_command() is None:
+            btn.hide()
+            btn.setEnabled(False)
+            return
+        btn.show()
+        btn.setEnabled(self._selected_or_latest_completed_output() is not None)
+
+    def _open_path_in_viewer(self, path: Path | str | None) -> bool:
+        if path is None:
+            return False
+        target = Path(path)
+        if not target.exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(str(target)))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
+
+    def _open_selected_output_in_viewer(self) -> bool:
+        return self._open_path_in_viewer(self._selected_or_latest_completed_output())
+
+    def _build_queue_context_menu(self, row_idx: int):
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        key = self._key_for_queue_row(row_idx)
+        out_path = self._queue_outputs.get(key)
+        ready = bool(out_path is not None and out_path.exists())
+
+        act_reveal = menu.addAction(t("images.reveal", "Reveal"))
+        act_reveal.setEnabled(ready)
+        if key:
+            act_reveal.triggered.connect(lambda _c=False, k=key: self._reveal_queue_output(k))
+
+        actions: dict[str, object] = {"reveal": act_reveal}
+        if self._find_file_viewer_command() is not None:
+            act_viewer = menu.addAction(t("images.open_in_viewer", "Open in GGU Viewer"))
+            act_viewer.setEnabled(ready)
+            if out_path is not None:
+                act_viewer.triggered.connect(
+                    lambda _c=False, p=out_path: self._open_path_in_viewer(p)
+                )
+            actions["open_in_viewer"] = act_viewer
+
+        menu._queue_actions = actions  # type: ignore[attr-defined]
+        resolved, _ = self._active_theme_and_tokens()
+        sync_widget_tree_palettes(menu, resolved)
+        return menu
+
+    def _show_queue_context_menu(self, pos) -> None:
+        if not hasattr(self, "queue_table") or not _is_qt_valid(self.queue_table):
+            return
+        idx = self.queue_table.indexAt(pos)
+        row_idx = idx.row() if idx.isValid() else self.queue_table.currentRow()
+        if row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return
+        menu = self._build_queue_context_menu(row_idx)
+        menu.exec(self.queue_table.viewport().mapToGlobal(pos))
 
     def _localized_status(self, status: str) -> str:
         norm = str(status or "queued").strip().lower()
@@ -2458,6 +2496,7 @@ class ImagesWorkspaceWidget(QWidget):
             reveal_btn = self.queue_table.cellWidget(row_idx, 6)
             if isinstance(reveal_btn, QPushButton):
                 reveal_btn.setEnabled(out_path.exists())
+        self.refresh_viewer_integration()
 
     def _on_download_batch_finished(self, results: list[object]) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -2531,6 +2570,7 @@ class ImagesWorkspaceWidget(QWidget):
         self._reindex_queue_rows()
         self._update_queue_empty_state()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
     def _reindex_queue_rows(self) -> None:
         new_rows: dict[str, int] = {}
@@ -2640,6 +2680,10 @@ class ImagesWorkspaceWidget(QWidget):
             self.pause_btn.setIcon(themed_icon("pause", theme=resolved, color=tokens["text"], size=15))
             self.cancel_btn.setIcon(themed_icon("cancel", theme=resolved, color=tokens["text"], size=15))
             self.open_folder_btn.setIcon(themed_icon("folder", theme=resolved, color=tokens["text"], size=15))
+            if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+                self.open_in_viewer_btn.setIcon(
+                    themed_icon("preview", theme=resolved, color=tokens["text"], size=14)
+                )
             self.clear_queue_btn.setIcon(themed_icon("trash", theme=resolved, color=tokens["text"], size=14))
             self.assets_empty_icon.setPixmap(
                 themed_icon("images", theme=resolved, color=tokens["muted"], size=36).pixmap(QSize(36, 36))
@@ -2723,6 +2767,8 @@ class ImagesWorkspaceWidget(QWidget):
         )
         self.cancel_btn.setText(t("images.cancel_btn", "Cancel"))
         self.open_folder_btn.setText(t("images.open_folder_btn", "Open Folder"))
+        if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+            self.open_in_viewer_btn.setText(t("images.open_in_viewer", "Open in GGU Viewer"))
         self.clear_queue_btn.setText(t("images.clear_queue_btn", "Clear Queue"))
 
         self.queue_table.setHorizontalHeaderLabels([

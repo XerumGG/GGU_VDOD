@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 
 from ..auth.sanitizer import sanitize_log_text
+from ..config.paths import get_default_gallery_dl_path
 from ..core.cache_policy import get_cache_policy
 from .cdn_unresizer import (
     _DEFAULT_USER_AGENT,
@@ -252,7 +253,7 @@ def _has_module(name: str) -> bool:
 
 def detect_image_engines() -> dict[str, bool]:
     """Detect available image extraction, transport, and processing backends."""
-    has_gdl = bool(shutil.which("gallery-dl")) or (
+    has_gdl = bool(get_default_gallery_dl_path()) or (
         not getattr(sys, "frozen", False) and _has_module("gallery_dl")
     )
     return {
@@ -941,7 +942,7 @@ def _extract_tier1_gallery_dl(
     log_cb: Callable[[str], None] | None,
 ) -> list[ImageAsset]:
     """Tier 1 extraction via ``gallery-dl --dump-json`` (when installed)."""
-    gdl_bin = shutil.which("gallery-dl")
+    gdl_bin = get_default_gallery_dl_path()
     if gdl_bin:
         cmd = [gdl_bin]
     elif not getattr(sys, "frozen", False) and _has_module("gallery_dl"):

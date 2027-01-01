@@ -9,7 +9,14 @@ import subprocess
 import sys
 from typing import Any, Callable
 
+from ...config.paths import get_default_pandoc_path
 from ..graph import ConversionEdge, ConversionError, ConversionGraph, normalize_ext
+
+
+def _default_which(name: str) -> str | None:
+    if name == "pandoc":
+        return get_default_pandoc_path()
+    return shutil.which(name)
 
 
 def inspect_optional_capabilities(
@@ -18,7 +25,7 @@ def inspect_optional_capabilities(
     find_spec_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, bool]:
     """Return availability map for optional conversion tools and libraries."""
-    which = which_fn or shutil.which
+    which = which_fn or _default_which
     find_spec = find_spec_fn or importlib.util.find_spec
 
     def _has_cli(name: str) -> bool:
@@ -144,7 +151,7 @@ def register_optional_edges(
     find_spec_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, bool]:
     """Inspect optional backends and register only edges whose runtime exists."""
-    which = which_fn or shutil.which
+    which = which_fn or _default_which
     find_spec = find_spec_fn or importlib.util.find_spec
     caps = inspect_optional_capabilities(which_fn=which, find_spec_fn=find_spec)
 

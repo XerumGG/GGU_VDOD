@@ -349,48 +349,6 @@ def test_run_cancellable_cli_cancels_and_times_out():
         )
 
 
-def test_auth_dialogs_qss_disabled_and_worker_shutdown(qt_app):
-    """UpgradeOrSignInDialog must not use invalid QSS opacity; AccountPopover/AuthGateWindow detach workers safely."""
-    import time
-    from PySide6.QtCore import QThread
-
-    from ggu_vdod.auth.entitlements import GateDecision, GateReason
-    from ggu_vdod.auth.service import AuthService
-    from ggu_vdod.ui.qt.account_popover import AccountPopover, UpgradeOrSignInDialog
-    from ggu_vdod.ui.qt.auth_gate_window import AuthGateWindow
-
-    dlg = UpgradeOrSignInDialog(GateDecision(False, GateReason.PRO_REQUIRED, "pro", "Upgrade"))
-    try:
-        qss = dlg.primary_btn.styleSheet()
-        assert "opacity:" not in qss
-        assert "QPushButton#primary:disabled" in qss
-    finally:
-        dlg.close()
-        dlg.deleteLater()
-
-    class _SlowWorker(QThread):
-        def run(self):
-            time.sleep(0.15)
-
-    svc = AuthService()
-    pop = AccountPopover(svc)
-    w1 = _SlowWorker(pop)
-    pop._refresh_worker = w1
-    w1.start()
-    pop.shutdown()
-    assert pop._refresh_worker is None
-    pop.deleteLater()
-
-    gate = AuthGateWindow(svc)
-    w2 = _SlowWorker(gate)
-    gate._otp_send_worker = w2
-    w2.start()
-    gate.shutdown()
-    assert gate._otp_send_worker is None
-    gate.deleteLater()
-    qt_app.processEvents()
-
-
 def test_frozen_restart_strips_exe_argv0_and_downloader_toolbar_fits(qt_app):
     """Frozen force-restart must pass sys.argv[1:] and Downloader queue toolbar must not shrink at 1280x760."""
     from ggu_vdod.ui.qt.main_window import QtMainWindow

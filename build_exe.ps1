@@ -78,7 +78,6 @@ required = (
     "anyio",
     "certifi",
     "idna",
-    "dotenv",
 )
 missing = []
 for mod in required:
@@ -132,53 +131,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv[1])))
 import ggu_vdod.app
-import ggu_vdod.auth.service
-import ggu_vdod.ui.qt.auth_gate_window
-import ggu_vdod.ui.qt.account_popover
 import ggu_vdod.ui.qt.images_widget
 import ggu_vdod.ui.qt.main_window
 '@
 $PreflightScript | & $VenvPython - $SrcDir
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERROR] Source module import check failed (exit code $LASTEXITCODE)." -ForegroundColor Red
-    Complete-BuildScript -Code $LASTEXITCODE
-}
-
-# Generate a local, ignored module containing only the public Supabase URL and anon key.
-# Process environment values take precedence over values in the repository .env file.
-Write-Host "[INFO] Preparing public AMEBA Supabase build configuration..." -ForegroundColor Cyan
-$BuildConfigScript = @'
-import os
-import sys
-from pathlib import Path
-
-repo_root = Path(sys.argv[1])
-sys.path.insert(0, str(repo_root / "src"))
-from ggu_vdod.config.ameba import _read_local_supabase_values
-
-local_values = _read_local_supabase_values(repo_root / ".env")
-
-def configured_value(name):
-    return os.environ.get(name, "").strip() or str(local_values.get(name) or "").strip()
-
-url = configured_value("AMEBA_SUPABASE_URL")
-anon_key = configured_value("AMEBA_SUPABASE_ANON_KEY")
-if not url or not anon_key:
-    module_path = repo_root / "src" / "ggu_vdod" / "config" / "_build_supabase.py"
-    module_path.unlink(missing_ok=True)
-    print("[ERROR] AMEBA_SUPABASE_URL and AMEBA_SUPABASE_ANON_KEY must be set in the process environment or repository .env.")
-    raise SystemExit(2)
-
-module_path = repo_root / "src" / "ggu_vdod" / "config" / "_build_supabase.py"
-module_path.write_text(
-    f"DEFAULT_SUPABASE_URL = {url!r}\n"
-    f"DEFAULT_SUPABASE_ANON_KEY = {anon_key!r}\n",
-    encoding="utf-8",
-)
-'@
-$BuildConfigScript | & $VenvPython - $RepoRoot
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[ERROR] Could not prepare the public AMEBA build configuration (exit code $LASTEXITCODE)." -ForegroundColor Red
     Complete-BuildScript -Code $LASTEXITCODE
 }
 
@@ -221,7 +179,7 @@ if ($pyinstallerExit -eq 0) {
 
     # Remove any runtime-generated or local-only files from the staging folder before packaging
     Remove-Item -Recurse -Force $TempCookiesDir -ErrorAction SilentlyContinue
-    foreach ($staleFile in @(".env", "settings.json", "auth_session.dpapi", "auth_sessions.json", "auth_sessions.dat")) {
+    foreach ($staleFile in @(".env", "settings.json", "auth_sessions.json", "auth_sessions.dat")) {
         $stalePath = Join-Path $DistAppDir $staleFile
         if (Test-Path $stalePath) {
             Remove-Item -Force $stalePath -ErrorAction SilentlyContinue

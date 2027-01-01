@@ -1,0 +1,42 @@
+{
+  "id": "ameba.downloader",
+  "name": "Media Downloader",
+  "version": "1.0.0",
+  "author": "AMEBA Studio",
+  "tier": "official",
+  "category": "media",
+  "surface": "workspace_tab",
+  "description": "Download video, audio, playlists, and chapters from thousands of sites locally.",
+  "icon": "icon.svg",
+  "runtime": "python_sdk",
+  "entry": "main:Plugin",
+  "min_host_version": "0.5.0",
+  "required_deps": {
+    "yt-dlp": ">=2026.0.0",
+    "ffmpeg": ">=7.0",
+    "qjs": ">=2025.0.0"
+  },
+  "optional_deps": {},
+  "capabilities": [
+    "network",
+    "filesystem",
+    "subprocess"
+  ],
+  "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.downloader",
+  "builtin": true,
+  "i18n": {
+    "en": {
+      "name": "Media Downloader",
+      "description": "Download video, audio, playlists, and chapters from thousands of sites locally.",
+      "cmd_open": "Open Media Downloader"
+    },
+    "ar": {
+      "name": "محمّل الوسائط",
+      "description": "تحميل الفيديو والصوت وقوائم التشغيل والفصول محلياً من آلاف المواقع.",
+      "cmd_open": "فتح محمّل الوسائط"
+    }
+  },
+  "download_url": null,
+  "sha256": null,
+  "size_bytes": 0
+}

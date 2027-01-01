@@ -5,7 +5,11 @@ from PyInstaller.utils.hooks import collect_all
 
 SPEC_ROOT = Path(SPECPATH) if 'SPECPATH' in globals() else Path('.').resolve()
 
-datas = [('src/ggu_vdod/locales/*.json', 'ggu_vdod/locales')]
+datas = [
+    ('src/ggu_vdod/locales/*.json', 'ggu_vdod/locales'),
+    ('src/ggu_vdod/core/deps/bundled_deps_catalog.json', 'ggu_vdod/core/deps'),
+    ('src/ggu_vdod/core/plugins/bundled_plugins_catalog.json', 'ggu_vdod/core/plugins'),
+]
 binaries = []
 hiddenimports = [
     'PySide6',
@@ -21,7 +25,6 @@ hiddenimports = [
     'idna',
     'anyio',
     'typing_extensions',
-    'dotenv',
     'bs4',
     'gallery_dl',
     'qframelesswindow',
@@ -46,8 +49,20 @@ hiddenimports = [
     'ggu_vdod.core.presets',
     'ggu_vdod.core.url_utils',
     'ggu_vdod.core.version',
+    'ggu_vdod.core.deps',
+    'ggu_vdod.core.deps.catalog',
+    'ggu_vdod.core.deps.manager',
+    'ggu_vdod.core.deps.models',
+    'ggu_vdod.core.deps.state',
+    'ggu_vdod.core.deps.versioning',
+    'ggu_vdod.core.plugins',
+    'ggu_vdod.core.plugins.catalog',
+    'ggu_vdod.core.plugins.host',
+    'ggu_vdod.core.plugins.manifest',
+    'ggu_vdod.core.plugins.models',
+    'ggu_vdod.core.plugins.sdk',
+    'ggu_vdod.core.plugins.state',
     'ggu_vdod.config',
-    'ggu_vdod.config.ameba',
     'ggu_vdod.config.manager',
     'ggu_vdod.config.paths',
     'ggu_vdod.config.store',
@@ -135,16 +150,10 @@ hiddenimports = [
     'ggu_vdod.auth',
     'ggu_vdod.auth.credman',
     'ggu_vdod.auth.crypto',
-    'ggu_vdod.auth.entitlements',
     'ggu_vdod.auth.mailpit',
     'ggu_vdod.auth.manager',
-    'ggu_vdod.auth.models',
-    'ggu_vdod.auth.pkce_loopback',
     'ggu_vdod.auth.sanitizer',
-    'ggu_vdod.auth.service',
     'ggu_vdod.auth.store',
-    'ggu_vdod.auth.supabase_client',
-    'ggu_vdod.auth.token_store',
     'ggu_vdod.services',
     'ggu_vdod.services.audio',
     'ggu_vdod.services.cookies',
@@ -160,9 +169,7 @@ hiddenimports = [
     'ggu_vdod.ui',
     'ggu_vdod.ui.qt',
     'ggu_vdod.ui.qt.account_panel',
-    'ggu_vdod.ui.qt.account_popover',
     'ggu_vdod.ui.qt.application',
-    'ggu_vdod.ui.qt.auth_gate_window',
     'ggu_vdod.ui.qt.bubble_progress_banner',
     'ggu_vdod.ui.qt.clipboard_watcher',
     'ggu_vdod.ui.qt.command_palette',
@@ -175,16 +182,13 @@ hiddenimports = [
     'ggu_vdod.ui.qt.mailpit_inbox',
     'ggu_vdod.ui.qt.main_window',
     'ggu_vdod.ui.qt.playlist_picker_dialog',
+    'ggu_vdod.ui.qt.plugins_page',
     'ggu_vdod.ui.qt.queue_log_panel',
     'ggu_vdod.ui.qt.theme',
     'ggu_vdod.ui.qt.tooltip',
     'ggu_vdod.ui.qt.update_banner',
     'ggu_vdod.ui.qt.widgets',
 ]
-
-build_supabase_module = SPEC_ROOT / 'src' / 'ggu_vdod' / 'config' / '_build_supabase.py'
-if build_supabase_module.is_file():
-    hiddenimports.append('ggu_vdod.config._build_supabase')
 
 def _is_webengine_entry(src, dest=''):
     src_parts = {part.lower() for part in Path(str(src)).parts}
@@ -282,6 +286,20 @@ if branding_dir.is_dir():
     for asset_file in sorted(branding_dir.rglob('*')):
         if asset_file.is_file():
             datas.append((str(asset_file), asset_file.parent.relative_to(SPEC_ROOT).as_posix()))
+
+plugins_dir = SPEC_ROOT / 'plugins'
+if plugins_dir.is_dir():
+    for plugin_file in sorted(plugins_dir.rglob('*')):
+        if (
+            plugin_file.is_file()
+            and '__pycache__' not in plugin_file.parts
+            and plugin_file.suffix.lower() not in ('.pyc', '.pyo')
+        ):
+            datas.append((str(plugin_file), plugin_file.parent.relative_to(SPEC_ROOT).as_posix()))
+
+ggu_viewer_exe = SPEC_ROOT / 'viewer-rs' / 'target' / 'release' / 'GGU_Viewer.exe'
+if ggu_viewer_exe.is_file():
+    binaries.append((str(ggu_viewer_exe), '.'))
 
 icon_path = branding_dir / 'icon.ico'
 exe_icon = str(icon_path) if icon_path.is_file() else None

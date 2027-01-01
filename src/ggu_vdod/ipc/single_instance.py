@@ -41,6 +41,7 @@ if Signal is not None:
         """Coordinate a single primary GUI instance per isolated profile/config directory."""
 
         urls_received = Signal(list)
+        open_in_converter_requested = Signal(list)
         focus_requested = Signal()
 
         def __init__(self, socket_name: str, parent: QObject | None = None):
@@ -61,6 +62,17 @@ if Signal is not None:
         def is_listening(self) -> bool:
             """Return True when this guard actively holds the primary server lock."""
             return bool(self._server is not None and self._server.isListening())
+
+        @property
+        def full_server_name(self) -> str:
+            """Return the active OS pipe/socket endpoint (e.g. ``\\\\.\\pipe\\<name>`` on Windows)."""
+            if self._server is not None and self._server.isListening():
+                full = str(self._server.fullServerName() or "").strip()
+                if full:
+                    return full
+            if os.name == "nt":
+                return rf"\\.\pipe\{self._socket_name}"
+            return self._socket_name
 
         def try_acquire_or_forward(
             self,
@@ -232,6 +244,18 @@ if Signal is not None:
                 logger.warning("Ignoring malformed IPC payload on %s: %s", self._socket_name, exc)
                 return
             if not isinstance(payload, dict):
+                return
+
+            op = str(payload.get("op") or "").strip().lower()
+            if op == "open_in_converter":
+                raw_paths = payload.get("paths") or []
+                if isinstance(raw_paths, (str, bytes)):
+                    raw_paths = [raw_paths]
+                clean_paths = [str(p).strip() for p in raw_paths if str(p or "").strip()]
+                if clean_paths:
+                    self.open_in_converter_requested.emit(clean_paths)
+                if bool(payload.get("focus", True)):
+                    self.focus_requested.emit()
                 return
 
             raw_urls = payload.get("urls") or []

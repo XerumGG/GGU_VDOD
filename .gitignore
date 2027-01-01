@@ -4,16 +4,54 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+.mypy_cache/
+.ruff_cache/
 
-# Per-user application preferences and secrets
+# Rust & compiled build artifacts
+viewer-rs/target/
+target/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.so
+*.dylib
+*.o
+*.obj
+*.rlib
+
+# Per-user application preferences, secrets & encryption material
 settings.json
 auth_sessions.json
 auth_sessions.dat
 .env
 .env.*
+*.env
 !.env.example
+*.pem
+*.key
+*.crt
+*.pfx
+*.p12
+*.jks
+*.keystore
+*secret*
+*credential*
+*token*
+id_rsa*
+id_ed25519*
 src/ggu_vdod/config/_build_supabase.py
 *.cookies.txt
+
+# Downloaded Layer B deps, caches & test archives
+/deps/
+.staging/
+deps_state.json
+*.7z
+*.tgz
+*.tar.gz
+*.rar
+ggu_viewer_*_test_*
 
 # Virtual Environment
 venv/

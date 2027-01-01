@@ -1,0 +1,40 @@
+{
+  "id": "ameba.images",
+  "name": "Image Gallery",
+  "version": "1.0.0",
+  "author": "AMEBA Studio",
+  "tier": "official",
+  "category": "media",
+  "surface": "workspace_tab",
+  "description": "Batch-download image galleries, albums, and artwork collections with local organization.",
+  "icon": "icon.svg",
+  "runtime": "python_sdk",
+  "entry": "main:Plugin",
+  "min_host_version": "0.5.0",
+  "required_deps": {
+    "gallery-dl": ">=1.27.0"
+  },
+  "optional_deps": {},
+  "capabilities": [
+    "network",
+    "filesystem",
+    "subprocess"
+  ],
+  "repo_url": "https://github.com/XerumGG/GGU_VDOD/tree/GGU_MainBranch/plugins/ameba.images",
+  "builtin": true,
+  "i18n": {
+    "en": {
+      "name": "Image Gallery",
+      "description": "Batch-download image galleries, albums, and artwork collections with local organization.",
+      "cmd_open": "Open Image Gallery"
+    },
+    "ar": {
+      "name": "معرض الصور",
+      "description": "تحميل ألبومات ومعارض الصور دفعة واحدة مع التنظيم المحلي.",
+      "cmd_open": "فتح معرض الصور"
+    }
+  },
+  "download_url": null,
+  "sha256": null,
+  "size_bytes": 0
+}

@@ -27,7 +27,6 @@ ERROR_CATEGORIES: tuple[str, ...] = (
     "http_platform",
     "filesystem",
     "tooling_media",
-    "account_quota",
     "internal",
 )
 
@@ -214,8 +213,6 @@ def _infer_engine(full_text_lower: str, explicit_engine: str) -> str:
         ("imagemagick", "magick"),
         ("curl_cffi", "curl_cffi"),
         ("httpx", "httpx"),
-        ("supabase", "auth"),
-        ("pkce", "auth"),
     ):
         if token in full_text_lower:
             return label
@@ -371,63 +368,6 @@ def diagnose_error(
             can_fallback_cpu_x264=can_fallback_cpu_x264,
             technical=technical,
             raw_log=raw_log,
-        )
-
-    # 1. ACCOUNT & QUOTAS
-    if (
-        "offline grace exceeded" in full_text_no_urls
-        or "offline grace period" in full_text_no_urls
-        or "offline_grace" in full_text_no_urls
-    ):
-        return make(
-            code="ERR_OFFLINE_GRACE_EXCEEDED",
-            category="account_quota",
-            subcode="OFFLINE_GRACE_EXCEEDED",
-            title="Offline Grace Period Exceeded",
-            root_cause="Your cached session has exceeded the 7-day offline verification grace window.",
-            recovery_action="Reconnect to the internet and sign in again via Account & Sessions to refresh your session.",
-            severity="WARNING",
-            sound_type="MB_ICONEXCLAMATION",
-            action_type="auth_setup",
-        )
-
-    if (
-        "session expired" in full_text_no_urls
-        or "refresh token expired" in full_text_no_urls
-        or "invalid_grant" in full_text_no_urls
-        or "jwt expired" in full_text_no_urls
-        or "token has expired" in full_text_no_urls
-    ):
-        return make(
-            code="ERR_SESSION_EXPIRED",
-            category="account_quota",
-            subcode="SESSION_EXPIRED",
-            title="Account Session Expired",
-            root_cause="Your account session token expired and could not be refreshed automatically.",
-            recovery_action="Open Account & Sessions and sign in again to continue.",
-            severity="WARNING",
-            sound_type="MB_ICONEXCLAMATION",
-            action_type="auth_setup",
-        )
-
-    if (
-        "quota_exhausted" in full_text_no_urls
-        or "rolling 24h quota" in full_text_no_urls
-        or "24h quota" in full_text_no_urls
-        or "daily quota" in full_text_no_urls
-        or "quota reached" in full_text_no_urls
-        or "quota exhausted" in full_text_no_urls
-    ):
-        return make(
-            code="ERR_QUOTA_EXHAUSTED",
-            category="account_quota",
-            subcode="ROLLING_24H_QUOTA",
-            title="Rolling 24-Hour Quota Reached",
-            root_cause="You have reached your rolling 24-hour allowance for this operation on your current plan.",
-            recovery_action="Wait for your rolling 24-hour window to reset, or upgrade your plan in Account & Sessions.",
-            severity="INFO",
-            sound_type="MB_ICONASTERISK",
-            action_type="open_account",
         )
 
     # 2. FILESYSTEM: DISK FULL / PATH LENGTH / INVALID FILENAME / FILE LOCKED / PERMISSION DENIED

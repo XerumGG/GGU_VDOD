@@ -2523,7 +2523,6 @@ class ErrorAlertDialog(QDialog):
     RESULT_CHANGE_QUALITY = 6
     RESULT_FALLBACK_CPU_X264 = 7
     RESULT_UPDATE_TOOLS = 8
-    RESULT_OPEN_ACCOUNT = 9
 
     fallback_cpu_x264_requested = Signal()
 
@@ -2536,7 +2535,6 @@ class ErrorAlertDialog(QDialog):
         "change_quality": ("Change Quality", RESULT_CHANGE_QUALITY),
         "fallback_cpu_x264": ("Switch to CPU (libx264)", RESULT_FALLBACK_CPU_X264),
         "update_tools": ("Check for Updates", RESULT_UPDATE_TOOLS),
-        "open_account": ("Account & Quotas", RESULT_OPEN_ACCOUNT),
     }
 
     _ACTION_ICONS = {
@@ -2548,7 +2546,6 @@ class ErrorAlertDialog(QDialog):
         "change_quality": "settings",
         "fallback_cpu_x264": "settings",
         "update_tools": "update",
-        "open_account": "account",
     }
 
     def __init__(self, error_details, parent=None, url: str = ""):

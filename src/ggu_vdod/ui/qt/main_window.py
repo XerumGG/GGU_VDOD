@@ -7,7 +7,9 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 import time
 import urllib.parse
 
@@ -17,7 +19,6 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
-    QRect,
     QRectF,
     QSignalBlocker,
     QSize,
@@ -37,7 +38,6 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPainterPath,
-    QPalette,
     QPen,
     QPixmap,
     QShortcut,
@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
-    QStyle, QStyleOptionViewItem, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
+    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid as _is_qt_valid
@@ -58,7 +58,12 @@ from ...config.manager import (
     settings_manager,
 )
 from ...config.paths import (
-    get_config_dir, get_default_ffmpeg_path, get_default_output_dir,
+    get_active_config_dir_override,
+    get_active_dep_manager,
+    get_config_dir,
+    get_default_ffmpeg_path,
+    get_default_output_dir,
+    set_active_dep_manager,
 )
 from ...config.store import (
     compute_settings_fingerprint, get_config_file, load_history,
@@ -66,6 +71,15 @@ from ...config.store import (
 )
 from ...core.archive_db import ArchiveDB
 from ...core.command_search import CommandItem
+from ...core.deps import DependencyManager
+from ...core.plugins import (
+    CommandEntry,
+    PluginCatalog,
+    PluginHost,
+    PluginManifest,
+    PluginStateStore,
+    resolve_default_bundled_plugins_dir,
+)
 from ...core.constants import (
     APP_NAME, AUDIO_OUTPUT_FORMATS, AUDIO_QUALITIES,
     CHANNEL_OPTIONS, COMPRESSION_OPTIONS,
@@ -102,9 +116,6 @@ from ...core.version import DEVELOPMENT_BUILD_LABEL
 from ...download.model import DownloadJob, JobStatus
 from ...preview.metadata import download_thumbnail_bytes
 from ...services.cookies import inspect_netscape_cookie_file
-from .account_popover import AccountPopover, UpgradeOrSignInDialog
-from ...auth.models import AccountTier, GateDecision
-from ...auth.service import get_auth_service
 from .clipboard_watcher import SmartClipboardWatcher
 from .queue_log_panel import QueueAndLogPanel
 from .controls import (
@@ -133,8 +144,24 @@ from .theme import (
 )
 from .widgets import TransferStatusBar, detach_running_worker
 from .update_banner import UpdateBanner
+from .plugins_page import PluginsPage, StorageDependenciesWidget
 
 logger = logging.getLogger(__name__)
+
+
+def _default_plugins_root_dir() -> Path:
+    env_override = os.environ.get("AMEBA_PLUGINS_DIR", "").strip()
+    if env_override:
+        return Path(env_override)
+    cfg_override = get_active_config_dir_override()
+    if cfg_override:
+        return Path(cfg_override) / "plugins_host"
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "AMEBA_Studio"
+        return Path.home() / "AppData" / "Local" / "AMEBA_Studio"
+    return Path.home() / ".local" / "share" / "AMEBA_Studio"
 
 
 def _resolve_cache_policy():
@@ -686,67 +713,6 @@ class RestartCleanupWorker(QThread):
             logger.warning("Failed stopping child ffmpeg processes before restart: %s", exc)
 
 
-class _QualityBadgeDelegate(QStyledItemDelegate):
-    """Draw ONE right-aligned badge icon inside the Video Quality dropdown with 32px right padding."""
-
-    BADGE_ROLE = Qt.ItemDataRole.UserRole + 71
-
-    def sizeHint(self, option, index) -> QSize:
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        opt.icon = QIcon()
-        hint = super().sizeHint(opt, index)
-        return QSize(hint.width() + 36, max(hint.height(), 28))
-
-    def paint(self, painter: QPainter, option, index) -> None:
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        opt.icon = QIcon()
-        opt.decorationSize = QSize(0, 0)
-
-        badge_name = str(index.data(self.BADGE_ROLE) or "").strip()
-        style = opt.widget.style() if opt.widget is not None else QApplication.style()
-
-        painter.save()
-        # Draw row background & selection highlight across the full rect
-        saved_text = opt.text
-        opt.text = ""
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
-
-        # Draw text with 32px right padding reserved for the badge
-        text_rect = option.rect.adjusted(10, 0, -32, 0)
-        palette = opt.palette
-        is_selected = bool(opt.state & QStyle.StateFlag.State_Selected)
-        fg_role = QPalette.ColorRole.HighlightedText if is_selected else QPalette.ColorRole.Text
-        painter.setFont(opt.font)
-        fm = painter.fontMetrics()
-        elided = fm.elidedText(saved_text, Qt.TextElideMode.ElideRight, max(0, text_rect.width()))
-        style.drawItemText(
-            painter,
-            text_rect,
-            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            palette,
-            bool(opt.state & QStyle.StateFlag.State_Enabled),
-            elided,
-            fg_role,
-        )
-
-        if badge_name:
-            app = QApplication.instance()
-            raw_theme = app.property("ggu_theme") if app is not None else None
-            resolved = normalize_theme(raw_theme) if isinstance(raw_theme, dict) else None
-            tokens = theme_palette_tokens(resolved)
-            color = tokens["warn"] if badge_name == "lock_badge" else tokens["muted"]
-            icon = themed_icon(badge_name, theme=resolved, color=color, size=14)
-            pm = icon.pixmap(14, 14)
-            if not pm.isNull():
-                rect: QRect = option.rect
-                x = rect.right() - 22
-                y = rect.top() + max(0, (rect.height() - 14) // 2)
-                painter.drawPixmap(x, y, 14, 14, pm)
-        painter.restore()
-
-
 class RadialThemeTransitionOverlay(QWidget):
     """60fps radial-out theme reveal overlay using QVariantAnimation + OddEvenFill."""
 
@@ -830,23 +796,129 @@ class RadialThemeTransitionOverlay(QWidget):
         painter.end()
 
 
+_CORE_PLUGIN_PAGE_INDEX: dict[str, int] = {
+    "ameba.downloader": 0,
+    "ameba.converter": 3,
+    "ameba.images": 4,
+}
+
+
+def _localized_plugin_title(manifest: PluginManifest) -> str:
+    """Resolve a plugin manifest's display title for the active UI language."""
+    try:
+        lang = str(i18n.get_active_language() or "en").strip().lower()
+    except Exception:
+        lang = "en"
+    if manifest.i18n:
+        for cand in (lang, lang.split("-")[0], "en"):
+            loc_map = manifest.i18n.get(cand)
+            if isinstance(loc_map, dict) and loc_map.get("name"):
+                return str(loc_map["name"])
+    return str(manifest.name or manifest.id)
+
+
 class QtMainWindow(FramelessMainWindow):
     """Production PySide6 MainWindow for GGU_VDOD with frameless single-viewport workspace."""
 
-    sign_out_requested = Signal()
-    sign_in_requested = Signal()
+    _plugin_host_event_signal = Signal(str, str, object)
 
-    def __init__(self, settings=None, persist_settings=True):
+    def __init__(
+        self,
+        settings=None,
+        persist_settings=True,
+        *,
+        deps_base_dir: Path | str | None = None,
+        plugins_base_dir: Path | str | None = None,
+        bundled_plugins_dir: Path | str | None = None,
+        dep_manager: DependencyManager | None = None,
+        plugin_host: PluginHost | None = None,
+        ameba_ipc_pipe: str | None = None,
+    ):
         super().__init__()
+        self._ameba_ipc_pipe: str | None = (
+            str(ameba_ipc_pipe).strip() or None if ameba_ipc_pipe else None
+        )
         self.settings_manager = settings_manager
         if settings is None:
             self._config = settings_manager.snapshot()
         else:
             self._config = dict(settings)
         self._persist_settings = persist_settings
+        self._owns_dep_manager = dep_manager is None
+        self._owns_plugin_host = plugin_host is None
         self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
         self._cache_policy_connected = False
         self._private_mode_active = self._is_private_mode()
+        self._private_runtime_dir: Path | None = None
+
+        if self._private_mode_active and (
+            (dep_manager is None and deps_base_dir is None)
+            or (plugin_host is None and plugins_base_dir is None)
+        ):
+            self._private_runtime_dir = Path(
+                tempfile.mkdtemp(prefix="ameba_private_runtime_")
+            )
+
+        if dep_manager is not None:
+            self.dep_manager = dep_manager
+        else:
+            resolved_deps_dir = deps_base_dir
+            if resolved_deps_dir is None:
+                if self._private_runtime_dir is not None:
+                    resolved_deps_dir = self._private_runtime_dir / "deps"
+                else:
+                    env_deps = os.environ.get("AMEBA_DEPS_DIR", "").strip()
+                    if env_deps:
+                        resolved_deps_dir = Path(env_deps)
+                    else:
+                        cfg_override = get_active_config_dir_override()
+                        if cfg_override:
+                            resolved_deps_dir = Path(cfg_override) / "deps"
+            self.dep_manager = DependencyManager(base_dir=resolved_deps_dir)
+        set_active_dep_manager(self.dep_manager)
+        try:
+            self.dep_manager.sweep_stale()
+        except Exception as exc:
+            logger.debug("Startup dep_manager.sweep_stale() failed: %s", exc)
+
+        if plugin_host is not None:
+            self.plugin_host = plugin_host
+        else:
+            if plugins_base_dir is not None:
+                plugins_root = Path(plugins_base_dir)
+            elif self._private_runtime_dir is not None:
+                plugins_root = self._private_runtime_dir / "plugins_host"
+            else:
+                plugins_root = _default_plugins_root_dir()
+            resolved_bundled_dir = (
+                Path(bundled_plugins_dir)
+                if bundled_plugins_dir is not None
+                else resolve_default_bundled_plugins_dir()
+            )
+            self.plugin_host = PluginHost(
+                plugins_dir=plugins_root / "plugins",
+                plugin_data_dir=plugins_root / "plugin_data",
+                state_store=PluginStateStore.for_base_dir(plugins_root),
+                catalog=PluginCatalog(cache_dir=plugins_root),
+                dep_manager=self.dep_manager,
+                locale_getter=lambda: i18n.get_active_language(),
+                bundled_plugins_dir=resolved_bundled_dir,
+            )
+            try:
+                self.plugin_host.activate_enabled()
+            except Exception as exc:
+                logger.debug("Startup plugin_host.activate_enabled() failed: %s", exc)
+
+        self._dynamic_plugin_pages: dict[str, QWidget] = {}
+        self._dynamic_plugin_loaded: set[str] = set()
+        self._plugin_command_map: dict[str, CommandEntry] = {}
+        self._pending_plugin_crash_notice: str = ""
+        self._plugin_host_event_signal.connect(
+            self._handle_plugin_host_event,
+            Qt.ConnectionType.AutoConnection,
+        )
+        self._plugin_host_listener = self._on_plugin_host_event_raw
+        self.plugin_host.subscribe(self._plugin_host_listener)
         self._archive_db_path = self._resolve_archive_db_path()
         self.archive_db = None if self._private_mode_active else ArchiveDB(self._archive_db_path)
         self._pending_restore_jobs = []
@@ -864,6 +936,7 @@ class QtMainWindow(FramelessMainWindow):
         self._error_overflow_notified = False
         self._queue_rows = {}
         self._queue_job_ids = {}
+        self._queue_final_files: dict[str, str] = {}
         self._active_queue_url = ""
         self._queue_paused = False
         self._last_run_cancelled = False
@@ -957,21 +1030,15 @@ class QtMainWindow(FramelessMainWindow):
         self._current_preview_is_private = False
         self._private_queue_urls: set[str] = set()
         self._pre_private_log_entries = None
-        self._auth_service = get_auth_service()
-        self._auth_signals_connected = False
-        self._account_popover = None
-        self._last_allowed_quality = "720p"
-        self._background_tasks_paused = False
-        self._deferred_update_check = False
         self._theme_transition_overlay = None
         self._account_widget = None
         self._test_inbox_widget = None
         self._converter_widget = None
         self._images_widget = None
+        self._plugins_widget = None
         self._lazy_placeholders: dict[int, QWidget] = {}
         self._dirty_theme_pages: set[int] = set()
         self._dirty_locale_pages: set[int] = set()
-        self._build_account_header_pill()
         self._build_private_mode_header_button()
 
         self._build_menu()
@@ -987,6 +1054,8 @@ class QtMainWindow(FramelessMainWindow):
         self._init_tray_icon()
         self._restore_settings()
         self._connect_ui()
+        self._bind_core_plugin_instances()
+        self._sync_plugin_workspace_tabs()
         self._apply_preferences()
         self.center_on_screen()
         self._check_unfinished_queue_on_startup()
@@ -997,199 +1066,12 @@ class QtMainWindow(FramelessMainWindow):
             except Exception as exc:
                 logger.debug("Could not connect QtMainWindow cache_policy signal: %s", exc)
         self._sync_private_mode_ui()
-        self._connect_auth_service_signals()
-        self._sync_auth_ui()
         self._i18n_connected = False
         try:
             i18n.language_changed.connect(self._retranslate_ui)
             self._i18n_connected = True
         except Exception as exc:
             logger.debug("Could not connect QtMainWindow i18n signal: %s", exc)
-
-    def _connect_auth_service_signals(self) -> None:
-        if getattr(self, "_auth_signals_connected", False) or self._auth_service is None:
-            return
-        try:
-            self._auth_service.auth_state_changed.connect(self._on_auth_service_changed)
-            self._auth_service.profile_updated.connect(self._on_auth_service_changed)
-            self._auth_service.quotas_updated.connect(self._on_auth_service_changed)
-            self._auth_signals_connected = True
-        except Exception as exc:
-            logger.debug("Could not connect AuthService signals: %s", exc)
-
-    def _on_auth_service_changed(self, *_args) -> None:
-        if not _is_qt_valid(self):
-            return
-        self._sync_auth_ui()
-
-    def _build_account_header_pill(self) -> None:
-        # Top-right titlebar Account pill is removed in v3.2; Account lives at bottom-left sidebar.
-        self.account_pill_btn = None
-
-    def _on_sidebar_account_clicked(self) -> None:
-        svc = getattr(self, "_auth_service", None)
-        if svc is not None and svc.tier in (AccountTier.FREE, AccountTier.PRO):
-            self._toggle_account_popover()
-            return
-        self.show_auth_overlay(auth_service=svc)
-
-    def _toggle_account_popover(self) -> None:
-        anchor_btn = None
-        rail = getattr(self, "nav_rail", None)
-        if rail is not None and hasattr(rail, "account_btn"):
-            anchor_btn = rail.account_btn
-        if anchor_btn is None:
-            anchor_btn = getattr(self, "account_pill_btn", None)
-        if anchor_btn is None:
-            return
-        if self._account_popover is None:
-            pop = AccountPopover(self._auth_service, self)
-            pop.sign_in_requested.connect(self._request_sign_in_gate)
-            pop.sign_out_requested.connect(self._request_sign_out)
-            self._account_popover = pop
-        if self._account_popover.isVisible():
-            self._account_popover.hide()
-            return
-        self._account_popover.refresh_from_service()
-        self._account_popover.adjustSize()
-        # Open upward-right from bottom-left sidebar Account avatar button
-        top_right_global = anchor_btn.mapToGlobal(QPoint(anchor_btn.width() + 8, anchor_btn.height()))
-        x = max(0, top_right_global.x())
-        y = max(8, top_right_global.y() - self._account_popover.height())
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            x = min(x, max(avail.left(), avail.right() - self._account_popover.width() - 8))
-            y = max(avail.top() + 8, min(y, avail.bottom() - self._account_popover.height() - 8))
-        self._account_popover.move(x, y)
-        self._account_popover.show()
-        if self._auth_service is not None and self._auth_service.session is not None:
-            self._account_popover.trigger_silent_refresh()
-
-    def _request_sign_in_gate(self) -> None:
-        self.sign_in_requested.emit()
-
-    def _request_sign_out(self) -> None:
-        self.sign_out_requested.emit()
-
-    def _check_gate_or_prompt(self, decision: GateDecision) -> bool:
-        """Return True if *decision* is allowed; otherwise show UpgradeOrSignInDialog and return False."""
-        if decision.allowed:
-            return True
-        dlg = UpgradeOrSignInDialog(decision, self)
-        if dlg.exec() == UpgradeOrSignInDialog.RESULT_SIGN_IN:
-            self._request_sign_in_gate()
-        return False
-
-    def _sync_auth_ui(self, theme=None) -> None:
-        svc = getattr(self, "_auth_service", None)
-        if svc is None:
-            return
-        tier = svc.tier
-        profile = svc.profile
-        if tier == AccountTier.PRO:
-            raw_name = profile.display_name if profile else "AMEBA"
-            short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
-            nav_label = f"{short_name} · {t('ameba_auth.plan_pro', 'PRO')}"
-            nav_tip = f"{raw_name} ({t('ameba_auth.plan_pro', 'PRO')})"
-            tier_key = "pro"
-        elif tier == AccountTier.FREE:
-            raw_name = profile.display_name if profile else "AMEBA"
-            short_name = raw_name if len(raw_name) <= 12 else f"{raw_name[:11]}…"
-            nav_label = f"{short_name} · {t('ameba_auth.plan_free', 'FREE')}"
-            nav_tip = f"{raw_name} ({t('ameba_auth.plan_free', 'FREE')})"
-            tier_key = "free"
-        else:
-            nav_label = t("ameba_auth.sign_in_pill", "Sign In")
-            nav_tip = t("ameba_auth.sign_in_free_btn", "Sign In / Create Free Account")
-            tier_key = "anonymous"
-
-        rail = getattr(self, "nav_rail", None)
-        if rail is not None and hasattr(rail, "set_account_status"):
-            rail.set_account_status(nav_label, tier=tier_key, tooltip=nav_tip)
-        self._refresh_account_pill_theme(theme)
-        self._sync_quality_combo_badges(theme)
-        pop = getattr(self, "_account_popover", None)
-        if pop is not None and pop.isVisible():
-            pop.refresh_from_service()
-        conv = getattr(self, "_converter_widget", None)
-        if conv is not None and hasattr(conv, "sync_auth_tier"):
-            conv.sync_auth_tier()
-        imgs = getattr(self, "_images_widget", None)
-        if imgs is not None and hasattr(imgs, "sync_auth_tier"):
-            imgs.sync_auth_tier()
-
-    def _refresh_account_pill_theme(self, theme=None) -> None:
-        rail = getattr(self, "nav_rail", None)
-        if rail is not None:
-            rail.refresh_theme(self._active_theme_colors(theme))
-
-    def _sync_quality_combo_badges(self, theme=None) -> None:
-        combo = getattr(self, "quality_combo", None)
-        if combo is None:
-            return
-        is_video = getattr(self, "video_radio", None) is None or self.video_radio.isChecked()
-        svc = getattr(self, "_auth_service", None)
-        ent = svc.entitlements if svc is not None else None
-        tier = svc.tier if svc is not None else AccountTier.ANONYMOUS
-
-        for idx in range(combo.count()):
-            text = combo.itemText(idx)
-            badge_icon_name = ""
-            if is_video and ent is not None:
-                if tier == AccountTier.ANONYMOUS:
-                    dec = ent.check_video_quality(text)
-                    if not dec.allowed and dec.badge == "account":
-                        badge_icon_name = "account_badge"
-                elif tier == AccountTier.FREE:
-                    q_dec = ent.check_quota("videos", 1)
-                    if not q_dec.allowed and q_dec.badge == "lock":
-                        # Mark 4K/8K/HD items with lock_badge when Free video quota is exhausted.
-                        badge_icon_name = "lock_badge"
-
-            combo.setItemData(idx, badge_icon_name, _QualityBadgeDelegate.BADGE_ROLE)
-            # Clear left Qt.DecorationRole icon so only ONE right-aligned badge renders in _QualityBadgeDelegate
-            combo.setItemIcon(idx, QIcon())
-
-        if combo.view() is not None:
-            combo.view().setMinimumWidth(max(combo.width(), 220))
-
-        # If Anonymous user starts with a >720p quality saved from before, default safely to 720p.
-        if is_video and tier == AccountTier.ANONYMOUS and ent is not None:
-            cur_text = combo.currentText()
-            if not ent.check_video_quality(cur_text).allowed:
-                idx_720 = combo.findText("720p")
-                if idx_720 >= 0:
-                    with QSignalBlocker(combo):
-                        combo.setCurrentIndex(idx_720)
-                self._last_allowed_quality = "720p"
-            else:
-                self._last_allowed_quality = cur_text
-
-    def _on_quality_combo_activated(self, index: int) -> None:
-        combo = getattr(self, "quality_combo", None)
-        if combo is None or index < 0:
-            return
-        if getattr(self, "video_radio", None) is not None and not self.video_radio.isChecked():
-            return
-        svc = getattr(self, "_auth_service", None)
-        if svc is None:
-            return
-        chosen = combo.itemText(index)
-        dec = svc.entitlements.check_video_quality(chosen)
-        if dec.allowed:
-            self._last_allowed_quality = chosen
-            return
-        fallback = getattr(self, "_last_allowed_quality", "720p")
-        with QSignalBlocker(combo):
-            fb_idx = combo.findText(fallback)
-            if fb_idx >= 0:
-                combo.setCurrentIndex(fb_idx)
-            else:
-                idx_720 = combo.findText("720p")
-                if idx_720 >= 0:
-                    combo.setCurrentIndex(idx_720)
-        self._check_gate_or_prompt(dec)
 
     def _is_private_mode(self) -> bool:
         policy = getattr(self, "_cache_policy", None)
@@ -1493,28 +1375,6 @@ class QtMainWindow(FramelessMainWindow):
         frame.moveCenter(avail.center())
         self.move(frame.topLeft())
 
-    def _pause_background_watchers(self) -> None:
-        self._background_tasks_paused = True
-        watcher = getattr(self, "clipboard_watcher", None)
-        if watcher is not None:
-            watcher.set_enabled(False)
-        sched = getattr(self, "_scheduled_update_timer", None)
-        if sched is not None and sched.isActive():
-            sched.stop()
-            self._deferred_update_check = True
-
-    def _resume_background_watchers(self) -> None:
-        self._background_tasks_paused = False
-        watcher_enabled = self._is_clipboard_watcher_enabled()
-        watcher = getattr(self, "clipboard_watcher", None)
-        if watcher is not None:
-            watcher.set_enabled(watcher_enabled)
-        if getattr(self, "_deferred_update_check", False):
-            self._deferred_update_check = False
-            sched = getattr(self, "_scheduled_update_timer", None)
-            if sched is not None and not sched.isActive():
-                sched.start(2000)
-
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_private_top_hairline(bool(getattr(self, "_private_mode_active", False)))
@@ -1524,78 +1384,9 @@ class QtMainWindow(FramelessMainWindow):
             drawer.sync_geometry()
         if getattr(self, "_inline_toast", None) is not None and self._inline_toast.isVisible():
             self._position_inline_toast()
-        overlay = getattr(self, "_auth_blur_overlay", None)
-        if overlay is not None and overlay.isVisible():
-            overlay.setGeometry(self.rect())
         trans = getattr(self, "_theme_transition_overlay", None)
         if trans is not None and trans.isVisible():
             trans.setGeometry(self.rect())
-
-    def show_auth_overlay(self, auth_service=None) -> None:
-        """Present AuthGateWindow centered over a full-window 28px blur (including titlebar) + dark scrim."""
-        from PySide6.QtWidgets import QGraphicsBlurEffect, QVBoxLayout as _QVBoxLayout
-        from .auth_gate_window import AuthGateWindow
-
-        self.dismiss_auth_overlay(resume_tasks=False)
-        self._pause_background_watchers()
-
-        central = self.centralWidget()
-        if central is not None:
-            blur = QGraphicsBlurEffect(central)
-            blur.setBlurRadius(28)
-            central.setGraphicsEffect(blur)
-        tb = getattr(self, "title_bar", None)
-        if tb is not None:
-            tb_blur = QGraphicsBlurEffect(tb)
-            tb_blur.setBlurRadius(28)
-            tb.setGraphicsEffect(tb_blur)
-
-        overlay = QWidget(self)
-        overlay.setObjectName("AuthBlurOverlay")
-        overlay.setGeometry(self.rect())
-        overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        tokens = theme_palette_tokens(self._active_theme_colors())
-        scrim = QColor(tokens["log_background"])
-        overlay.setStyleSheet(
-            f"QWidget#AuthBlurOverlay {{ background-color: rgba({scrim.red()}, {scrim.green()}, {scrim.blue()}, 0.42); }}"
-        )
-        lay = _QVBoxLayout(overlay)
-        lay.setContentsMargins(24, 24, 24, 24)
-        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        gate = AuthGateWindow(auth_service=auth_service, parent=overlay, embedded_overlay=True)
-        gate.authenticated.connect(self._on_overlay_authenticated)
-        gate.close_btn.clicked.connect(lambda _checked=False: self.dismiss_auth_overlay())
-        lay.addWidget(gate, 0, Qt.AlignmentFlag.AlignCenter)
-
-        self._auth_blur_overlay = overlay
-        self._auth_overlay_gate = gate
-        overlay.show()
-        overlay.raise_()
-
-    def _on_overlay_authenticated(self, _state=None) -> None:
-        self.dismiss_auth_overlay(resume_tasks=True)
-        self.center_on_screen()
-        self._sync_auth_ui()
-
-    def dismiss_auth_overlay(self, *, resume_tasks: bool = True) -> None:
-        """Clear the full-window blur effect and remove the auth overlay."""
-        central = self.centralWidget()
-        if central is not None:
-            central.setGraphicsEffect(None)
-        tb = getattr(self, "title_bar", None)
-        if tb is not None:
-            tb.setGraphicsEffect(None)
-        overlay = getattr(self, "_auth_blur_overlay", None)
-        if overlay is not None:
-            overlay.hide()
-            overlay.deleteLater()
-        self._auth_blur_overlay = None
-        self._auth_overlay_gate = None
-        if resume_tasks:
-            self._resume_background_watchers()
-        if hasattr(self, "refresh_account_pill"):
-            self.refresh_account_pill()
 
     def _build_menu(self):
         menubar = self.title_bar.menu_bar
@@ -1868,7 +1659,6 @@ class QtMainWindow(FramelessMainWindow):
         self.nav_rail = NavigationRail(self)
         self.nav_rail.page_selected.connect(self.set_active_page)
         self.nav_rail.advanced_requested.connect(lambda: self._open_advanced_drawer())
-        self.nav_rail.account_requested.connect(self._on_sidebar_account_clicked)
         workspace_row.addWidget(self.nav_rail, 0)
 
         self.page_stack = QStackedWidget(self)
@@ -1912,9 +1702,9 @@ class QtMainWindow(FramelessMainWindow):
         layout.addLayout(top_bento_row, 1)
         self.content_scroll.setWidget(scroll_content)
 
-        # Stacked pages + lazy placeholders (indices 1..4 mount on first visit/access)
+        # Stacked pages + lazy placeholders (indices 1..5 mount on first visit/access)
         self.page_stack.addWidget(self.content_scroll)
-        for idx in (1, 2, 3, 4):
+        for idx in (1, 2, 3, 4, 5):
             placeholder = QWidget(self.page_stack)
             placeholder.setObjectName(f"LazyPagePlaceholder_{idx}")
             self._lazy_placeholders[idx] = placeholder
@@ -1926,6 +1716,7 @@ class QtMainWindow(FramelessMainWindow):
         self.main_tab_widget.setTabText(2, t("nav.mailpit", "Local Test Inbox (Mailpit)"))
         self.main_tab_widget.setTabText(3, t("nav.converter", "Converter"))
         self.main_tab_widget.setTabText(4, t("nav.images", "Images"))
+        self.main_tab_widget.setTabText(5, t("plugins.nav_label", "Plugins"))
 
         # 32px Status Bar
         self.transfer_status = TransferStatusBar(self)
@@ -2211,9 +2002,6 @@ class QtMainWindow(FramelessMainWindow):
         self.quality_lbl_widget.setObjectName("muted")
         self.quality_combo = QComboBox()
         self.quality_combo.addItems(VIDEO_QUALITIES)
-        self._quality_badge_delegate = _QualityBadgeDelegate(self.quality_combo)
-        self.quality_combo.setItemDelegate(self._quality_badge_delegate)
-        self.quality_combo.setIconSize(QSize(0, 0))
         self.quality_combo.setMinimumWidth(0)
         self.quality_combo.setFixedHeight(36)
         self.quality_combo.setStyleSheet("QComboBox { min-height: 22px; max-height: 22px; padding: 6px 26px 6px 10px; }")
@@ -3077,17 +2865,30 @@ class QtMainWindow(FramelessMainWindow):
         lib_layout.addWidget(self.check_library_btn, 0, Qt.AlignmentFlag.AlignLeft)
         ffmpeg_vbox.addWidget(self.lib_box)
 
+        self.storage_deps_box = QGroupBox(
+            _escape_qt_amp(t("plugins.storage_deps_title", "Storage & Dependencies"))
+        )
+        storage_deps_layout = QVBoxLayout(self.storage_deps_box)
+        storage_deps_layout.setContentsMargins(16, 18, 16, 16)
+        storage_deps_layout.setSpacing(8)
+        self.storage_deps_widget = StorageDependenciesWidget(
+            self.dep_manager,
+            parent=self.storage_deps_box,
+        )
+        self.storage_deps_widget.updates_checked.connect(self._on_dep_updates_checked)
+        self.storage_deps_widget.deps_mutated.connect(self._on_deps_mutated)
+        storage_deps_layout.addWidget(self.storage_deps_widget)
+        ffmpeg_vbox.addWidget(self.storage_deps_box)
+
         return auth_page, convert_page, ffmpeg_page
 
     def _connect_ui(self):
         self.url_text.textChanged.connect(self._schedule_preview)
         self.url_text.textChanged.connect(self._refresh_download_plan_pill)
         self.video_radio.toggled.connect(self._sync_format_controls)
-        self.quality_combo.activated.connect(self._on_quality_combo_activated)
         self.quality_combo.currentIndexChanged.connect(self._on_manual_option_changed)
         self.output_format_combo.currentIndexChanged.connect(self._on_manual_option_changed)
         self.output_path.textChanged.connect(self._refresh_download_plan_pill)
-        self.single_only_check.toggled.connect(self._on_single_only_toggled)
         self.single_only_check.toggled.connect(self._refresh_download_plan_pill)
         self.preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         self.cookie_file_input.textChanged.connect(self._invalidate_cookie_consent)
@@ -3098,7 +2899,6 @@ class QtMainWindow(FramelessMainWindow):
         self.cancel_button.clicked.connect(self._cancel_download)
         self.log_box.textChanged.connect(self._update_dock_counts)
 
-        self.max_concurrent_spin.valueChanged.connect(self._on_max_concurrent_changed)
         self.max_concurrent_spin.valueChanged.connect(self._update_advanced_override_indicators)
         self.speed_limit_combo.currentIndexChanged.connect(self._on_speed_limit_combo_changed)
         self.speed_limit_custom_spin.valueChanged.connect(self._update_advanced_override_indicators)
@@ -3143,9 +2943,6 @@ class QtMainWindow(FramelessMainWindow):
             self.compression_combo,
         ):
             combo.currentIndexChanged.connect(self._on_manual_option_changed)
-        self.sponsorblock_mode_combo.currentIndexChanged.connect(
-            self._on_sponsorblock_mode_changed
-        )
         self.sponsorblock_mode_combo.currentIndexChanged.connect(
             self._sync_sponsorblock_categories_enabled
         )
@@ -3288,9 +3085,7 @@ class QtMainWindow(FramelessMainWindow):
         watcher_auto = bool(self._config.get("clipboard_auto_start", False))
         if hasattr(self, "clipboard_watcher"):
             self.clipboard_watcher.set_auto_start(watcher_auto)
-            self.clipboard_watcher.set_enabled(
-                False if getattr(self, "_background_tasks_paused", False) else watcher_enabled
-            )
+            self.clipboard_watcher.set_enabled(watcher_enabled)
         if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "set_clipboard_watcher_active"):
             self.transfer_status.set_clipboard_watcher_active(watcher_enabled)
 
@@ -3325,10 +3120,7 @@ class QtMainWindow(FramelessMainWindow):
             self._config["last_update_check"] = now
             if self._persist_settings and self._should_persist_history():
                 settings_manager.replace(self._config)
-            if getattr(self, "_background_tasks_paused", False):
-                self._deferred_update_check = True
-            else:
-                self._scheduled_update_timer.start(2000)
+            self._scheduled_update_timer.start(2000)
 
     def _run_scheduled_update_check(self):
         existing = getattr(self, "_scheduled_update_worker", None)
@@ -3490,51 +3282,8 @@ class QtMainWindow(FramelessMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         self._update_options_summary()
-        self._sync_quality_combo_badges()
         if not getattr(self, "_applying_preset", False) and not getattr(self, "_restoring_settings", False):
             self._on_manual_option_changed()
-
-    def _on_single_only_toggled(self, checked: bool) -> None:
-        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
-            return
-        if checked:
-            return
-        svc = getattr(self, "_auth_service", None)
-        if svc is None:
-            return
-        dec = svc.entitlements.check_playlist_mode(single_only=False, item_count=1)
-        if not dec.allowed:
-            with QSignalBlocker(self.single_only_check):
-                self.single_only_check.setChecked(True)
-            self._check_gate_or_prompt(dec)
-
-    def _on_max_concurrent_changed(self, value: int) -> None:
-        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
-            return
-        svc = getattr(self, "_auth_service", None)
-        if svc is None:
-            return
-        dec = svc.entitlements.check_concurrent_workers(value)
-        if not dec.allowed:
-            cap = svc.entitlements.effective_limits()["max_concurrent_workers"]
-            with QSignalBlocker(self.max_concurrent_spin):
-                self.max_concurrent_spin.setValue(max(1, cap))
-            self._check_gate_or_prompt(dec)
-
-    def _on_sponsorblock_mode_changed(self, _index: int) -> None:
-        if getattr(self, "_restoring_settings", False) or getattr(self, "_applying_preset", False):
-            return
-        mode = str(self.sponsorblock_mode_combo.currentData() or "off")
-        if mode == "off":
-            return
-        svc = getattr(self, "_auth_service", None)
-        if svc is None:
-            return
-        dec = svc.entitlements.check_feature("sponsorblock")
-        if not dec.allowed:
-            with QSignalBlocker(self.sponsorblock_mode_combo):
-                self.sponsorblock_mode_combo.setCurrentIndex(0)
-            self._check_gate_or_prompt(dec)
 
     def _settings_from_ui(self, include_cookie_file=False):
         """Return every user-facing setting using the stable Qt configuration schema."""
@@ -3862,12 +3611,21 @@ class QtMainWindow(FramelessMainWindow):
             sync_widget_tree_palettes(widget, active_theme)
 
     def _mounted_lazy_pages(self) -> tuple[tuple[int, QWidget | None], ...]:
-        return (
+        pages: list[tuple[int, QWidget | None]] = [
             (1, self._account_widget),
             (2, self._test_inbox_widget),
             (3, self._converter_widget),
             (4, self._images_widget),
-        )
+            (5, self._plugins_widget),
+        ]
+        if hasattr(self, "page_stack"):
+            for pid in list(self._dynamic_plugin_loaded):
+                widget = self._dynamic_plugin_pages.get(pid)
+                if widget is not None and _is_qt_valid(widget):
+                    idx = self.page_stack.indexOf(widget)
+                    if idx >= 0:
+                        pages.append((idx, widget))
+        return tuple(pages)
 
     def _ensure_account_widget(self):
         if self._account_widget is None:
@@ -3905,18 +3663,27 @@ class QtMainWindow(FramelessMainWindow):
         if self._converter_widget is None:
             from .converter_widget import ConverterWorkspaceWidget
 
-            widget = ConverterWorkspaceWidget(self)
+            conv_ctx = self.plugin_host.get_active_context("ameba.converter")
+            widget = ConverterWorkspaceWidget(
+                self,
+                plugin_ctx=conv_ctx,
+                plugin_host=self.plugin_host,
+            )
             self._converter_widget = widget
             if hasattr(self, "page_stack"):
                 self._replace_lazy_page(3, widget)
             if hasattr(self, "nav_rail"):
                 widget.staged_count_changed.connect(self.nav_rail.set_converter_count)
             widget.device_changed.connect(self._on_converter_device_changed)
+            widget.optional_dep_installed.connect(lambda _dep: self._on_deps_mutated())
             widget.set_selected_device_id(self._config.get("converter_device", "auto"))
-            if hasattr(widget, "sync_auth_tier"):
-                widget.sync_auth_tier()
             self._apply_mounted_page_state(3, widget)
+            widget.refresh_viewer_integration()
         else:
+            self._converter_widget.set_plugin_context(
+                self.plugin_host.get_active_context("ameba.converter")
+            )
+            self._converter_widget.set_plugin_host(self.plugin_host)
             self._flush_dirty_page_state(3, self._converter_widget)
         return self._converter_widget
 
@@ -3924,28 +3691,380 @@ class QtMainWindow(FramelessMainWindow):
         if self._images_widget is None:
             from .images_widget import ImagesWorkspaceWidget
 
-            widget = ImagesWorkspaceWidget(self)
+            widget = ImagesWorkspaceWidget(self, plugin_host=self.plugin_host)
             self._images_widget = widget
             if hasattr(self, "page_stack"):
                 self._replace_lazy_page(4, widget)
             if hasattr(self, "nav_rail"):
                 widget.discovered_count_changed.connect(self.nav_rail.set_images_count)
-            if hasattr(widget, "sync_auth_tier"):
-                widget.sync_auth_tier()
             self._apply_mounted_page_state(4, widget)
+            widget.refresh_viewer_integration()
         else:
+            self._images_widget.set_plugin_host(self.plugin_host)
             self._flush_dirty_page_state(4, self._images_widget)
         return self._images_widget
 
-    def _ensure_page_widget(self, idx: int) -> None:
+    def _ensure_plugins_widget(self):
+        if self._plugins_widget is None:
+            widget = PluginsPage(self.plugin_host, self.dep_manager, parent=self)
+            self._plugins_widget = widget
+            if hasattr(self, "page_stack"):
+                self._replace_lazy_page(5, widget)
+            widget.install_status_changed.connect(self._on_plugin_install_status_changed)
+            widget.active_installs_changed.connect(self._on_plugin_active_installs_changed)
+            widget.plugins_mutated.connect(self._on_plugins_mutated)
+            self._apply_mounted_page_state(5, widget)
+            pending_notice = getattr(self, "_pending_plugin_crash_notice", "")
+            if pending_notice:
+                widget._set_feedback(pending_notice)
+                self._pending_plugin_crash_notice = ""
+        else:
+            self._flush_dirty_page_state(5, self._plugins_widget)
+        return self._plugins_widget
+
+    def _on_plugin_install_status_changed(self, status_text: str, progress_pct: float, active: bool) -> None:
+        if self._download_worker is not None and self._download_worker.isRunning():
+            return
+        if hasattr(self, "transfer_status"):
+            self.transfer_status.set_transfer_state(
+                status=status_text if active or status_text else t("home.status_idle", "Ready"),
+                download_rate="0 B/s",
+                upload_rate="0 B/s",
+                transferred="0 B",
+                eta="—",
+                progress=progress_pct,
+            )
+
+    def _on_plugin_active_installs_changed(self, count: int) -> None:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_plugins_status(installing=count)
+
+    def _on_dep_updates_checked(self, count: int) -> None:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.set_plugins_status(updates=count)
+
+    def _on_plugins_mutated(self) -> None:
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
+
+    def _on_deps_mutated(self) -> None:
+        if self._plugins_widget is not None:
+            self._plugins_widget.refresh_data()
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
+
+    def _on_plugin_host_event_raw(self, event: str, plugin_id: str, details: dict) -> None:
+        """Thread-safe PluginHost observer trampoline onto Qt GUI thread."""
+        if not _is_qt_valid(self):
+            return
+        try:
+            self._plugin_host_event_signal.emit(str(event), str(plugin_id), dict(details or {}))
+        except RuntimeError:
+            pass
+
+    def _handle_plugin_host_event(self, event: str, plugin_id: str, details: object) -> None:
+        if not _is_qt_valid(self) or not hasattr(self, "nav_rail") or not hasattr(self, "page_stack"):
+            return
+        details_dict = details if isinstance(details, dict) else {}
+        if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "tab_order_changed", "error"):
+            self._bind_core_plugin_instances()
+            self._sync_plugin_workspace_tabs()
+            if event in ("installed", "removed") and hasattr(self, "storage_deps_widget"):
+                self.storage_deps_widget.refresh()
+            if event in ("error", "deactivated", "activated", "installed", "removed"):
+                if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                    self._plugins_widget.refresh_data()
+            if event == "error" and details_dict.get("phase") == "create_widget":
+                manifest = self.plugin_host.get_manifest(plugin_id)
+                plugin_name = _localized_plugin_title(manifest) if manifest is not None else plugin_id
+                err_text = str(details_dict.get("error") or "").splitlines()[0]
+                notice = t(
+                    "plugins.widget_crash_notice",
+                    "{name} crashed while opening and was disabled: {error}",
+                    name=plugin_name,
+                    error=err_text,
+                )
+                if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                    self._plugins_widget._set_feedback(notice)
+                else:
+                    self._pending_plugin_crash_notice = notice
+        if event in ("activated", "deactivated", "installed", "removed", "sideloaded", "commands_changed"):
+            active_palette = getattr(self, "_active_command_palette", None)
+            if active_palette is not None and _is_qt_valid(active_palette):
+                active_palette.set_commands(self._build_command_palette_items())
+            if self._converter_widget is not None and _is_qt_valid(self._converter_widget):
+                self._converter_widget.refresh_viewer_integration()
+            if self._images_widget is not None and _is_qt_valid(self._images_widget):
+                self._images_widget.refresh_viewer_integration()
+
+    def _bind_core_plugin_instances(self) -> None:
+        """Bind host navigation/widget callbacks to active core built-in plugin wrappers."""
+        bindings = {
+            "ameba.downloader": (
+                lambda: self.set_active_page(0),
+                lambda _ctx: getattr(self, "content_scroll", None),
+            ),
+            "ameba.images": (
+                lambda: self.set_active_page(4),
+                lambda _ctx: self._ensure_images_widget(),
+            ),
+            "ameba.converter": (
+                lambda: self.set_active_page(3),
+                lambda _ctx: self._ensure_converter_widget(),
+            ),
+        }
+        for pid, (open_cb, widget_factory) in bindings.items():
+            inst = self.plugin_host.get_active_instance(pid)
+            if inst is not None and hasattr(inst, "bind_host"):
+                try:
+                    inst.bind_host(open_callback=open_cb, widget_factory=widget_factory)
+                except Exception as exc:
+                    logger.debug("Failed binding host callbacks for %s: %s", pid, exc)
+        if self._converter_widget is not None and _is_qt_valid(self._converter_widget):
+            self._converter_widget.set_plugin_context(
+                self.plugin_host.get_active_context("ameba.converter")
+            )
+            self._converter_widget.refresh_viewer_integration()
+        if self._images_widget is not None and _is_qt_valid(self._images_widget):
+            self._images_widget.refresh_viewer_integration()
+        fv_inst = self.plugin_host.get_active_instance("ameba.file_viewer")
+        if fv_inst is not None and hasattr(fv_inst, "bind_host"):
+            try:
+                fv_inst.bind_host(
+                    theme_getter=self._active_theme_colors,
+                    ameba_ipc_getter=self.get_ameba_ipc_pipe,
+                )
+            except Exception as exc:
+                logger.debug("Failed binding host callbacks for ameba.file_viewer: %s", exc)
+
+    def _resolve_dynamic_plugin_icon(self, manifest: PluginManifest) -> tuple[Path | None, str]:
+        icon_path: Path | None = None
+        plugin_dir = self.plugin_host.get_plugin_dir(manifest.id)
+        if plugin_dir is not None and manifest.icon:
+            try:
+                root = plugin_dir.resolve()
+                candidate = (root / manifest.icon).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    icon_path = candidate
+            except OSError:
+                icon_path = None
+        stem = Path(manifest.icon).stem.lower() if manifest.icon else ""
+        fallback = stem if stem and stem != "icon" else "puzzle"
+        return icon_path, fallback
+
+    def _resync_dynamic_tab_indices(self) -> None:
+        for pid, widget in list(self._dynamic_plugin_pages.items()):
+            if not _is_qt_valid(widget):
+                continue
+            idx = self.page_stack.indexOf(widget)
+            if idx >= 0:
+                self.nav_rail.update_plugin_tab_index(pid, idx)
+
+    def _fallback_from_hidden_page(self, *, exclude_indices: set[int] | None = None) -> None:
+        """Switch canvas to the next visible workspace tab (or Sessions / PluginsPage)."""
+        excluded = set(exclude_indices or ())
+        while True:
+            candidates = [
+                idx for idx in self.nav_rail.visible_workspace_indices() if idx not in excluded
+            ]
+            if not candidates:
+                break
+            target = candidates[0]
+            excluded.add(target)
+            if target < 0 or target >= self.page_stack.count():
+                continue
+            if not self._ensure_page_widget(target):
+                continue
+            if target >= self.page_stack.count():
+                continue
+            if self.page_stack.currentIndex() != target:
+                self.page_stack.setCurrentIndex(target)
+            self.nav_rail.set_active_index(target)
+            return
+
+        # Guaranteed safe fallback: Sessions (1) or PluginsPage (5)
+        for safe_idx in (1, 5):
+            if safe_idx < self.page_stack.count() and self._ensure_page_widget(safe_idx):
+                if self.page_stack.currentIndex() != safe_idx:
+                    self.page_stack.setCurrentIndex(safe_idx)
+                self.nav_rail.set_active_index(safe_idx)
+                return
+
+    def _sync_plugin_workspace_tabs(self) -> None:
+        """Synchronize built-in and dynamic ``workspace_tab`` plugins with NavigationRail & QStackedWidget."""
+        if not hasattr(self, "nav_rail") or not hasattr(self, "page_stack"):
+            return
+
+        need_fallback = False
+        current_idx = self.page_stack.currentIndex()
+        current_widget = self.page_stack.currentWidget()
+
+        # 1. Core built-in plugins: hot-toggle visibility (default visible when not tracked by custom host)
+        for pid, fixed_idx in _CORE_PLUGIN_PAGE_INDEX.items():
+            rec = self.plugin_host.get_record(pid)
+            visible = True if rec is None else bool(rec.enabled)
+            self.nav_rail.set_builtin_plugin_visible(pid, visible)
+            if not visible and current_idx == fixed_idx:
+                need_fallback = True
+
+        # 2. Dynamic non-core workspace_tab plugins
+        desired_dynamic: list[PluginManifest] = []
+        for manifest in self.plugin_host.get_sidebar_tabs():
+            if manifest.id in _CORE_PLUGIN_PAGE_INDEX:
+                continue
+            if not self.plugin_host.is_active(manifest.id):
+                continue
+            desired_dynamic.append(manifest)
+        desired_ids = {m.id for m in desired_dynamic}
+
+        # Dispose deactivated or removed dynamic plugin tabs
+        removed_any = False
+        for pid in list(self._dynamic_plugin_pages.keys()):
+            if pid in desired_ids:
+                continue
+            widget = self._dynamic_plugin_pages.pop(pid)
+            self._dynamic_plugin_loaded.discard(pid)
+            self.nav_rail.remove_plugin_tab(pid)
+            if widget is current_widget:
+                need_fallback = True
+            if _is_qt_valid(widget):
+                if hasattr(widget, "shutdown"):
+                    try:
+                        widget.shutdown()
+                    except Exception as exc:
+                        logger.debug("Plugin widget %s shutdown failed: %s", pid, exc)
+                self.page_stack.removeWidget(widget)
+                widget.hide()
+                widget.deleteLater()
+            removed_any = True
+
+        if removed_any:
+            self._resync_dynamic_tab_indices()
+
+        # Add or refresh active dynamic plugin tabs (lazy placeholder until first click)
+        for manifest in desired_dynamic:
+            pid = manifest.id
+            title = _localized_plugin_title(manifest)
+            icon_path, fallback_icon = self._resolve_dynamic_plugin_icon(manifest)
+            if pid not in self._dynamic_plugin_pages:
+                placeholder = QWidget(self.page_stack)
+                placeholder.setObjectName(f"DynamicPluginPlaceholder_{pid}")
+                page_idx = self.page_stack.addWidget(placeholder)
+                self._dynamic_plugin_pages[pid] = placeholder
+                btn = self.nav_rail.add_plugin_tab(
+                    pid,
+                    page_idx,
+                    title,
+                    icon_path=icon_path,
+                    icon_name=fallback_icon,
+                )
+                if hasattr(self, "main_tab_widget"):
+                    self.main_tab_widget.setTabText(page_idx, title)
+                    self.main_tab_widget.setTabIcon(page_idx, btn.icon())
+            else:
+                widget = self._dynamic_plugin_pages[pid]
+                page_idx = self.page_stack.indexOf(widget)
+                if page_idx >= 0:
+                    btn = self.nav_rail.add_plugin_tab(
+                        pid,
+                        page_idx,
+                        title,
+                        icon_path=icon_path,
+                        icon_name=fallback_icon,
+                    )
+                    if hasattr(self, "main_tab_widget"):
+                        self.main_tab_widget.setTabText(page_idx, title)
+                        self.main_tab_widget.setTabIcon(page_idx, btn.icon())
+
+        self.nav_rail.reorder_plugin_tabs([m.id for m in desired_dynamic])
+
+        if need_fallback:
+            self._fallback_from_hidden_page()
+        else:
+            # Keep active highlight synchronized if indices shifted
+            cur = self.page_stack.currentIndex()
+            if cur >= 0:
+                self.nav_rail.set_active_index(cur)
+
+    def _dynamic_plugin_id_for_index(self, idx: int) -> str | None:
+        if not hasattr(self, "page_stack"):
+            return None
+        widget = self.page_stack.widget(idx)
+        if widget is None:
+            return None
+        for pid, page_widget in self._dynamic_plugin_pages.items():
+            if page_widget is widget:
+                return pid
+        return None
+
+    def _ensure_dynamic_plugin_widget(self, plugin_id: str) -> bool:
+        """Lazily mount a dynamic ``workspace_tab`` plugin widget with crash containment."""
+        if plugin_id in self._dynamic_plugin_loaded:
+            existing = self._dynamic_plugin_pages.get(plugin_id)
+            if existing is not None and _is_qt_valid(existing):
+                idx = self.page_stack.indexOf(existing)
+                if idx >= 0:
+                    self._flush_dirty_page_state(idx, existing)
+                return True
+
+        placeholder = self._dynamic_plugin_pages.get(plugin_id)
+        if placeholder is None or not _is_qt_valid(placeholder):
+            return False
+
+        widget = self.plugin_host.get_or_create_widget(plugin_id)
+        if widget is None or not isinstance(widget, QWidget):
+            if self.plugin_host.is_active(plugin_id):
+                returned_type = "None" if widget is None else type(widget).__name__
+                err_msg = (
+                    f"TypeError: create_widget() for '{plugin_id}' returned "
+                    f"{returned_type}, expected QWidget"
+                )
+                self.plugin_host.record_plugin_error(
+                    plugin_id,
+                    err_msg,
+                    phase="create_widget",
+                    deactivate=True,
+                )
+            if self._plugins_widget is not None and _is_qt_valid(self._plugins_widget):
+                self._plugins_widget.refresh_data()
+            self._sync_plugin_workspace_tabs()
+            return False
+
+        idx = self.page_stack.indexOf(placeholder)
+        if idx < 0:
+            idx = self.page_stack.addWidget(widget)
+        else:
+            self.page_stack.insertWidget(idx, widget)
+            self.page_stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+
+        self._dynamic_plugin_pages[plugin_id] = widget
+        self._dynamic_plugin_loaded.add(plugin_id)
+        self.nav_rail.update_plugin_tab_index(plugin_id, idx)
+        self._apply_mounted_page_state(idx, widget)
+        return True
+
+    def _ensure_page_widget(self, idx: int) -> bool:
         if idx == 1:
             self._ensure_account_widget()
+            return True
         elif idx == 2:
             self._ensure_test_inbox_widget()
+            return True
         elif idx == 3:
             self._ensure_converter_widget()
+            return True
         elif idx == 4:
             self._ensure_images_widget()
+            return True
+        elif idx == 5:
+            self._ensure_plugins_widget()
+            return True
+        elif idx >= 6:
+            pid = self._dynamic_plugin_id_for_index(idx)
+            if pid is not None:
+                return self._ensure_dynamic_plugin_widget(pid)
+        return True
 
     @property
     def account_widget(self):
@@ -3963,6 +4082,14 @@ class QtMainWindow(FramelessMainWindow):
     def images_widget(self):
         return self._ensure_images_widget()
 
+    @property
+    def plugins_widget(self):
+        return self._ensure_plugins_widget()
+
+    @property
+    def plugins_page(self):
+        return self._ensure_plugins_widget()
+
     def set_active_page(self, page_or_index):
         """Switch the stacked workspace page and keep NavigationRail synced."""
         if not hasattr(self, "page_stack"):
@@ -3977,7 +4104,25 @@ class QtMainWindow(FramelessMainWindow):
         if count <= 0:
             return
         idx = max(0, min(count - 1, idx))
-        self._ensure_page_widget(idx)
+        prev_idx = self.page_stack.currentIndex()
+        if not self._ensure_page_widget(idx) or idx >= self.page_stack.count():
+            cur = self.page_stack.currentIndex()
+            visible_indices = (
+                set(self.nav_rail.visible_workspace_indices())
+                if hasattr(self, "nav_rail")
+                else set()
+            )
+            if cur >= 0 and cur != idx and cur in visible_indices:
+                if hasattr(self, "nav_rail"):
+                    self.nav_rail.set_active_index(cur)
+            elif prev_idx >= 0 and prev_idx != idx and prev_idx < self.page_stack.count() and prev_idx in visible_indices:
+                if self.page_stack.currentIndex() != prev_idx:
+                    self.page_stack.setCurrentIndex(prev_idx)
+                if hasattr(self, "nav_rail"):
+                    self.nav_rail.set_active_index(prev_idx)
+            else:
+                self._fallback_from_hidden_page(exclude_indices={idx})
+            return
         if self.page_stack.currentIndex() != idx:
             self.page_stack.setCurrentIndex(idx)
         if hasattr(self, "nav_rail"):
@@ -4118,6 +4263,8 @@ class QtMainWindow(FramelessMainWindow):
         if hasattr(self, "advanced_toggle") and not self.advanced_toggle.isChecked():
             with QSignalBlocker(self.advanced_toggle):
                 self.advanced_toggle.setChecked(True)
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh()
 
     def _on_advanced_drawer_closed(self):
         if hasattr(self, "advanced_toggle") and self.advanced_toggle.isChecked():
@@ -4267,7 +4414,6 @@ class QtMainWindow(FramelessMainWindow):
             self._active_preset_id = ""
             self._config["active_preset_id"] = ""
             self._sync_preset_combo_selection()
-        self._sync_quality_combo_badges()
         self._update_advanced_override_indicators()
         if self._persist_settings:
             self._save_settings()
@@ -4486,15 +4632,6 @@ class QtMainWindow(FramelessMainWindow):
                 self._save_settings()
             return
         if kind == "preset":
-            svc = getattr(self, "_auth_service", None)
-            if svc is not None:
-                preset = get_preset_by_id(value, self._custom_presets_list())
-                if preset is not None and getattr(preset, "category", "") == "creator":
-                    dec = svc.entitlements.check_feature("creator_presets")
-                    if not dec.allowed:
-                        self._sync_preset_combo_selection()
-                        self._check_gate_or_prompt(dec)
-                        return
             self.apply_preset(value)
             return
         if kind == "action":
@@ -4546,7 +4683,6 @@ class QtMainWindow(FramelessMainWindow):
         finally:
             self._applying_preset = False
 
-        self._sync_quality_combo_badges()
         self._update_advanced_override_indicators()
         if self._persist_settings:
             self._save_settings()
@@ -4704,12 +4840,6 @@ class QtMainWindow(FramelessMainWindow):
         entries: list[dict] | None = None,
         fetcher=None,
     ) -> bool:
-        svc = getattr(self, "_auth_service", None)
-        if svc is not None:
-            dec = svc.entitlements.check_feature("playlist")
-            if not dec.allowed:
-                self._check_gate_or_prompt(dec)
-                return False
         target_url = str(url or self._current_preview_url() or self._first_url() or "").strip()
         if not target_url and entries is None:
             self._show_inline_toast(
@@ -4777,19 +4907,27 @@ class QtMainWindow(FramelessMainWindow):
             )
 
         # Core Actions
-        items.extend([
+        conv_rec = self.plugin_host.get_record("ameba.converter") if hasattr(self, "plugin_host") else None
+        converter_enabled = True if conv_rec is None else bool(conv_rec.enabled)
+
+        core_actions = [
             CommandItem(
                 command_id="action:paste_and_start",
                 title="Paste & Start Queue",
                 category="Action",
                 keywords=("clipboard", "download", "start", "queue", "paste"),
             ),
-            CommandItem(
-                command_id="action:open_converter",
-                title="Open Universal Converter",
-                category="Action",
-                keywords=("converter", "convert", "ffmpeg", "pillow", "format", "transcode"),
-            ),
+        ]
+        if converter_enabled:
+            core_actions.append(
+                CommandItem(
+                    command_id="action:open_converter",
+                    title="Open Universal Converter",
+                    category="Action",
+                    keywords=("converter", "convert", "ffmpeg", "pillow", "format", "transcode"),
+                )
+            )
+        core_actions.extend([
             CommandItem(
                 command_id="action:open_download_plan",
                 title="Open Download Plan / CLI",
@@ -4833,6 +4971,7 @@ class QtMainWindow(FramelessMainWindow):
                 keywords=("update", "yt-dlp", "ffmpeg", "version"),
             ),
         ])
+        items.extend(core_actions)
 
         # View & Toggles
         items.extend([
@@ -4868,12 +5007,49 @@ class QtMainWindow(FramelessMainWindow):
                 )
             )
 
+        # Active Plugin Commands (dynamic Ctrl+K merge)
+        self._plugin_command_map = {}
+        if hasattr(self, "plugin_host") and self.plugin_host is not None:
+            plugin_cat = t("palette.category_plugin", "Plugin")
+            for entry in self.plugin_host.list_active_commands():
+                cmd_id = f"plugin:{entry.plugin_id}:{entry.id}"
+                self._plugin_command_map[cmd_id] = entry
+                manifest = self.plugin_host.get_manifest(entry.plugin_id)
+                plugin_name = _localized_plugin_title(manifest) if manifest is not None else entry.plugin_id
+                keywords = tuple(
+                    k for k in (entry.plugin_id, plugin_name, entry.id, entry.subtitle) if k
+                )
+                items.append(
+                    CommandItem(
+                        command_id=cmd_id,
+                        title=entry.title,
+                        category=plugin_cat,
+                        keywords=keywords,
+                        shortcut=entry.shortcut or "",
+                        payload=entry.plugin_id,
+                    )
+                )
+
         return items
 
     def _execute_command_palette_item(self, cmd: CommandItem) -> None:
         if cmd is None:
             return
         cid = cmd.command_id
+        if cid.startswith("plugin:"):
+            entry: CommandEntry | None = None
+            if hasattr(self, "plugin_host") and self.plugin_host is not None:
+                for active_entry in self.plugin_host.list_active_commands():
+                    if f"plugin:{active_entry.plugin_id}:{active_entry.id}" == cid:
+                        if self.plugin_host.is_active(active_entry.plugin_id):
+                            entry = active_entry
+                        break
+            if entry is not None and callable(entry.callback):
+                try:
+                    entry.callback()
+                except Exception as exc:
+                    logger.warning("Plugin command '%s' failed: %s", cid, exc)
+            return
         if cid.startswith("preset:"):
             preset_id = cmd.payload or cid.split(":", 1)[1]
             self.apply_preset(preset_id)
@@ -4925,16 +5101,6 @@ class QtMainWindow(FramelessMainWindow):
                 self._active_command_palette = None
 
     def _on_title_theme_selected(self, name: str):
-        svc = getattr(self, "_auth_service", None)
-        if svc is not None:
-            dec = svc.entitlements.check_theme(name)
-            if not dec.allowed:
-                if hasattr(self, "title_bar"):
-                    self.title_bar.set_current_theme_name(
-                        self._config.get("theme_name") or theme_name(self._config.get("theme_colors"))
-                    )
-                self._check_gate_or_prompt(dec)
-                return
         if name in THEME_PRESETS:
             self._config["theme_name"] = name
             self._config["theme_colors"] = deepcopy(THEME_PRESETS[name])
@@ -5077,6 +5243,8 @@ class QtMainWindow(FramelessMainWindow):
             self.queue_log_panel.refresh_theme(resolved_theme)
         if hasattr(self, "transfer_status") and hasattr(self.transfer_status, "refresh_theme"):
             self.transfer_status.refresh_theme(resolved_theme)
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.refresh_theme(resolved_theme)
         current_idx = self.page_stack.currentIndex() if hasattr(self, "page_stack") else 0
         for page_idx, page_widget in self._mounted_lazy_pages():
             if page_widget is None:
@@ -5088,7 +5256,6 @@ class QtMainWindow(FramelessMainWindow):
             else:
                 self._dirty_theme_pages.add(page_idx)
         self._refresh_private_mode_theme(resolved_theme)
-        self._sync_quality_combo_badges(resolved_theme)
 
         seg_qss = (
             f"background: {tokens['surface_2']}; border: 1px solid {tokens['border']}; border-radius: 8px;"
@@ -5139,7 +5306,7 @@ class QtMainWindow(FramelessMainWindow):
         self._update_batch_nav_icons(resolved_theme)
 
         if hasattr(self, "main_tab_widget"):
-            tab_icons = ("download", "account", "mail", "convert", "images")
+            tab_icons = ("download", "account", "mail", "convert", "images", "plus")
             for idx, icon_name in enumerate(tab_icons):
                 if idx < self.main_tab_widget.count():
                     self.main_tab_widget.setTabIcon(
@@ -5822,38 +5989,6 @@ class QtMainWindow(FramelessMainWindow):
                 QMessageBox.warning(self, "No links provided", "Please paste at least one valid video link before clicking Download.")
                 return
 
-            svc = getattr(self, "_auth_service", None)
-            if svc is not None:
-                ent = svc.entitlements
-                is_video_mode = self.video_radio.isChecked()
-                if is_video_mode:
-                    dec = ent.check_video_download(
-                        self.quality_combo.currentText(),
-                        item_count=len(urls),
-                        single_only=self.single_only_check.isChecked(),
-                        max_concurrent=int(self.max_concurrent_spin.value()),
-                    )
-                else:
-                    dec = ent.check_playlist_mode(self.single_only_check.isChecked(), len(urls))
-                    if dec.allowed:
-                        dec = ent.check_concurrent_workers(int(self.max_concurrent_spin.value()))
-                    if dec.allowed:
-                        dec = ent.check_quota("videos", len(urls))
-                if not dec.allowed:
-                    self._check_gate_or_prompt(dec)
-                    return
-                if self.start_time_input.text().strip() or self.end_time_input.text().strip():
-                    trim_dec = ent.check_feature("trimming")
-                    if not trim_dec.allowed:
-                        self._check_gate_or_prompt(trim_dec)
-                        return
-                sb_mode = str(self.sponsorblock_mode_combo.currentData() or "off")
-                if sb_mode != "off":
-                    sb_dec = ent.check_feature("sponsorblock")
-                    if not sb_dec.allowed:
-                        self._check_gate_or_prompt(sb_dec)
-                        return
-
             if clean_res.removed_duplicates > 0:
                 msg = t(
                     "home.cleaned_links_toast",
@@ -6020,11 +6155,6 @@ class QtMainWindow(FramelessMainWindow):
                 self._sleep_inhibitor.acquire("Active download queue")
             self._set_tray_state("downloading")
             worker.start()
-            if svc is not None:
-                try:
-                    svc.consume_quota("videos", len(urls))
-                except Exception as q_exc:
-                    logger.debug("Video quota consume skipped: %s", q_exc)
         except Exception as err:
             self._sleep_inhibitor.release("Active download queue")
             self._set_tray_state("error")
@@ -6231,6 +6361,7 @@ class QtMainWindow(FramelessMainWindow):
             )
         self._queue_rows = {}
         self._queue_job_ids = {}
+        self._queue_final_files = {}
         self._active_queue_url = ""
         self._queue_paused = False
         self.queue_table.setRowCount(0)
@@ -7019,7 +7150,7 @@ class QtMainWindow(FramelessMainWindow):
         act_open_folder = menu.addAction(t("queue.ctx_open_folder", "Open Save Folder"))
         act_open_folder.triggered.connect(lambda _checked=False, r=row: self._open_queue_row_folder(r))
 
-        menu._queue_actions = {  # type: ignore[attr-defined]
+        queue_actions = {
             "pause": act_pause,
             "resume": act_resume,
             "move_to_top": act_move_top,
@@ -7028,6 +7159,26 @@ class QtMainWindow(FramelessMainWindow):
             "remove": act_remove,
             "open_folder": act_open_folder,
         }
+
+        if self._find_file_viewer_command() is not None:
+            is_completed = (
+                role in ("completed", "done")
+                or text.startswith("completed")
+                or text.startswith("done")
+            )
+            final_file = self._row_final_file(row)
+            act_open_viewer = menu.addAction(
+                t("queue.ctx_open_in_viewer", "Open in GGU Viewer")
+            )
+            act_open_viewer.setEnabled(
+                bool(is_completed and final_file and Path(final_file).exists())
+            )
+            act_open_viewer.triggered.connect(
+                lambda _checked=False, r=row: self._open_queue_row_in_viewer(r)
+            )
+            queue_actions["open_in_viewer"] = act_open_viewer
+
+        menu._queue_actions = queue_actions  # type: ignore[attr-defined]
         sync_widget_tree_palettes(menu, self._config.get("theme_colors"))
         return menu
 
@@ -7144,6 +7295,44 @@ class QtMainWindow(FramelessMainWindow):
 
     def _open_queue_row_folder(self, _row: int) -> None:
         self._open_output_folder()
+
+    def _find_file_viewer_command(self):
+        host = getattr(self, "plugin_host", None)
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _row_final_file(self, row: int) -> str:
+        if not hasattr(self, "queue_table") or row < 0 or row >= self.queue_table.rowCount():
+            return ""
+        title_item = self.queue_table.item(row, 1)
+        if title_item is not None:
+            stored = str(title_item.data(Qt.ItemDataRole.UserRole + 2) or "").strip()
+            if stored:
+                return stored
+        url = self._row_url(row)
+        if url:
+            return str(getattr(self, "_queue_final_files", {}).get(url, "") or "").strip()
+        return ""
+
+    def _open_queue_row_in_viewer(self, row: int) -> bool:
+        final_file = self._row_final_file(row)
+        if not final_file or not Path(final_file).exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(final_file))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
 
     # ---- Batch import / export ------------------------------------------------
 
@@ -7381,6 +7570,43 @@ class QtMainWindow(FramelessMainWindow):
         self.bring_to_front()
         return added
 
+    def set_ameba_ipc_pipe(self, pipe_name: str | None) -> None:
+        """Store the active SingleInstanceGuard IPC pipe/socket endpoint."""
+        self._ameba_ipc_pipe = str(pipe_name).strip() or None if pipe_name else None
+
+    def get_ameba_ipc_pipe(self) -> str | None:
+        """Return the active AMEBA Studio IPC pipe/socket endpoint, if listening."""
+        if self._ameba_ipc_pipe:
+            return self._ameba_ipc_pipe
+        app = QApplication.instance()
+        if app is not None:
+            raw = app.property("ameba_ipc_pipe")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+        return None
+
+    def open_paths_in_converter(self, paths: list[str] | tuple[str, ...]) -> bool:
+        """Handle inbound ``open_in_converter`` IPC requests cleanly (degrades if Converter disabled)."""
+        host = getattr(self, "plugin_host", None)
+        if host is not None:
+            conv_rec = host.get_record("ameba.converter")
+            if conv_rec is not None and not host.is_active("ameba.converter"):
+                return False
+        existing_paths: list[Path] = []
+        for raw in paths or ():
+            cleaned = str(raw or "").strip()
+            if not cleaned:
+                continue
+            candidate = Path(cleaned)
+            if candidate.exists():
+                existing_paths.append(candidate)
+        if not existing_paths:
+            return False
+        self.set_active_page(3)
+        self.converter_widget.stage_files(existing_paths)
+        self.bring_to_front()
+        return True
+
     def _import_links_from_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import link list", "",
@@ -7458,12 +7684,6 @@ class QtMainWindow(FramelessMainWindow):
         return failed
 
     def _show_batch_recovery_dialog(self):
-        svc = getattr(self, "_auth_service", None)
-        if svc is not None:
-            dec = svc.entitlements.check_feature("recovery_report")
-            if not dec.allowed:
-                self._check_gate_or_prompt(dec)
-                return
         failures = self._collect_failures_for_recovery()
         if not failures:
             QMessageBox.information(self, "No failures recorded", "No failed downloads recorded for this run or in history.")
@@ -7770,6 +7990,13 @@ class QtMainWindow(FramelessMainWindow):
         title = str(payload.get("title") or "")
         output_dir = str(payload.get("output_dir") or "")
         final_file = str(payload.get("final_file") or "")
+        if succeeded and final_file:
+            self._queue_final_files[url] = final_file
+            row = self._queue_row_for_url(url)
+            if row is not None and hasattr(self, "queue_table"):
+                title_item = self.queue_table.item(row, 1)
+                if title_item is not None:
+                    title_item.setData(Qt.ItemDataRole.UserRole + 2, final_file)
         if succeeded:
             history_status = "Skipped" if payload.get("skipped") else "Completed"
         else:
@@ -7839,10 +8066,23 @@ class QtMainWindow(FramelessMainWindow):
                 logger.debug("Could not close active power countdown dialog on shutdown: %s", exc)
             self._active_power_dialog = None
 
-        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "transfer_status", "_account_popover"):
+        for child_name in ("_account_widget", "_test_inbox_widget", "_converter_widget", "_images_widget", "_plugins_widget", "storage_deps_widget", "transfer_status"):
             child = getattr(self, child_name, None)
             if child and hasattr(child, "shutdown"):
                 child.shutdown()
+        for pid, dyn_widget in list(getattr(self, "_dynamic_plugin_pages", {}).items()):
+            if dyn_widget is not None and _is_qt_valid(dyn_widget) and hasattr(dyn_widget, "shutdown"):
+                try:
+                    dyn_widget.shutdown()
+                except Exception as exc:
+                    logger.debug("Could not shut down dynamic plugin widget %s: %s", pid, exc)
+        listener = getattr(self, "_plugin_host_listener", None)
+        if listener is not None and getattr(self, "plugin_host", None) is not None:
+            try:
+                self.plugin_host.unsubscribe(listener)
+            except Exception:
+                pass
+            self._plugin_host_listener = None
         watcher = getattr(self, "clipboard_watcher", None)
         if watcher is not None:
             try:
@@ -7855,13 +8095,6 @@ class QtMainWindow(FramelessMainWindow):
                 self._cache_policy.mode_changed.disconnect(self._on_cache_mode_changed)
             except (RuntimeError, TypeError):
                 pass
-        if getattr(self, "_auth_signals_connected", False) and getattr(self, "_auth_service", None) is not None:
-            self._auth_signals_connected = False
-            for sig_name in ("auth_state_changed", "profile_updated", "quotas_updated"):
-                try:
-                    getattr(self._auth_service, sig_name).disconnect(self._on_auth_service_changed)
-                except Exception:
-                    pass
         if getattr(self, "_i18n_connected", False):
             self._i18n_connected = False
             try:
@@ -7902,6 +8135,24 @@ class QtMainWindow(FramelessMainWindow):
                 db.close()
             except Exception as exc:
                 logger.debug("Failed closing archive DB during close: %s", exc)
+
+        if getattr(self, "_owns_plugin_host", False) and getattr(self, "plugin_host", None) is not None:
+            try:
+                self.plugin_host.close()
+            except Exception as exc:
+                logger.debug("Failed closing plugin host during close: %s", exc)
+        if getattr(self, "dep_manager", None) is not None:
+            if get_active_dep_manager() is self.dep_manager:
+                set_active_dep_manager(None)
+        if getattr(self, "_owns_dep_manager", False) and getattr(self, "dep_manager", None) is not None:
+            try:
+                self.dep_manager.close()
+            except Exception as exc:
+                logger.debug("Failed closing dependency manager during close: %s", exc)
+        priv_rt = getattr(self, "_private_runtime_dir", None)
+        if priv_rt is not None:
+            self._private_runtime_dir = None
+            shutil.rmtree(priv_rt, ignore_errors=True)
 
         try:
             self._sleep_inhibitor.release_all()
@@ -8013,12 +8264,6 @@ class QtMainWindow(FramelessMainWindow):
                 self._save_settings()
 
     def _show_theme_dialog(self):
-        svc = getattr(self, "_auth_service", None)
-        if svc is not None:
-            dec = svc.entitlements.check_theme("Custom")
-            if not dec.allowed:
-                self._check_gate_or_prompt(dec)
-                return
         dlg = ThemePreferencesDialog(self._config.get("theme_colors"), self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             name, colors = dlg.get_theme_settings()
@@ -8808,6 +9053,11 @@ class QtMainWindow(FramelessMainWindow):
                 self._dirty_locale_pages.add(page_idx)
 
         # Navigation Rail & Adapter Tabs
+        if hasattr(self, "nav_rail") and hasattr(self, "plugin_host"):
+            for pid in list(getattr(self, "_dynamic_plugin_pages", {}).keys()):
+                manifest = self.plugin_host.get_manifest(pid)
+                if manifest is not None:
+                    self.nav_rail.update_plugin_tab_title(pid, _localized_plugin_title(manifest))
         if hasattr(self, "nav_rail") and hasattr(self.nav_rail, "retranslate_ui"):
             self.nav_rail.retranslate_ui()
         if hasattr(self, "main_tab_widget"):
@@ -8819,6 +9069,14 @@ class QtMainWindow(FramelessMainWindow):
                 self.main_tab_widget.setTabText(3, self._tab_label(t("nav.converter", "Converter")))
             if self.main_tab_widget.count() > 4:
                 self.main_tab_widget.setTabText(4, self._tab_label(t("nav.images", "Images")))
+            if self.main_tab_widget.count() > 5:
+                self.main_tab_widget.setTabText(5, self._tab_label(t("plugins.nav_label", "Plugins")))
+        if hasattr(self, "storage_deps_box"):
+            self.storage_deps_box.setTitle(
+                _escape_qt_amp(t("plugins.storage_deps_title", "Storage & Dependencies"))
+            )
+        if hasattr(self, "storage_deps_widget"):
+            self.storage_deps_widget.retranslate_ui()
 
         # System Tray Menu & Tooltip
         if hasattr(self, "_tray_cancel_act"):
@@ -8829,5 +9087,4 @@ class QtMainWindow(FramelessMainWindow):
             self._tray_quit_act.setText(t("tray.quit", "Quit AMEBA Studio"))
         self._sync_tray_menu_state()
         self._refresh_tray_appearance()
-        self._sync_auth_ui()
 

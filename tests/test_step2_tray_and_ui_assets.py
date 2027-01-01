@@ -172,7 +172,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert "[?]" not in window.complex_help_btn.text()
         assert window.complex_help_btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
 
-        assert window.main_tab_widget.count() == 5
+        assert window.main_tab_widget.count() == 7
         for idx in range(window.main_tab_widget.count()):
             assert not window.main_tab_widget.tabIcon(idx).isNull()
             tab_text = window.main_tab_widget.tabText(idx)
@@ -182,6 +182,7 @@ def test_themed_svg_icons_and_preview_placeholder_update_with_theme(qt_app, isol
         assert window.main_tab_widget.tabText(0) == "Downloader && Queue"
         assert window.main_tab_widget.tabText(1) == "Account && Sessions"
         assert window.main_tab_widget.tabText(3) == "Converter"
+        assert window.main_tab_widget.tabText(5) == "Plugins"
 
         icon_actions = (
             window.new_list_act,

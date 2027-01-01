@@ -9,17 +9,14 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QEvent, QTimer
-from PySide6.QtWidgets import QGraphicsBlurEffect, QSystemTrayIcon
+from PySide6.QtWidgets import QSystemTrayIcon
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from ggu_vdod.auth.models import GateDecision, GateReason
 from ggu_vdod.core.version import STATUS_BUILD_LABEL
-from ggu_vdod.ui.qt.account_popover import UpgradeOrSignInDialog
 from ggu_vdod.ui.qt.application import create_qt_application
-from ggu_vdod.ui.qt.auth_gate_window import AuthGateWindow
 from ggu_vdod.ui.qt.main_window import QtMainWindow
 from ggu_vdod.ui.qt.theme import THEME_PRESETS
 
@@ -114,62 +111,6 @@ def test_images_tab_zero_manual_buttons_and_debounced_autoscan(qt_app, tmp_path)
             iw.url_input.setPlainText("")
             assert not iw._scan_debounce_timer.isActive()
             assert iw._tier_badge_key == "idle"
-    finally:
-        _cleanup_window(win, qt_app)
-
-
-def test_upgrade_dialog_no_duplicate_text_and_no_magenta(qt_app):
-    pro_msg = "Upgrade to Pro for unlimited rolling quotas, 4K–8K capture, 8 concurrent workers, and the Custom Theme Editor."
-    for reason in (GateReason.PRO_REQUIRED, GateReason.QUOTA_EXHAUSTED, GateReason.ACCOUNT_REQUIRED):
-        dec = GateDecision(
-            allowed=False,
-            reason=reason,
-            badge="pro" if reason == GateReason.PRO_REQUIRED else "free",
-            message=pro_msg if reason == GateReason.PRO_REQUIRED else "Daily limit reached.",
-        )
-        dlg = UpgradeOrSignInDialog(dec)
-        try:
-            qss = dlg.styleSheet().lower()
-            assert "#d900ff" not in qss
-            assert "step 4 payment gateway" not in dlg.body_lbl.text().lower()
-            if reason == GateReason.PRO_REQUIRED:
-                assert dlg.detail_box.isHidden()
-            elif reason == GateReason.QUOTA_EXHAUSTED:
-                assert not dlg.detail_box.isHidden()
-                assert dlg._detail_key_lbl is not None
-                assert "resets in" in dlg._detail_key_lbl.text().lower()
-        finally:
-            dlg.close()
-            dlg.deleteLater()
-            qt_app.processEvents()
-
-
-def test_full_window_blur_overlay_and_waiting_label_no_clip(qt_app, tmp_path):
-    win = _make_window(qt_app, tmp_path)
-    try:
-        win.resize(1280, 760)
-        win.show()
-        qt_app.processEvents()
-
-        win.show_auth_overlay()
-        qt_app.processEvents()
-
-        central = win.centralWidget()
-        eff = central.graphicsEffect()
-        assert isinstance(eff, QGraphicsBlurEffect)
-        assert eff.blurRadius() >= 24
-        assert win._auth_blur_overlay is not None
-        assert win._auth_blur_overlay.isVisible()
-
-        gate = win._auth_overlay_gate
-        assert isinstance(gate, AuthGateWindow)
-        assert gate.waiting_lbl.wordWrap() is True
-        assert gate.waiting_lbl.minimumHeight() >= 30
-
-        win.dismiss_auth_overlay()
-        qt_app.processEvents()
-        assert central.graphicsEffect() is None
-        assert win._auth_blur_overlay is None
     finally:
         _cleanup_window(win, qt_app)
 

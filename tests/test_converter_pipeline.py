@@ -992,43 +992,11 @@ def test_real_ffmpeg_extended_audio_and_video_conversions(tmp_path: Path):
         assert out.is_file() and out.stat().st_size > 0
 
 
-def test_converter_ui_searchable_multihop_picker_route_preview_and_free_quota(qt_app, tmp_path: Path):
-    """Verify searchable target picker, multi-hop badges & route preview, mixed-batch readiness, and Free 1/15 quota."""
-    import httpx
-
-    from ggu_vdod.auth.models import AuthSession, AuthState, QuotaBucket, UserProfile
-    from ggu_vdod.auth.service import reset_auth_service_for_tests
-    from ggu_vdod.auth.supabase_client import SupabaseClient
-    from ggu_vdod.auth.token_store import TokenStore
-    from ggu_vdod.config.ameba import AmebaSupabaseConfig
+def test_converter_ui_searchable_multihop_picker_route_preview_and_unconditional_conversion(
+    qt_app, tmp_path: Path
+):
+    """Verify searchable target picker, multi-hop badges & route preview, mixed-batch readiness, and unconditional 2-hop conversion."""
     from ggu_vdod.ui.qt.converter_widget import ConverterWorkspaceWidget
-
-    future_reset = "2099-01-01T00:00:00Z"
-
-    def _quota_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/rest/v1/rpc/consume_quota":
-            return httpx.Response(
-                200,
-                json={"bucket": "conversions", "used": 2, "limit": 15, "remaining": 13, "resets_at": future_reset},
-            )
-        return httpx.Response(200, json=[])
-
-    cfg = AmebaSupabaseConfig(url="https://example.supabase.co", anon_key="anon")
-    client = SupabaseClient(
-        cfg.url,
-        cfg.anon_key,
-        client=httpx.Client(transport=httpx.MockTransport(_quota_handler)),
-        retry_backoff=0.0,
-    )
-    store = TokenStore(vault_path=tmp_path / "conv_quota.dpapi")
-    now_ts = int(time.time())
-    store.save(
-        AuthSession("tok-conv", "ref-conv", now_ts + 3600, "u-conv", "conv@example.com", "email", now_ts),
-        UserProfile("u-conv", "conv@example.com", "XerumGG", plan_tier="free"),
-        {"conversions": QuotaBucket("conversions", used=1, limit=15, remaining=14, resets_at=future_reset)},
-    )
-    svc = reset_auth_service_for_tests(unlocked=False, config=cfg, client=client, token_store=store)
-    assert svc.try_restore_session(now=now_ts, refresh_in_background=False) == AuthState.SIGNED_IN
 
     py_file = tmp_path / "script.py"
     py_file.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
@@ -1075,18 +1043,14 @@ def test_converter_ui_searchable_multihop_picker_route_preview_and_free_quota(qt
         assert "2 steps: PY → HTML → PDF" in widget._route_preview_full
         assert "2 steps: PY → HTML → PDF" in widget.route_preview_lbl.toolTip()
 
-        # Free user at 1/15 conversions is ALLOWED and completes 2-hop PY -> HTML -> PDF conversion
-        with patch.object(widget, "_prompt_gate_decision") as gate_spy:
-            jobs = widget.start_conversion()
-        gate_spy.assert_not_called()
+        # 2-hop PY -> HTML -> PDF conversion succeeds unconditionally with zero auth state
+        jobs = widget.start_conversion()
         assert len(jobs) == 1
         assert widget._queue_manager.wait_for_done(10_000) is True
         qt_app.processEvents()
         assert jobs[0].status == "completed"
         assert jobs[0].dst_path.is_file() and jobs[0].dst_path.read_bytes().startswith(b"%PDF-")
         assert widget.queue_table.item(0, 2).text() == "PY → HTML → PDF"
-        assert svc.quotas["conversions"].used == 2
-        assert svc.quotas["conversions"].remaining == 13
 
         # 2. Unknown extension UTF-8 fallback + mixed-file batch partial readiness
         widget.clear_staged_files()
@@ -1101,7 +1065,6 @@ def test_converter_ui_searchable_multihop_picker_route_preview_and_free_quota(qt
         qt_app.processEvents()
         assert "1/2" in widget._route_preview_full or "1 of 2" in widget.convert_btn.text()
     finally:
-        reset_auth_service_for_tests(unlocked=False)
         widget.shutdown()
         widget.close()
         widget.deleteLater()

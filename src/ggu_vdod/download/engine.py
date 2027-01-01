@@ -804,9 +804,11 @@ def _collect_js_runtimes() -> dict:
         if qjs_bin and os.path.exists(qjs_bin):
             js_runtimes["quickjs"] = {"path": qjs_bin}
         for rt in ("node", "deno", "bun", "qjs"):
+            key = "quickjs" if rt == "qjs" else rt
+            if key in js_runtimes:
+                continue
             rt_path = shutil.which(rt)
             if rt_path:
-                key = "quickjs" if rt == "qjs" else rt
                 js_runtimes[key] = {"path": rt_path}
     except Exception as exc:
         logger.warning("Failed collecting JS runtimes: %s", exc)

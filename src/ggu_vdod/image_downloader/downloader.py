@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from ..config.manager import settings_manager
-from ..config.paths import get_default_output_dir
+from ..config.paths import get_default_gallery_dl_path, get_default_output_dir
 from ..core.cache_policy import get_cache_policy
 from ..core.pacing import (
     DomainPacer,
@@ -969,7 +969,7 @@ class ImageDownloader:
         if not clean_urls:
             return []
 
-        gdl_bin = shutil.which("gallery-dl")
+        gdl_bin = get_default_gallery_dl_path()
         if gdl_bin:
             base_cmd = [gdl_bin]
         elif not getattr(sys, "frozen", False) and _has_module("gallery_dl"):

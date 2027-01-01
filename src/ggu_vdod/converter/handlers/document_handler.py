@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
+from ggu_vdod.config.paths import get_default_pandoc_path, get_default_typst_path
 from ggu_vdod.converter.handlers.base import BaseFormatHandler, run_cancellable_cli
 from ggu_vdod.converter.models import ConversionContext, ConversionEdge
 
@@ -936,14 +937,14 @@ class DocumentHandler(BaseFormatHandler):
                 for dst in _PYMUPDF_OUTPUTS:
                     _add(src, dst, 1.0 if dst == "pdf" else 1.3)
 
-        pandoc_exe = shutil.which("pandoc")
+        pandoc_exe = get_default_pandoc_path()
         if pandoc_exe:
             in_fmts, out_fmts = _probe_pandoc(pandoc_exe)
             for src in sorted(in_fmts):
                 for dst in sorted(out_fmts):
                     _add(src, dst, 1.1)
 
-        if shutil.which("typst"):
+        if get_default_typst_path():
             for dst in ("pdf", "png", "svg"):
                 _add("typ", dst, 1.0)
 
@@ -982,7 +983,7 @@ class DocumentHandler(BaseFormatHandler):
 
         # Typst CLI
         if src_ext == "typ" and dst_ext in ("pdf", "png", "svg"):
-            typst_exe = opts.get("typst_path") or shutil.which("typst")
+            typst_exe = opts.get("typst_path") or get_default_typst_path()
             if typst_exe:
                 return self._convert_typst(str(typst_exe), ctx, dst_ext)
 
@@ -996,7 +997,7 @@ class DocumentHandler(BaseFormatHandler):
             return self._convert_soffice(soffice_exe, ctx, dst_ext)
 
         # Pandoc preferred for docx/odt/epub/rst/adoc/tex/rtf when installed
-        pandoc_exe = opts.get("pandoc_path") or shutil.which("pandoc")
+        pandoc_exe = opts.get("pandoc_path") or get_default_pandoc_path()
         if pandoc_exe and dst_ext != "pdf" and (src_ext in {"docx", "odt", "epub", "rtf", "rst", "adoc", "tex"} or dst_ext in {"docx", "odt", "epub", "rtf"}):
             try:
                 return self._convert_pandoc(str(pandoc_exe), ctx)

@@ -26,6 +26,7 @@ from PySide6.QtCore import (
     QRunnable,
     QSize,
     Qt,
+    QThread,
     QThreadPool,
     QUrl,
     Signal,
@@ -65,7 +66,12 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _is_qt_valid
 
-from ...config.paths import get_default_ffmpeg_path, get_default_output_dir
+from ...config.paths import (
+    get_default_ffmpeg_path,
+    get_default_output_dir,
+    get_default_pandoc_path,
+    get_default_typst_path,
+)
 from ...converter import (
     TARGET_CATALOG,
     ComputeDevice,
@@ -96,6 +102,7 @@ from ...services.i18n import t
 from .bubble_progress_banner import BubbleProgressBanner
 from .icons import themed_icon
 from .queue_log_panel import QueueAndLogPanel
+from .widgets import detach_running_worker
 from .theme import (
     app_font_tokens,
     get_mono_font_family,
@@ -1068,14 +1075,63 @@ class _EnhancedPreviewRunnable(QRunnable):
                 pass
 
 
+_OPTIONAL_DEP_DISPLAY_NAMES: dict[str, str] = {
+    "pandoc": "Pandoc",
+    "typst": "Typst",
+}
+
+_PANDOC_DOCUMENT_EXTS: frozenset[str] = frozenset({
+    "DOCX", "ODT", "EPUB", "RTF", "MD", "HTML", "RST", "ADOC",
+    "TEX", "ORG", "TEXI", "MAN", "OPML", "WIKI", "IPYNB", "TYP",
+})
+
+_PANDOC_EXCLUSIVE_EXTS: frozenset[str] = frozenset({
+    "TEXI", "MAN", "OPML", "WIKI", "IPYNB",
+})
+
+_PANDOC_TARGET_EXTS: frozenset[str] = _PANDOC_DOCUMENT_EXTS | {"TXT", "PDF"}
+
+
+class _OptionalDepInstallWorker(QThread):
+    """Non-blocking background worker invoking ``ctx.deps.ensure_optional(dep_id)``."""
+
+    progress_changed = Signal(str, object)
+    finished_install = Signal(str, bool, str)
+
+    def __init__(self, plugin_ctx, dep_id: str, parent=None) -> None:
+        super().__init__(parent)
+        self._ctx = plugin_ctx
+        self._dep_id = dep_id
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        try:
+            self._ctx.deps.ensure_optional(
+                self._dep_id,
+                progress_cb=lambda dp: self.progress_changed.emit(self._dep_id, dp),
+                cancel_event=self._cancel_event,
+            )
+            self.finished_install.emit(self._dep_id, True, "")
+        except Exception as exc:
+            self.finished_install.emit(self._dep_id, False, str(exc))
+
+
 class ConverterWorkspaceWidget(QWidget):
     """Minimal 2x2 Universal File Converter workspace with progressive slide-reveal and GPU selection."""
 
     staged_count_changed = Signal(int)
     device_changed = Signal(str)
+    optional_dep_installed = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, plugin_ctx=None, plugin_host=None) -> None:
         super().__init__(parent)
+        self._plugin_ctx = plugin_ctx
+        self._plugin_host = plugin_host
+        self._optional_dep_id: str | None = None
+        self._optional_dep_worker: _OptionalDepInstallWorker | None = None
         self._shutting_down = False
         self._applying_theme = False
         self._cache_mode_cls, self._cache_policy = _resolve_cache_policy()
@@ -1299,6 +1355,7 @@ class ConverterWorkspaceWidget(QWidget):
                             break
                 self._job_rows = reindexed
                 self._update_bottom_tab_counts()
+                self.refresh_viewer_integration()
             self._private_job_ids.clear()
 
         if self._pre_private_log_text is not None:
@@ -1562,6 +1619,24 @@ class ConverterWorkspaceWidget(QWidget):
         self.route_banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.route_banner, 0)
 
+        # Optional Layer B dependency 1-click install banner (pandoc / typst)
+        self.optional_dep_banner = QFrame(card)
+        self.optional_dep_banner.setObjectName("ConverterOptionalDepBanner")
+        opt_dep_lay = QHBoxLayout(self.optional_dep_banner)
+        opt_dep_lay.setContentsMargins(10, 6, 10, 6)
+        opt_dep_lay.setSpacing(8)
+        self.optional_dep_label = QLabel(self.optional_dep_banner)
+        self.optional_dep_label.setWordWrap(True)
+        self.optional_dep_label.setStyleSheet("background: transparent;")
+        opt_dep_lay.addWidget(self.optional_dep_label, 1)
+        self.optional_dep_install_btn = QPushButton(self.optional_dep_banner)
+        self.optional_dep_install_btn.setObjectName("ConverterOptionalDepInstallBtn")
+        self.optional_dep_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.optional_dep_install_btn.clicked.connect(self._on_install_optional_dep_clicked)
+        opt_dep_lay.addWidget(self.optional_dep_install_btn, 0)
+        self.optional_dep_banner.hide()
+        layout.addWidget(self.optional_dep_banner, 0)
+
         # 3-Column Inline Options Strip (Engine | Save | Device)
         opts_row = QHBoxLayout()
         opts_row.setContentsMargins(0, 0, 0, 0)
@@ -1706,6 +1781,9 @@ class ConverterWorkspaceWidget(QWidget):
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(5, 96)
         header.sectionResized.connect(self._on_queue_section_resized)
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self.queue_table.itemSelectionChanged.connect(self.refresh_viewer_integration)
 
         qp_layout.addWidget(self.queue_table, 1)
 
@@ -1716,6 +1794,15 @@ class ConverterWorkspaceWidget(QWidget):
             log_label=t("converter.tab_log_base", "Engine Log"),
             log_object_name="ConverterLogBox",
         )
+
+        self.open_in_viewer_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
+        self.open_in_viewer_btn.setObjectName("ConverterOpenInViewerBtn")
+        self.open_in_viewer_btn.setAutoDefault(False)
+        self.open_in_viewer_btn.setDefault(False)
+        self.open_in_viewer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_in_viewer_btn.setEnabled(False)
+        self.open_in_viewer_btn.hide()
+        self.open_in_viewer_btn.clicked.connect(self._open_selected_job_in_viewer)
 
         self.open_output_btn = QPushButton(self.queue_log_panel.queue_toolbar_page)
         self.open_output_btn.setObjectName("ConverterCompactBtn")
@@ -1731,6 +1818,7 @@ class ConverterWorkspaceWidget(QWidget):
         self.clear_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
 
+        self.queue_log_panel.add_queue_toolbar_widget(self.open_in_viewer_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.open_output_btn)
         self.queue_log_panel.add_queue_toolbar_widget(self.clear_queue_btn)
         self.queue_log_panel.log_cleared.connect(self._on_panel_log_cleared)
@@ -2013,47 +2101,8 @@ class ConverterWorkspaceWidget(QWidget):
             self.device_combo.setToolTip(self.device_combo.currentText())
         self._update_route_and_actions()
 
-    def _prompt_gate_decision(self, decision) -> bool:
-        if decision.allowed:
-            return True
-        win = self.window()
-        if win is not None and hasattr(win, "_check_gate_or_prompt"):
-            return win._check_gate_or_prompt(decision)
-        from .account_popover import UpgradeOrSignInDialog
-
-        UpgradeOrSignInDialog(decision, self).exec()
-        return False
-
-    def sync_auth_tier(self) -> None:
-        """Keep Anonymous users on CPU-only device mode when auto is selected."""
-        try:
-            from ...auth.models import AccountTier
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            if svc.tier == AccountTier.ANONYMOUS:
-                if self.selected_device_id().lower() not in ("cpu",):
-                    self.set_selected_device_id("cpu")
-        except Exception:
-            pass
-
     def _on_device_combo_changed(self, _index: int) -> None:
         data = str(self.device_combo.currentData() or "auto").strip() or "auto"
-        try:
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            dec = svc.entitlements.check_converter(
-                file_count=1,
-                category=getattr(self, "_active_category", "All"),
-                device_id=data,
-            )
-            if not dec.allowed:
-                self.set_selected_device_id("cpu")
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            pass
         self._selected_device_id = data
         self.device_combo.setToolTip(self.device_combo.currentText())
         self._update_route_and_actions()
@@ -2082,21 +2131,6 @@ class ConverterWorkspaceWidget(QWidget):
         self._log_count = 0
 
     def _on_category_clicked(self, category: str) -> None:
-        try:
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            dec = svc.entitlements.check_converter(
-                file_count=1,
-                category=category,
-                device_id="cpu",
-            )
-            if not dec.allowed:
-                self._sync_category_pills()
-                self._prompt_gate_decision(dec)
-                return
-        except Exception:
-            pass
         self._active_category = category
         self._sync_category_pills()
         btn = self._cat_buttons.get(category)
@@ -2741,6 +2775,282 @@ class ConverterWorkspaceWidget(QWidget):
         fm = QFontMetrics(self.route_preview_lbl.font())
         self.route_preview_lbl.setText(fm.elidedText(full, Qt.TextElideMode.ElideRight, avail))
 
+    def set_plugin_context(self, plugin_ctx) -> None:
+        """Attach (or detach) the active ``ameba.converter`` ``PluginContext`` for optional deps."""
+        self._plugin_ctx = plugin_ctx
+        if hasattr(self, "optional_dep_banner") and _is_qt_valid(self.optional_dep_banner):
+            self._update_route_and_actions()
+
+    def set_plugin_host(self, plugin_host) -> None:
+        """Attach (or detach) the active ``PluginHost`` for optional GGU Viewer integration."""
+        self._plugin_host = plugin_host
+        self.refresh_viewer_integration()
+
+    def _resolve_plugin_host(self):
+        if self._plugin_host is not None:
+            return self._plugin_host
+        win = self.window()
+        return getattr(win, "plugin_host", None) if win is not None else None
+
+    def _find_file_viewer_command(self):
+        host = self._resolve_plugin_host()
+        if host is None:
+            return None
+        try:
+            for entry in host.list_active_commands():
+                if entry.id == "file_viewer.open_path" and host.is_active(entry.plugin_id):
+                    return entry
+        except Exception:
+            return None
+        return None
+
+    def _job_for_queue_row(self, row_idx: int) -> ConversionJob | None:
+        for jid, mapped_row in self._job_rows.items():
+            if mapped_row == row_idx:
+                return self._jobs_by_id.get(jid)
+        return None
+
+    def _selected_or_latest_completed_output(self) -> Path | None:
+        if hasattr(self, "queue_table") and _is_qt_valid(self.queue_table):
+            cur_row = self.queue_table.currentRow()
+            if cur_row >= 0:
+                job = self._job_for_queue_row(cur_row)
+                if job is not None and job.status == "completed" and job.dst_path.exists():
+                    return job.dst_path
+            for row_idx in range(self.queue_table.rowCount() - 1, -1, -1):
+                job = self._job_for_queue_row(row_idx)
+                if job is not None and job.status == "completed" and job.dst_path.exists():
+                    return job.dst_path
+        return None
+
+    def refresh_viewer_integration(self) -> None:
+        """Show/enable the optional Open in GGU Viewer toolbar action when available."""
+        btn = getattr(self, "open_in_viewer_btn", None)
+        if btn is None or not _is_qt_valid(btn):
+            return
+        cmd = self._find_file_viewer_command()
+        if cmd is None:
+            btn.hide()
+            btn.setEnabled(False)
+            return
+        btn.show()
+        btn.setEnabled(self._selected_or_latest_completed_output() is not None)
+
+    def _open_path_in_viewer(self, path: Path | str | None) -> bool:
+        if path is None:
+            return False
+        target = Path(path)
+        if not target.exists():
+            return False
+        cmd = self._find_file_viewer_command()
+        if cmd is None or not callable(cmd.callback):
+            return False
+        try:
+            return bool(cmd.callback(str(target)))
+        except Exception as exc:
+            logger.debug("file_viewer.open_path invocation failed: %s", exc)
+            return False
+
+    def _open_selected_job_in_viewer(self) -> bool:
+        return self._open_path_in_viewer(self._selected_or_latest_completed_output())
+
+    def _build_queue_context_menu(self, row_idx: int):
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        job = self._job_for_queue_row(row_idx)
+        ready = bool(job is not None and job.status == "completed" and job.dst_path.exists())
+
+        act_reveal = menu.addAction(t("converter.reveal", "Reveal"))
+        act_reveal.setEnabled(ready)
+        if job is not None:
+            act_reveal.triggered.connect(
+                lambda _c=False, jid=job.job_id: self._reveal_job_output(jid)
+            )
+
+        actions: dict[str, object] = {"reveal": act_reveal}
+        if self._find_file_viewer_command() is not None:
+            act_viewer = menu.addAction(t("converter.open_in_viewer", "Open in GGU Viewer"))
+            act_viewer.setEnabled(ready)
+            if job is not None:
+                act_viewer.triggered.connect(
+                    lambda _c=False, p=job.dst_path: self._open_path_in_viewer(p)
+                )
+            actions["open_in_viewer"] = act_viewer
+
+        menu._queue_actions = actions  # type: ignore[attr-defined]
+        resolved, _ = self._active_theme_and_tokens()
+        sync_widget_tree_palettes(menu, resolved)
+        return menu
+
+    def _show_queue_context_menu(self, pos) -> None:
+        if not hasattr(self, "queue_table") or not _is_qt_valid(self.queue_table):
+            return
+        idx = self.queue_table.indexAt(pos)
+        row_idx = idx.row() if idx.isValid() else self.queue_table.currentRow()
+        if row_idx < 0 or row_idx >= self.queue_table.rowCount():
+            return
+        menu = self._build_queue_context_menu(row_idx)
+        menu.exec(self.queue_table.viewport().mapToGlobal(pos))
+
+    def _detect_missing_optional_dep(
+        self,
+        src_ext: str,
+        dst_ext: str,
+        route: ConversionRoute | None,
+        prefer_engine: str,
+    ) -> str | None:
+        """Return missing optional dep id ('typst' or 'pandoc') when current route requires it."""
+        if not self._staged_paths:
+            return None
+        src_up = str(src_ext or "").strip().lstrip(".").upper()
+        dst_up = str(dst_ext or "").strip().lstrip(".").upper()
+        raw_suffixes = {
+            p.suffix.strip().lstrip(".").upper()
+            for p in self._staged_paths
+            if p.suffix
+        }
+
+        if (src_up == "TYP" or "TYP" in raw_suffixes) and not get_default_typst_path():
+            return "typst"
+
+        if not get_default_pandoc_path() and (
+            src_up in _PANDOC_EXCLUSIVE_EXTS
+            or dst_up in _PANDOC_EXCLUSIVE_EXTS
+            or bool(raw_suffixes & _PANDOC_EXCLUSIVE_EXTS)
+        ):
+            return "pandoc"
+
+        if prefer_engine == "document" and not get_default_pandoc_path():
+            if (
+                src_up in _PANDOC_DOCUMENT_EXTS
+                or dst_up in _PANDOC_DOCUMENT_EXTS
+                or bool(raw_suffixes & _PANDOC_DOCUMENT_EXTS)
+            ):
+                return "pandoc"
+
+        if route is None and not get_default_pandoc_path():
+            if (
+                (src_up in _PANDOC_DOCUMENT_EXTS or bool(raw_suffixes & _PANDOC_DOCUMENT_EXTS))
+                and dst_up in _PANDOC_TARGET_EXTS
+                and src_up != dst_up
+            ):
+                return "pandoc"
+
+        return None
+
+    def _update_optional_dep_banner(
+        self,
+        src_ext: str,
+        dst_ext: str,
+        route: ConversionRoute | None,
+        prefer_engine: str,
+    ) -> None:
+        if not hasattr(self, "optional_dep_banner") or not _is_qt_valid(self.optional_dep_banner):
+            return
+        if self._optional_dep_worker is not None and self._optional_dep_worker.isRunning():
+            return
+
+        missing_dep = self._detect_missing_optional_dep(src_ext, dst_ext, route, prefer_engine)
+        self._optional_dep_id = missing_dep
+        if not missing_dep:
+            self.optional_dep_banner.hide()
+            return
+
+        dep_label = _OPTIONAL_DEP_DISPLAY_NAMES.get(missing_dep, missing_dep)
+        self.optional_dep_label.setText(
+            t(
+                "converter.optional_dep_missing",
+                "{dep} is required for this conversion route.",
+                dep=dep_label,
+            )
+        )
+        self.optional_dep_install_btn.setText(
+            t("converter.optional_dep_install_btn", "Install {dep}", dep=dep_label)
+        )
+        self.optional_dep_install_btn.setEnabled(self._plugin_ctx is not None)
+        self.optional_dep_banner.show()
+
+    def _on_install_optional_dep_clicked(self) -> None:
+        dep_id = self._optional_dep_id
+        if not dep_id or self._plugin_ctx is None:
+            return
+        if self._optional_dep_worker is not None and self._optional_dep_worker.isRunning():
+            return
+
+        dep_label = _OPTIONAL_DEP_DISPLAY_NAMES.get(dep_id, dep_id)
+        self.optional_dep_install_btn.setEnabled(False)
+        self.optional_dep_install_btn.setText(
+            t("converter.optional_dep_installing", "Installing {dep}...", dep=dep_label)
+        )
+        worker = _OptionalDepInstallWorker(self._plugin_ctx, dep_id, parent=self)
+        self._optional_dep_worker = worker
+        worker.progress_changed.connect(self._on_optional_dep_progress)
+        worker.finished_install.connect(self._on_optional_dep_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_optional_dep_progress(self, dep_id: str, progress) -> None:
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+        dep_label = _OPTIONAL_DEP_DISPLAY_NAMES.get(dep_id, dep_id)
+        total = int(getattr(progress, "total_bytes", 0) or 0)
+        done = int(getattr(progress, "downloaded_bytes", 0) or 0)
+        if total > 0 and done >= 0:
+            pct = min(100, int(round(100.0 * done / total)))
+            self.optional_dep_install_btn.setText(
+                f"{t('converter.optional_dep_installing', 'Installing {dep}...', dep=dep_label)} {pct}%"
+            )
+
+    def _on_optional_dep_finished(self, dep_id: str, ok: bool, error: str) -> None:
+        self._optional_dep_worker = None
+        if self._shutting_down or not _is_qt_valid(self):
+            return
+
+        dep_label = _OPTIONAL_DEP_DISPLAY_NAMES.get(dep_id, dep_id)
+        if ok:
+            try:
+                from ...converter.handlers.document_handler import _probe_pandoc
+
+                _probe_pandoc.cache_clear()
+            except Exception:
+                pass
+            try:
+                self._converter = UniversalConverter()
+                self._graph = self._converter.graph
+                self._queue_manager.set_converter(self._converter)
+                for p in self._staged_paths:
+                    key = os.path.normcase(os.path.abspath(str(p)))
+                    probe = probe_file(
+                        p,
+                        run_ffprobe=False,
+                        custom_ffmpeg_path=get_default_ffmpeg_path() or "",
+                    )
+                    self._staged_probes[key] = _resolve_probe_fallback(p, probe, self._converter)
+            except Exception as exc:
+                logger.debug("Could not refresh UniversalConverter graph after %s install: %s", dep_id, exc)
+            self._append_log(
+                t("converter.optional_dep_installed", "{dep} installed and ready.", dep=dep_label)
+            )
+            self.optional_dep_banner.hide()
+            self._refresh_target_grid()
+            self._update_route_and_actions()
+            self.optional_dep_installed.emit(dep_id)
+        else:
+            self.optional_dep_label.setText(
+                t(
+                    "converter.optional_dep_failed",
+                    "Failed to install {dep}: {error}",
+                    dep=dep_label,
+                    error=error or "Unknown error",
+                )
+            )
+            self.optional_dep_install_btn.setText(
+                t("converter.optional_dep_install_btn", "Install {dep}", dep=dep_label)
+            )
+            self.optional_dep_install_btn.setEnabled(self._plugin_ctx is not None)
+            self.optional_dep_banner.show()
+
     def _update_route_and_actions(self) -> None:
         route, src_ext, unreachable = self._active_route()
         device_tag = self._active_device_banner_tag()
@@ -2806,6 +3116,8 @@ class ConverterWorkspaceWidget(QWidget):
             self._set_route_preview_text("")
             self.route_banner.setToolTip("")
 
+        self._update_optional_dep_banner(src_ext, dst_ext, route, prefer_engine)
+
         if count <= 0:
             self.convert_btn.setText(t("converter.convert_btn_empty", "Drop a file to convert"))
             self.convert_btn.setEnabled(False)
@@ -2845,23 +3157,7 @@ class ConverterWorkspaceWidget(QWidget):
         if not self._staged_paths or self._queue_manager.is_running():
             return []
 
-        gate_category = getattr(self, "_active_category", "All")
         device_id = self.selected_device_id()
-        svc = None
-        try:
-            from ...auth.service import get_auth_service
-
-            svc = get_auth_service()
-            dec = svc.entitlements.check_converter(
-                file_count=1,
-                category=gate_category,
-                device_id=device_id,
-            )
-            if not dec.allowed:
-                self._prompt_gate_decision(dec)
-                return []
-        except Exception:
-            svc = None
 
         prefer_engine = self._current_prefer_engine()
         dest_mode = self._current_dest_mode()
@@ -2902,19 +3198,6 @@ class ConverterWorkspaceWidget(QWidget):
                 self._append_log(msg)
             return []
 
-        if svc is not None:
-            try:
-                dec = svc.entitlements.check_converter(
-                    file_count=len(jobs),
-                    category=gate_category,
-                    device_id=device_id,
-                )
-                if not dec.allowed:
-                    self._prompt_gate_decision(dec)
-                    return []
-            except Exception:
-                pass
-
         for msg in skipped_logs:
             self._append_log(msg)
 
@@ -2947,12 +3230,8 @@ class ConverterWorkspaceWidget(QWidget):
             device_id=device_id,
             options={"ffmpeg_path": get_default_ffmpeg_path() or ""},
         )
-        if svc is not None:
-            try:
-                svc.consume_quota("conversions", len(jobs))
-            except Exception as exc:
-                logger.debug("Conversion quota consume skipped: %s", exc)
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
         return jobs
 
     def _append_job_row(self, job: ConversionJob) -> None:
@@ -3108,6 +3387,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._append_log(
                 f"[Done] {job.src_path.name} -> {job.dst_path.name} ({job.elapsed_sec:.2f}s)"
             )
+        self.refresh_viewer_integration()
 
     def _on_queue_finished(self) -> None:
         if self._shutting_down or not _is_qt_valid(self):
@@ -3182,6 +3462,7 @@ class ConverterWorkspaceWidget(QWidget):
             self._job_progress_bars = new_bars
             self._jobs_by_id = new_jobs
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
 
     def clear_workspace(self) -> None:
         """Reset staged files, quick preview, queue, and engine log cleanly (Ctrl+N)."""
@@ -3289,6 +3570,10 @@ class ConverterWorkspaceWidget(QWidget):
             self.cancel_btn.setIcon(
                 themed_icon("cancel", theme=resolved, color=tokens["text"], size=15)
             )
+            if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+                self.open_in_viewer_btn.setIcon(
+                    themed_icon("preview", theme=resolved, color=tokens["text"], size=14)
+                )
             self.open_output_btn.setIcon(
                 themed_icon("folder", theme=resolved, color=tokens["text"], size=14)
             )
@@ -3314,6 +3599,27 @@ class ConverterWorkspaceWidget(QWidget):
                     )
 
             self.route_banner.refresh_theme(resolved)
+            if hasattr(self, "optional_dep_banner") and _is_qt_valid(self.optional_dep_banner):
+                self.optional_dep_banner.setStyleSheet(
+                    f"QFrame#ConverterOptionalDepBanner {{"
+                    f" background: {tokens['surface_2']};"
+                    f" border: 1px solid {tokens['border']};"
+                    f" border-radius: 8px;"
+                    f"}}"
+                )
+                self.optional_dep_install_btn.setStyleSheet(
+                    f"QPushButton#ConverterOptionalDepInstallBtn {{"
+                    f" background: {tokens['accent']};"
+                    f" color: {tokens['accent_fg']};"
+                    f" border: none; border-radius: 6px; padding: 4px 10px; font-weight: 600;"
+                    f"}}"
+                    f"QPushButton#ConverterOptionalDepInstallBtn:hover {{"
+                    f" background: {tokens['accent_hover']};"
+                    f"}}"
+                    f"QPushButton#ConverterOptionalDepInstallBtn:disabled {{"
+                    f" opacity: 0.55;"
+                    f"}}"
+                )
             self.qp_visual.refresh_theme(resolved)
             if hasattr(self, "queue_log_panel"):
                 self.queue_log_panel.refresh_theme(resolved)
@@ -3381,6 +3687,8 @@ class ConverterWorkspaceWidget(QWidget):
             t("converter.resume", "Resume") if self._paused else t("converter.pause", "Pause")
         )
         self.cancel_btn.setText(t("converter.cancel", "Cancel"))
+        if hasattr(self, "open_in_viewer_btn") and _is_qt_valid(self.open_in_viewer_btn):
+            self.open_in_viewer_btn.setText(t("converter.open_in_viewer", "Open in GGU Viewer"))
         self.open_output_btn.setText(t("converter.open_folder", "Open Folder"))
         self.clear_queue_btn.setText(t("converter.clear_short", "Clear"))
         self.queue_table.setHorizontalHeaderLabels([
@@ -3402,6 +3710,7 @@ class ConverterWorkspaceWidget(QWidget):
             self.queue_log_panel.set_tab_labels(q_lbl, l_lbl)
             self.queue_log_panel.retranslate_ui()
         self._update_bottom_tab_counts()
+        self.refresh_viewer_integration()
         self.route_banner.retranslate_ui()
         self._refresh_target_grid()
         self._update_route_and_actions()
@@ -3417,6 +3726,12 @@ class ConverterWorkspaceWidget(QWidget):
                 pass
         self._preview_cancel_event.set()
         self._device_cancel_event.set()
+        opt_worker = getattr(self, "_optional_dep_worker", None)
+        if opt_worker is not None:
+            if opt_worker.isRunning():
+                opt_worker.cancel()
+                detach_running_worker(opt_worker, grace_ms=1000)
+            self._optional_dep_worker = None
         self._reveal_group.stop()
         self.route_banner.shutdown()
         self._preview_pool.waitForDone(1500)

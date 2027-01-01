@@ -6,7 +6,7 @@
 ; shortcuts and a proper Windows uninstaller entry.
 ; Copyright @XerumGG
 #ifndef AppVersion
-#define AppVersion "0.5.0"
+#define AppVersion "0.5.6"
 #endif
 
 #ifndef SourceDir
@@ -39,7 +39,7 @@ RestartApplications=no
 WelcomeLabel2=This will install GGU_VDOD, the desktop media downloader and local converter, on your computer.%n%nIt installs for your Windows user only - no administrator rights are needed.
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "temp_cookies,temp_cookies\*,auth_sessions.json,auth_sessions.dat,auth_session.dpapi"
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "temp_cookies,temp_cookies\*,auth_sessions.json,auth_sessions.dat"
 
 [Icons]
 Name: "{group}\GGU_VDOD"; Filename: "{app}\GGU_VDOD.exe"

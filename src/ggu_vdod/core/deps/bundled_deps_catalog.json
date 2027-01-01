@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "deps": {
+    "ffmpeg": {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "version": "7.1.1",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2025-03-31-12-56/ffmpeg-n7.1.1-win64-gpl-7.1.zip",
+      "sha256": "",
+      "size_bytes": 136314880,
+      "extract": "zip",
+      "binaries": {
+        "ffmpeg": "bin/ffmpeg.exe",
+        "ffprobe": "bin/ffprobe.exe"
+      }
+    },
+    "yt-dlp": {
+      "id": "yt-dlp",
+      "name": "yt-dlp",
+      "version": "2026.08.19",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe",
+      "sha256": "",
+      "size_bytes": 18874368,
+      "extract": "single_exe",
+      "binaries": {
+        "yt-dlp": "yt-dlp.exe"
+      }
+    },
+    "qjs": {
+      "id": "qjs",
+      "name": "QuickJS",
+      "version": "2025.04.26",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/bellard/quickjs/releases/download/2025-04-26/quickjs-win-x86_64-2025-04-26.zip",
+      "sha256": "",
+      "size_bytes": 1048576,
+      "extract": "zip",
+      "binaries": {
+        "qjs": "qjs.exe"
+      }
+    },
+    "gallery-dl": {
+      "id": "gallery-dl",
+      "name": "gallery-dl",
+      "version": "1.28.0",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/mikf/gallery-dl/releases/download/v1.28.0/gallery-dl.exe",
+      "sha256": "",
+      "size_bytes": 20971520,
+      "extract": "single_exe",
+      "binaries": {
+        "gallery-dl": "gallery-dl.exe"
+      }
+    },
+    "pandoc": {
+      "id": "pandoc",
+      "name": "Pandoc",
+      "version": "3.6.4",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-windows-x86_64.zip",
+      "sha256": "",
+      "size_bytes": 38797312,
+      "extract": "zip",
+      "binaries": {
+        "pandoc": "pandoc.exe"
+      }
+    },
+    "typst": {
+      "id": "typst",
+      "name": "Typst",
+      "version": "0.13.1",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/typst/typst/releases/download/v0.13.1/typst-x86_64-pc-windows-msvc.zip",
+      "sha256": "",
+      "size_bytes": 18874368,
+      "extract": "zip",
+      "binaries": {
+        "typst": "typst.exe"
+      }
+    },
+    "wireguard": {
+      "id": "wireguard",
+      "name": "WireGuard",
+      "version": "0.5.3",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.zip",
+      "sha256": "",
+      "size_bytes": 4194304,
+      "extract": "zip",
+      "binaries": {
+        "wireguard": "wireguard.exe",
+        "wg": "wg.exe"
+      }
+    },
+    "wstunnel": {
+      "id": "wstunnel",
+      "name": "wstunnel",
+      "version": "10.1.7",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/erebe/wstunnel/releases/download/v10.1.7/wstunnel_10.1.7_windows_amd64.zip",
+      "sha256": "",
+      "size_bytes": 7340032,
+      "extract": "zip",
+      "binaries": {
+        "wstunnel": "wstunnel.exe"
+      }
+    },
+    "udpspeeder": {
+      "id": "udpspeeder",
+      "name": "UDPspeeder",
+      "version": "2023.02.06",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/wangyu-/UDPspeeder/releases/download/20230206.0/speederv2_windows.zip",
+      "sha256": "",
+      "size_bytes": 1048576,
+      "extract": "zip",
+      "binaries": {
+        "udpspeeder": "speederv2.exe"
+      }
+    },
+    "imagemagick": {
+      "id": "imagemagick",
+      "name": "ImageMagick",
+      "version": "7.1.2.39",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-HDRI-x64.7z",
+      "sha256": "5b7190371cac57d7670bab39b2b7b346149e918e86462519fcc0f1e1f917a895",
+      "size_bytes": 12370200,
+      "extract": "7z",
+      "binaries": {
+        "magick": "magick.exe",
+        "imagemagick": "magick.exe"
+      }
+    },
+    "libmpv": {
+      "id": "libmpv",
+      "name": "libmpv",
+      "version": "2026.12.31",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-31-26d96d4092/mpv-dev-lgpl-x86_64-20261231-git-26d96d4092.7z",
+      "sha256": "701a6a094c39c90fb9d85b6a5c01bf43f2f0b01529b8c5fc6e27ea8ceeaffbe7",
+      "size_bytes": 29923019,
+      "extract": "7z",
+      "binaries": {
+        "libmpv": "libmpv-2.dll"
+      }
+    },
+    "mupdf": {
+      "id": "mupdf",
+      "name": "MuPDF",
+      "version": "1.28.5",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip",
+      "sha256": "13476a53e84f5527983158acb6442c7853b3cdc022f3b24880780dcfba1fcc99",
+      "size_bytes": 94292330,
+      "extract": "zip",
+      "binaries": {
+        "mupdf": "mupdf-1.28.5-windows/mutool.exe",
+        "mutool": "mupdf-1.28.5-windows/mutool.exe"
+      }
+    },
+    "pdfium": {
+      "id": "pdfium",
+      "name": "PDFium",
+      "version": "162.0.8244",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-win-x64.tgz",
+      "sha256": "10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b",
+      "size_bytes": 4169121,
+      "extract": "tar.gz",
+      "binaries": {
+        "pdfium": "bin/pdfium.dll"
+      }
+    },
+    "assimp": {
+      "id": "assimp",
+      "name": "Assimp",
+      "version": "6.0.6",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/assimp/assimp/releases/download/v6.0.6/windows-x64-v6.0.6.zip",
+      "sha256": "e610390f681f1afd3a8de88dd32162aa8e9be5a468176517db73ab0c42f75bcc",
+      "size_bytes": 18664122,
+      "extract": "zip",
+      "binaries": {
+        "assimp": "Release/assimp-vc145-mt.dll"
+      }
+    }
+  }
+}
