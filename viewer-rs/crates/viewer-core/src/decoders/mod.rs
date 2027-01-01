@@ -70,7 +70,14 @@ pub fn decode_bytes(
     let format = sniff.format;
 
     if format == ImageFormat::Unknown {
-        // Non-MPEG-TS `.ts` files (e.g. TypeScript) and excluded extensions must never fall back to `magick`.
+        // Non-Image containers (Document, Video, Audio), non-MPEG-TS `.ts`, and excluded extensions
+        // must never fall back to `magick`.
+        if sniff.container_kind != crate::sniff::ContainerKind::Image {
+            return Err(ViewerError::UnsupportedFormat(
+                path.map(|p| p.display().to_string())
+                    .unwrap_or_else(|| format!("non-image container {:?}", sniff.container_kind)),
+            ));
+        }
         if let Some(ext) = sniff.declared_extension.as_deref() {
             if ext == "ts" || crate::sniff::EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
                 return Err(ViewerError::UnsupportedFormat(

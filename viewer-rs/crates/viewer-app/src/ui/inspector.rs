@@ -1,22 +1,31 @@
+use std::collections::{HashMap, HashSet};
+
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, row, scrollable, slider, text, text_input, Canvas, Space};
-use iced::{Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{
+    button, column, container, image, row, scrollable, slider, text, text_input, Canvas, Space,
+};
+use iced::{
+    Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer,
+    Size, Theme,
+};
 use viewer_core::{
-    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DeinterlaceMode, Histogram,
-    PixelSample, VideoAspectMode, VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
+    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DeinterlaceMode,
+    DocumentDrawerTab, DocumentTabState, Histogram, OutlineItem, PixelSample, VideoAspectMode,
+    VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
 use crate::icons;
 use crate::message::{AudioDrawerTab, Message, VideoDrawerTab};
 use crate::state::{
-    active_lrc_line_index, format_audio_kbps, format_audio_sample_rate, format_audio_timecode,
-    format_bitrate, format_file_size, format_timecode, format_unix_timestamp, Sha256State,
-    TabEntry,
+    active_lrc_line_index, flatten_outline_pages, format_audio_kbps, format_audio_sample_rate,
+    format_audio_timecode, format_bitrate, format_file_size, format_timecode,
+    format_unix_timestamp, resolve_active_outline_index, Sha256State, TabEntry,
 };
 use crate::theme::{format_rgb_hex, rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::document_view::doc_search_input_id;
 
 pub const INSPECTOR_WIDTH: f32 = 320.0;
 
@@ -1890,6 +1899,582 @@ fn view_audio_lyrics_cues_sections<'a>(
         theme,
     ));
 
+    sections
+}
+
+/// 3-tab Document Right Drawer (`Outline` | `Pages` | `Search & Info`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_document_drawer<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DocumentTabState,
+    thumb_handles: &'a HashMap<usize, image::Handle>,
+    collapsed_outline: &'a HashSet<String>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = match dstate.drawer_tab {
+        DocumentDrawerTab::Outline => icons::OUTLINE,
+        DocumentDrawerTab::Pages => icons::THUMBNAILS,
+        DocumentDrawerTab::SearchInfo => icons::SEARCH,
+    };
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("doc_tab_outline"),
+            dstate.drawer_tab == DocumentDrawerTab::Outline,
+            theme,
+            Message::DocSelectDrawerTab(DocumentDrawerTab::Outline),
+        ),
+        drawer_tab_btn(
+            i18n.t("doc_tab_pages"),
+            dstate.drawer_tab == DocumentDrawerTab::Pages,
+            theme,
+            Message::DocSelectDrawerTab(DocumentDrawerTab::Pages),
+        ),
+        drawer_tab_btn(
+            i18n.t("doc_tab_search_info"),
+            dstate.drawer_tab == DocumentDrawerTab::SearchInfo,
+            theme,
+            Message::DocSelectDrawerTab(DocumentDrawerTab::SearchInfo),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match dstate.drawer_tab {
+        DocumentDrawerTab::Outline => {
+            view_doc_outline_sections(entry, dstate, collapsed_outline, theme, i18n)
+        }
+        DocumentDrawerTab::Pages => view_doc_pages_sections(dstate, thumb_handles, theme, i18n),
+        DocumentDrawerTab::SearchInfo => view_doc_search_info_sections(entry, dstate, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_doc_outline_sections<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DocumentTabState,
+    collapsed: &'a HashSet<String>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    if dstate.outline.is_empty() {
+        rows.push(
+            ui_text(i18n.t("doc_no_outline"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        let flat_pages = flatten_outline_pages(&dstate.outline);
+        let active_flat_idx = resolve_active_outline_index(
+            &flat_pages,
+            dstate.current_page,
+            entry.active_outline_index,
+        );
+        let mut flat_cursor = 0usize;
+        for (idx, item) in dstate.outline.iter().enumerate() {
+            push_outline_tree_rows(
+                item,
+                &format!("{idx}"),
+                0,
+                active_flat_idx,
+                &mut flat_cursor,
+                collapsed,
+                theme,
+                &mut rows,
+            );
+        }
+    }
+    vec![section_card(i18n.t("doc_tab_outline"), rows, theme)]
+}
+
+fn count_outline_nodes(items: &[OutlineItem]) -> usize {
+    items
+        .iter()
+        .map(|it| 1 + count_outline_nodes(&it.children))
+        .sum()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_outline_tree_rows<'a>(
+    item: &'a OutlineItem,
+    node_key: &str,
+    depth: usize,
+    active_flat_idx: Option<usize>,
+    flat_cursor: &mut usize,
+    collapsed: &'a HashSet<String>,
+    theme: ViewerTheme,
+    out: &mut Vec<Element<'a, Message>>,
+) {
+    let my_flat_idx = *flat_cursor;
+    *flat_cursor += 1;
+
+    if out.len() >= 180 {
+        *flat_cursor += count_outline_nodes(&item.children);
+        return;
+    }
+    let has_children = !item.children.is_empty();
+    let is_collapsed = collapsed.contains(node_key);
+    let is_active = active_flat_idx == Some(my_flat_idx);
+    let indent = ((depth.min(5)) as f32) * 12.0;
+
+    let mut line_items: Vec<Element<'a, Message>> = Vec::new();
+    if indent > 0.0 {
+        line_items.push(Space::with_width(Length::Fixed(indent)).into());
+    }
+    if has_children {
+        let key_owned = node_key.to_string();
+        line_items.push(
+            button(
+                ui_text(if is_collapsed { "+" } else { "-" })
+                    .size(10)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted),
+            )
+            .padding([1, 4])
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::DocToggleOutlineNode(key_owned))
+            .into(),
+        );
+    }
+    line_items.push(
+        button(
+            row![
+                ui_text(&item.title)
+                    .size(11)
+                    .color(if is_active {
+                        theme.accent
+                    } else {
+                        theme.text_primary
+                    })
+                    .width(Length::Fill),
+                ui_text(format!("{}", item.page_index + 1))
+                    .size(10)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 6])
+        .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+        .on_press(Message::DocOutlineJump {
+            flat_index: my_flat_idx,
+            page_index: item.page_index,
+        })
+        .into(),
+    );
+
+    out.push(
+        row(line_items)
+            .spacing(2)
+            .align_y(Vertical::Center)
+            .width(Length::Fill)
+            .into(),
+    );
+
+    if has_children {
+        if is_collapsed {
+            *flat_cursor += count_outline_nodes(&item.children);
+        } else {
+            for (c_idx, child) in item.children.iter().enumerate() {
+                push_outline_tree_rows(
+                    child,
+                    &format!("{node_key}.{c_idx}"),
+                    depth + 1,
+                    active_flat_idx,
+                    flat_cursor,
+                    collapsed,
+                    theme,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+fn view_doc_pages_sections<'a>(
+    dstate: &'a DocumentTabState,
+    thumb_handles: &'a HashMap<usize, image::Handle>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Page Bookmarks CRUD
+    let mut bm_rows: Vec<Element<'a, Message>> = vec![button(
+        row![
+            icons::icon(icons::BOOKMARK, 12.0, rgb8(255, 255, 255)),
+            ui_text(format!(
+                "{} ({} {})",
+                i18n.t("video_add_bookmark"),
+                i18n.t("anim_page"),
+                dstate.current_page + 1
+            ))
+            .size(11),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([5, 8])
+    .style(move |_t, status| theme.primary_button_style(status))
+    .on_press(Message::DocAddBookmark)
+    .into()];
+
+    if dstate.bookmarks.is_empty() {
+        bm_rows.push(
+            ui_text(i18n.t("video_no_bookmarks"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for (idx, bm) in dstate.bookmarks.iter().enumerate() {
+            let p_idx = bm.page_index;
+            bm_rows.push(
+                row![
+                    button(
+                        row![
+                            ui_text(format!("p.{}", p_idx + 1))
+                                .size(10)
+                                .wrapping(text::Wrapping::None)
+                                .color(theme.accent),
+                            ui_text(&bm.label)
+                                .size(11)
+                                .color(theme.text_primary)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(move |_t, status| theme.icon_button_style(
+                        p_idx == dstate.current_page,
+                        false,
+                        status,
+                    ))
+                    .on_press(Message::DocGotoPage(p_idx)),
+                    button(icons::icon(icons::TRASH, 12.0, theme.text_muted))
+                        .padding(4)
+                        .style(move |_t, status| theme.icon_button_style(false, true, status))
+                        .on_press(Message::DocDeleteBookmark(idx)),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center)
+                .into(),
+            );
+        }
+    }
+    sections.push(section_card(
+        i18n.t("video_section_bookmarks"),
+        bm_rows,
+        theme,
+    ));
+
+    // 2. Lazy-rendered compact page thumbnail grid (windowed for 1,000-page safety)
+    let mut thumb_rows: Vec<Element<'a, Message>> = Vec::new();
+    let total = dstate.page_count;
+    if total == 0 {
+        thumb_rows.push(
+            ui_text(i18n.t("doc_no_pages"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        let (win_start, win_end) = if total <= 30 {
+            (0, total)
+        } else {
+            let s = dstate.current_page.saturating_sub(8);
+            let e = (s + 24).min(total);
+            (e.saturating_sub(24), e)
+        };
+
+        let indices: Vec<usize> = (win_start..win_end).collect();
+        for pair in indices.chunks(2) {
+            let mut cells: Vec<Element<'a, Message>> = Vec::with_capacity(2);
+            for &p_idx in pair {
+                let is_active = p_idx == dstate.current_page;
+                let thumb_box: Element<'a, Message> = if let Some(handle) = thumb_handles.get(&p_idx)
+                {
+                    container(
+                        image(handle.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fixed(104.0))
+                            .content_fit(ContentFit::Contain),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fixed(104.0))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_t| container::Style {
+                        background: Some(Background::Color(theme.surface_bg)),
+                        border: Border {
+                            color: if is_active { theme.accent } else { theme.border },
+                            width: if is_active { 1.5 } else { 1.0 },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+                } else {
+                    container(
+                        column![
+                            icons::icon(icons::DOCUMENT, 18.0, theme.text_muted),
+                            ui_text(format!("{}", p_idx + 1))
+                                .size(11)
+                                .wrapping(text::Wrapping::None)
+                                .color(theme.text_muted),
+                        ]
+                        .spacing(4)
+                        .align_x(Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fixed(104.0))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_t| container::Style {
+                        background: Some(Background::Color(theme.surface_bg)),
+                        border: Border {
+                            color: if is_active { theme.accent } else { theme.border },
+                            width: if is_active { 1.5 } else { 1.0 },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+                };
+
+                cells.push(
+                    button(
+                        column![
+                            thumb_box,
+                            ui_text(format!("{} {}", i18n.t("anim_page"), p_idx + 1))
+                                .size(10)
+                                .wrapping(text::Wrapping::None)
+                                .color(if is_active {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted
+                                }),
+                        ]
+                        .spacing(3)
+                        .align_x(Horizontal::Center)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::FillPortion(1))
+                    .padding(3)
+                    .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+                    .on_press(Message::DocGotoPage(p_idx))
+                    .into(),
+                );
+            }
+            if cells.len() < 2 {
+                cells.push(Space::with_width(Length::FillPortion(1)).into());
+            }
+            thumb_rows.push(row(cells).spacing(6).width(Length::Fill).into());
+        }
+    }
+    sections.push(section_card(i18n.t("doc_tab_pages"), thumb_rows, theme));
+    sections
+}
+
+fn view_doc_search_info_sections<'a>(
+    entry: &'a TabEntry,
+    dstate: &'a DocumentTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+
+    // 1. Live Ctrl+F Search Card
+    let search_bar = row![
+        text_input(i18n.t("doc_search_placeholder"), &dstate.search_query)
+            .id(doc_search_input_id())
+            .on_input(Message::DocSearchQueryChanged)
+            .on_submit(Message::DocSearchSubmit)
+            .padding([5, 8])
+            .size(11)
+            .width(Length::Fill)
+            .style(move |_t, status| theme.text_input_style(status)),
+        if entry.doc_searching {
+            button(ui_text(i18n.t("sha256_cancel")).size(10))
+                .padding([5, 8])
+                .style(move |_t, status| theme.icon_button_style(false, true, status))
+                .on_press(Message::DocSearchCancel)
+        } else {
+            button(icons::icon(icons::SEARCH, 12.0, rgb8(255, 255, 255)))
+                .padding([5, 8])
+                .style(move |_t, status| theme.primary_button_style(status))
+                .on_press(Message::DocSearchSubmit)
+        },
+    ]
+    .spacing(5)
+    .align_y(Vertical::Center);
+
+    let mut search_rows: Vec<Element<'a, Message>> = vec![search_bar.into()];
+
+    if entry.doc_searching {
+        search_rows.push(
+            ui_text(i18n.t("doc_searching"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else if !dstate.search_hits.is_empty() {
+        let total_hits = dstate.search_hits.len();
+        let active_num = dstate.active_hit.map(|i| i + 1).unwrap_or(0);
+        search_rows.push(
+            row![
+                ui_text(format!("{active_num} / {total_hits}"))
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.accent)
+                    .width(Length::Fill),
+                button(icons::icon(icons::STEP_PREV, 12.0, theme.text_primary))
+                    .padding([3, 6])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::DocSearchPrevHit),
+                button(icons::icon(icons::STEP_NEXT, 12.0, theme.text_primary))
+                    .padding([3, 6])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::DocSearchNextHit),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+
+        for (idx, hit) in dstate.search_hits.iter().take(60).enumerate() {
+            let is_active = dstate.active_hit == Some(idx);
+            let snippet = if hit.snippet.chars().count() > 72 {
+                let s: String = hit.snippet.chars().take(69).collect();
+                format!("{s}...")
+            } else {
+                hit.snippet.clone()
+            };
+            search_rows.push(
+                button(
+                    column![
+                        ui_text(format!("{} {}", i18n.t("anim_page"), hit.page_index + 1))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(if is_active {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            }),
+                        ui_text(snippet).size(11).color(theme.text_primary),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 6])
+                .style(move |_t, status| theme.icon_button_style(is_active, false, status))
+                .on_press(Message::DocSearchJumpHit(idx))
+                .into(),
+            );
+        }
+    } else if !dstate.search_query.trim().is_empty() {
+        search_rows.push(
+            ui_text(i18n.t("doc_no_hits"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+    sections.push(section_card(i18n.t("doc_section_search"), search_rows, theme));
+
+    // 2. Document Info Card
+    let mut info_rows: Vec<Element<'a, Message>> = Vec::new();
+    let meta = &dstate.metadata;
+    info_rows.push(kv_row(
+        i18n.t("label_format"),
+        format!("{:?}", dstate.format).to_ascii_uppercase(),
+        theme,
+    ));
+    info_rows.push(kv_row(
+        i18n.t("doc_label_pages"),
+        format!("{}", dstate.page_count),
+        theme,
+    ));
+    if let Some(&(pw, ph)) = dstate.page_sizes_pt.get(dstate.current_page) {
+        info_rows.push(kv_row(
+            i18n.t("doc_label_page_size"),
+            format!("{:.0} x {:.0} pt", pw, ph),
+            theme,
+        ));
+    }
+    if let Some(ref v) = meta.format_version {
+        info_rows.push(kv_row(i18n.t("doc_label_version"), v.clone(), theme));
+    }
+    if let Some(ref v) = meta.title {
+        info_rows.push(kv_row(i18n.t("doc_label_title"), v.clone(), theme));
+    }
+    if let Some(ref v) = meta.author {
+        info_rows.push(kv_row(i18n.t("doc_label_author"), v.clone(), theme));
+    }
+    if let Some(ref v) = meta.subject {
+        info_rows.push(kv_row(i18n.t("doc_label_subject"), v.clone(), theme));
+    }
+    if let Some(ref v) = meta.creator {
+        info_rows.push(kv_row(i18n.t("doc_label_creator"), v.clone(), theme));
+    }
+    if let Some(ref v) = meta.producer {
+        info_rows.push(kv_row(i18n.t("doc_label_producer"), v.clone(), theme));
+    }
+    info_rows.push(kv_row(
+        i18n.t("doc_label_encrypted"),
+        if meta.encrypted || dstate.password_required {
+            i18n.t("doc_yes").to_string()
+        } else {
+            i18n.t("doc_no").to_string()
+        },
+        theme,
+    ));
+    sections.push(section_card(i18n.t("doc_section_info"), info_rows, theme));
+
+    // 3. Cancellable SHA-256 Checksum
+    sections.push(view_sha256_section(entry, theme, i18n));
     sections
 }
 

@@ -446,6 +446,12 @@ mod tests {
         );
         assert!(audio_entry.is_audio());
         assert!(!should_show_video_host(audio_entry.is_video(), true, false, false));
+        let doc_entry = crate::state::TabEntry::new_media(
+            viewer_core::TabId(100),
+            PathBuf::from("report.pdf"),
+        );
+        assert!(doc_entry.is_document());
+        assert!(!should_show_video_host(doc_entry.is_video(), true, false, false));
         assert!(!should_show_video_host(true, false, false, false));
         assert!(!should_show_video_host(true, true, true, false));
         assert!(!should_show_video_host(true, true, false, true));

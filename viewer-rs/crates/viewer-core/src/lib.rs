@@ -9,6 +9,7 @@ pub mod audio;
 pub mod buffer;
 pub mod cache;
 pub mod decoders;
+pub mod document;
 pub mod error;
 pub mod inspect;
 pub mod ops;
@@ -33,6 +34,20 @@ pub use decoders::{
     magick_fallback::discover_magick_path, magick_fallback::discover_magick_path_in, DecodeOptions,
     DEFAULT_MAGICK_MAX_STDOUT_BYTES, DEFAULT_MAGICK_TIMEOUT_MS,
 };
+pub use document::{
+    discover_ddjvu_path, discover_ddjvu_path_in, discover_gs_path, discover_gs_path_in,
+    discover_mutool_path, discover_mutool_path_in, discover_pdfium_path, discover_pdfium_path_in,
+    extract_document_page_text, extract_page_stext, list_cbz_image_entries, natural_cmp,
+    office_plain_text, parse_office_document, parse_pam_frames, probe_cbz_document,
+    probe_djvu_document, probe_document, probe_mupdf_document, probe_ps_eps_document,
+    render_cbz_page, render_djvu_page, render_document_page, render_mupdf_page,
+    render_mupdf_pages_batch, render_ps_eps_page, search_document, search_mupdf_document,
+    search_office_document, DocPageKey, DocumentBookmark, DocumentDrawerTab, DocumentEvent,
+    DocumentLayoutMode, DocumentMetadata, DocumentPageCache, DocumentProbeResult,
+    DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode, OfficeBlock,
+    OfficeDocument, OutlineItem, PageTextData, PageTextLine, PdfiumWorker, RenderedDocPage,
+    SearchHit, SearchMatchBox, DEFAULT_DOCUMENT_PAGE_CACHE_BYTES,
+};
 pub use error::{Result, ViewerError};
 pub use inspect::{
     compute_histogram, compute_sha256, extract_metadata, extract_palette, parse_png_text_chunks,
@@ -42,9 +57,9 @@ pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
 pub use sniff::{
-    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, ContainerKind, ImageFormat,
-    SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
-    EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
+    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, ContainerKind, DocumentFormat,
+    ImageFormat, SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
+    ALL_VIDEO_EXTENSIONS, EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
 };
 pub use video::{
     build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,

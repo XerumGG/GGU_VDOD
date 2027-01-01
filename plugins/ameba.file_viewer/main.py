@@ -201,6 +201,229 @@ def resolve_ffmpeg_binary(
     return None
 
 
+def _find_binary_depth(root: Path, filename: str, max_depth: int = 3) -> Path | None:
+    """Breadth-first search for ``filename`` under ``root`` up to ``max_depth`` levels deep."""
+    if not root.is_dir():
+        return None
+    target_lower = filename.lower()
+    frontier: list[Path] = [root]
+    for depth in range(max_depth + 1):
+        next_frontier: list[Path] = []
+        for current in frontier:
+            direct = current / filename
+            if direct.is_file():
+                return direct
+            try:
+                entries = sorted(current.iterdir(), key=lambda p: p.name.lower(), reverse=True)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_file() and entry.name.lower() == target_lower:
+                        return entry
+                except OSError:
+                    continue
+            if depth < max_depth:
+                for entry in entries:
+                    try:
+                        if entry.is_dir() and not entry.is_symlink():
+                            next_frontier.append(entry)
+                    except OSError:
+                        continue
+        frontier = next_frontier
+        if not frontier:
+            break
+    return None
+
+
+def _default_deps_root_dir() -> Path:
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "AMEBA_Studio" / "deps"
+        return Path.home() / "AppData" / "Local" / "AMEBA_Studio" / "deps"
+    return Path.home() / ".local" / "share" / "AMEBA_Studio" / "deps"
+
+
+def resolve_mutool_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+    deps_base_dir: Path | str | None = None,
+) -> Path | None:
+    """Resolve optional MuPDF ``mutool.exe`` binary.
+
+    Lookup order:
+      1. Layer B ``ctx.deps.get_binary("mupdf", "mutool")`` / ``get_binary("mupdf")``
+      2. Recursive depth-3 search inside ``%LOCALAPPDATA%\\AMEBA_Studio\\deps\\mupdf\\``
+         (or ``deps_base_dir/mupdf`` when specified)
+      3. Bundled / frozen / viewer-sibling / dev directories
+      4. ``shutil.which("mutool")``
+    """
+    exe_name = "mutool.exe" if sys.platform == "win32" else "mutool"
+
+    if ctx is not None:
+        for bin_name in ("mutool", "mupdf", None):
+            try:
+                candidate = ctx.deps.get_binary("mupdf", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    if deps_base_dir is not None:
+        mupdf_roots = [Path(deps_base_dir) / "mupdf"]
+    else:
+        mupdf_roots = []
+        if ctx is not None:
+            deps_obj = getattr(ctx, "deps", None)
+            mgr = (
+                getattr(deps_obj, "_dep_manager", None)
+                or getattr(deps_obj, "_manager", None)
+                or getattr(deps_obj, "manager", None)
+            )
+            mgr_base = getattr(mgr, "_base_dir", None)
+            if mgr_base is not None:
+                mupdf_roots.append(Path(mgr_base) / "mupdf")
+        default_mupdf_root = _default_deps_root_dir() / "mupdf"
+        if not mupdf_roots:
+            mupdf_roots.append(default_mupdf_root)
+
+    for mupdf_root in mupdf_roots:
+        found = _find_binary_depth(mupdf_root, exe_name, max_depth=3)
+        if found is not None:
+            return found
+
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        for frozen_candidate in (
+            app_dir / "mupdf" / exe_name,
+            app_dir / "_internal" / "mupdf" / exe_name,
+            app_dir / exe_name,
+        ):
+            if frozen_candidate.is_file():
+                return frozen_candidate
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        for mei_candidate in (
+            Path(meipass) / "mupdf" / exe_name,
+            Path(meipass) / exe_name,
+        ):
+            if mei_candidate.is_file():
+                return mei_candidate
+
+    viewer_exe = resolve_viewer_binary(ctx, repo_root=repo_root)
+    if viewer_exe is not None:
+        sibling = viewer_exe.parent / exe_name
+        if sibling.is_file():
+            return sibling
+
+    root = Path(repo_root) if repo_root is not None else resolve_repo_root()
+    repo_candidate = root / "mupdf" / exe_name
+    if repo_candidate.is_file():
+        return repo_candidate
+
+    which_mutool = shutil.which("mutool")
+    if which_mutool:
+        path = Path(which_mutool)
+        if path.is_file():
+            return path
+    return None
+
+
+def resolve_pdfium_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+    deps_base_dir: Path | str | None = None,
+) -> Path | None:
+    """Resolve optional PDFium shared library (``pdfium.dll``).
+
+    Lookup order:
+      1. Layer B ``ctx.deps.get_binary("pdfium")``
+      2. Recursive depth-3 search inside ``%LOCALAPPDATA%\\AMEBA_Studio\\deps\\pdfium\\``
+         (or ``deps_base_dir/pdfium`` when specified)
+      3. Bundled / frozen / viewer-sibling / dev directories
+      4. ``shutil.which("pdfium.dll")``
+    """
+    lib_name = "pdfium.dll" if sys.platform == "win32" else "libpdfium.so"
+
+    if ctx is not None:
+        for bin_name in ("pdfium", None):
+            try:
+                candidate = ctx.deps.get_binary("pdfium", bin_name)
+                if candidate is not None and Path(candidate).is_file():
+                    return Path(candidate)
+            except Exception:
+                continue
+
+    if deps_base_dir is not None:
+        pdfium_roots = [Path(deps_base_dir) / "pdfium"]
+    else:
+        pdfium_roots = []
+        if ctx is not None:
+            deps_obj = getattr(ctx, "deps", None)
+            mgr = (
+                getattr(deps_obj, "_dep_manager", None)
+                or getattr(deps_obj, "_manager", None)
+                or getattr(deps_obj, "manager", None)
+            )
+            mgr_base = getattr(mgr, "_base_dir", None)
+            if mgr_base is not None:
+                pdfium_roots.append(Path(mgr_base) / "pdfium")
+        if not pdfium_roots:
+            pdfium_roots.append(_default_deps_root_dir() / "pdfium")
+
+    for pdfium_root in pdfium_roots:
+        found = _find_binary_depth(pdfium_root, lib_name, max_depth=3)
+        if found is not None:
+            return found
+
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        for frozen_candidate in (
+            app_dir / "pdfium" / "bin" / lib_name,
+            app_dir / "pdfium" / lib_name,
+            app_dir / "_internal" / "pdfium" / "bin" / lib_name,
+            app_dir / "_internal" / "pdfium" / lib_name,
+            app_dir / lib_name,
+        ):
+            if frozen_candidate.is_file():
+                return frozen_candidate
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        for mei_candidate in (
+            Path(meipass) / "pdfium" / "bin" / lib_name,
+            Path(meipass) / "pdfium" / lib_name,
+            Path(meipass) / lib_name,
+        ):
+            if mei_candidate.is_file():
+                return mei_candidate
+
+    viewer_exe = resolve_viewer_binary(ctx, repo_root=repo_root)
+    if viewer_exe is not None:
+        sibling = viewer_exe.parent / lib_name
+        if sibling.is_file():
+            return sibling
+
+    root = Path(repo_root) if repo_root is not None else resolve_repo_root()
+    for repo_candidate in (
+        root / "pdfium" / "bin" / lib_name,
+        root / "pdfium" / lib_name,
+    ):
+        if repo_candidate.is_file():
+            return repo_candidate
+
+    which_pdfium = shutil.which(lib_name)
+    if which_pdfium:
+        path = Path(which_pdfium)
+        if path.is_file():
+            return path
+    return None
+
+
 def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
     """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
     if isinstance(explicit_palette, dict) and explicit_palette:
@@ -304,6 +527,8 @@ def build_ipc_payload(
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
     ffmpeg_path: Path | str | None = None,
+    mutool_path: Path | str | None = None,
+    pdfium_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
@@ -315,6 +540,8 @@ def build_ipc_payload(
         "magick_path": str(magick_path) if magick_path else None,
         "mpv_path": str(mpv_path) if mpv_path else None,
         "ffmpeg_path": str(ffmpeg_path) if ffmpeg_path else None,
+        "mutool_path": str(mutool_path) if mutool_path else None,
+        "pdfium_path": str(pdfium_path) if pdfium_path else None,
         "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
     }
 
@@ -360,6 +587,8 @@ def build_launch_command(
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
     ffmpeg_path: Path | str | None = None,
+    mutool_path: Path | str | None = None,
+    pdfium_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> list[str]:
     """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
@@ -376,6 +605,10 @@ def build_launch_command(
         cmd.extend(["--mpv-path", str(mpv_path)])
     if ffmpeg_path:
         cmd.extend(["--ffmpeg-path", str(ffmpeg_path)])
+    if mutool_path:
+        cmd.extend(["--mutool-path", str(mutool_path)])
+    if pdfium_path:
+        cmd.extend(["--pdfium-path", str(pdfium_path)])
     if ameba_ipc:
         cmd.extend(["--ameba-ipc", str(ameba_ipc)])
     for raw in paths:
@@ -394,6 +627,8 @@ def launch_viewer_process(
     magick_path: Path | str | None = None,
     mpv_path: Path | str | None = None,
     ffmpeg_path: Path | str | None = None,
+    mutool_path: Path | str | None = None,
+    pdfium_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> subprocess.Popen[Any]:
     """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
@@ -405,6 +640,8 @@ def launch_viewer_process(
         magick_path=magick_path,
         mpv_path=mpv_path,
         ffmpeg_path=ffmpeg_path,
+        mutool_path=mutool_path,
+        pdfium_path=pdfium_path,
         ameba_ipc=ameba_ipc,
     )
     return subprocess.Popen(
@@ -578,6 +815,8 @@ class Plugin(AmebaPlugin):
         magick_path = resolve_magick_binary(ctx)
         mpv_path = resolve_mpv_binary(ctx, repo_root=repo_root)
         ffmpeg_path = resolve_ffmpeg_binary(ctx, repo_root=repo_root)
+        mutool_path = resolve_mutool_binary(ctx, repo_root=repo_root)
+        pdfium_path = resolve_pdfium_binary(ctx, repo_root=repo_root)
         ameba_ipc = self._current_ameba_ipc()
 
         payload = build_ipc_payload(
@@ -587,6 +826,8 @@ class Plugin(AmebaPlugin):
             magick_path=magick_path,
             mpv_path=mpv_path,
             ffmpeg_path=ffmpeg_path,
+            mutool_path=mutool_path,
+            pdfium_path=pdfium_path,
             ameba_ipc=ameba_ipc,
         )
         pipe_name = get_viewer_pipe_name()
@@ -607,6 +848,8 @@ class Plugin(AmebaPlugin):
             magick_path=magick_path,
             mpv_path=mpv_path,
             ffmpeg_path=ffmpeg_path,
+            mutool_path=mutool_path,
+            pdfium_path=pdfium_path,
             ameba_ipc=ameba_ipc,
         )
         self._record_recent_paths(normalized_paths)
@@ -843,6 +1086,42 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             mpv_lay.addWidget(self.mpv_install_btn, 0)
             outer.addWidget(self.mpv_banner, 0)
 
+            # Optional Document Engine (MuPDF) Layer B banner
+            self.mupdf_banner = QFrame(self)
+            self.mupdf_banner.setObjectName("panel")
+            mupdf_lay = QHBoxLayout(self.mupdf_banner)
+            mupdf_lay.setContentsMargins(16, 12, 16, 12)
+            mupdf_lay.setSpacing(12)
+
+            self.mupdf_label = QLabel(self.mupdf_banner)
+            self.mupdf_label.setWordWrap(True)
+            self.mupdf_install_btn = QPushButton(self.mupdf_banner)
+            self.mupdf_install_btn.setObjectName("primary")
+            self.mupdf_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.mupdf_install_btn.clicked.connect(self._on_install_mupdf_clicked)
+
+            mupdf_lay.addWidget(self.mupdf_label, 1)
+            mupdf_lay.addWidget(self.mupdf_install_btn, 0)
+            outer.addWidget(self.mupdf_banner, 0)
+
+            # Optional PDF Fast Engine (PDFium) Layer B banner
+            self.pdfium_banner = QFrame(self)
+            self.pdfium_banner.setObjectName("panel")
+            pdfium_lay = QHBoxLayout(self.pdfium_banner)
+            pdfium_lay.setContentsMargins(16, 12, 16, 12)
+            pdfium_lay.setSpacing(12)
+
+            self.pdfium_label = QLabel(self.pdfium_banner)
+            self.pdfium_label.setWordWrap(True)
+            self.pdfium_install_btn = QPushButton(self.pdfium_banner)
+            self.pdfium_install_btn.setObjectName("primary")
+            self.pdfium_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.pdfium_install_btn.clicked.connect(self._on_install_pdfium_clicked)
+
+            pdfium_lay.addWidget(self.pdfium_label, 1)
+            pdfium_lay.addWidget(self.pdfium_install_btn, 0)
+            outer.addWidget(self.pdfium_banner, 0)
+
             # Recent files card
             self.recent_card = QFrame(self)
             self.recent_card.setObjectName("panel")
@@ -888,7 +1167,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.subtitle_label.setText(
                 self._t(
                     "description",
-                    "Fast GPU-accelerated native image, video, and audio viewer powered by GGU Viewer.",
+                    "Fast GPU-accelerated native image, video, audio, and document viewer powered by GGU Viewer.",
                 )
             )
             self.launch_btn.setText(self._t("btn_launch", "Launch GGU Viewer"))
@@ -930,6 +1209,38 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.mpv_install_btn.setText(
                     self._t("mpv_install_btn", "Install Video Engine (libmpv)")
                 )
+
+            self.mupdf_label.setText(
+                self._t(
+                    "mupdf_banner",
+                    "Install optional Document Engine (MuPDF, Layer B) to enable crisp PDF, EPUB, XPS, MOBI, FB2, and XHTML rendering with text search.",
+                )
+            )
+            mupdf_worker = self._install_workers.get("mupdf")
+            if mupdf_worker is not None and mupdf_worker.isRunning():
+                self.mupdf_install_btn.setText(
+                    self._t("mupdf_installing", "Installing Document Engine (MuPDF)...")
+                )
+            else:
+                self.mupdf_install_btn.setText(
+                    self._t("mupdf_install_btn", "Install Document Engine (MuPDF)")
+                )
+
+            self.pdfium_label.setText(
+                self._t(
+                    "pdfium_banner",
+                    "Install optional PDF Fast Engine (PDFium, Layer B) for instant in-process Chromium-speed PDF rendering and text search.",
+                )
+            )
+            pdfium_worker = self._install_workers.get("pdfium")
+            if pdfium_worker is not None and pdfium_worker.isRunning():
+                self.pdfium_install_btn.setText(
+                    self._t("pdfium_installing", "Installing PDF Fast Engine (PDFium)...")
+                )
+            else:
+                self.pdfium_install_btn.setText(
+                    self._t("pdfium_install_btn", "Install PDF Fast Engine (PDFium)")
+                )
             self.refresh_status()
 
         def refresh_theme(self, theme: dict[str, Any] | None = None) -> None:
@@ -956,18 +1267,24 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
 
             has_magick = resolve_magick_binary(self._ctx) is not None
             has_mpv = resolve_mpv_binary(self._ctx) is not None
+            has_mupdf = resolve_mutool_binary(self._ctx) is not None
+            has_pdfium = resolve_pdfium_binary(self._ctx) is not None
             self.magick_banner.setVisible(not has_magick)
             self.mpv_banner.setVisible(not has_mpv)
+            self.mupdf_banner.setVisible(not has_mupdf)
+            self.pdfium_banner.setVisible(not has_pdfium)
             installed_lbl = self._t("engine_installed", "Installed")
             missing_lbl = self._t("engine_missing", "Not installed")
             status_tmpl = self._t(
                 "engines_status",
-                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv}",
+                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv} | Document Engine (MuPDF): {mupdf} | PDF Fast Engine (PDFium): {pdfium}",
             )
             self.engines_status_label.setText(
                 status_tmpl.format(
                     magick=installed_lbl if has_magick else missing_lbl,
                     mpv=installed_lbl if has_mpv else missing_lbl,
+                    mupdf=installed_lbl if has_mupdf else missing_lbl,
+                    pdfium=installed_lbl if has_pdfium else missing_lbl,
                 )
             )
 
@@ -1035,6 +1352,16 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.mpv_install_btn.setText(
                     self._t("mpv_installing", "Installing Video Engine (libmpv)...")
                 )
+            elif dep_id == "mupdf":
+                self.mupdf_install_btn.setEnabled(False)
+                self.mupdf_install_btn.setText(
+                    self._t("mupdf_installing", "Installing Document Engine (MuPDF)...")
+                )
+            elif dep_id == "pdfium":
+                self.pdfium_install_btn.setEnabled(False)
+                self.pdfium_install_btn.setText(
+                    self._t("pdfium_installing", "Installing PDF Fast Engine (PDFium)...")
+                )
             self.feedback_label.hide()
             worker = _OptionalDepInstallWorker(self._ctx, dep_id, parent=self)
             worker.finished_install.connect(self._on_install_dep_finished)
@@ -1046,6 +1373,12 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
 
         def _on_install_mpv_clicked(self) -> None:
             self._start_optional_dep_install("libmpv")
+
+        def _on_install_mupdf_clicked(self) -> None:
+            self._start_optional_dep_install("mupdf")
+
+        def _on_install_pdfium_clicked(self) -> None:
+            self._start_optional_dep_install("pdfium")
 
         def _on_install_dep_finished(self, dep_id: str, ok: bool, error_msg: str) -> None:
             worker = self._install_workers.pop(dep_id, None)
@@ -1080,6 +1413,38 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 else:
                     tmpl = self._t(
                         "mpv_failed", "Failed to install Video Engine (libmpv): {error}"
+                    )
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
+                self.feedback_label.show()
+            elif dep_id == "mupdf":
+                self.mupdf_install_btn.setEnabled(True)
+                self.mupdf_install_btn.setText(
+                    self._t("mupdf_install_btn", "Install Document Engine (MuPDF)")
+                )
+                if ok:
+                    self.mupdf_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("mupdf_installed", "Document Engine (MuPDF) installed and ready.")
+                    )
+                else:
+                    tmpl = self._t(
+                        "mupdf_failed", "Failed to install Document Engine (MuPDF): {error}"
+                    )
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
+                self.feedback_label.show()
+            elif dep_id == "pdfium":
+                self.pdfium_install_btn.setEnabled(True)
+                self.pdfium_install_btn.setText(
+                    self._t("pdfium_install_btn", "Install PDF Fast Engine (PDFium)")
+                )
+                if ok:
+                    self.pdfium_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("pdfium_installed", "PDF Fast Engine (PDFium) installed and ready.")
+                    )
+                else:
+                    tmpl = self._t(
+                        "pdfium_failed", "Failed to install PDF Fast Engine (PDFium): {error}"
                     )
                     self.feedback_label.setText(tmpl.format(error=error_msg))
                 self.feedback_label.show()

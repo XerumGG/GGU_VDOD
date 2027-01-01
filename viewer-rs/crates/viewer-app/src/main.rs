@@ -7,6 +7,7 @@ mod state;
 mod theme;
 mod ui;
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -15,17 +16,21 @@ use std::time::{Duration, Instant};
 use iced::alignment::{Horizontal, Vertical};
 use iced::event;
 use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::mouse;
 use iced::time;
-use iced::widget::{column, container, row, stack, text_input, Space};
+use iced::widget::{column, container, row, scrollable, stack, text_input, Space};
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
     apply_transforms, compute_histogram, compute_sha256, decode_bytes, discover_ffmpeg_path,
-    discover_mpv_path, encode_jpeg, encode_png, encode_webp, extract_metadata, extract_palette,
-    parse_lrc, render_spectrogram_rgba, AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler,
+    discover_mpv_path, discover_mutool_path, discover_pdfium_path, encode_jpeg, encode_png,
+    encode_webp, extract_metadata, extract_palette, office_plain_text, parse_lrc,
+    render_spectrogram_rgba, AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler,
     AudioMetadata, AudioTabState, BackdropMode, CropRect, DecodeOptions, DecodeScheduler,
-    DecodedImageCache, Histogram, ImageMetadata, MpvEngine, MpvEventKind, PaletteSwatch,
-    PixelSample, TabId, TabMeta, VideoLoopMode, VideoTabState, ViewerError,
+    DecodedImageCache, DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode,
+    DocumentPageCache, DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode,
+    Histogram, ImageMetadata, MpvEngine, MpvEventKind, PaletteSwatch, PixelSample, RenderedDocPage,
+    TabId, TabMeta, VideoLoopMode, VideoTabState, ViewerError,
 };
 
 use crate::cli::CliArgs;
@@ -36,22 +41,30 @@ use crate::ipc::{
 };
 use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::{
-    active_pixel_buffer, compute_fit_zoom, compute_tab_strip_available_width,
-    compute_visible_tab_window, effective_image_size, expand_input_paths, format_timecode,
-    fuzzy_match_tab, is_lyrics_extension, parse_timecode, slice_spectrogram_rgba, Sha256State,
-    TabEntry, AUDIO_EXTENSIONS, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
-    supported_media_extensions,
+    active_pixel_buffer, apply_sepia_tint_rgba, build_doc_page_offsets, compute_doc_effective_zoom,
+    compute_fit_zoom, compute_spread_pairs, compute_tab_strip_available_width,
+    compute_visible_tab_window, effective_image_size, expand_input_paths, flatten_outline_pages,
+    format_timecode, fuzzy_match_tab, is_lyrics_extension, parse_timecode, quantize_doc_dpi,
+    slice_spectrogram_rgba, supported_media_extensions, visible_page_range_from_scroll,
+    Sha256State, TabEntry, AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP,
+    DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::audio_transport::view_audio_transport;
 use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
-    view_animation_pill, view_audio_context_bar, view_context_bar, view_libmpv_banner,
-    view_magick_banner, view_video_context_bar, CONTEXT_BAR_HEIGHT,
+    view_animation_pill, view_audio_context_bar, view_context_bar, view_doc_backend_banner,
+    view_document_context_bar, view_libmpv_banner, view_magick_banner, view_video_context_bar,
+    CONTEXT_BAR_HEIGHT,
+};
+use crate::ui::document_view::{
+    doc_page_input_id, doc_password_input_id, doc_scroll_id, doc_search_input_id,
+    view_document_canvas,
 };
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
 use crate::ui::inspector::{
-    jump_to_time_input_id, view_audio_drawer, view_inspector, view_video_drawer, INSPECTOR_WIDTH,
+    jump_to_time_input_id, view_audio_drawer, view_document_drawer, view_inspector,
+    view_video_drawer, INSPECTOR_WIDTH,
 };
 use crate::ui::native_menu::{
     apply_win32_menu_theme, show_audio_speed_menu, show_video_native_menu, NativeMenuAction,
@@ -130,7 +143,10 @@ struct ViewerApp {
     magick_path: Option<PathBuf>,
     mpv_path: Option<PathBuf>,
     ffmpeg_path: Option<PathBuf>,
+    mutool_path: Option<PathBuf>,
+    pdfium_path: Option<PathBuf>,
     ameba_ipc: Option<String>,
+    modifiers: Modifiers,
 
     tabs: Vec<TabEntry>,
     active_tab: Option<TabId>,
@@ -172,6 +188,27 @@ struct ViewerApp {
     audio_canvas_hover: Option<(f64, Option<f32>)>,
     audio_transport_hover: Option<f64>,
     audio_tag_search: String,
+
+    // Document page cache (128 MiB LRU) & async scheduler
+    doc_cache: DocumentPageCache,
+    doc_scheduler: DocumentScheduler,
+    doc_page_handles: HashMap<DocPageKey, iced::widget::image::Handle>,
+    doc_fallback_handles: HashMap<(TabId, usize), (bool, u16, iced::widget::image::Handle)>,
+    doc_thumb_handles: HashMap<(TabId, usize), iced::widget::image::Handle>,
+    doc_active_thumbs: HashMap<usize, iced::widget::image::Handle>,
+    doc_pending_renders: HashSet<DocPageKey>,
+    doc_pending_thumbs: HashSet<(TabId, usize)>,
+    doc_page_offsets: Vec<f32>,
+    doc_offsets_key: (TabId, usize, u32, u16),
+    doc_scroll_y: f32,
+    doc_viewport_h: f32,
+    doc_visible_range: (usize, usize),
+    doc_page_input: String,
+    doc_password_input: String,
+    doc_password_error: Option<String>,
+    doc_banner_dismissed: bool,
+    doc_collapsed_outline: HashSet<String>,
+    doc_expanded_slide_notes: HashSet<usize>,
 
     // UI toggles
     fullscreen_canvas: bool,
@@ -225,6 +262,10 @@ impl ViewerApp {
         let (inspect_tx, inspect_rx) = mpsc::channel();
         let (sha_tx, sha_rx) = mpsc::channel();
 
+        let pdfium_path = cli.resolved_pdfium_path();
+        let doc_scheduler = DocumentScheduler::new();
+        doc_scheduler.set_pdfium_path(pdfium_path.clone());
+
         let mut app = Self {
             window_id: None,
             window_size: (1280.0, 820.0),
@@ -237,7 +278,10 @@ impl ViewerApp {
             magick_path: cli.resolved_magick_path(),
             mpv_path: cli.resolved_mpv_path(),
             ffmpeg_path: cli.resolved_ffmpeg_path(),
+            mutool_path: cli.resolved_mutool_path(),
+            pdfium_path,
             ameba_ipc: cli.ameba_ipc,
+            modifiers: Modifiers::default(),
 
             tabs: Vec::new(),
             active_tab: None,
@@ -277,6 +321,26 @@ impl ViewerApp {
             audio_canvas_hover: None,
             audio_transport_hover: None,
             audio_tag_search: String::new(),
+
+            doc_cache: DocumentPageCache::with_default_budget(),
+            doc_scheduler,
+            doc_page_handles: HashMap::new(),
+            doc_fallback_handles: HashMap::new(),
+            doc_thumb_handles: HashMap::new(),
+            doc_active_thumbs: HashMap::new(),
+            doc_pending_renders: HashSet::new(),
+            doc_pending_thumbs: HashSet::new(),
+            doc_page_offsets: Vec::new(),
+            doc_offsets_key: (TabId(0), 0, 0, 0),
+            doc_scroll_y: 0.0,
+            doc_viewport_h: 720.0,
+            doc_visible_range: (0, 0),
+            doc_page_input: "1".to_string(),
+            doc_password_input: String::new(),
+            doc_password_error: None,
+            doc_banner_dismissed: false,
+            doc_collapsed_outline: HashSet::new(),
+            doc_expanded_slide_notes: HashSet::new(),
 
             fullscreen_canvas: false,
             inspector_open: false,
@@ -339,6 +403,16 @@ impl ViewerApp {
             }
             iced::Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::FileDropped(path))
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                Some(Message::ModifiersChanged(mods))
+            }
+            iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                };
+                (dy.abs() > 0.001).then_some(Message::GlobalWheelScrolled(dy))
             }
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
                 if status == event::Status::Ignored || key == Key::Named(Named::Escape) =>
@@ -448,6 +522,7 @@ impl ViewerApp {
         self.draft_crop = None;
         self.magick_banner_dismissed = false;
         self.mpv_banner_dismissed = false;
+        self.doc_banner_dismissed = false;
         self.video_timeline_hover = None;
         self.audio_canvas_hover = None;
         self.audio_transport_hover = None;
@@ -457,6 +532,8 @@ impl ViewerApp {
             self.activate_video_tab(id);
         } else if self.tabs[idx].is_audio() {
             self.activate_audio_tab(id);
+        } else if self.tabs[idx].is_document() {
+            self.activate_document_tab(id);
         } else {
             self.schedule_active_window();
         }
@@ -655,6 +732,338 @@ impl ViewerApp {
         let engine = self.mpv_engine.as_ref();
         let astate = self.tabs[idx].meta.audio_state_mut();
         f(astate, engine);
+    }
+
+    fn with_active_document_mut(&mut self, f: impl FnOnce(&mut DocumentTabState)) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_document() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let dstate = self.tabs[idx].meta.document_state_mut();
+        f(dstate);
+        Some(id)
+    }
+
+    fn active_doc_effective_zoom(&self, dstate: &DocumentTabState) -> f32 {
+        let (pw, ph) = dstate
+            .page_sizes_pt
+            .get(dstate.current_page)
+            .copied()
+            .unwrap_or((612.0, 792.0));
+        let (vw, vh) = self.canvas_viewport_size();
+        compute_doc_effective_zoom(
+            dstate.zoom_mode,
+            dstate.zoom,
+            pw,
+            ph,
+            vw,
+            vh,
+            dstate.layout_mode,
+            dstate.rotation_deg,
+        )
+    }
+
+    fn rebuild_active_doc_thumbs(&mut self, id: TabId) {
+        self.doc_active_thumbs.clear();
+        for (&(tid, page_idx), handle) in &self.doc_thumb_handles {
+            if tid == id {
+                self.doc_active_thumbs.insert(page_idx, handle.clone());
+            }
+        }
+    }
+
+    fn ensure_doc_page_offsets(&mut self, id: TabId) {
+        let Some(entry) = self.tabs.iter().find(|t| t.meta.id == id) else {
+            return;
+        };
+        if !entry.is_document() {
+            return;
+        }
+        let Some(ds) = entry.meta.document_state() else {
+            return;
+        };
+        if ds.format.is_office() || ds.page_count == 0 {
+            self.doc_page_offsets.clear();
+            self.doc_offsets_key = (id, 0, 0, 0);
+            self.doc_visible_range = (0, 0);
+            return;
+        }
+        let eff_zoom = self.active_doc_effective_zoom(ds);
+        let key = (id, ds.page_count, eff_zoom.to_bits(), ds.rotation_deg);
+        if self.doc_offsets_key != key || self.doc_page_offsets.len() != ds.page_count + 1 {
+            self.doc_page_offsets = build_doc_page_offsets(
+                &ds.page_sizes_pt,
+                ds.page_count,
+                eff_zoom,
+                ds.rotation_deg,
+                DOC_PAGE_SLOT_EXTRA_H,
+                DOC_CONTINUOUS_PAD_TOP,
+            );
+            self.doc_offsets_key = key;
+        }
+        let vp_h = self.doc_viewport_h.max(self.canvas_viewport_size().1);
+        let (first_vis, last_vis, _) =
+            visible_page_range_from_scroll(&self.doc_page_offsets, self.doc_scroll_y, vp_h);
+        self.doc_visible_range = (first_vis, last_vis);
+    }
+
+    fn scroll_doc_to_page(&mut self, id: TabId, page_idx: usize) -> Task<Message> {
+        self.ensure_doc_page_offsets(id);
+        let is_continuous = self
+            .tabs
+            .iter()
+            .find(|t| t.meta.id == id)
+            .and_then(|t| t.meta.document_state())
+            .is_some_and(|d| !d.format.is_office() && d.layout_mode == DocumentLayoutMode::Continuous);
+        let target_y = if page_idx < self.doc_page_offsets.len() {
+            self.doc_page_offsets[page_idx]
+        } else {
+            0.0
+        };
+        if is_continuous {
+            self.doc_scroll_y = target_y;
+            let vp_h = self.doc_viewport_h.max(self.canvas_viewport_size().1);
+            let (first_vis, last_vis, _) =
+                visible_page_range_from_scroll(&self.doc_page_offsets, self.doc_scroll_y, vp_h);
+            self.doc_visible_range = (first_vis, last_vis);
+        }
+        self.schedule_visible_doc_pages(id);
+        if is_continuous {
+            scrollable::scroll_to(
+                doc_scroll_id(id),
+                scrollable::AbsoluteOffset {
+                    x: 0.0,
+                    y: target_y,
+                },
+            )
+        } else {
+            Task::none()
+        }
+    }
+
+    fn activate_document_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_document() {
+            return;
+        }
+
+        self.doc_password_input.clear();
+        self.doc_password_error = None;
+        self.doc_collapsed_outline.clear();
+        self.doc_expanded_slide_notes.clear();
+        self.doc_scroll_y = 0.0;
+        self.doc_offsets_key = (TabId(0), 0, 0, 0);
+        self.rebuild_active_doc_thumbs(id);
+
+        let (already_probed, cur_page, path, format, password) = {
+            let entry = &self.tabs[idx];
+            let ds = entry.meta.document_state();
+            let cur = ds.map(|d| d.current_page).unwrap_or(0);
+            let fmt = entry
+                .meta
+                .document_format
+                .or_else(|| ds.map(|d| d.format))
+                .unwrap_or(viewer_core::DocumentFormat::Pdf);
+            let pwd = ds.and_then(|d| d.password.clone());
+            (entry.doc_probed, cur, entry.meta.path.clone(), fmt, pwd)
+        };
+        self.doc_page_input = (cur_page + 1).to_string();
+        self.doc_visible_range = (cur_page, cur_page);
+
+        if !already_probed {
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.doc_loading = true;
+                entry.error = None;
+                entry.doc_needs_backend = None;
+            }
+            self.doc_scheduler
+                .schedule_probe(id, path, format, self.mutool_path.clone(), password);
+        } else {
+            self.ensure_doc_page_offsets(id);
+            if let Some(&y) = self.doc_page_offsets.get(cur_page) {
+                self.doc_scroll_y = y;
+                let vp_h = self.doc_viewport_h.max(self.canvas_viewport_size().1);
+                let (first_vis, last_vis, _) =
+                    visible_page_range_from_scroll(&self.doc_page_offsets, self.doc_scroll_y, vp_h);
+                self.doc_visible_range = (first_vis, last_vis);
+            }
+            self.schedule_visible_doc_pages(id);
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn schedule_visible_doc_pages(&mut self, id: TabId) {
+        self.ensure_doc_page_offsets(id);
+
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_document() {
+            return;
+        }
+
+        let (path, format, page_count, cur, layout, cover, rtl, rtheme, rot, password, eff_zoom, drawer_tab, pwd_req) = {
+            let entry = &self.tabs[idx];
+            let Some(ds) = entry.meta.document_state() else {
+                return;
+            };
+            if ds.format.is_office() || ds.page_count == 0 || ds.password_required {
+                return;
+            }
+            let z = self.active_doc_effective_zoom(ds);
+            (
+                entry.meta.path.clone(),
+                ds.format,
+                ds.page_count,
+                ds.current_page,
+                ds.layout_mode,
+                ds.cover_page_offset,
+                ds.rtl_reading,
+                ds.reading_theme,
+                ds.rotation_deg,
+                ds.password.clone(),
+                z,
+                ds.drawer_tab,
+                ds.password_required,
+            )
+        };
+        if pwd_req || page_count == 0 {
+            return;
+        }
+
+        let dpi_bucket = quantize_doc_dpi(eff_zoom, self.scale_factor);
+        let invert = rtheme == DocumentReadingTheme::Dark;
+        let is_sepia = rtheme == DocumentReadingTheme::Sepia;
+
+        // Determine visible pages FIRST, then +/-2 prefetch pages so PDFium streams visible pages first!
+        let mut target_pages: Vec<usize> = Vec::new();
+        match layout {
+            DocumentLayoutMode::Single => {
+                target_pages.push(cur);
+                if cur + 1 < page_count {
+                    target_pages.push(cur + 1);
+                }
+                if cur > 0 {
+                    target_pages.push(cur - 1);
+                }
+            }
+            DocumentLayoutMode::Spread => {
+                let pairs = compute_spread_pairs(page_count, cover, rtl);
+                let pos = pairs
+                    .iter()
+                    .position(|(l, r)| *l == Some(cur) || *r == Some(cur))
+                    .unwrap_or(0);
+                for spread_idx in [pos, pos + 1, pos.saturating_sub(1)] {
+                    if let Some(&(l, r)) = pairs.get(spread_idx) {
+                        if let Some(p) = l {
+                            if !target_pages.contains(&p) {
+                                target_pages.push(p);
+                            }
+                        }
+                        if let Some(p) = r {
+                            if !target_pages.contains(&p) {
+                                target_pages.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            DocumentLayoutMode::Continuous => {
+                let (first_vis, last_vis) = self.doc_visible_range;
+                let first_vis = first_vis.min(page_count - 1);
+                let last_vis = last_vis.min(page_count - 1).max(first_vis);
+                for p in first_vis..=last_vis {
+                    target_pages.push(p);
+                }
+                let after_end = (last_vis + 2).min(page_count - 1);
+                for p in (last_vis + 1)..=after_end {
+                    target_pages.push(p);
+                }
+                let before_start = first_vis.saturating_sub(2);
+                for p in (before_start..first_vis).rev() {
+                    target_pages.push(p);
+                }
+            }
+        }
+
+        let target_set: HashSet<usize> = target_pages.iter().copied().collect();
+        let has_stale_pending = self.doc_pending_renders.iter().any(|k| {
+            k.tab_id == id
+                && (k.dpi_bucket != dpi_bucket
+                    || k.invert != invert
+                    || k.rotation_deg != rot
+                    || !target_set.contains(&k.page_index))
+        });
+        if has_stale_pending {
+            self.doc_scheduler.cancel_renders();
+            self.doc_pending_renders.clear();
+            self.doc_pending_thumbs.clear();
+        }
+
+        let mut batch_keys: Vec<DocPageKey> = Vec::new();
+        for page_index in target_pages {
+            let key = DocPageKey {
+                tab_id: id,
+                page_index,
+                dpi_bucket,
+                invert,
+                rotation_deg: rot,
+            };
+            if let Some(cached) = self.doc_cache.get(&key) {
+                let handle = self
+                    .doc_page_handles
+                    .entry(key)
+                    .or_insert_with(|| build_doc_page_handle(&cached, is_sepia))
+                    .clone();
+                self.doc_fallback_handles
+                    .insert((id, page_index), (invert, rot, handle));
+            } else if self.doc_pending_renders.insert(key) {
+                batch_keys.push(key);
+            }
+        }
+        if !batch_keys.is_empty() {
+            self.doc_scheduler.schedule_render_pages(
+                batch_keys,
+                path.clone(),
+                format,
+                false,
+                self.mutool_path.clone(),
+                password.clone(),
+            );
+        }
+
+        // Lazy thumbnails when Pages drawer is visible (single batched dispatch)
+        if self.inspector_open && drawer_tab == DocumentDrawerTab::Pages {
+            let t_start = cur.saturating_sub(4);
+            let t_end = (t_start + 12).min(page_count);
+            let mut thumb_keys: Vec<DocPageKey> = Vec::new();
+            for p_idx in t_start..t_end {
+                if !self.doc_thumb_handles.contains_key(&(id, p_idx))
+                    && self.doc_pending_thumbs.insert((id, p_idx))
+                {
+                    thumb_keys.push(DocPageKey {
+                        tab_id: id,
+                        page_index: p_idx,
+                        dpi_bucket: 36,
+                        invert: false,
+                        rotation_deg: 0,
+                    });
+                }
+            }
+            if !thumb_keys.is_empty() {
+                self.doc_scheduler.schedule_render_pages(
+                    thumb_keys,
+                    path,
+                    format,
+                    true,
+                    self.mutool_path.clone(),
+                    password,
+                );
+            }
+        }
     }
 
     fn activate_video_tab(&mut self, id: TabId) {
@@ -901,6 +1310,19 @@ impl ViewerApp {
         }
         self.cache.remove(id);
         self.audio_cache.remove(id);
+        self.doc_cache.remove_tab(id);
+        self.doc_scheduler.close_tab(id);
+        self.doc_page_handles.retain(|k, _| k.tab_id != id);
+        self.doc_fallback_handles.retain(|&(tid, _), _| tid != id);
+        self.doc_thumb_handles.retain(|&(tid, _), _| tid != id);
+        self.doc_pending_renders.retain(|k| k.tab_id != id);
+        self.doc_pending_thumbs.retain(|&(tid, _)| tid != id);
+        if self.doc_offsets_key.0 == id {
+            self.doc_page_offsets.clear();
+            self.doc_offsets_key = (TabId(0), 0, 0, 0);
+            self.doc_visible_range = (0, 0);
+            self.doc_scroll_y = 0.0;
+        }
         if self.active_decoded.as_ref().is_some_and(|(tid, _)| *tid == id) {
             self.active_decoded = None;
         }
@@ -1123,6 +1545,22 @@ impl ViewerApp {
         } else if !self.ffmpeg_path.as_ref().is_some_and(|p| p.exists()) {
             self.ffmpeg_path = discover_ffmpeg_path(None);
         }
+        if let Some(mt) = msg.mutool_path.as_deref() {
+            if !mt.is_empty() {
+                self.mutool_path = discover_mutool_path(Some(Path::new(mt)));
+            }
+        } else if !self.mutool_path.as_ref().is_some_and(|p| p.exists()) {
+            self.mutool_path = discover_mutool_path(None);
+        }
+        if let Some(pdfium) = msg.pdfium_path.as_deref() {
+            if !pdfium.is_empty() {
+                self.pdfium_path = discover_pdfium_path(Some(Path::new(pdfium)));
+                self.doc_scheduler.set_pdfium_path(self.pdfium_path.clone());
+            }
+        } else if !self.pdfium_path.as_ref().is_some_and(|p| p.exists()) {
+            self.pdfium_path = discover_pdfium_path(None);
+            self.doc_scheduler.set_pdfium_path(self.pdfium_path.clone());
+        }
 
         if let Some(ameba_pipe) = msg.ameba_ipc {
             if !ameba_pipe.is_empty() {
@@ -1168,6 +1606,11 @@ impl ViewerApp {
                 if sf.is_finite() && sf > 0.25 {
                     self.scale_factor = sf;
                     self.sync_video_host_layout();
+                    if let Some(id) = self.active_tab {
+                        if self.active_entry().is_some_and(TabEntry::is_document) {
+                            self.schedule_visible_doc_pages(id);
+                        }
+                    }
                 }
             }
             Message::ParentHwndResolved(hwnd) => {
@@ -1183,6 +1626,11 @@ impl ViewerApp {
             Message::WindowResized(w, h) => {
                 self.window_size = (w, h);
                 self.sync_video_host_layout();
+                if let Some(id) = self.active_tab {
+                    if self.active_entry().is_some_and(TabEntry::is_document) {
+                        self.schedule_visible_doc_pages(id);
+                    }
+                }
                 if let Some(wid) = self.window_id {
                     return window::get_scale_factor(wid).map(Message::ScaleFactorChanged);
                 }
@@ -1242,6 +1690,15 @@ impl ViewerApp {
             Message::SelectTab(id) => {
                 self.tab_search_open = false;
                 self.select_tab(id);
+                if let Some(cur) = self
+                    .active_entry()
+                    .filter(|e| e.is_document() && e.doc_probed)
+                    .and_then(|e| e.meta.document_state())
+                    .filter(|d| !d.format.is_office() && d.layout_mode == DocumentLayoutMode::Continuous)
+                    .map(|d| d.current_page)
+                {
+                    return self.scroll_doc_to_page(id, cur);
+                }
             }
             Message::CloseTab(id) => {
                 self.close_tab(id);
@@ -1287,6 +1744,17 @@ impl ViewerApp {
                     let next = (cur + delta).rem_euclid(len) as usize;
                     let id = self.tabs[next].meta.id;
                     self.select_tab(id);
+                    if let Some(cur_page) = self
+                        .active_entry()
+                        .filter(|e| e.is_document() && e.doc_probed)
+                        .and_then(|e| e.meta.document_state())
+                        .filter(|d| {
+                            !d.format.is_office() && d.layout_mode == DocumentLayoutMode::Continuous
+                        })
+                        .map(|d| d.current_page)
+                    {
+                        return self.scroll_doc_to_page(id, cur_page);
+                    }
                 }
             }
             Message::HoverTab(id) => {
@@ -1327,6 +1795,7 @@ impl ViewerApp {
                 if let Some(files) = rfd::FileDialog::new()
                     .add_filter("Supported Media", &all_media)
                     .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
+                    .add_filter("Documents", DOCUMENT_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
                     .add_filter("Audio", AUDIO_EXTENSIONS)
                     .add_filter("All Files", &["*"])
@@ -1419,6 +1888,11 @@ impl ViewerApp {
             Message::ToggleInspector => {
                 self.inspector_open = !self.inspector_open;
                 self.sync_video_host_layout();
+                if let Some(id) = self.active_tab {
+                    if self.active_entry().is_some_and(TabEntry::is_document) {
+                        self.schedule_visible_doc_pages(id);
+                    }
+                }
             }
 
             // A/B Compare
@@ -2426,6 +2900,455 @@ impl ViewerApp {
                 self.audio_tag_search = q;
             }
 
+            // Document playback, navigation, search & drawer controls
+            Message::DocGotoPage(page_idx) => {
+                if let Some(entry) = self.active_entry_mut() {
+                    if entry.is_document() {
+                        let id = entry.meta.id;
+                        let d = entry.meta.document_state_mut();
+                        d.set_current_page(page_idx);
+                        let clamped = d.current_page;
+                        if let Some(oi) = entry.active_outline_index {
+                            let flat = flatten_outline_pages(&d.outline);
+                            if flat.get(oi).copied() != Some(clamped) {
+                                entry.active_outline_index = None;
+                            }
+                        }
+                        self.doc_page_input = (clamped + 1).to_string();
+                        return self.scroll_doc_to_page(id, clamped);
+                    }
+                }
+            }
+            Message::DocOutlineJump {
+                flat_index,
+                page_index,
+            } => {
+                if let Some(entry) = self.active_entry_mut() {
+                    if entry.is_document() {
+                        let id = entry.meta.id;
+                        entry.active_outline_index = Some(flat_index);
+                        let d = entry.meta.document_state_mut();
+                        d.set_current_page(page_index);
+                        let clamped = d.current_page;
+                        self.doc_page_input = (clamped + 1).to_string();
+                        return self.scroll_doc_to_page(id, clamped);
+                    }
+                }
+            }
+            Message::DocScrolled(scroll_y, viewport_h) => {
+                self.doc_scroll_y = scroll_y.max(0.0);
+                if viewport_h.is_finite() && viewport_h > 32.0 {
+                    self.doc_viewport_h = viewport_h;
+                }
+                if let Some(id) = self.active_tab {
+                    if self.active_entry().is_some_and(TabEntry::is_document) {
+                        self.ensure_doc_page_offsets(id);
+                        let (first_vis, last_vis, centered) = visible_page_range_from_scroll(
+                            &self.doc_page_offsets,
+                            self.doc_scroll_y,
+                            self.doc_viewport_h.max(self.canvas_viewport_size().1),
+                        );
+                        self.doc_visible_range = (first_vis, last_vis);
+                        if let Some(entry) = self.active_entry_mut() {
+                            if let Some(ds) = entry.meta.document_state() {
+                                if ds.current_page != centered {
+                                    let outline_target = entry.active_outline_index.and_then(|oi| {
+                                        flatten_outline_pages(&ds.outline).get(oi).copied()
+                                    });
+                                    let d = entry.meta.document_state_mut();
+                                    d.set_current_page(centered);
+                                    let new_cur = d.current_page;
+                                    if outline_target != Some(new_cur) {
+                                        entry.active_outline_index = None;
+                                    }
+                                    self.doc_page_input = (new_cur + 1).to_string();
+                                }
+                            }
+                        }
+                        self.schedule_visible_doc_pages(id);
+                    }
+                }
+            }
+            Message::DocStepPage(delta) => {
+                let next_page = self.active_entry().and_then(|e| {
+                    let d = e.meta.document_state()?;
+                    if d.page_count == 0 {
+                        return None;
+                    }
+                    let step = if d.layout_mode == DocumentLayoutMode::Spread {
+                        delta * 2
+                    } else {
+                        delta
+                    };
+                    let next = (d.current_page as isize + step)
+                        .clamp(0, d.page_count.saturating_sub(1) as isize)
+                        as usize;
+                    Some(next)
+                });
+                if let Some(target) = next_page {
+                    return self.update(Message::DocGotoPage(target));
+                }
+            }
+            Message::DocPageInputChanged(s) => {
+                self.doc_page_input = s;
+            }
+            Message::DocPageInputSubmit => {
+                if let Ok(one_based) = self.doc_page_input.trim().parse::<usize>() {
+                    if one_based >= 1 {
+                        return self.update(Message::DocGotoPage(one_based - 1));
+                    }
+                }
+            }
+            Message::DocFocusPageInput => {
+                if self.active_entry().is_some_and(TabEntry::is_document) {
+                    return text_input::focus(doc_page_input_id());
+                }
+            }
+            Message::DocSetZoomMode(mode) => {
+                let mut cur_page = 0usize;
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.zoom_mode = mode;
+                    if mode == DocumentZoomMode::Actual {
+                        d.set_zoom(1.0);
+                    }
+                    cur_page = d.current_page;
+                }) {
+                    return self.scroll_doc_to_page(id, cur_page);
+                }
+            }
+            Message::DocZoomStep(delta) => {
+                let eff = self
+                    .active_entry()
+                    .and_then(|e| e.meta.document_state())
+                    .map(|d| self.active_doc_effective_zoom(d))
+                    .unwrap_or(1.0);
+                let mut cur_page = 0usize;
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.zoom_mode = DocumentZoomMode::Custom;
+                    d.set_zoom(eff + delta);
+                    cur_page = d.current_page;
+                }) {
+                    return self.scroll_doc_to_page(id, cur_page);
+                }
+            }
+            Message::DocSetLayoutMode(mode) => {
+                let mut cur_page = 0usize;
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.layout_mode = mode;
+                    cur_page = d.current_page;
+                }) {
+                    return self.scroll_doc_to_page(id, cur_page);
+                }
+            }
+            Message::DocToggleCoverOffset => {
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.cover_page_offset = !d.cover_page_offset;
+                }) {
+                    self.schedule_visible_doc_pages(id);
+                }
+            }
+            Message::DocToggleRtlReading => {
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.rtl_reading = !d.rtl_reading;
+                }) {
+                    self.schedule_visible_doc_pages(id);
+                }
+            }
+            Message::DocSetReadingTheme(rtheme) => {
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.reading_theme = rtheme;
+                }) {
+                    // Rebuild handle tints for active tab without re-running backend when cached
+                    self.doc_page_handles.retain(|k, _| k.tab_id != id);
+                    self.doc_fallback_handles.retain(|&(tid, _), _| tid != id);
+                    self.schedule_visible_doc_pages(id);
+                }
+            }
+            Message::DocRotateCw => {
+                let mut cur_page = 0usize;
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.rotate_cw();
+                    cur_page = d.current_page;
+                }) {
+                    return self.scroll_doc_to_page(id, cur_page);
+                }
+            }
+            Message::DocFontScaleStep(delta) => {
+                let _ = self.with_active_document_mut(|d| {
+                    d.set_font_scale(d.font_scale + delta);
+                });
+            }
+            Message::DocCopyPageText => {
+                let extracted = self.active_entry().and_then(|entry| {
+                    if !entry.is_document() {
+                        return None;
+                    }
+                    let ds = entry.meta.document_state()?;
+                    if ds.format.is_office() {
+                        if let Some(office) = ds.office_doc.as_ref() {
+                            return Some(office_plain_text(office));
+                        }
+                    }
+                    self.doc_scheduler
+                        .extract_page_text(
+                            entry.meta.id,
+                            &entry.meta.path,
+                            ds.format,
+                            ds.current_page,
+                            ds.office_doc.as_ref(),
+                            self.mutool_path.as_deref(),
+                            ds.password.as_deref(),
+                        )
+                        .ok()
+                        .map(|p| p.plain_text)
+                });
+                if let Some(txt) = extracted.filter(|s| !s.trim().is_empty()) {
+                    self.copy_text_to_clipboard(txt);
+                } else {
+                    self.show_toast(self.i18n.t("doc_no_text_to_copy").to_string());
+                }
+            }
+            Message::DocSelectDrawerTab(tab) => {
+                if let Some(id) = self.with_active_document_mut(|d| {
+                    d.drawer_tab = tab;
+                }) {
+                    if tab == DocumentDrawerTab::Pages {
+                        self.schedule_visible_doc_pages(id);
+                    }
+                }
+            }
+            Message::DocToggleOutlineNode(key) => {
+                if !self.doc_collapsed_outline.remove(&key) {
+                    self.doc_collapsed_outline.insert(key);
+                }
+            }
+            Message::DocAddBookmark => {
+                let page_word = self.i18n.t("anim_page").to_string();
+                let _ = self.with_active_document_mut(|d| {
+                    let lbl = format!("{page_word} {}", d.current_page + 1);
+                    d.add_bookmark(d.current_page, lbl);
+                });
+            }
+            Message::DocDeleteBookmark(idx) => {
+                let _ = self.with_active_document_mut(|d| {
+                    d.remove_bookmark(idx);
+                });
+            }
+            Message::DocSearchQueryChanged(q) => {
+                let _ = self.with_active_document_mut(|d| {
+                    if d.search_query != q {
+                        d.search_query = q;
+                        d.search_hits.clear();
+                        d.active_hit = None;
+                    }
+                });
+            }
+            Message::DocSearchSubmit => {
+                // If hits are already present for the current query, Enter / Shift+Enter cycles hits!
+                let has_existing_hits = self.active_entry().is_some_and(|e| {
+                    e.is_document()
+                        && !e.doc_searching
+                        && e.meta
+                            .document_state()
+                            .is_some_and(|d| !d.search_hits.is_empty() && !d.search_query.trim().is_empty())
+                });
+                if has_existing_hits {
+                    if self.modifiers.shift() {
+                        return self.update(Message::DocSearchPrevHit);
+                    }
+                    return self.update(Message::DocSearchNextHit);
+                }
+
+                let job = self.active_entry().and_then(|entry| {
+                    if !entry.is_document() {
+                        return None;
+                    }
+                    let ds = entry.meta.document_state()?;
+                    let q = ds.search_query.trim().to_string();
+                    if q.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        entry.meta.id,
+                        entry.meta.path.clone(),
+                        ds.format,
+                        q,
+                        ds.page_count,
+                        ds.office_doc.clone(),
+                        ds.password.clone(),
+                    ))
+                });
+                if let Some((tab_id, path, format, query, page_count, office_doc, password)) = job {
+                    if let Some(entry) = self.active_entry_mut() {
+                        entry.doc_searching = true;
+                        let ds = entry.meta.document_state_mut();
+                        ds.search_hits.clear();
+                        ds.active_hit = None;
+                    }
+                    self.doc_scheduler.schedule_search(
+                        tab_id,
+                        path,
+                        format,
+                        query,
+                        page_count,
+                        office_doc,
+                        self.mutool_path.clone(),
+                        password,
+                    );
+                } else {
+                    let _ = self.with_active_document_mut(|d| {
+                        d.search_hits.clear();
+                        d.active_hit = None;
+                    });
+                }
+            }
+            Message::DocSearchCancel => {
+                let _ = self.doc_scheduler.cancel_search();
+                if let Some(entry) = self.active_entry_mut() {
+                    entry.doc_searching = false;
+                }
+            }
+            Message::DocSearchNextHit => {
+                let target = self.active_entry().and_then(|e| {
+                    let ds = e.meta.document_state()?;
+                    let len = ds.search_hits.len();
+                    if len == 0 {
+                        return None;
+                    }
+                    let next = ds.active_hit.map(|i| (i + 1) % len).unwrap_or(0);
+                    Some(next)
+                });
+                if let Some(idx) = target {
+                    return self.update(Message::DocSearchJumpHit(idx));
+                }
+            }
+            Message::DocSearchPrevHit => {
+                let target = self.active_entry().and_then(|e| {
+                    let ds = e.meta.document_state()?;
+                    let len = ds.search_hits.len();
+                    if len == 0 {
+                        return None;
+                    }
+                    let prev = ds
+                        .active_hit
+                        .map(|i| (i + len - 1) % len)
+                        .unwrap_or(len - 1);
+                    Some(prev)
+                });
+                if let Some(idx) = target {
+                    return self.update(Message::DocSearchJumpHit(idx));
+                }
+            }
+            Message::DocSearchJumpHit(hit_idx) => {
+                let mut page_target: Option<usize> = None;
+                let tab_id = if let Some(entry) = self.active_entry_mut() {
+                    if entry.is_document() {
+                        let id = entry.meta.id;
+                        let d = entry.meta.document_state_mut();
+                        if let Some(hit) = d.search_hits.get(hit_idx) {
+                            d.active_hit = Some(hit_idx);
+                            d.set_current_page(hit.page_index);
+                            page_target = Some(d.current_page);
+                        }
+                        if let (Some(p), Some(oi)) = (page_target, entry.active_outline_index) {
+                            if flatten_outline_pages(&d.outline).get(oi).copied() != Some(p) {
+                                entry.active_outline_index = None;
+                            }
+                        }
+                        Some(id)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let (Some(id), Some(p)) = (tab_id, page_target) {
+                    self.doc_page_input = (p + 1).to_string();
+                    return self.scroll_doc_to_page(id, p);
+                }
+            }
+            Message::DocFocusSearch => {
+                if self.active_entry().is_some_and(TabEntry::is_document) {
+                    self.inspector_open = true;
+                    let _ = self.with_active_document_mut(|d| {
+                        d.drawer_tab = DocumentDrawerTab::SearchInfo;
+                    });
+                    return text_input::focus(doc_search_input_id());
+                }
+            }
+            Message::DocPasswordInputChanged(s) => {
+                self.doc_password_input = s;
+                self.doc_password_error = None;
+            }
+            Message::DocPasswordSubmit => {
+                let pwd = self.doc_password_input.clone();
+                if pwd.is_empty() {
+                    return Task::none();
+                }
+                let probe_job = self.active_entry_mut().and_then(|entry| {
+                    if !entry.is_document() {
+                        return None;
+                    }
+                    entry.doc_loading = true;
+                    entry.error = None;
+                    let ds = entry.meta.document_state_mut();
+                    ds.password = Some(pwd.clone());
+                    let fmt = ds.format;
+                    Some((entry.meta.id, entry.meta.path.clone(), fmt))
+                });
+                if let Some((tab_id, path, format)) = probe_job {
+                    self.doc_scheduler.schedule_probe(
+                        tab_id,
+                        path,
+                        format,
+                        self.mutool_path.clone(),
+                        Some(pwd),
+                    );
+                }
+            }
+            Message::DocToggleSlideNotes(slide_idx) => {
+                if !self.doc_expanded_slide_notes.remove(&slide_idx) {
+                    self.doc_expanded_slide_notes.insert(slide_idx);
+                }
+            }
+            Message::RetryActiveTabDocBackend => {
+                self.mutool_path = discover_mutool_path(self.mutool_path.as_deref());
+                self.pdfium_path = discover_pdfium_path(self.pdfium_path.as_deref());
+                self.doc_scheduler.set_pdfium_path(self.pdfium_path.clone());
+                self.doc_banner_dismissed = false;
+                if let Some(active_id) = self.active_tab {
+                    if let Some(entry) = self.active_entry_mut() {
+                        entry.doc_probed = false;
+                        entry.doc_needs_backend = None;
+                        entry.error = None;
+                    }
+                    self.activate_document_tab(active_id);
+                }
+            }
+            Message::DismissDocBanner => {
+                self.doc_banner_dismissed = true;
+            }
+            Message::ModifiersChanged(mods) => {
+                self.modifiers = mods;
+            }
+            Message::GlobalWheelScrolled(dy) => {
+                if self.modifiers.command() && self.active_entry().is_some_and(TabEntry::is_document)
+                {
+                    let is_office = self
+                        .active_entry()
+                        .and_then(|e| e.meta.document_state())
+                        .is_some_and(|d| d.format.is_office());
+                    if is_office {
+                        return self.update(Message::DocFontScaleStep(if dy > 0.0 {
+                            0.1
+                        } else {
+                            -0.1
+                        }));
+                    }
+                    return self.update(Message::DocZoomStep(if dy > 0.0 { 0.15 } else { -0.15 }));
+                }
+            }
+
             // Outbound AMEBA IPC
             Message::OpenInConverter => {
                 if let (Some(pipe), Some(entry)) =
@@ -2625,6 +3548,186 @@ impl ViewerApp {
                     }
                 }
 
+                // 4c. Drain background DocumentScheduler events
+                let doc_events = self.doc_scheduler.drain_events();
+                let mut doc_tabs_to_render: Vec<TabId> = Vec::new();
+                let mut doc_scroll_target: Option<(TabId, usize)> = None;
+                let mut focus_pwd_input = false;
+
+                for ev in doc_events {
+                    match ev {
+                        DocumentEvent::Probed { tab_id, result, .. } => match result {
+                            Ok(probe) => {
+                                let is_active = Some(tab_id) == self.active_tab;
+                                let mut cur_p = 0usize;
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.doc_loading = false;
+                                    entry.doc_probed = true;
+                                    entry.error = None;
+                                    entry.doc_needs_backend = None;
+                                    let ds = entry.meta.document_state_mut();
+                                    ds.apply_probe(*probe);
+                                    cur_p = ds.current_page;
+                                }
+                                if is_active {
+                                    self.doc_page_input = (cur_p + 1).to_string();
+                                    self.doc_password_input.clear();
+                                    self.doc_password_error = None;
+                                    doc_tabs_to_render.push(tab_id);
+                                }
+                            }
+                            Err(ViewerError::PasswordRequired) => {
+                                let is_active = Some(tab_id) == self.active_tab;
+                                let attempted_pwd = is_active && !self.doc_password_input.is_empty();
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.doc_loading = false;
+                                    entry.error = None;
+                                    entry.doc_needs_backend = None;
+                                    let ds = entry.meta.document_state_mut();
+                                    ds.password_required = true;
+                                    ds.metadata.encrypted = true;
+                                    ds.password = None;
+                                }
+                                if is_active {
+                                    if attempted_pwd {
+                                        self.doc_password_error =
+                                            Some(self.i18n.t("doc_wrong_password").to_string());
+                                    }
+                                    focus_pwd_input = true;
+                                }
+                            }
+                            Err(ViewerError::NeedsOptionalBackend(backend)) => {
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.doc_loading = false;
+                                    entry.doc_needs_backend = Some(backend.clone());
+                                    entry.error = Some(
+                                        ViewerError::NeedsOptionalBackend(backend).to_string(),
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                if let Some(entry) =
+                                    self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                                {
+                                    entry.doc_loading = false;
+                                    entry.error = Some(err.to_string());
+                                }
+                            }
+                        },
+                        DocumentEvent::PageRendered {
+                            key,
+                            is_thumbnail,
+                            result,
+                            ..
+                        } => {
+                            if is_thumbnail {
+                                self.doc_pending_thumbs.remove(&(key.tab_id, key.page_index));
+                                if let Ok(page) = result {
+                                    let handle = iced::widget::image::Handle::from_rgba(
+                                        page.width,
+                                        page.height,
+                                        page.rgba.clone(),
+                                    );
+                                    self.doc_thumb_handles
+                                        .insert((key.tab_id, key.page_index), handle.clone());
+                                    if Some(key.tab_id) == self.active_tab {
+                                        self.doc_active_thumbs
+                                            .insert(key.page_index, handle.clone());
+                                    }
+                                    self.doc_fallback_handles
+                                        .entry((key.tab_id, key.page_index))
+                                        .or_insert((false, 0, handle));
+                                }
+                            } else {
+                                self.doc_pending_renders.remove(&key);
+                                if let Ok(page) = result {
+                                    let is_sepia = self
+                                        .tabs
+                                        .iter()
+                                        .find(|t| t.meta.id == key.tab_id)
+                                        .and_then(|t| t.meta.document_state())
+                                        .is_some_and(|d| {
+                                            d.reading_theme == DocumentReadingTheme::Sepia
+                                        });
+                                    let handle = build_doc_page_handle(&page, is_sepia);
+                                    self.doc_cache.insert(key, page);
+                                    self.doc_page_handles.insert(key, handle.clone());
+                                    self.doc_fallback_handles.insert(
+                                        (key.tab_id, key.page_index),
+                                        (key.invert, key.rotation_deg, handle),
+                                    );
+                                    // Keep fallback handles bounded for 100,000-page RAM safety
+                                    if self.doc_fallback_handles.len() > 256 {
+                                        let active_tid = self.active_tab;
+                                        let (v0, v1) = self.doc_visible_range;
+                                        self.doc_fallback_handles.retain(|&(tid, pidx), _| {
+                                            Some(tid) == active_tid
+                                                && pidx >= v0.saturating_sub(32)
+                                                && pidx <= v1.saturating_add(32)
+                                        });
+                                    }
+                                    // Keep GPU handle map strictly bounded to live LRU entries
+                                    let cache_ref = &self.doc_cache;
+                                    self.doc_page_handles.retain(|k, _| cache_ref.contains(k));
+                                }
+                            }
+                        }
+                        DocumentEvent::SearchCompleted {
+                            tab_id,
+                            query,
+                            result,
+                            ..
+                        } => {
+                            let mut jump_page: Option<usize> = None;
+                            if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                            {
+                                entry.doc_searching = false;
+                                if let Ok(hits) = result {
+                                    let ds = entry.meta.document_state_mut();
+                                    if ds.search_query.trim() == query.trim() {
+                                        ds.search_hits = hits;
+                                        if let Some(first) = ds.search_hits.first() {
+                                            ds.active_hit = Some(0);
+                                            ds.set_current_page(first.page_index);
+                                            jump_page = Some(ds.current_page);
+                                        } else {
+                                            ds.active_hit = None;
+                                        }
+                                    }
+                                }
+                            }
+                            if Some(tab_id) == self.active_tab {
+                                if let Some(p) = jump_page {
+                                    self.doc_page_input = (p + 1).to_string();
+                                    doc_scroll_target = Some((tab_id, p));
+                                }
+                            }
+                        }
+                    }
+                }
+                for tid in doc_tabs_to_render {
+                    self.schedule_visible_doc_pages(tid);
+                }
+                let mut tick_tasks: Vec<Task<Message>> = Vec::new();
+                if let Some((tid, p)) = doc_scroll_target {
+                    tick_tasks.push(self.scroll_doc_to_page(tid, p));
+                }
+                if let Some(t) = focus_task.take() {
+                    tick_tasks.push(t);
+                }
+                if focus_pwd_input {
+                    tick_tasks.push(text_input::focus(doc_password_input_id()));
+                }
+                if !tick_tasks.is_empty() {
+                    focus_task = Some(Task::batch(tick_tasks));
+                }
+
                 // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~80ms)
                 let host_events: Vec<VideoHostEvent> = self
                     .video_host_rx
@@ -2759,6 +3862,11 @@ impl ViewerApp {
         let shift = mods.shift();
         let is_video = self.active_entry().is_some_and(TabEntry::is_video);
         let is_audio = self.active_entry().is_some_and(TabEntry::is_audio);
+        let is_doc = self.active_entry().is_some_and(TabEntry::is_document);
+        let doc_rtl = self
+            .active_entry()
+            .and_then(|e| e.meta.document_state())
+            .is_some_and(|d| d.rtl_reading);
 
         match key {
             Key::Named(Named::Tab) => {
@@ -2777,7 +3885,25 @@ impl ViewerApp {
                     return self.update(Message::ToggleFullscreenCanvas);
                 }
             }
-            Key::Named(Named::Space) => {
+            Key::Named(Named::PageDown) if is_doc => {
+                return self.update(Message::DocStepPage(1));
+            }
+            Key::Named(Named::PageUp) if is_doc => {
+                return self.update(Message::DocStepPage(-1));
+            }
+            Key::Named(Named::Home) if is_doc => {
+                return self.update(Message::DocGotoPage(0));
+            }
+            Key::Named(Named::End) if is_doc => {
+                if let Some(last) = self
+                    .active_entry()
+                    .and_then(|e| e.meta.document_state())
+                    .map(|d| d.page_count.saturating_sub(1))
+                {
+                    return self.update(Message::DocGotoPage(last));
+                }
+            }
+            Key::Named(Named::Space) if !is_doc => {
                 if is_video {
                     return self.update(Message::VideoTogglePause);
                 } else if is_audio {
@@ -2789,7 +3915,9 @@ impl ViewerApp {
                 }
             }
             Key::Named(Named::ArrowLeft) => {
-                if is_video {
+                if is_doc {
+                    return self.update(Message::DocStepPage(if doc_rtl { 1 } else { -1 }));
+                } else if is_video {
                     return self.update(Message::VideoSeekRelative(-5.0));
                 } else if is_audio {
                     return self.update(Message::AudioSeekRelative(-5.0));
@@ -2797,7 +3925,9 @@ impl ViewerApp {
                 return self.update(Message::StepFrame(-1));
             }
             Key::Named(Named::ArrowRight) => {
-                if is_video {
+                if is_doc {
+                    return self.update(Message::DocStepPage(if doc_rtl { -1 } else { 1 }));
+                } else if is_video {
                     return self.update(Message::VideoSeekRelative(5.0));
                 } else if is_audio {
                     return self.update(Message::AudioSeekRelative(5.0));
@@ -2831,13 +3961,19 @@ impl ViewerApp {
                 "o" if ctrl => {
                     return self.update(Message::OpenFilesDialog);
                 }
-                "s" if ctrl && !is_audio => {
+                "f" if ctrl && is_doc => {
+                    return self.update(Message::DocFocusSearch);
+                }
+                "g" if ctrl && is_doc => {
+                    return self.update(Message::DocFocusPageInput);
+                }
+                "s" if ctrl && !is_audio && !is_doc => {
                     if is_video {
                         return self.update(Message::VideoSnapshot);
                     }
                     return self.update(Message::SaveCopyAs);
                 }
-                "c" if ctrl && !is_video && !is_audio => {
+                "c" if ctrl && !is_video && !is_audio && !is_doc => {
                     return self.update(Message::CopyImageToClipboard);
                 }
                 "k" if ctrl => {
@@ -2858,6 +3994,9 @@ impl ViewerApp {
                 "m" if !ctrl && is_audio => {
                     return self.update(Message::AudioToggleMute);
                 }
+                "r" if !ctrl && is_doc => {
+                    return self.update(Message::DocRotateCw);
+                }
                 "," if !ctrl && is_video => {
                     return self.update(Message::VideoFrameBackStep);
                 }
@@ -2876,13 +4015,13 @@ impl ViewerApp {
                 "h" if !ctrl && is_video => {
                     return self.update(Message::VideoAdjustSubDelay(50));
                 }
-                "r" if !ctrl && !is_video && !is_audio => {
+                "r" if !ctrl && !is_video && !is_audio && !is_doc => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" if !is_video && !is_audio => {
+                "0" if !is_video && !is_audio && !is_doc => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" if !is_video && !is_audio => {
+                "1" if !is_video && !is_audio && !is_doc => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -2911,10 +4050,23 @@ impl ViewerApp {
 
         let mut root_col: Vec<Element<'_, Message>> = vec![tab_bar];
 
-        // Context-sensitive bar (morphs between Image, Video, and Audio modes; hidden in fullscreen)
+        // Context-sensitive bar (morphs between Image, Video, Audio, and Document modes; hidden in fullscreen)
         if let Some(entry) = active_entry {
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                if entry.is_audio() {
+                if entry.is_document() {
+                    if let Some(dstate) = entry.meta.document_state() {
+                        let eff_zoom = self.active_doc_effective_zoom(dstate);
+                        root_col.push(view_document_context_bar(
+                            dstate,
+                            eff_zoom,
+                            &self.doc_page_input,
+                            self.inspector_open,
+                            self.ameba_ipc.is_some(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_audio() {
                     if let Some(astate) = entry.meta.audio_state() {
                         root_col.push(view_audio_context_bar(
                             astate,
@@ -2961,6 +4113,11 @@ impl ViewerApp {
             if entry.needs_libmpv && !self.mpv_banner_dismissed {
                 root_col.push(view_libmpv_banner(self.theme, &self.i18n));
             }
+            if let Some(backend) = entry.doc_needs_backend.as_deref() {
+                if !self.doc_banner_dismissed {
+                    root_col.push(view_doc_backend_banner(backend, self.theme, &self.i18n));
+                }
+            }
         }
 
         // Main workspace body (New Tab drop-zone OR Video host + transport OR Image GPU canvas)
@@ -2968,6 +4125,86 @@ impl ViewerApp {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_document() => {
+                let dstate = entry.meta.document_state();
+                let doc_surface: Element<'_, Message> = if let Some(ds) = dstate {
+                    let eff_zoom = self.active_doc_effective_zoom(ds);
+                    let dpi = quantize_doc_dpi(eff_zoom, self.scale_factor);
+                    view_document_canvas(
+                        entry,
+                        ds,
+                        &self.doc_page_handles,
+                        &self.doc_fallback_handles,
+                        &self.doc_active_thumbs,
+                        &self.doc_page_offsets,
+                        self.doc_visible_range,
+                        dpi,
+                        self.canvas_viewport_size(),
+                        &self.doc_password_input,
+                        self.doc_password_error.as_deref(),
+                        &self.doc_expanded_slide_notes,
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(ds)) = (self.inspector_open, dstate) {
+                        main_row.push(view_document_drawer(
+                            entry,
+                            ds,
+                            &self.doc_active_thumbs,
+                            &self.doc_collapsed_outline,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(doc_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(doc_surface);
+                    if let (true, Some(ds)) = (self.inspector_open, dstate) {
+                        main_row.push(view_document_drawer(
+                            entry,
+                            ds,
+                            &self.doc_active_thumbs,
+                            &self.doc_collapsed_outline,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             }
             Some(entry) if entry.is_audio() => {
                 let astate = entry.meta.audio_state();
@@ -3464,6 +4701,18 @@ impl ViewerApp {
         let handle = iced::widget::image::Handle::from_rgba(slice_w, slice_h, slice_bytes);
         self.active_spec_slice_cache = Some((id, start_col, end_col, handle));
     }
+}
+
+fn build_doc_page_handle(
+    page: &RenderedDocPage,
+    sepia: bool,
+) -> iced::widget::image::Handle {
+    let pixels = if sepia {
+        apply_sepia_tint_rgba(&page.rgba)
+    } else {
+        page.rgba.clone()
+    };
+    iced::widget::image::Handle::from_rgba(page.width, page.height, pixels)
 }
 
 fn decode_cover_art_handle(bytes: &[u8]) -> Option<iced::widget::image::Handle> {

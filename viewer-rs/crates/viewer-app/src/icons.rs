@@ -53,6 +53,15 @@ pub const WAVEFORM: &[u8] = include_bytes!("../assets/icons/waveform.svg");
 pub const SPECTROGRAM: &[u8] = include_bytes!("../assets/icons/spectrogram.svg");
 pub const SPLIT_VIEW: &[u8] = include_bytes!("../assets/icons/split_view.svg");
 pub const LYRICS: &[u8] = include_bytes!("../assets/icons/lyrics.svg");
+pub const DOCUMENT: &[u8] = include_bytes!("../assets/icons/document.svg");
+pub const OUTLINE: &[u8] = include_bytes!("../assets/icons/outline.svg");
+pub const THUMBNAILS: &[u8] = include_bytes!("../assets/icons/thumbnails.svg");
+pub const SPREAD: &[u8] = include_bytes!("../assets/icons/spread.svg");
+pub const SINGLE_PAGE: &[u8] = include_bytes!("../assets/icons/single_page.svg");
+pub const CONTINUOUS: &[u8] = include_bytes!("../assets/icons/continuous.svg");
+pub const SEPIA: &[u8] = include_bytes!("../assets/icons/sepia.svg");
+pub const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+pub const COPY_TEXT: &[u8] = include_bytes!("../assets/icons/copy_text.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

@@ -4,7 +4,8 @@ use iced::keyboard;
 use iced::window;
 use viewer_core::{
     AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DeinterlaceMode,
-    PixelSample, TabId, TonemapMode, VideoAspectMode,
+    DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme, DocumentZoomMode, PixelSample,
+    TabId, TonemapMode, VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
@@ -251,6 +252,47 @@ pub enum Message {
     AudioAddBookmark,
     AudioDeleteBookmark(usize),
     AudioTagSearchChanged(String),
+
+    // Document playback, navigation, search & drawer controls
+    DocGotoPage(usize),
+    DocOutlineJump {
+        flat_index: usize,
+        page_index: usize,
+    },
+    DocScrolled(f32, f32),
+    DocStepPage(isize),
+    DocPageInputChanged(String),
+    DocPageInputSubmit,
+    DocFocusPageInput,
+    DocSetZoomMode(DocumentZoomMode),
+    DocZoomStep(f32),
+    DocSetLayoutMode(DocumentLayoutMode),
+    DocToggleCoverOffset,
+    DocToggleRtlReading,
+    DocSetReadingTheme(DocumentReadingTheme),
+    DocRotateCw,
+    DocFontScaleStep(f32),
+    DocCopyPageText,
+    DocSelectDrawerTab(DocumentDrawerTab),
+    DocToggleOutlineNode(String),
+    DocAddBookmark,
+    DocDeleteBookmark(usize),
+    DocSearchQueryChanged(String),
+    DocSearchSubmit,
+    DocSearchCancel,
+    DocSearchNextHit,
+    DocSearchPrevHit,
+    DocSearchJumpHit(usize),
+    DocFocusSearch,
+    DocPasswordInputChanged(String),
+    DocPasswordSubmit,
+    DocToggleSlideNotes(usize),
+    RetryActiveTabDocBackend,
+    DismissDocBanner,
+
+    // Modifiers & global wheel (for Ctrl+Wheel document zoom)
+    ModifiersChanged(keyboard::Modifiers),
+    GlobalWheelScrolled(f32),
 
     // Outbound AMEBA IPC
     OpenInConverter,

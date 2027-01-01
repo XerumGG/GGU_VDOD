@@ -32,6 +32,9 @@ pub enum ViewerError {
 
     #[error("subprocess backend failed: {0}")]
     SubprocessFailed(String),
+
+    #[error("document requires a password")]
+    PasswordRequired,
 }
 
 pub type Result<T> = std::result::Result<T, ViewerError>;

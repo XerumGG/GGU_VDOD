@@ -157,6 +157,35 @@
       "binaries": {
         "libmpv": "libmpv-2.dll"
       }
+    },
+    "mupdf": {
+      "id": "mupdf",
+      "name": "MuPDF",
+      "version": "1.28.5",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip",
+      "sha256": "13476a53e84f5527983158acb6442c7853b3cdc022f3b24880780dcfba1fcc99",
+      "size_bytes": 94292330,
+      "extract": "zip",
+      "binaries": {
+        "mupdf": "mupdf-1.28.5-windows/mutool.exe",
+        "mutool": "mupdf-1.28.5-windows/mutool.exe"
+      }
+    },
+    "pdfium": {
+      "id": "pdfium",
+      "name": "PDFium",
+      "version": "162.0.8244",
+      "update_policy": "rolling",
+      "arch": "win-x64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-win-x64.tgz",
+      "sha256": "10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b",
+      "size_bytes": 4169121,
+      "extract": "tar.gz",
+      "binaries": {
+        "pdfium": "bin/pdfium.dll"
+      }
     }
   }
 }

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
@@ -45,11 +45,17 @@ pub const ALL_AUDIO_EXTENSIONS: &[&str] = &[
     "gmc", "m15", "mmcmp", "mms", "puma", "tcb", "unic", "xpk",
 ];
 
-/// Strictly excluded sidecar/document/font/pseudo/MIDI extensions (never classified as media).
+/// Canonical list of all recognized Document file extensions (15).
+pub const ALL_DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "xps", "oxps", "epub", "fb2", "mobi", "cbz", "xhtml", "djvu", "djv", "ps", "eps",
+    "docx", "odt", "pptx",
+];
+
+/// Strictly excluded sidecar/font/pseudo/MIDI extensions (never classified as media).
 pub const EXCLUDED_MEDIA_EXTENSIONS: &[&str] = &[
-    "lrc", "srt", "ass", "txt", "md", "bin", "data", "sol", "mm", "xps", "ps", "eps", "pfa",
-    "pfb", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo", "png24", "png32",
-    "concat", "lavfi", "mid", "midi",
+    "lrc", "srt", "ass", "txt", "md", "bin", "data", "sol", "mm", "pfa", "pfb", "amf", "ace",
+    "msl", "pcl", "vst", "rgb", "rgba", "rawvideo", "png24", "png32", "concat", "lavfi", "mid",
+    "midi",
 ];
 
 /// Returns `true` if `bytes` contain valid repeating MPEG-TS (`0x47` at `0, 188[, 376]`) or
@@ -70,13 +76,114 @@ pub fn is_mpeg_ts_bytes(bytes: &[u8]) -> bool {
     false
 }
 
-/// High-level media container kind (extensible for 3D/Doc in future milestones).
+/// High-level media container kind (extensible for 3D in future milestones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ContainerKind {
     #[default]
     Image,
     Video,
     Audio,
+    Document,
+}
+
+/// Every document container format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DocumentFormat {
+    Pdf,
+    Xps,
+    Oxps,
+    Epub,
+    Fb2,
+    Mobi,
+    Cbz,
+    Xhtml,
+    Djvu,
+    Ps,
+    Eps,
+    Docx,
+    Odt,
+    Pptx,
+}
+
+impl DocumentFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Xps => "application/vnd.ms-xpsdocument",
+            Self::Oxps => "application/oxps",
+            Self::Epub => "application/epub+zip",
+            Self::Fb2 => "application/x-fictionbook+xml",
+            Self::Mobi => "application/x-mobipocket-ebook",
+            Self::Cbz => "application/vnd.comicbook+zip",
+            Self::Xhtml => "application/xhtml+xml",
+            Self::Djvu => "image/vnd.djvu",
+            Self::Ps => "application/postscript",
+            Self::Eps => "application/postscript",
+            Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Self::Odt => "application/vnd.oasis.opendocument.text",
+            Self::Pptx => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Pdf => &["pdf"],
+            Self::Xps => &["xps"],
+            Self::Oxps => &["oxps"],
+            Self::Epub => &["epub"],
+            Self::Fb2 => &["fb2"],
+            Self::Mobi => &["mobi"],
+            Self::Cbz => &["cbz"],
+            Self::Xhtml => &["xhtml"],
+            Self::Djvu => &["djvu", "djv"],
+            Self::Ps => &["ps"],
+            Self::Eps => &["eps"],
+            Self::Docx => &["docx"],
+            Self::Odt => &["odt"],
+            Self::Pptx => &["pptx"],
+        }
+    }
+
+    /// Map a lowercase file extension (without leading dot) to a `DocumentFormat`, if recognized.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "pdf" => Some(Self::Pdf),
+            "xps" => Some(Self::Xps),
+            "oxps" => Some(Self::Oxps),
+            "epub" => Some(Self::Epub),
+            "fb2" => Some(Self::Fb2),
+            "mobi" => Some(Self::Mobi),
+            "cbz" => Some(Self::Cbz),
+            "xhtml" => Some(Self::Xhtml),
+            "djvu" | "djv" => Some(Self::Djvu),
+            "ps" => Some(Self::Ps),
+            "eps" => Some(Self::Eps),
+            "docx" => Some(Self::Docx),
+            "odt" => Some(Self::Odt),
+            "pptx" => Some(Self::Pptx),
+            _ => None,
+        }
+    }
+
+    /// True if this format is rendered natively via MuPDF (`mutool.exe`).
+    pub fn is_mupdf_supported(self) -> bool {
+        matches!(
+            self,
+            Self::Pdf | Self::Xps | Self::Oxps | Self::Epub | Self::Fb2 | Self::Mobi | Self::Xhtml
+        )
+    }
+
+    /// True if this format is parsed by the pure-Rust Office reader.
+    pub fn is_office(self) -> bool {
+        matches!(self, Self::Docx | Self::Odt | Self::Pptx)
+    }
+
+    /// True if this format is handled by the pure-Rust CBZ comic reader.
+    pub fn is_cbz(self) -> bool {
+        matches!(self, Self::Cbz)
+    }
 }
 
 /// Every audio container format recognized by `viewer-core`.
@@ -891,6 +998,7 @@ pub struct SniffResult {
     pub format: ImageFormat,
     pub video_format: Option<VideoFormat>,
     pub audio_format: Option<AudioFormat>,
+    pub document_format: Option<DocumentFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
@@ -898,7 +1006,9 @@ pub struct SniffResult {
 }
 
 /// Sniff up to [`SNIFF_HEADER_BYTES`] from a file on disk, immediately closing the handle
-/// (strict Windows `WinError 32` safety).
+/// (strict Windows `WinError 32` safety). For ZIP containers larger than 8 KiB, briefly opens
+/// the ZIP central directory to disambiguate `.epub`/`.odt`/`.docx`/`.pptx`/`.xps`/`.oxps`/`.cbz`
+/// vs `.kra`/`.ora`, dropping the file handle immediately afterward.
 pub fn sniff_file(path: &Path) -> Result<SniffResult> {
     let buf = {
         let mut file = File::open(path)?;
@@ -911,13 +1021,26 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
             }
             read_total += n;
         }
-    buf.truncate(read_total);
-    buf
+        buf.truncate(read_total);
+        buf
     };
+
+    // For ZIP archives on disk, inspect central directory if the 8 KiB header alone wasn't complete.
+    if buf.starts_with(&[b'P', b'K', 0x03, 0x04]) {
+        let declared_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        if let Some(zip_res) = sniff_zip_file_on_disk(path, declared_ext) {
+            return Ok(zip_res);
+        }
+    }
+
     let res = sniff_bytes(&buf, Some(path));
     if res.declared_extension.as_deref() == Some("ts")
         && res.video_format.is_none()
         && res.audio_format.is_none()
+        && res.document_format.is_none()
         && res.format == ImageFormat::Unknown
     {
         return Err(crate::error::ViewerError::UnsupportedFormat(format!(
@@ -928,8 +1051,185 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
     Ok(res)
 }
 
-/// Classify a media format (Image, Video, or Audio) from its leading bytes (up to 8192 bytes
-/// inspected) and optional path.
+fn sniff_zip_file_on_disk(path: &Path, declared_ext: Option<String>) -> Option<SniffResult> {
+    let file = File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    classify_zip_archive(&mut archive, declared_ext)
+}
+
+fn classify_zip_archive<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    let ext = declared_ext.as_deref();
+
+    // Check `mimetype` entry first (uncompressed or deflated).
+    let mut mimetype_val: Option<String> = None;
+    if let Ok(mt) = archive.by_name("mimetype") {
+        let mut s = String::new();
+        let _ = mt.take(128).read_to_string(&mut s);
+        mimetype_val = Some(s.trim().to_ascii_lowercase());
+    }
+
+    // 1. Check KRA / ORA FIRST so Krita & OpenRaster strictly remain ContainerKind::Image!
+    if matches!(mimetype_val.as_deref(), Some("application/x-krita")) {
+        return Some(make_image_sniff_result(ImageFormat::Kra, declared_ext));
+    }
+    if matches!(mimetype_val.as_deref(), Some("image/openraster")) {
+        return Some(make_image_sniff_result(ImageFormat::Ora, declared_ext));
+    }
+
+    // 2. Check EPUB / ODT via `mimetype`
+    if matches!(mimetype_val.as_deref(), Some("application/epub+zip")) {
+        return Some(make_document_sniff_result(DocumentFormat::Epub, declared_ext));
+    }
+    if matches!(
+        mimetype_val.as_deref(),
+        Some("application/vnd.oasis.opendocument.text")
+    ) {
+        return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
+    }
+
+    // 3. Inspect entry names across the central directory
+    let mut has_maindoc = false;
+    let mut has_stack = false;
+    let mut has_merged = false;
+    let mut has_docx = false;
+    let mut has_pptx = false;
+    let mut has_fdseq = false;
+    let mut has_epub_container = false;
+    let mut has_odt_content = false;
+    let mut has_image_entry = false;
+
+    for i in 0..archive.len().min(2048) {
+        if let Ok(entry) = archive.by_index_raw(i) {
+            let name = entry.name().to_ascii_lowercase();
+            match name.as_str() {
+                "maindoc.xml" => has_maindoc = true,
+                "stack.xml" => has_stack = true,
+                "mergedimage.png" => has_merged = true,
+                "word/document.xml" => has_docx = true,
+                "ppt/presentation.xml" => has_pptx = true,
+                "fixeddocumentsequence.fdseq" | "fixeddocseq.fdseq" => has_fdseq = true,
+                "meta-inf/container.xml" => has_epub_container = true,
+                "content.xml" => has_odt_content = true,
+                _ => {
+                    if name.ends_with(".fdseq") {
+                        has_fdseq = true;
+                    } else if is_cbz_image_entry_name(&name) {
+                        has_image_entry = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if has_maindoc {
+        return Some(make_image_sniff_result(ImageFormat::Kra, declared_ext));
+    }
+    if has_stack {
+        return Some(make_image_sniff_result(ImageFormat::Ora, declared_ext));
+    }
+    if has_merged {
+        let fmt = if ext == Some("ora") {
+            ImageFormat::Ora
+        } else {
+            ImageFormat::Kra
+        };
+        return Some(make_image_sniff_result(fmt, declared_ext));
+    }
+    if has_docx {
+        return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));
+    }
+    if has_pptx {
+        return Some(make_document_sniff_result(DocumentFormat::Pptx, declared_ext));
+    }
+    if has_fdseq {
+        let fmt = if ext == Some("oxps") {
+            DocumentFormat::Oxps
+        } else {
+            DocumentFormat::Xps
+        };
+        return Some(make_document_sniff_result(fmt, declared_ext));
+    }
+    if has_epub_container && ext == Some("epub") {
+        return Some(make_document_sniff_result(DocumentFormat::Epub, declared_ext));
+    }
+    if has_odt_content && ext == Some("odt") {
+        return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
+    }
+    if ext == Some("cbz") && has_image_entry {
+        return Some(make_document_sniff_result(DocumentFormat::Cbz, declared_ext));
+    }
+    if ext == Some("cbz") {
+        return Some(make_document_sniff_result(DocumentFormat::Cbz, declared_ext));
+    }
+
+    None
+}
+
+fn is_cbz_image_entry_name(lower_name: &str) -> bool {
+    if lower_name.ends_with('/') || lower_name.starts_with("__macosx/") {
+        return false;
+    }
+    let file_part = lower_name.rsplit('/').next().unwrap_or(lower_name);
+    if file_part.starts_with("._") {
+        return false;
+    }
+    let Some(ext) = file_part.rsplit('.').next() else {
+        return false;
+    };
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "jpe" | "jfif" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif"
+            | "jxl" | "qoi" | "tga"
+    )
+}
+
+fn make_image_sniff_result(format: ImageFormat, declared_ext: Option<String>) -> SniffResult {
+    let expected = format.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Image,
+        format,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        mime: format.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+fn make_document_sniff_result(
+    dfmt: DocumentFormat,
+    declared_ext: Option<String>,
+) -> SniffResult {
+    let expected = dfmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Document,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: Some(dfmt),
+        mime: dfmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+/// Classify a media format (Image, Video, Audio, or Document) from its leading bytes
+/// (up to 8192 bytes inspected, plus full ZIP central directory if an in-memory ZIP is provided)
+/// and optional path.
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
     let declared_ext = path
@@ -938,7 +1238,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         .map(|s| s.to_ascii_lowercase());
 
     // 1. Check unambiguous Audio container magic bytes first (disambiguates `OggS`, `.m4a`/`.alac`,
-    //    `.mka`, `.wma` cleanly without colliding with Video or Image containers).
+    //    `.mka`, `.wma` cleanly without colliding with Video, Document, or Image containers).
     if let Some(afmt) = detect_audio_format_magic(head, declared_ext.as_deref()) {
         let expected = afmt.expected_extensions();
         let extension_mismatch = match &declared_ext {
@@ -950,6 +1250,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             format: ImageFormat::Unknown,
             video_format: None,
             audio_format: Some(afmt),
+            document_format: None,
             mime: afmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -970,6 +1271,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             format: ImageFormat::Unknown,
             video_format: Some(vfmt),
             audio_format: None,
+            document_format: None,
             mime: vfmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -977,27 +1279,18 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         };
     }
 
-    // 3. Check Image magic bytes & image extension fallback
-    let format = detect_format(head, declared_ext.as_deref());
-    if format != ImageFormat::Unknown {
-        let expected = format.expected_extensions();
-        let extension_mismatch = match &declared_ext {
-            Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
-            _ => false,
-        };
-        return SniffResult {
-            container_kind: ContainerKind::Image,
-            format,
-            video_format: None,
-            audio_format: None,
-            mime: format.mime(),
-            extension_mismatch,
-            declared_extension: declared_ext,
-            expected_extensions: expected,
-        };
+    // 3. Check Document container magic bytes & ZIP-entry disambiguation (KRA/ORA yield to Image).
+    if let Some(res) = detect_document_format_magic(bytes, head, declared_ext.clone()) {
+        return res;
     }
 
-    // 4. Extension fallback for Audio / Video containers whose magic could not be identified
+    // 4. Check Image magic bytes & image extension fallback
+    let format = detect_format(head, declared_ext.as_deref());
+    if format != ImageFormat::Unknown {
+        return make_image_sniff_result(format, declared_ext);
+    }
+
+    // 5. Extension fallback for Document / Audio / Video containers whose magic could not be identified
     if let Some(ext) = declared_ext.as_deref() {
         // Strictly reject excluded extensions (never fall back on them).
         if EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
@@ -1006,10 +1299,24 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 format: ImageFormat::Unknown,
                 video_format: None,
                 audio_format: None,
+                document_format: None,
                 mime: ImageFormat::Unknown.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
                 expected_extensions: &[],
+            };
+        }
+        if let Some(dfmt) = DocumentFormat::from_extension(ext) {
+            return SniffResult {
+                container_kind: ContainerKind::Document,
+                format: ImageFormat::Unknown,
+                video_format: None,
+                audio_format: None,
+                document_format: Some(dfmt),
+                mime: dfmt.mime(),
+                extension_mismatch: false,
+                declared_extension: declared_ext,
+                expected_extensions: dfmt.expected_extensions(),
             };
         }
         if let Some(afmt) = AudioFormat::from_extension(ext) {
@@ -1018,6 +1325,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 format: ImageFormat::Unknown,
                 video_format: None,
                 audio_format: Some(afmt),
+                document_format: None,
                 mime: afmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1030,6 +1338,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 format: ImageFormat::Unknown,
                 video_format: Some(vfmt),
                 audio_format: None,
+                document_format: None,
                 mime: vfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1043,11 +1352,133 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         format: ImageFormat::Unknown,
         video_format: None,
         audio_format: None,
+        document_format: None,
         mime: ImageFormat::Unknown.mime(),
         extension_mismatch: false,
         declared_extension: declared_ext,
         expected_extensions: &[],
     }
+}
+
+fn detect_document_format_magic(
+    full_bytes: &[u8],
+    head: &[u8],
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    if head.is_empty() {
+        return None;
+    }
+    let ext = declared_ext.as_deref();
+
+    // 1. PDF (`%PDF-`, tolerating small leading BOM/junk up to 1024 bytes per PDF spec)
+    let pdf_scan = &head[..head.len().min(1024)];
+    if pdf_scan.starts_with(b"%PDF-") || find_subslice(pdf_scan, b"%PDF-").is_some() {
+        return Some(make_document_sniff_result(DocumentFormat::Pdf, declared_ext));
+    }
+
+    // 2. DjVu (`AT&TFORM....DJVU` / `DJVM` / `PM44` / `BM44`)
+    if head.len() >= 16
+        && &head[0..8] == b"AT&TFORM"
+        && matches!(&head[12..16], b"DJVU" | b"DJVM" | b"PM44" | b"BM44")
+    {
+        return Some(make_document_sniff_result(DocumentFormat::Djvu, declared_ext));
+    }
+
+    // 3. PostScript / EPS (`%!PS-Adobe` excluding `%!PS-AdobeFont` & `.pfa`/`.pfb`, or DOS EPS)
+    if head.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]) && !matches!(ext, Some("pfa" | "pfb")) {
+        return Some(make_document_sniff_result(DocumentFormat::Eps, declared_ext));
+    }
+    if head.starts_with(b"%!PS-Adobe")
+        && !head.starts_with(b"%!PS-AdobeFont")
+        && !matches!(ext, Some("pfa" | "pfb"))
+    {
+        let probe = &head[..head.len().min(256)];
+        let is_eps = ext == Some("eps") || find_subslice(probe, b"EPSF").is_some();
+        let dfmt = if is_eps {
+            DocumentFormat::Eps
+        } else {
+            DocumentFormat::Ps
+        };
+        return Some(make_document_sniff_result(dfmt, declared_ext));
+    }
+
+    // 4. Mobipocket (`BOOKMOBI` at byte offset 60)
+    if head.len() >= 68 && &head[60..68] == b"BOOKMOBI" {
+        return Some(make_document_sniff_result(DocumentFormat::Mobi, declared_ext));
+    }
+
+    // 5. ZIP-based Document containers (`.epub`, `.odt`, `.docx`, `.pptx`, `.xps`, `.oxps`, `.cbz`),
+    //    checking `.kra`/`.ora` FIRST so Krita and OpenRaster remain strictly `ContainerKind::Image`!
+    if head.starts_with(&[b'P', b'K', 0x03, 0x04]) {
+        // First try full in-memory ZIP central directory if `full_bytes` is a complete archive
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(full_bytes)) {
+            if let Some(res) = classify_zip_archive(&mut archive, declared_ext.clone()) {
+                return Some(res);
+            }
+        }
+        // Fallback header scan for partial/truncated 8 KiB buffers
+        if find_subslice(head, b"application/x-krita").is_some()
+            || find_subslice(head, b"maindoc.xml").is_some()
+            || find_subslice(head, b"image/openraster").is_some()
+            || find_subslice(head, b"stack.xml").is_some()
+            || find_subslice(head, b"mergedimage.png").is_some()
+            || matches!(ext, Some("kra" | "ora"))
+        {
+            return None; // Yield to Image sniffer!
+        }
+        if find_subslice(head, b"application/epub+zip").is_some() {
+            return Some(make_document_sniff_result(DocumentFormat::Epub, declared_ext));
+        }
+        if find_subslice(head, b"application/vnd.oasis.opendocument.text").is_some() {
+            return Some(make_document_sniff_result(DocumentFormat::Odt, declared_ext));
+        }
+        if find_subslice(head, b"word/document.xml").is_some() {
+            return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));
+        }
+        if find_subslice(head, b"ppt/presentation.xml").is_some() {
+            return Some(make_document_sniff_result(DocumentFormat::Pptx, declared_ext));
+        }
+        if find_subslice(head, b"FixedDocumentSequence.fdseq").is_some()
+            || find_subslice(head, b"FixedDocSeq.fdseq").is_some()
+        {
+            let fmt = if ext == Some("oxps") {
+                DocumentFormat::Oxps
+            } else {
+                DocumentFormat::Xps
+            };
+            return Some(make_document_sniff_result(fmt, declared_ext));
+        }
+        if ext == Some("cbz") {
+            return Some(make_document_sniff_result(DocumentFormat::Cbz, declared_ext));
+        }
+    }
+
+    // 6. XML-based Document containers: FB2 (`<FictionBook`) & XHTML
+    let xml_probe = &head[..head.len().min(1024)];
+    let xml_slice = xml_probe.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(xml_probe);
+    let text = match std::str::from_utf8(xml_slice) {
+        Ok(s) => Some(s),
+        Err(e) => std::str::from_utf8(&xml_slice[..e.valid_up_to()]).ok(),
+    };
+    if let Some(t) = text {
+        let trimmed = t.trim_start();
+        if trimmed.contains("<FictionBook") || trimmed.contains("<fictionbook") {
+            return Some(make_document_sniff_result(DocumentFormat::Fb2, declared_ext));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if ext == Some("xhtml")
+            && (lower.contains("<html")
+                || lower.contains("<!doctype html")
+                || lower.contains("xmlns=\"http://www.w3.org/1999/xhtml\""))
+        {
+            return Some(make_document_sniff_result(DocumentFormat::Xhtml, declared_ext));
+        }
+        if lower.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") && lower.contains("<html") {
+            return Some(make_document_sniff_result(DocumentFormat::Xhtml, declared_ext));
+        }
+    }
+
+    None
 }
 
 fn detect_audio_format_magic(head: &[u8], ext: Option<&str>) -> Option<AudioFormat> {

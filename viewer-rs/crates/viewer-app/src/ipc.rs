@@ -23,6 +23,10 @@ pub struct IpcMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ffmpeg_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutool_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdfium_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ameba_ipc: Option<String>,
 }
 
@@ -52,6 +56,14 @@ impl IpcMessage {
                 .ffmpeg_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            mutool_path: cli
+                .mutool_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            pdfium_path: cli
+                .pdfium_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             ameba_ipc: cli.ameba_ipc.clone(),
         }
     }
@@ -65,6 +77,8 @@ impl IpcMessage {
             magick_path: None,
             mpv_path: None,
             ffmpeg_path: None,
+            mutool_path: None,
+            pdfium_path: None,
             ameba_ipc: None,
         }
     }
@@ -321,6 +335,8 @@ mod tests {
             magick_path: Some(PathBuf::from("C:\\magick.exe")),
             mpv_path: Some(PathBuf::from("C:\\libmpv-2.dll")),
             ffmpeg_path: Some(PathBuf::from("C:\\ffmpeg.exe")),
+            mutool_path: Some(PathBuf::from("C:\\mutool.exe")),
+            pdfium_path: Some(PathBuf::from("C:\\pdfium.dll")),
             ameba_ipc: Some(r"\\.\pipe\ameba_main".to_string()),
             paths: vec![PathBuf::from("a.png"), PathBuf::from("b.exr")],
         };
@@ -361,6 +377,8 @@ mod tests {
             magick_path: None,
             mpv_path: Some("C:\\samples\\libmpv-2.dll".to_string()),
             ffmpeg_path: Some("C:\\samples\\ffmpeg.exe".to_string()),
+            mutool_path: Some("C:\\samples\\mutool.exe".to_string()),
+            pdfium_path: Some("C:\\samples\\pdfium.dll".to_string()),
             ameba_ipc: Some(r"\\.\pipe\ameba_parent".to_string()),
         };
 
@@ -369,5 +387,29 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("pipe server should receive forwarded IPC message");
         assert_eq!(received, outgoing);
+    }
+
+    #[test]
+    fn cli_and_ipc_parse_pdfium_path() {
+        let cli = CliArgs::parse_from([
+            "--pdfium-path",
+            "C:\\deps\\pdfium\\bin\\pdfium.dll",
+            "book.pdf",
+        ]);
+        assert_eq!(
+            cli.pdfium_path,
+            Some(PathBuf::from("C:\\deps\\pdfium\\bin\\pdfium.dll"))
+        );
+        let msg = IpcMessage::open_files_from_cli(&cli);
+        assert_eq!(
+            msg.pdfium_path.as_deref(),
+            Some("C:\\deps\\pdfium\\bin\\pdfium.dll")
+        );
+        let line = msg.to_json_line().expect("serialize");
+        let parsed = IpcMessage::from_json_line(&line).expect("deserialize");
+        assert_eq!(parsed.pdfium_path, msg.pdfium_path);
+
+        let cli_eq = CliArgs::parse_from(["--pdfium-path=D:\\pdfium.dll"]);
+        assert_eq!(cli_eq.pdfium_path, Some(PathBuf::from("D:\\pdfium.dll")));
     }
 }

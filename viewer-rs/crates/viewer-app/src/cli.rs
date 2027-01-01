@@ -8,6 +8,8 @@ pub struct CliArgs {
     pub magick_path: Option<PathBuf>,
     pub mpv_path: Option<PathBuf>,
     pub ffmpeg_path: Option<PathBuf>,
+    pub mutool_path: Option<PathBuf>,
+    pub pdfium_path: Option<PathBuf>,
     pub ameba_ipc: Option<String>,
     pub paths: Vec<PathBuf>,
 }
@@ -67,6 +69,18 @@ impl CliArgs {
                 }
                 continue;
             }
+            if let Some(val) = arg.strip_prefix("--mutool-path=") {
+                if !val.is_empty() {
+                    out.mutool_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--pdfium-path=") {
+                if !val.is_empty() {
+                    out.pdfium_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
             if let Some(val) = arg.strip_prefix("--ameba-ipc=") {
                 if !val.is_empty() {
                     out.ameba_ipc = Some(val.to_string());
@@ -115,6 +129,22 @@ impl CliArgs {
                         }
                     }
                 }
+                "--mutool-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.mutool_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "--pdfium-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.pdfium_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
                 "--ameba-ipc" => {
                     if let Some(val) = args.next() {
                         let s = val.as_ref();
@@ -157,6 +187,16 @@ impl CliArgs {
     pub fn resolved_ffmpeg_path(&self) -> Option<PathBuf> {
         viewer_core::discover_ffmpeg_path(self.ffmpeg_path.as_deref())
     }
+
+    /// Resolve `mutool` via explicit `--mutool-path` override or runtime auto-discovery.
+    pub fn resolved_mutool_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_mutool_path(self.mutool_path.as_deref())
+    }
+
+    /// Resolve `pdfium.dll` via explicit `--pdfium-path` override or runtime auto-discovery.
+    pub fn resolved_pdfium_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_pdfium_path(self.pdfium_path.as_deref())
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +216,10 @@ mod tests {
             "C:\\tools\\libmpv-2.dll",
             "--ffmpeg-path",
             "C:\\tools\\ffmpeg.exe",
+            "--mutool-path",
+            "C:\\tools\\mutool.exe",
+            "--pdfium-path",
+            "C:\\tools\\pdfium.dll",
             "--ameba-ipc",
             "\\\\.\\pipe\\ameba_host",
             "photo.png",
@@ -196,6 +240,14 @@ mod tests {
             parsed.ffmpeg_path,
             Some(PathBuf::from("C:\\tools\\ffmpeg.exe"))
         );
+        assert_eq!(
+            parsed.mutool_path,
+            Some(PathBuf::from("C:\\tools\\mutool.exe"))
+        );
+        assert_eq!(
+            parsed.pdfium_path,
+            Some(PathBuf::from("C:\\tools\\pdfium.dll"))
+        );
         assert_eq!(parsed.ameba_ipc.as_deref(), Some("\\\\.\\pipe\\ameba_host"));
         assert_eq!(
             parsed.paths,
@@ -210,6 +262,8 @@ mod tests {
             "--theme-json=custom.json",
             "--mpv-path=D:\\mpv\\libmpv-2.dll",
             "--ffmpeg-path=D:\\ffmpeg\\ffmpeg.exe",
+            "--mutool-path=D:\\mupdf\\mutool.exe",
+            "--pdfium-path=D:\\pdfium\\bin\\pdfium.dll",
             "--",
             "--weird-file.png",
         ]);
@@ -219,6 +273,14 @@ mod tests {
         assert_eq!(
             parsed.ffmpeg_path,
             Some(PathBuf::from("D:\\ffmpeg\\ffmpeg.exe"))
+        );
+        assert_eq!(
+            parsed.mutool_path,
+            Some(PathBuf::from("D:\\mupdf\\mutool.exe"))
+        );
+        assert_eq!(
+            parsed.pdfium_path,
+            Some(PathBuf::from("D:\\pdfium\\bin\\pdfium.dll"))
         );
         assert_eq!(parsed.paths, vec![PathBuf::from("--weird-file.png")]);
     }

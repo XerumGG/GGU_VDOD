@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use viewer_core::{
     is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
-    DecodedImage, Histogram, ImageFormat, ImageMetadata, LrcLine, PaletteSwatch, PixelBuffer,
-    PixelSample, Rotation, TabId, TabMeta, TransformState, VideoFormat, VideoMediaInfo,
-    ALL_AUDIO_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram, ImageFormat,
+    ImageMetadata, LrcLine, OutlineItem, PaletteSwatch, PixelBuffer, PixelSample, Rotation, TabId,
+    TabMeta, TransformState, VideoFormat, VideoMediaInfo, ALL_AUDIO_EXTENSIONS,
+    ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
 
 /// Virtualized horizontal tab-strip layout window with guaranteed active-tab expansion
@@ -178,6 +179,11 @@ pub struct TabEntry {
     pub audio_analysis_loading: bool,
     pub audio_waveform_unavailable: Option<String>,
     pub cover_art_handle: Option<iced::widget::image::Handle>,
+    pub doc_loading: bool,
+    pub doc_needs_backend: Option<String>,
+    pub doc_searching: bool,
+    pub doc_probed: bool,
+    pub active_outline_index: Option<usize>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -203,6 +209,11 @@ impl TabEntry {
             audio_analysis_loading: false,
             audio_waveform_unavailable: None,
             cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -227,6 +238,11 @@ impl TabEntry {
             audio_analysis_loading: false,
             audio_waveform_unavailable: None,
             cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -251,6 +267,11 @@ impl TabEntry {
             audio_analysis_loading: true,
             audio_waveform_unavailable: None,
             cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -259,13 +280,49 @@ impl TabEntry {
         }
     }
 
-    /// Create an Audio, Video, or Image tab using magic-byte sniffing when the file exists
-    /// (accurately routing `.ts`, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, etc.), falling
-    /// back to O(1) extension classification for non-existent paths.
+    pub fn new_document(id: TabId, path: PathBuf, doc_format: DocumentFormat) -> Self {
+        let meta = TabMeta::new_document(id, path, doc_format);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: true,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create a Document, Audio, Video, or Image tab using magic-byte sniffing when the file exists
+    /// (accurately routing `.ts`, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, ZIP Office/EPUB/CBZ,
+    /// etc.), falling back to O(1) extension classification for non-existent paths.
     pub fn new_media(id: TabId, path: PathBuf) -> Self {
         if path.is_file() {
             if let Ok(sniff) = sniff_file(&path) {
                 return match sniff.container_kind {
+                    ContainerKind::Document => {
+                        let dfmt = sniff
+                            .document_format
+                            .or_else(|| guess_document_format_from_extension(&path))
+                            .unwrap_or(DocumentFormat::Pdf);
+                        Self::new_document(id, path, dfmt)
+                    }
                     ContainerKind::Audio => {
                         let afmt = sniff
                             .audio_format
@@ -291,7 +348,9 @@ impl TabEntry {
             }
         }
 
-        if let Some(afmt) = guess_audio_format_from_extension(&path) {
+        if let Some(dfmt) = guess_document_format_from_extension(&path) {
+            Self::new_document(id, path, dfmt)
+        } else if let Some(afmt) = guess_audio_format_from_extension(&path) {
             Self::new_audio(id, path, afmt)
         } else if let Some(vfmt) = guess_video_format_from_extension(&path) {
             Self::new_video(id, path, vfmt)
@@ -306,6 +365,10 @@ impl TabEntry {
 
     pub fn is_audio(&self) -> bool {
         !self.is_new_tab && self.meta.container_kind == ContainerKind::Audio
+    }
+
+    pub fn is_document(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Document
     }
 
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
@@ -325,6 +388,11 @@ impl TabEntry {
             audio_analysis_loading: false,
             audio_waveform_unavailable: None,
             cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -336,10 +404,11 @@ impl TabEntry {
     pub fn from_restored_meta(meta: TabMeta) -> Self {
         let is_vid = meta.container_kind == ContainerKind::Video;
         let is_aud = meta.container_kind == ContainerKind::Audio;
+        let is_doc = meta.container_kind == ContainerKind::Document;
         Self {
             meta,
             is_new_tab: false,
-            loading: !is_vid && !is_aud,
+            loading: !is_vid && !is_aud && !is_doc,
             error: None,
             needs_magick: false,
             needs_libmpv: false,
@@ -350,6 +419,11 @@ impl TabEntry {
             audio_analysis_loading: is_aud,
             audio_waveform_unavailable: None,
             cover_art_handle: None,
+            doc_loading: is_doc,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -583,6 +657,9 @@ fn collect_dir_images(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out
     }
 }
 
+/// Canonical Document extensions synced directly with `viewer_core::ALL_DOCUMENT_EXTENSIONS` (15).
+pub const DOCUMENT_EXTENSIONS: &[&str] = ALL_DOCUMENT_EXTENSIONS;
+
 /// Canonical Audio extensions synced directly with `viewer_core::ALL_AUDIO_EXTENSIONS` (125).
 pub const AUDIO_EXTENSIONS: &[&str] = ALL_AUDIO_EXTENSIONS;
 
@@ -614,17 +691,21 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "rla", "palm",
 ];
 
-/// Build the deduplicated union of `SUPPORTED_IMAGE_EXTENSIONS`, `ALL_VIDEO_EXTENSIONS`, and
-/// `ALL_AUDIO_EXTENSIONS` (single source of truth; zero drift).
+/// Build the deduplicated union of `SUPPORTED_IMAGE_EXTENSIONS`, `ALL_VIDEO_EXTENSIONS`,
+/// `ALL_AUDIO_EXTENSIONS`, and `ALL_DOCUMENT_EXTENSIONS` (single source of truth; zero drift).
 pub fn supported_media_extensions() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(
-        SUPPORTED_IMAGE_EXTENSIONS.len() + ALL_VIDEO_EXTENSIONS.len() + ALL_AUDIO_EXTENSIONS.len(),
+        SUPPORTED_IMAGE_EXTENSIONS.len()
+            + ALL_VIDEO_EXTENSIONS.len()
+            + ALL_AUDIO_EXTENSIONS.len()
+            + ALL_DOCUMENT_EXTENSIONS.len(),
     );
     let mut seen = HashSet::new();
     for &ext in SUPPORTED_IMAGE_EXTENSIONS
         .iter()
         .chain(ALL_VIDEO_EXTENSIONS.iter())
         .chain(ALL_AUDIO_EXTENSIONS.iter())
+        .chain(ALL_DOCUMENT_EXTENSIONS.iter())
     {
         if seen.insert(ext) {
             out.push(ext);
@@ -633,16 +714,259 @@ pub fn supported_media_extensions() -> Vec<&'static str> {
     out
 }
 
-/// Supported image extensions matching `viewer-core`'s 50+ image formats.
+/// Supported image extensions matching `viewer-core`'s 125+ image formats.
 pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
 }
 
-/// True if `path` has a recognized image, video, OR audio container extension.
+/// True if `path` has a recognized image, video, audio, OR document container extension.
 pub fn is_known_media_extension(path: &Path) -> bool {
-    guess_audio_format_from_extension(path).is_some()
+    guess_document_format_from_extension(path).is_some()
+        || guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
         || is_known_image_extension(path)
+}
+
+/// O(1) extension-only document container classification delegating directly to `viewer_core`.
+pub fn guess_document_format_from_extension(path: &Path) -> Option<DocumentFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    DocumentFormat::from_extension(ext)
+}
+
+/// Quantize target document render DPI (`(72.0 * zoom * scale_factor).clamp(36.0, 300.0)`)
+/// to clean multiples of `12` DPI (`36..=300`) to maximize `DocumentPageCache` hit rates.
+pub fn quantize_doc_dpi(zoom: f32, scale_factor: f32) -> u16 {
+    let z = if zoom.is_finite() {
+        zoom.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    let sf = if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    let raw = (72.0 * z * sf).clamp(36.0, 300.0);
+    let bucket = ((raw / 12.0).round() as u16) * 12;
+    bucket.clamp(36, 300)
+}
+
+/// Compute effective display zoom (`0.25..=4.0`) for a document page given the zoom mode,
+/// page size in points, viewport logical size, layout mode, and rotation.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_doc_effective_zoom(
+    zoom_mode: DocumentZoomMode,
+    custom_zoom: f32,
+    page_w_pt: f32,
+    page_h_pt: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    layout: DocumentLayoutMode,
+    rotation_deg: u16,
+) -> f32 {
+    let (rw, rh) = match (rotation_deg / 90) % 4 {
+        1 | 3 => (page_h_pt.max(1.0), page_w_pt.max(1.0)),
+        _ => (page_w_pt.max(1.0), page_h_pt.max(1.0)),
+    };
+    // 1 CSS logical pixel at 100% = 96/72 pt -> 1.0 zoom renders 72pt as 72px (classic PDF 1:1 pt)
+    let avail_w = (viewport_w - 48.0).max(120.0);
+    let avail_h = (viewport_h - 48.0).max(120.0);
+    let spread_w = if layout == DocumentLayoutMode::Spread {
+        rw * 2.0 + 16.0
+    } else {
+        rw
+    };
+
+    let z = match zoom_mode {
+        DocumentZoomMode::FitWidth => avail_w / spread_w,
+        DocumentZoomMode::FitPage => (avail_w / spread_w).min(avail_h / rh),
+        DocumentZoomMode::Actual => 1.0,
+        DocumentZoomMode::Custom => custom_zoom,
+    };
+    if z.is_finite() {
+        z.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Compute visual `(left_page, right_page)` spread pairs for a document of `page_count` pages,
+/// honoring `cover_page_offset` (page 0 solo) and `rtl_reading` (manga right-to-left page order).
+pub fn compute_spread_pairs(
+    page_count: usize,
+    cover_page_offset: bool,
+    rtl_reading: bool,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    if page_count == 0 {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    let mut idx = 0usize;
+    if cover_page_offset {
+        if rtl_reading {
+            pairs.push((Some(0), None));
+        } else {
+            pairs.push((None, Some(0)));
+        }
+        idx = 1;
+    }
+    while idx < page_count {
+        let p0 = idx;
+        let p1 = (idx + 1 < page_count).then_some(idx + 1);
+        if rtl_reading {
+            pairs.push((p1, Some(p0)));
+        } else {
+            pairs.push((Some(p0), p1));
+        }
+        idx += 2;
+    }
+    pairs
+}
+
+/// Vertical caption + gap height allocated per page slot in Continuous virtualized scroll.
+pub const DOC_PAGE_CAPTION_H: f32 = 18.0;
+pub const DOC_PAGE_GAP_PX: f32 = 14.0;
+pub const DOC_CONTINUOUS_PAD_TOP: f32 = 16.0;
+pub const DOC_PAGE_SLOT_EXTRA_H: f32 = DOC_PAGE_CAPTION_H + DOC_PAGE_GAP_PX;
+
+/// Compute rendered display dimensions `(width, height)` in logical pixels for a single page.
+pub fn doc_page_display_size(
+    page_sizes_pt: &[(f32, f32)],
+    page_index: usize,
+    effective_zoom: f32,
+    rotation_deg: u16,
+) -> (f32, f32) {
+    let (pw_pt, ph_pt) = page_sizes_pt
+        .get(page_index)
+        .copied()
+        .unwrap_or((612.0, 792.0));
+    let (rw_pt, rh_pt) = match (rotation_deg / 90) % 4 {
+        1 | 3 => (ph_pt.max(1.0), pw_pt.max(1.0)),
+        _ => (pw_pt.max(1.0), ph_pt.max(1.0)),
+    };
+    let z = if effective_zoom.is_finite() {
+        effective_zoom.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    let disp_w = (rw_pt * z).clamp(64.0, 3200.0);
+    let disp_h = (rh_pt * z).clamp(64.0, 4200.0);
+    (disp_w, disp_h)
+}
+
+/// Build an O(N) prefix-sum Y-offset table (`len = page_count + 1`) for virtualized Continuous
+/// scrolling (~400 KB for 100,000 pages). `offsets[i]` is the top Y of page `i`;
+/// `offsets[page_count]` is the total scrollable content height.
+pub fn build_doc_page_offsets(
+    page_sizes_pt: &[(f32, f32)],
+    page_count: usize,
+    effective_zoom: f32,
+    rotation_deg: u16,
+    page_gap: f32,
+    pad_top: f32,
+) -> Vec<f32> {
+    let mut offsets = Vec::with_capacity(page_count.saturating_add(1));
+    let mut y = pad_top.max(0.0);
+    let gap = page_gap.max(0.0);
+    offsets.push(y);
+    for i in 0..page_count {
+        let (_, disp_h) = doc_page_display_size(page_sizes_pt, i, effective_zoom, rotation_deg);
+        y += disp_h + gap;
+        offsets.push(y);
+    }
+    offsets
+}
+
+/// O(log N) binary-search over `offsets` returning `(first_visible, last_visible, centered_primary_page)`
+/// for a Continuous viewport at `(scroll_y, viewport_h)`.
+pub fn visible_page_range_from_scroll(
+    offsets: &[f32],
+    scroll_y: f32,
+    viewport_h: f32,
+) -> (usize, usize, usize) {
+    if offsets.len() < 2 {
+        return (0, 0, 0);
+    }
+    let page_count = offsets.len() - 1;
+    let top = if scroll_y.is_finite() {
+        scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let vp_h = if viewport_h.is_finite() && viewport_h > 1.0 {
+        viewport_h
+    } else {
+        600.0
+    };
+    let bottom = top + vp_h;
+    let mid = top + vp_h * 0.5;
+
+    let ends = &offsets[1..];
+    let starts = &offsets[..page_count];
+
+    let first_visible = ends
+        .partition_point(|&end_y| end_y <= top)
+        .min(page_count - 1);
+    let last_visible = starts
+        .partition_point(|&start_y| start_y < bottom)
+        .saturating_sub(1)
+        .min(page_count - 1)
+        .max(first_visible);
+    let centered = ends
+        .partition_point(|&end_y| end_y <= mid)
+        .min(page_count - 1);
+
+    (first_visible, last_visible, centered)
+}
+
+/// Pre-order traversal flattening an `OutlineItem` tree into its list of target `page_index`es,
+/// matching the exact flat row index order rendered in `inspector.rs`.
+pub fn flatten_outline_pages(items: &[OutlineItem]) -> Vec<usize> {
+    fn walk(items: &[OutlineItem], out: &mut Vec<usize>) {
+        for item in items {
+            out.push(item.page_index);
+            walk(&item.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, &mut out);
+    out
+}
+
+/// Resolve the SINGLE highlighted outline row index for `current_page`:
+/// - If the user explicitly clicked `Some(idx)` and that outline entry targets `current_page`,
+///   keep `Some(idx)` highlighted.
+/// - Otherwise highlight ONLY the FIRST outline entry matching `current_page` (never multiple!).
+pub fn resolve_active_outline_index(
+    flat_pages: &[usize],
+    current_page: usize,
+    clicked: Option<usize>,
+) -> Option<usize> {
+    if let Some(idx) = clicked {
+        if flat_pages.get(idx) == Some(&current_page) {
+            return Some(idx);
+        }
+    }
+    flat_pages.iter().position(|&p| p == current_page)
+}
+
+/// Apply a warm sepia parchment tint to an unpremultiplied RGBA8 page buffer while keeping
+/// dark ink crisp and preserving the alpha channel verbatim.
+pub fn apply_sepia_tint_rgba(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        let r = px[0] as f32;
+        let g = px[1] as f32;
+        let b = px[2] as f32;
+        let sr = (24.0 + r * 0.87).round().clamp(0.0, 255.0) as u8;
+        let sg = (18.0 + g * 0.84).round().clamp(0.0, 255.0) as u8;
+        let sb = (12.0 + b * 0.75).round().clamp(0.0, 255.0) as u8;
+        out.push(sr);
+        out.push(sg);
+        out.push(sb);
+        out.push(px[3]);
+    }
+    out
 }
 
 /// O(1) extension-only audio container classification for all 25+ supported audio extensions.
@@ -1289,12 +1613,26 @@ mod tests {
             );
         }
 
-        // Exact parity with viewer-core canonical lists & ZERO overlap with all 28 exclusions
+        // Exact parity with viewer-core canonical lists & ZERO overlap with all 25 exclusions
         assert_eq!(VIDEO_EXTENSIONS, ALL_VIDEO_EXTENSIONS);
         assert_eq!(AUDIO_EXTENSIONS, ALL_AUDIO_EXTENSIONS);
+        assert_eq!(DOCUMENT_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS);
         assert_eq!(VIDEO_EXTENSIONS.len(), 84);
         assert_eq!(AUDIO_EXTENSIONS.len(), 125);
-        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 28);
+        assert_eq!(DOCUMENT_EXTENSIONS.len(), 15);
+        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 25);
+
+        for &ext in DOCUMENT_EXTENSIONS {
+            let p = PathBuf::from(format!("doc.{ext}"));
+            assert!(
+                guess_document_format_from_extension(&p).is_some(),
+                "document extension .{ext} not mapped"
+            );
+            assert!(all_media.contains(&ext), ".{ext} missing from supported_media_extensions");
+            let entry = TabEntry::new_media(TabId(30), p);
+            assert!(entry.is_document(), ".{ext} must classify as Document");
+            assert!(!entry.is_video() && !entry.is_audio());
+        }
 
         for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
             let p = PathBuf::from(format!("skip.{ext}"));
@@ -1573,5 +1911,127 @@ mod tests {
         assert_eq!(folder.len(), 3);
         assert!(is_lyrics_extension(Path::new("track.LRC")));
         assert!(!is_lyrics_extension(Path::new("track.srt")));
+    }
+
+    #[test]
+    fn computes_document_spread_pairs_dpi_buckets_and_sepia_tint() {
+        // LTR without cover offset: (0,1), (2,3), (4,None)
+        assert_eq!(
+            compute_spread_pairs(5, false, false),
+            vec![(Some(0), Some(1)), (Some(2), Some(3)), (Some(4), None)]
+        );
+        // LTR with cover offset: (None,0), (1,2), (3,4)
+        assert_eq!(
+            compute_spread_pairs(5, true, false),
+            vec![(None, Some(0)), (Some(1), Some(2)), (Some(3), Some(4))]
+        );
+        // RTL manga without cover offset: (1,0), (3,2), (None,4)
+        assert_eq!(
+            compute_spread_pairs(5, false, true),
+            vec![(Some(1), Some(0)), (Some(3), Some(2)), (None, Some(4))]
+        );
+        // RTL manga with cover offset: (0,None), (2,1), (4,3)
+        assert_eq!(
+            compute_spread_pairs(5, true, true),
+            vec![(Some(0), None), (Some(2), Some(1)), (Some(4), Some(3))]
+        );
+        assert_eq!(compute_spread_pairs(0, false, false), vec![]);
+
+        // DPI quantization across 25%..=400% zoom and 1.0x..2.0x DPI scales
+        assert_eq!(quantize_doc_dpi(0.25, 1.0), 36);
+        assert_eq!(quantize_doc_dpi(1.0, 1.0), 72);
+        assert_eq!(quantize_doc_dpi(1.5, 1.0), 108);
+        assert_eq!(quantize_doc_dpi(1.0, 1.5), 108);
+        assert_eq!(quantize_doc_dpi(4.0, 2.0), 300);
+        for &z in &[0.25_f32, 0.5, 0.75, 1.0, 1.25, 1.75, 2.5, 4.0] {
+            let d = quantize_doc_dpi(z, 1.25);
+            assert!((36..=300).contains(&d) && d.is_multiple_of(12));
+        }
+
+        // Sepia tint transforms white -> warm parchment, black -> warm espresso, preserves alpha
+        let pixels = [255u8, 255, 255, 255, 0, 0, 0, 128];
+        let tinted = apply_sepia_tint_rgba(&pixels);
+        assert_eq!(tinted.len(), 8);
+        assert!(tinted[0] > tinted[1] && tinted[1] > tinted[2]); // warm R > G > B
+        assert_eq!(tinted[3], 255);
+        assert!(tinted[4] < 40 && tinted[5] < 30 && tinted[6] < 20);
+        assert_eq!(tinted[7], 128);
+    }
+
+    #[test]
+    fn virtualized_100k_page_offsets_and_binary_search_fast() {
+        let page_count = 100_000usize;
+        let sizes: Vec<(f32, f32)> = vec![(612.0, 792.0); page_count];
+
+        let t0 = std::time::Instant::now();
+        let offsets_100 = build_doc_page_offsets(
+            &sizes,
+            page_count,
+            1.0,
+            0,
+            DOC_PAGE_SLOT_EXTRA_H,
+            DOC_CONTINUOUS_PAD_TOP,
+        );
+        let mid_scroll = offsets_100[50_000];
+        let (first_100, last_100, center_100) =
+            visible_page_range_from_scroll(&offsets_100, mid_scroll, 900.0);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "VIRTUALIZED_100K_TIMING={elapsed_ms:.3}ms visible_100={first_100}..={last_100} center={center_100}"
+        );
+
+        assert_eq!(offsets_100.len(), page_count + 1);
+        assert_eq!(first_100, 50_000);
+        assert!(
+            last_100 - first_100 < 12,
+            "expected <= 12 visible pages at 100% zoom, got {}",
+            last_100 - first_100 + 1
+        );
+        assert!(center_100 >= first_100 && center_100 <= last_100);
+        assert!(
+            elapsed_ms < 50.0,
+            "100k page offset build + binary search too slow: {elapsed_ms:.2} ms"
+        );
+
+        // At 25% zoom in a 1080px viewport, 4-8 pages are visible simultaneously
+        let offsets_25 = build_doc_page_offsets(
+            &sizes,
+            100,
+            0.25,
+            0,
+            DOC_PAGE_SLOT_EXTRA_H,
+            DOC_CONTINUOUS_PAD_TOP,
+        );
+        let (first_25, last_25, _) = visible_page_range_from_scroll(&offsets_25, 0.0, 1080.0);
+        let vis_count_25 = last_25 - first_25 + 1;
+        assert!(
+            (4..=8).contains(&vis_count_25),
+            "expected 4-8 visible pages at 25% zoom, got {vis_count_25}"
+        );
+    }
+
+    #[test]
+    fn outline_highlights_at_most_one_entry_when_multiple_share_page() {
+        // 10 outline entries all targeting page 0, plus 2 on page 1
+        let mut flat_pages = vec![0usize; 10];
+        flat_pages.extend([1usize, 1usize]);
+
+        // Default (no click): ONLY the first entry (index 0) is highlighted
+        assert_eq!(resolve_active_outline_index(&flat_pages, 0, None), Some(0));
+
+        // Clicking entry #6 on page 0 highlights ONLY entry #6
+        assert_eq!(
+            resolve_active_outline_index(&flat_pages, 0, Some(6)),
+            Some(6)
+        );
+
+        // Scrolling to page 1 clears stale click #6 and highlights ONLY first entry on page 1 (#10)
+        assert_eq!(
+            resolve_active_outline_index(&flat_pages, 1, Some(6)),
+            Some(10)
+        );
+
+        // Page with no outline entries highlights none
+        assert_eq!(resolve_active_outline_index(&flat_pages, 5, Some(6)), None);
     }
 }

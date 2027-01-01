@@ -132,8 +132,31 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert manifest.surface == "workspace_tab"
     assert manifest.entry == "main:Plugin"
     assert manifest.icon == "icon.svg"
-    assert manifest.optional_deps == {"imagemagick": ">=7.0", "libmpv": ">=2026.0.0"}
+    assert manifest.optional_deps == {
+        "imagemagick": ">=7.0",
+        "libmpv": ">=2026.0.0",
+        "mupdf": ">=1.24.0",
+        "pdfium": ">=1.0.0",
+    }
     assert set(ALL_11_LOCALES).issubset(set(manifest.i18n.keys()))
+    for loc in ALL_11_LOCALES:
+        loc_tbl = manifest.i18n[loc]
+        for key in (
+            "mupdf_banner",
+            "mupdf_install_btn",
+            "mupdf_installing",
+            "mupdf_installed",
+            "mupdf_failed",
+            "pdfium_banner",
+            "pdfium_install_btn",
+            "pdfium_installing",
+            "pdfium_installed",
+            "pdfium_failed",
+            "engines_status",
+        ):
+            assert key in loc_tbl and loc_tbl[key].strip(), f"Missing {key} in {loc}"
+        assert "{mupdf}" in loc_tbl["engines_status"]
+        assert "{pdfium}" in loc_tbl["engines_status"]
 
     svg_text = icon_path.read_text(encoding="utf-8")
     assert 'viewBox="0 0 24 24"' in svg_text
@@ -188,6 +211,29 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert mpv_spec.size_bytes > 0
     assert mpv_spec.binaries.get("libmpv") == "libmpv-2.dll"
 
+    mupdf_spec = dep_catalog.get("mupdf")
+    assert mupdf_spec is not None
+    assert mupdf_spec.id == "mupdf"
+    assert mupdf_spec.name == "MuPDF"
+    assert mupdf_spec.extract == "zip"
+    assert satisfies(mupdf_spec.version, ">=1.24.0")
+    assert len(mupdf_spec.sha256) == 64
+    assert mupdf_spec.size_bytes > 0
+    assert mupdf_spec.url.startswith("https://")
+    assert mupdf_spec.binaries.get("mutool", "").endswith("mutool.exe")
+    assert mupdf_spec.binaries.get("mupdf", "").endswith("mutool.exe")
+
+    pdfium_spec = dep_catalog.get("pdfium")
+    assert pdfium_spec is not None
+    assert pdfium_spec.id == "pdfium"
+    assert pdfium_spec.name == "PDFium"
+    assert pdfium_spec.extract == "tar.gz"
+    assert satisfies(pdfium_spec.version, ">=1.0.0")
+    assert len(pdfium_spec.sha256) == 64
+    assert pdfium_spec.size_bytes > 0
+    assert pdfium_spec.url.startswith("https://github.com/bblanchon/pdfium-binaries/releases/download/")
+    assert pdfium_spec.binaries.get("pdfium") == "bin/pdfium.dll"
+
 
 # ---------------------------------------------------------------------------
 # 2. Theme JSON Export (10+1 Tokens), IPC Payload, Pipe Name & Binary Precedence
@@ -237,6 +283,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
     magick_exe = tmp_path / "magick.exe"
     mpv_dll = tmp_path / "libmpv-2.dll"
     ffmpeg_exe = tmp_path / "ffmpeg.exe"
+    mutool_exe = tmp_path / "mutool.exe"
+    pdfium_dll = tmp_path / "pdfium.dll"
 
     payload = mod.build_ipc_payload(
         [sample_a, sample_b],
@@ -245,6 +293,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         magick_path=magick_exe,
         mpv_path=mpv_dll,
         ffmpeg_path=ffmpeg_exe,
+        mutool_path=mutool_exe,
+        pdfium_path=pdfium_dll,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert payload == {
@@ -255,6 +305,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "magick_path": str(magick_exe),
         "mpv_path": str(mpv_dll),
         "ffmpeg_path": str(ffmpeg_exe),
+        "mutool_path": str(mutool_exe),
+        "pdfium_path": str(pdfium_dll),
         "ameba_ipc": r"\\.\pipe\ameba_main",
     }
 
@@ -271,6 +323,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         magick_path=magick_exe,
         mpv_path=mpv_dll,
         ffmpeg_path=ffmpeg_exe,
+        mutool_path=mutool_exe,
+        pdfium_path=pdfium_dll,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert cli == [
@@ -285,6 +339,10 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         str(mpv_dll),
         "--ffmpeg-path",
         str(ffmpeg_exe),
+        "--mutool-path",
+        str(mutool_exe),
+        "--pdfium-path",
+        str(pdfium_dll),
         "--ameba-ipc",
         r"\\.\pipe\ameba_main",
         str(sample_a),
@@ -477,18 +535,49 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
         extract="zip",
         binaries={"libmpv": "libmpv-2.dll"},
     )
+    mupdf_zip, mupdf_sha = _make_dep_zip({"mupdf-1.28.5-windows/mutool.exe": b"fake-mutool"})
+    mupdf_spec = DepSpec(
+        id="mupdf",
+        name="MuPDF",
+        version="1.28.5",
+        update_policy="pinned",
+        url="https://mock.local/deps/mupdf.zip",
+        sha256=mupdf_sha,
+        size_bytes=len(mupdf_zip),
+        extract="zip",
+        binaries={
+            "mupdf": "mupdf-1.28.5-windows/mutool.exe",
+            "mutool": "mupdf-1.28.5-windows/mutool.exe",
+        },
+    )
+    pdfium_zip, pdfium_sha = _make_dep_zip({"bin/pdfium.dll": b"fake-pdfium"})
+    pdfium_spec = DepSpec(
+        id="pdfium",
+        name="PDFium",
+        version="162.0.8244",
+        update_policy="rolling",
+        url="https://mock.local/deps/pdfium.zip",
+        sha256=pdfium_sha,
+        size_bytes=len(pdfium_zip),
+        extract="zip",
+        binaries={"pdfium": "bin/pdfium.dll"},
+    )
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == im_spec.url:
             return httpx.Response(200, content=im_zip, headers={"Content-Length": str(len(im_zip))})
         if str(request.url) == mpv_spec.url:
             return httpx.Response(200, content=mpv_zip, headers={"Content-Length": str(len(mpv_zip))})
+        if str(request.url) == mupdf_spec.url:
+            return httpx.Response(200, content=mupdf_zip, headers={"Content-Length": str(len(mupdf_zip))})
+        if str(request.url) == pdfium_spec.url:
+            return httpx.Response(200, content=pdfium_zip, headers={"Content-Length": str(len(pdfium_zip))})
         return httpx.Response(404)
 
     current_lang = {"code": "en"}
     dep_mgr = DependencyManager(
         base_dir=tmp_path / "deps",
-        catalog=DepCatalog.from_specs([im_spec, mpv_spec]),
+        catalog=DepCatalog.from_specs([im_spec, mpv_spec, mupdf_spec, pdfium_spec]),
         transport=httpx.MockTransport(_handler),
     )
     plugins_root = tmp_path / "plugins_root"
@@ -508,10 +597,12 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             widget.show()
             qt_app.processEvents()
 
-            # Status ready and both ImageMagick & libmpv optional banners visible
+            # Status ready and ImageMagick, libmpv, MuPDF & PDFium optional banners visible
             assert str(viewer_exe) in widget.status_badge.text()
             assert not widget.magick_banner.isHidden()
             assert not widget.mpv_banner.isHidden()
+            assert not widget.mupdf_banner.isHidden()
+            assert not widget.pdfium_banner.isHidden()
 
             # Verify all 11 locales render cleanly and Arabic enforces RTL
             for loc in ALL_11_LOCALES:
@@ -521,6 +612,8 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert widget.launch_btn.text().strip()
                 assert widget.open_files_btn.text().strip()
                 assert widget.mpv_install_btn.text().strip()
+                assert widget.mupdf_install_btn.text().strip()
+                assert widget.pdfium_install_btn.text().strip()
                 assert widget.engines_status_label.text().strip()
                 if loc == "ar":
                     assert widget.layoutDirection() == Qt.LayoutDirection.RightToLeft
@@ -546,24 +639,52 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 and widget.mpv_banner.isHidden(),
                 timeout_s=6.0,
             )
+
+            # Trigger 1-click non-blocking optional Document Engine (MuPDF) Layer B install
+            widget.mupdf_install_btn.click()
+            assert _wait_until(
+                qt_app,
+                lambda: dep_mgr.is_installed("mupdf", ">=1.24.0")
+                and widget.mupdf_banner.isHidden(),
+                timeout_s=6.0,
+            )
+
+            # Trigger 1-click non-blocking optional PDF Fast Engine (PDFium) Layer B install
+            widget.pdfium_install_btn.click()
+            assert _wait_until(
+                qt_app,
+                lambda: dep_mgr.is_installed("pdfium", ">=1.0.0")
+                and widget.pdfium_banner.isHidden(),
+                timeout_s=6.0,
+            )
             rec = host.get_record("ameba.file_viewer")
             assert rec is not None
             assert "imagemagick" in rec.active_optional_deps
             assert "libmpv" in rec.active_optional_deps
+            assert "mupdf" in rec.active_optional_deps
+            assert "pdfium" in rec.active_optional_deps
 
-            # Launching after libmpv install forwards --mpv-path on CLI and mpv_path in IPC
+            # Launching after installs forwards --mpv-path/--mutool-path/--pdfium-path on CLI & IPC
             inst = host.get_active_instance("ameba.file_viewer")
             assert inst is not None
             sample_vid = tmp_path / "demo.mkv"
             sample_vid.write_bytes(b"mkv")
             expected_mpv = dep_mgr.get_binary("libmpv", "libmpv")
+            expected_mutool = dep_mgr.get_binary("mupdf", "mutool")
+            expected_pdfium = dep_mgr.get_binary("pdfium")
             assert expected_mpv is not None
+            assert expected_mutool is not None
+            assert expected_pdfium is not None
             with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
                     patch.object(sys.modules[inst.__class__.__module__], "send_named_pipe_message", return_value=False):
                 assert inst.open_path(sample_vid) is True
                 argv = mock_popen.call_args.args[0]
                 assert "--mpv-path" in argv
                 assert argv[argv.index("--mpv-path") + 1] == str(expected_mpv)
+                assert "--mutool-path" in argv
+                assert argv[argv.index("--mutool-path") + 1] == str(expected_mutool)
+                assert "--pdfium-path" in argv
+                assert argv[argv.index("--pdfium-path") + 1] == str(expected_pdfium)
                 assert argv[-1] == str(sample_vid)
 
             captured_ipc: list[dict] = []
@@ -576,6 +697,8 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert inst.open_path(sample_vid) is True
                 mock_popen.assert_not_called()
                 assert captured_ipc[0]["mpv_path"] == str(expected_mpv)
+                assert captured_ipc[0]["mutool_path"] == str(expected_mutool)
+                assert captured_ipc[0]["pdfium_path"] == str(expected_pdfium)
                 assert captured_ipc[0]["paths"] == [str(sample_vid)]
 
             widget.shutdown()
@@ -709,8 +832,12 @@ def test_ecosystem_integration_and_hot_toggle_graceful_degradation(
             conv.open_in_viewer_btn.click()
             imgs.open_in_viewer_btn.click()
             qt_app.processEvents()
-            assert mock_popen.call_count == 3
-            launched_targets = [call.args[0][-1] for call in mock_popen.call_args_list]
+            viewer_calls = [
+                call for call in mock_popen.call_args_list
+                if call.args and call.args[0] and str(call.args[0][0]) == str(viewer_exe)
+            ]
+            assert len(viewer_calls) == 3
+            launched_targets = [call.args[0][-1] for call in viewer_calls]
             assert launched_targets == [str(dl_out), str(conv_out), str(img_out)]
 
         # Hot-toggle OFF ameba.file_viewer -> ALL 3 degrade cleanly with ZERO errors!
@@ -1117,7 +1244,11 @@ def test_audio_file_handoff_converter_and_downloader_and_hot_toggle(
             conv_menu_flac._queue_actions["open_in_viewer"].trigger()
             conv_menu_wav._queue_actions["open_in_viewer"].trigger()
             qt_app.processEvents()
-            assert [call.args[0][-1] for call in mock_popen.call_args_list] == [
+            viewer_calls = [
+                call for call in mock_popen.call_args_list
+                if call.args and call.args[0] and str(call.args[0][0]) == str(viewer_exe)
+            ]
+            assert [call.args[0][-1] for call in viewer_calls] == [
                 str(audio_files["mp3"]),
                 str(audio_files["m4a"]),
                 str(audio_files["flac"]),
@@ -1141,3 +1272,472 @@ def test_audio_file_handoff_converter_and_downloader_and_hot_toggle(
         assert "open_in_viewer" in conv._build_queue_context_menu(0)._queue_actions
     finally:
         _cleanup_window(win, qt_app)
+
+
+# ---------------------------------------------------------------------------
+# 9. Document Container Bridge: resolve_mutool_binary, --mutool-path & Doc Handoff
+# ---------------------------------------------------------------------------
+
+
+def test_mutool_binary_lookup_depth3_and_cli_ipc_forwarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_viewer_main_module()
+
+    repo = tmp_path / "repo"
+    repo_mutool = repo / "mupdf" / "mutool.exe"
+    deps_base = tmp_path / "deps_root"
+    nested_depth3 = deps_base / "mupdf" / "1.28.5" / "mupdf-1.28.5-windows" / "bin" / "mutool.exe"
+    nested_depth2 = deps_base / "mupdf" / "1.28.5" / "mupdf-1.28.5-windows" / "mutool.exe"
+    frozen_dir = tmp_path / "frozen_app"
+    frozen_mutool = frozen_dir / "mupdf" / "mutool.exe"
+    dep_mutool = tmp_path / "dep_mupdf" / "mutool.exe"
+    path_mutool = tmp_path / "path_bin" / "mutool.exe"
+
+    for p in (repo_mutool, nested_depth3, nested_depth2, frozen_mutool, dep_mutool, path_mutool):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+
+    fake_ctx_with_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: dep_mutool if dep_id == "mupdf" else None
+        )
+    )
+    fake_ctx_no_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(get_binary=lambda *_a, **_kw: None)
+    )
+
+    # 1. Layer B DependencyManager.get_binary wins
+    with patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_with_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == dep_mutool
+        )
+
+    # 2. Recursive depth-3 search inside <deps_base>/mupdf/ finds nested mutool.exe
+    with patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth2
+        )
+    nested_depth2.unlink()
+    with patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth3
+        )
+    nested_depth3.unlink()
+
+    # 3. Frozen <app_dir>/mupdf/mutool.exe beats repo & PATH
+    with patch.object(sys, "frozen", True, create=True), \
+            patch.object(sys, "executable", str(frozen_dir / "GGU_VDOD.exe")), \
+            patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == frozen_mutool
+        )
+
+    # 4. Repo <repo_root>/mupdf/mutool.exe beats PATH
+    with patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == repo_mutool
+        )
+
+    # 5. PATH fallback when neither Layer B nor bundled exists
+    repo_mutool.unlink()
+    with patch("shutil.which", return_value=str(path_mutool)):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == path_mutool
+        )
+
+    # 6. Returns None when completely unavailable
+    with patch("shutil.which", return_value=None):
+        assert (
+            mod.resolve_mutool_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            is None
+        )
+
+    # 7. Plugin.open_path forwards --mutool-path on CLI and mutool_path in Named Pipe IPC
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    mupdf_zip, mupdf_sha = _make_dep_zip({"mupdf-1.28.5-windows/mutool.exe": b"fake-mutool"})
+    mupdf_spec = DepSpec(
+        id="mupdf",
+        name="MuPDF",
+        version="1.28.5",
+        update_policy="pinned",
+        url="https://mock.local/deps/mupdf.zip",
+        sha256=mupdf_sha,
+        size_bytes=len(mupdf_zip),
+        extract="zip",
+        binaries={
+            "mupdf": "mupdf-1.28.5-windows/mutool.exe",
+            "mutool": "mupdf-1.28.5-windows/mutool.exe",
+        },
+    )
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps",
+        catalog=DepCatalog.from_specs([mupdf_spec]),
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, content=mupdf_zip, headers={"Content-Length": str(len(mupdf_zip))}
+            )
+        ),
+    )
+    dep_mgr.acquire("ameba.file_viewer", {"mupdf": ">=1.24.0"})
+    expected_mutool = dep_mgr.get_binary("mupdf", "mutool")
+    assert expected_mutool is not None
+
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    try:
+        inst = host.get_active_instance("ameba.file_viewer")
+        assert inst is not None
+        sample_pdf = tmp_path / "report.pdf"
+        sample_pdf.write_bytes(b"%PDF-1.7\n")
+
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(
+                    sys.modules[inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    return_value=False,
+                ):
+            assert inst.open_path(sample_pdf) is True
+            argv = mock_popen.call_args.args[0]
+            assert "--mutool-path" in argv
+            assert argv[argv.index("--mutool-path") + 1] == str(expected_mutool)
+            assert argv[-1] == str(sample_pdf)
+
+        captured_ipc: list[dict] = []
+        with patch("subprocess.Popen") as mock_popen, \
+                patch.object(
+                    sys.modules[inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                ):
+            assert inst.open_path(sample_pdf) is True
+            mock_popen.assert_not_called()
+            assert captured_ipc[0]["mutool_path"] == str(expected_mutool)
+            assert captured_ipc[0]["paths"] == [str(sample_pdf)]
+    finally:
+        host.close()
+        dep_mgr.close()
+
+
+def test_document_file_handoff_converter_and_downloader_and_hot_toggle(
+    qt_app: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    doc_files = {
+        "pdf": tmp_path / "manual.pdf",
+        "epub": tmp_path / "novel.epub",
+        "cbz": tmp_path / "comic.cbz",
+        "docx": tmp_path / "spec.docx",
+        "pptx": tmp_path / "deck.pptx",
+    }
+    for fpath in doc_files.values():
+        fpath.write_bytes(b"doc-stub")
+
+    win = QtMainWindow(
+        settings={"last_update_check": int(time.time())},
+        persist_settings=False,
+        deps_base_dir=tmp_path / "deps",
+        plugins_base_dir=tmp_path / "plugins_root",
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    win.show()
+    qt_app.processEvents()
+    try:
+        # 1. Downloader completed document rows (.pdf, .epub)
+        win._queue_reset([
+            ("Manual", "https://example.com/manual.pdf", "doc-1"),
+            ("Novel", "https://example.com/novel.epub", "doc-2"),
+        ])
+        for row_idx, (url, fpath) in enumerate((
+            ("https://example.com/manual.pdf", doc_files["pdf"]),
+            ("https://example.com/novel.epub", doc_files["epub"]),
+        )):
+            win._queue_set_status_by_row(row_idx, "Completed", "completed")
+            win._on_item_finished(
+                url,
+                True,
+                "document",
+                {"title": fpath.stem, "output_dir": str(tmp_path), "final_file": str(fpath)},
+            )
+
+        dl_menu_pdf = win._build_queue_context_menu(0)
+        dl_menu_epub = win._build_queue_context_menu(1)
+        assert dl_menu_pdf._queue_actions["open_in_viewer"].isEnabled() is True
+        assert dl_menu_epub._queue_actions["open_in_viewer"].isEnabled() is True
+
+        # 2. Converter completed document rows (.cbz, .docx, .pptx)
+        conv: ConverterWorkspaceWidget = win.converter_widget
+        for jid, src, dst, src_ext, dst_ext in (
+            ("dc-1", doc_files["pdf"], doc_files["cbz"], "PDF", "CBZ"),
+            ("dc-2", doc_files["pdf"], doc_files["docx"], "PDF", "DOCX"),
+            ("dc-3", doc_files["docx"], doc_files["pptx"], "DOCX", "PPTX"),
+        ):
+            job = ConversionJob(
+                job_id=jid,
+                src_path=src,
+                dst_path=dst,
+                src_ext=src_ext,
+                dst_ext=dst_ext,
+                status="completed",
+            )
+            conv._jobs_by_id[jid] = job
+            conv._append_job_row(job)
+            conv._on_job_finished(jid, True, "", "completed")
+        qt_app.processEvents()
+
+        assert not conv.open_in_viewer_btn.isHidden()
+        assert conv.open_in_viewer_btn.isEnabled() is True
+        conv_menu_cbz = conv._build_queue_context_menu(0)
+        conv_menu_docx = conv._build_queue_context_menu(1)
+        conv_menu_pptx = conv._build_queue_context_menu(2)
+        assert conv_menu_cbz._queue_actions["open_in_viewer"].isEnabled() is True
+        assert conv_menu_docx._queue_actions["open_in_viewer"].isEnabled() is True
+        assert conv_menu_pptx._queue_actions["open_in_viewer"].isEnabled() is True
+
+        fv_inst = win.plugin_host.get_active_instance("ameba.file_viewer")
+        assert fv_inst is not None
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(
+                    sys.modules[fv_inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    return_value=False,
+                ):
+            dl_menu_pdf._queue_actions["open_in_viewer"].trigger()
+            dl_menu_epub._queue_actions["open_in_viewer"].trigger()
+            conv_menu_cbz._queue_actions["open_in_viewer"].trigger()
+            conv_menu_docx._queue_actions["open_in_viewer"].trigger()
+            conv_menu_pptx._queue_actions["open_in_viewer"].trigger()
+            qt_app.processEvents()
+            viewer_calls = [
+                call for call in mock_popen.call_args_list
+                if call.args and call.args[0] and str(call.args[0][0]) == str(viewer_exe)
+            ]
+            assert [call.args[0][-1] for call in viewer_calls] == [
+                str(doc_files["pdf"]),
+                str(doc_files["epub"]),
+                str(doc_files["cbz"]),
+                str(doc_files["docx"]),
+                str(doc_files["pptx"]),
+            ]
+
+        # 3. Hot-toggle OFF -> graceful degradation
+        win.plugin_host.deactivate("ameba.file_viewer")
+        qt_app.processEvents()
+        assert "open_in_viewer" not in win._build_queue_context_menu(0)._queue_actions
+        assert conv.open_in_viewer_btn.isHidden() is True
+        assert "open_in_viewer" not in conv._build_queue_context_menu(0)._queue_actions
+        assert win._open_queue_row_in_viewer(0) is False
+        assert conv._open_selected_job_in_viewer() is False
+
+        # 4. Hot-toggle ON -> restores cleanly
+        win.plugin_host.activate("ameba.file_viewer")
+        qt_app.processEvents()
+        assert "open_in_viewer" in win._build_queue_context_menu(0)._queue_actions
+        assert not conv.open_in_viewer_btn.isHidden()
+        assert "open_in_viewer" in conv._build_queue_context_menu(0)._queue_actions
+    finally:
+        _cleanup_window(win, qt_app)
+
+
+def test_pdfium_binary_lookup_depth3_and_cli_ipc_forwarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_viewer_main_module()
+
+    repo = tmp_path / "repo"
+    repo_pdfium = repo / "pdfium" / "bin" / "pdfium.dll"
+    deps_base = tmp_path / "deps_root"
+    nested_depth3 = deps_base / "pdfium" / "162.0.8244" / "win-x64" / "bin" / "pdfium.dll"
+    nested_depth2 = deps_base / "pdfium" / "162.0.8244" / "bin" / "pdfium.dll"
+    frozen_dir = tmp_path / "frozen_app"
+    frozen_pdfium = frozen_dir / "pdfium" / "bin" / "pdfium.dll"
+    dep_pdfium = tmp_path / "dep_pdfium" / "pdfium.dll"
+    path_pdfium = tmp_path / "path_bin" / "pdfium.dll"
+
+    for p in (repo_pdfium, nested_depth3, nested_depth2, frozen_pdfium, dep_pdfium, path_pdfium):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+
+    fake_ctx_with_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: dep_pdfium if dep_id == "pdfium" else None
+        )
+    )
+    fake_ctx_no_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(get_binary=lambda *_a, **_kw: None)
+    )
+
+    # 1. Layer B DependencyManager.get_binary wins
+    with patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_with_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == dep_pdfium
+        )
+
+    # 2. Recursive depth-3 search inside <deps_base>/pdfium/ finds nested pdfium.dll
+    with patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth2
+        )
+    nested_depth2.unlink()
+    with patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == nested_depth3
+        )
+    nested_depth3.unlink()
+
+    # 3. Frozen <app_dir>/pdfium/bin/pdfium.dll beats repo & PATH
+    with patch.object(sys, "frozen", True, create=True), \
+            patch.object(sys, "executable", str(frozen_dir / "GGU_VDOD.exe")), \
+            patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == frozen_pdfium
+        )
+
+    # 4. Repo <repo_root>/pdfium/bin/pdfium.dll beats PATH
+    with patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == repo_pdfium
+        )
+
+    # 5. PATH fallback when neither Layer B nor bundled exists
+    repo_pdfium.unlink()
+    with patch("shutil.which", return_value=str(path_pdfium)):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            == path_pdfium
+        )
+
+    # 6. Returns None when completely unavailable
+    with patch("shutil.which", return_value=None):
+        assert (
+            mod.resolve_pdfium_binary(
+                fake_ctx_no_dep, repo_root=repo, deps_base_dir=deps_base
+            )
+            is None
+        )
+
+    # 7. Plugin.open_path forwards --pdfium-path on CLI and pdfium_path in Named Pipe IPC
+    viewer_exe = tmp_path / "GGU_Viewer.exe"
+    viewer_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+
+    pdfium_zip, pdfium_sha = _make_dep_zip({"bin/pdfium.dll": b"fake-pdfium"})
+    pdfium_spec = DepSpec(
+        id="pdfium",
+        name="PDFium",
+        version="162.0.8244",
+        update_policy="rolling",
+        url="https://mock.local/deps/pdfium.zip",
+        sha256=pdfium_sha,
+        size_bytes=len(pdfium_zip),
+        extract="zip",
+        binaries={"pdfium": "bin/pdfium.dll"},
+    )
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps",
+        catalog=DepCatalog.from_specs([pdfium_spec]),
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, content=pdfium_zip, headers={"Content-Length": str(len(pdfium_zip))}
+            )
+        ),
+    )
+    dep_mgr.acquire("ameba.file_viewer", {"pdfium": ">=1.0.0"})
+    expected_pdfium = dep_mgr.get_binary("pdfium")
+    assert expected_pdfium is not None
+
+    plugins_root = tmp_path / "plugins_root"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    try:
+        inst = host.get_active_instance("ameba.file_viewer")
+        assert inst is not None
+        sample_pdf = tmp_path / "fast.pdf"
+        sample_pdf.write_bytes(b"%PDF-1.7\n")
+
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(
+                    sys.modules[inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    return_value=False,
+                ):
+            assert inst.open_path(sample_pdf) is True
+            argv = mock_popen.call_args.args[0]
+            assert "--pdfium-path" in argv
+            assert argv[argv.index("--pdfium-path") + 1] == str(expected_pdfium)
+            assert argv[-1] == str(sample_pdf)
+
+        captured_ipc: list[dict] = []
+        with patch("subprocess.Popen") as mock_popen, \
+                patch.object(
+                    sys.modules[inst.__class__.__module__],
+                    "send_named_pipe_message",
+                    side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                ):
+            assert inst.open_path(sample_pdf) is True
+            mock_popen.assert_not_called()
+            assert captured_ipc[0]["pdfium_path"] == str(expected_pdfium)
+            assert captured_ipc[0]["paths"] == [str(sample_pdf)]
+    finally:
+        host.close()
+        dep_mgr.close()

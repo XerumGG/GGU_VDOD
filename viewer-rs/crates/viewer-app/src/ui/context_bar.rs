@@ -1,9 +1,10 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, pick_list, row, slider, text, Space};
+use iced::widget::{button, column, container, pick_list, row, slider, text, text_input, Space};
 use iced::{Background, Border, Element, Length, Padding, Shadow};
 use viewer_core::{
     AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode, CropRect,
-    DecodedImage, DeinterlaceMode, PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
+    DecodedImage, DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState,
+    DocumentZoomMode, PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
@@ -11,6 +12,7 @@ use crate::icons;
 use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
 use crate::state::TabEntry;
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::document_view::doc_page_input_id;
 use crate::ui::native_menu::VideoMenuKind;
 
 pub const CONTEXT_BAR_HEIGHT: f32 = 36.0;
@@ -444,6 +446,27 @@ pub fn view_libmpv_banner<'a>(theme: ViewerTheme, i18n: &'a I18n) -> Element<'a,
     )
 }
 
+/// Optional Layer B Document engine banner (`mupdf` | `djvulibre` | `ghostscript`) with Retry + Dismiss.
+pub fn view_doc_backend_banner<'a>(
+    backend: &str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let (title, body) = match backend {
+        "djvulibre" => (i18n.t("djvu_banner_title"), i18n.t("djvu_banner_body")),
+        "ghostscript" => (i18n.t("gs_banner_title"), i18n.t("gs_banner_body")),
+        _ => (i18n.t("mupdf_banner_title"), i18n.t("mupdf_banner_body")),
+    };
+    view_optional_engine_banner(
+        title,
+        body,
+        Message::RetryActiveTabDocBackend,
+        Message::DismissDocBanner,
+        theme,
+        i18n,
+    )
+}
+
 fn view_optional_engine_banner<'a>(
     title: &'a str,
     body: &'a str,
@@ -848,6 +871,266 @@ pub fn view_audio_context_bar<'a>(
             Space::with_width(Length::Fill).into(),
             right_group.into(),
         ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Morphing 36px Document Context Bar (Paginated PDF/EPUB/CBZ/XPS/DjVu/PS vs Structured Office).
+#[allow(clippy::too_many_arguments)]
+pub fn view_document_context_bar<'a>(
+    dstate: &'a DocumentTabState,
+    effective_zoom: f32,
+    page_input: &'a str,
+    inspector_open: bool,
+    ameba_ipc_active: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let is_office = dstate.format.is_office();
+
+    let reading_theme_group = row![
+        pill_btn(
+            None,
+            i18n.t("doc_theme_original"),
+            dstate.reading_theme == DocumentReadingTheme::Original,
+            theme,
+            Message::DocSetReadingTheme(DocumentReadingTheme::Original),
+        ),
+        pill_btn(
+            None,
+            i18n.t("doc_theme_dark"),
+            dstate.reading_theme == DocumentReadingTheme::Dark,
+            theme,
+            Message::DocSetReadingTheme(DocumentReadingTheme::Dark),
+        ),
+        pill_btn(
+            Some(icons::SEPIA),
+            i18n.t("doc_theme_sepia"),
+            dstate.reading_theme == DocumentReadingTheme::Sepia,
+            theme,
+            Message::DocSetReadingTheme(DocumentReadingTheme::Sepia),
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let mut right_items: Vec<Element<'a, Message>> = vec![
+        icon_only_btn(icons::SEARCH, false, theme, Message::DocFocusSearch),
+        pill_btn(
+            Some(icons::COPY_TEXT),
+            i18n.t("doc_copy_text"),
+            false,
+            theme,
+            Message::DocCopyPageText,
+        ),
+    ];
+    if ameba_ipc_active {
+        right_items.push(pill_btn(
+            Some(icons::CONVERTER),
+            i18n.t("open_in_converter"),
+            false,
+            theme,
+            Message::OpenInConverter,
+        ));
+    }
+    right_items.push(pill_btn(
+        Some(icons::INSPECTOR),
+        i18n.t("inspector"),
+        inspector_open,
+        theme,
+        Message::ToggleInspector,
+    ));
+    right_items.push(icon_only_btn(
+        icons::FULLSCREEN,
+        false,
+        theme,
+        Message::ToggleFullscreenCanvas,
+    ));
+    let right_group = row(right_items).spacing(3).align_y(Vertical::Center);
+
+    let bar_items: Vec<Element<'a, Message>> = if is_office {
+        let font_pct = format!("{}%", (dstate.font_scale * 100.0).round() as u32);
+        let font_group = row![
+            ui_text(i18n.t("doc_font_scale"))
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_muted),
+            pill_btn(None, "-", false, theme, Message::DocFontScaleStep(-0.1)),
+            container(
+                ui_text(font_pct)
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_primary),
+            )
+            .padding([0, 4]),
+            pill_btn(None, "+", false, theme, Message::DocFontScaleStep(0.1)),
+        ]
+        .spacing(3)
+        .align_y(Vertical::Center);
+
+        if i18n.is_rtl() {
+            vec![
+                right_group.into(),
+                Space::with_width(Length::Fill).into(),
+                reading_theme_group.into(),
+                v_sep(theme),
+                font_group.into(),
+            ]
+        } else {
+            vec![
+                font_group.into(),
+                v_sep(theme),
+                reading_theme_group.into(),
+                Space::with_width(Length::Fill).into(),
+                right_group.into(),
+            ]
+        }
+    } else {
+        // Paginated Document Controls
+        let total_pages = dstate.page_count.max(1);
+        let page_jumper = row![
+            icon_only_btn(icons::STEP_PREV, false, theme, Message::DocStepPage(-1)),
+            text_input("1", page_input)
+                .id(doc_page_input_id())
+                .on_input(Message::DocPageInputChanged)
+                .on_submit(Message::DocPageInputSubmit)
+                .width(Length::Fixed(44.0))
+                .padding([3, 6])
+                .size(11)
+                .style(move |_t, status| theme.text_input_style(status)),
+            ui_text(format!("/ {total_pages}"))
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_muted),
+            icon_only_btn(icons::STEP_NEXT, false, theme, Message::DocStepPage(1)),
+        ]
+        .spacing(3)
+        .align_y(Vertical::Center);
+
+        let zoom_pct = format!("{}%", (effective_zoom * 100.0).round() as u32);
+        let zoom_group = row![
+            pill_btn(
+                None,
+                i18n.t("doc_fit_width"),
+                dstate.zoom_mode == DocumentZoomMode::FitWidth,
+                theme,
+                Message::DocSetZoomMode(DocumentZoomMode::FitWidth),
+            ),
+            pill_btn(
+                None,
+                i18n.t("doc_fit_page"),
+                dstate.zoom_mode == DocumentZoomMode::FitPage,
+                theme,
+                Message::DocSetZoomMode(DocumentZoomMode::FitPage),
+            ),
+            pill_btn(
+                None,
+                i18n.t("zoom_100"),
+                dstate.zoom_mode == DocumentZoomMode::Actual,
+                theme,
+                Message::DocSetZoomMode(DocumentZoomMode::Actual),
+            ),
+            pill_btn(None, "-", false, theme, Message::DocZoomStep(-0.15)),
+            container(
+                ui_text(zoom_pct)
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted),
+            )
+            .padding([0, 3]),
+            pill_btn(None, "+", false, theme, Message::DocZoomStep(0.15)),
+        ]
+        .spacing(2)
+        .align_y(Vertical::Center);
+
+        let mut layout_items: Vec<Element<'a, Message>> = vec![
+            icon_only_btn(
+                icons::CONTINUOUS,
+                dstate.layout_mode == DocumentLayoutMode::Continuous,
+                theme,
+                Message::DocSetLayoutMode(DocumentLayoutMode::Continuous),
+            ),
+            icon_only_btn(
+                icons::SINGLE_PAGE,
+                dstate.layout_mode == DocumentLayoutMode::Single,
+                theme,
+                Message::DocSetLayoutMode(DocumentLayoutMode::Single),
+            ),
+            icon_only_btn(
+                icons::SPREAD,
+                dstate.layout_mode == DocumentLayoutMode::Spread,
+                theme,
+                Message::DocSetLayoutMode(DocumentLayoutMode::Spread),
+            ),
+        ];
+        if dstate.layout_mode == DocumentLayoutMode::Spread {
+            layout_items.push(pill_btn(
+                None,
+                i18n.t("doc_cover_offset"),
+                dstate.cover_page_offset,
+                theme,
+                Message::DocToggleCoverOffset,
+            ));
+        }
+        layout_items.push(pill_btn(
+            None,
+            i18n.t("doc_rtl_reading"),
+            dstate.rtl_reading,
+            theme,
+            Message::DocToggleRtlReading,
+        ));
+        layout_items.push(icon_only_btn(
+            icons::ROTATE_RIGHT,
+            dstate.rotation_deg != 0,
+            theme,
+            Message::DocRotateCw,
+        ));
+        let layout_group = row(layout_items).spacing(2).align_y(Vertical::Center);
+
+        if i18n.is_rtl() {
+            vec![
+                right_group.into(),
+                Space::with_width(Length::Fill).into(),
+                reading_theme_group.into(),
+                v_sep(theme),
+                layout_group.into(),
+                v_sep(theme),
+                zoom_group.into(),
+                v_sep(theme),
+                page_jumper.into(),
+            ]
+        } else {
+            vec![
+                page_jumper.into(),
+                v_sep(theme),
+                zoom_group.into(),
+                v_sep(theme),
+                layout_group.into(),
+                v_sep(theme),
+                reading_theme_group.into(),
+                Space::with_width(Length::Fill).into(),
+                right_group.into(),
+            ]
+        }
     };
 
     container(

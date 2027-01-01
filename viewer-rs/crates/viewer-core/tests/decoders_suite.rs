@@ -1367,18 +1367,17 @@ fn test_expanded_image_formats_sniffing_and_exclusions() {
         );
     }
 
-    // 3. Universal sweep: ALL 28 excluded extensions MUST NOT classify as Image, Video, or Audio
-    assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 28);
+    // 3. Universal sweep: ALL 25 excluded extensions MUST NOT classify as Image, Video, Audio, or Document
+    //    (xps/ps/eps graduated to ContainerKind::Document in Phase 4).
+    assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 25);
     for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
         let fname = format!("blocked.{ext}");
         let payload: &[u8] = match ext {
-            "eps" | "ps" => b"%!PS-Adobe-3.0 EPSF-3.0\n",
             "pfa" => b"%!PS-AdobeFont-1.0\n",
             "lrc" => b"[00:01.00]lyric",
             "srt" => b"1\n00:00:01,000 --> 00:00:02,000\nhi\n",
             "ass" => b"[Script Info]\n",
             "mid" | "midi" => b"MThd\x00\x00\x00\x06",
-            "xps" => b"PK\x03\x04",
             _ => b"not a media file\x00\x00",
         };
         let res = sniff_bytes(payload, Some(Path::new(&fname)));
@@ -1394,6 +1393,10 @@ fn test_expanded_image_formats_sniffing_and_exclusions() {
         assert_eq!(
             res.audio_format, None,
             "excluded .{ext} leaked as Audio: {res:?}"
+        );
+        assert_eq!(
+            res.document_format, None,
+            "excluded .{ext} leaked as Document: {res:?}"
         );
     }
 

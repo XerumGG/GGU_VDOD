@@ -5,12 +5,13 @@ use std::sync::{mpsc, Arc};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::AudioTabState;
 use crate::buffer::DecodedImage;
 use crate::decoders::{decode_file, DecodeOptions};
+use crate::document::DocumentTabState;
 use crate::error::ViewerError;
-use crate::audio::AudioTabState;
 use crate::ops::TransformState;
-use crate::sniff::{AudioFormat, ContainerKind, ImageFormat, VideoFormat};
+use crate::sniff::{AudioFormat, ContainerKind, DocumentFormat, ImageFormat, VideoFormat};
 use crate::video::VideoTabState;
 
 /// Default decoded-image LRU memory budget: 512 MiB.
@@ -64,6 +65,7 @@ pub struct TabMeta {
     pub format: ImageFormat,
     pub video_format: Option<VideoFormat>,
     pub audio_format: Option<AudioFormat>,
+    pub document_format: Option<DocumentFormat>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub channel: ChannelMode,
@@ -80,6 +82,8 @@ pub struct TabMeta {
     pub video: Option<Box<VideoTabState>>,
     /// Boxed audio state (only allocated for Audio tabs — 8 bytes inline on `TabMeta`).
     pub audio: Option<Box<AudioTabState>>,
+    /// Boxed document state (only allocated for Document tabs — 8 bytes inline on `TabMeta`).
+    pub document: Option<Box<DocumentTabState>>,
 }
 
 impl TabMeta {
@@ -97,6 +101,7 @@ impl TabMeta {
             format,
             video_format: None,
             audio_format: None,
+            document_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -111,6 +116,7 @@ impl TabMeta {
             transform: TransformState::default(),
             video: None,
             audio: None,
+            document: None,
         }
     }
 
@@ -128,6 +134,7 @@ impl TabMeta {
             format: ImageFormat::Unknown,
             video_format: Some(video_format),
             audio_format: None,
+            document_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -142,6 +149,7 @@ impl TabMeta {
             transform: TransformState::default(),
             video: Some(Box::new(VideoTabState::default())),
             audio: None,
+            document: None,
         }
     }
 
@@ -159,6 +167,7 @@ impl TabMeta {
             format: ImageFormat::Unknown,
             video_format: None,
             audio_format: Some(audio_format),
+            document_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -173,6 +182,40 @@ impl TabMeta {
             transform: TransformState::default(),
             video: None,
             audio: Some(Box::new(AudioTabState::default())),
+            document: None,
+        }
+    }
+
+    pub fn new_document(id: TabId, path: PathBuf, doc_format: DocumentFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Document,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: Some(doc_format),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidGray,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: Some(Box::new(DocumentTabState::new(doc_format))),
         }
     }
 
@@ -182,6 +225,10 @@ impl TabMeta {
 
     pub fn is_audio(&self) -> bool {
         self.container_kind == ContainerKind::Audio
+    }
+
+    pub fn is_document(&self) -> bool {
+        self.container_kind == ContainerKind::Document
     }
 
     pub fn video_state(&self) -> Option<&VideoTabState> {
@@ -200,6 +247,16 @@ impl TabMeta {
     pub fn audio_state_mut(&mut self) -> &mut AudioTabState {
         self.audio
             .get_or_insert_with(|| Box::new(AudioTabState::default()))
+    }
+
+    pub fn document_state(&self) -> Option<&DocumentTabState> {
+        self.document.as_deref()
+    }
+
+    pub fn document_state_mut(&mut self) -> &mut DocumentTabState {
+        let fmt = self.document_format.unwrap_or(DocumentFormat::Pdf);
+        self.document
+            .get_or_insert_with(|| Box::new(DocumentTabState::new(fmt)))
     }
 }
 
