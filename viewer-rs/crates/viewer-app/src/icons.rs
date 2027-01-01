@@ -68,6 +68,14 @@ pub const TREE: &[u8] = include_bytes!("../assets/icons/tree.svg");
 pub const DATABASE: &[u8] = include_bytes!("../assets/icons/database.svg");
 pub const MARKDOWN: &[u8] = include_bytes!("../assets/icons/markdown.svg");
 pub const WRAP: &[u8] = include_bytes!("../assets/icons/wrap.svg");
+pub const CUBE: &[u8] = include_bytes!("../assets/icons/cube.svg");
+pub const WIREFRAME: &[u8] = include_bytes!("../assets/icons/wireframe.svg");
+pub const GRID: &[u8] = include_bytes!("../assets/icons/grid.svg");
+pub const BBOX: &[u8] = include_bytes!("../assets/icons/bbox.svg");
+pub const BONE: &[u8] = include_bytes!("../assets/icons/bone.svg");
+pub const TURNTABLE: &[u8] = include_bytes!("../assets/icons/turntable.svg");
+pub const SNAPSHOT: &[u8] = include_bytes!("../assets/icons/snapshot.svg");
+pub const AXIS: &[u8] = include_bytes!("../assets/icons/axis.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

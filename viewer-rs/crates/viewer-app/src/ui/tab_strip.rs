@@ -14,7 +14,8 @@ use crate::message::Message;
 use crate::state::{
     compute_tab_strip_available_width, compute_visible_tab_window, data_code_icon_bytes,
     fuzzy_match_tab, guess_audio_format_from_extension, guess_data_code_format_from_extension,
-    guess_document_format_from_extension, guess_video_format_from_extension, TabEntry,
+    guess_document_format_from_extension, guess_model3d_format_from_extension,
+    guess_video_format_from_extension, TabEntry,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 
@@ -282,6 +283,8 @@ fn build_single_tab<'a>(
 
     let tab_icon = if entry.is_new_tab {
         icons::icon(icons::PLUS, 12.0, icon_color)
+    } else if entry.is_model3d() {
+        icons::icon(icons::CUBE, 12.0, icon_color)
     } else if entry.is_data_code() {
         let fmt = entry
             .meta
@@ -764,7 +767,9 @@ pub fn view_new_tab<'a>(
             let path_display = p.to_string_lossy().into_owned();
             let path_clone = p.clone();
 
-            let recent_icon = if guess_document_format_from_extension(p).is_some() {
+            let recent_icon = if guess_model3d_format_from_extension(p).is_some() {
+                icons::CUBE
+            } else if guess_document_format_from_extension(p).is_some() {
                 icons::DOCUMENT
             } else if guess_audio_format_from_extension(p).is_some() {
                 icons::MUSIC

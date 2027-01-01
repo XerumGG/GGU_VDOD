@@ -13,6 +13,7 @@ pub mod decoders;
 pub mod document;
 pub mod error;
 pub mod inspect;
+pub mod model3d;
 pub mod ops;
 pub mod sniff;
 pub mod video;
@@ -67,14 +68,22 @@ pub use inspect::{
     compute_histogram, compute_sha256, extract_metadata, extract_palette, parse_png_text_chunks,
     Histogram, ImageMetadata, PaletteSwatch,
 };
+pub use model3d::{
+    apply_morph_targets, compute_missing_normals_and_tangents, evaluate_pose, load_model3d_file,
+    AlphaMode, AnimationChannel, AnimationChannelTarget, AnimationClip, AnimationInterpolation,
+    EvaluatedPose, MeshPrimitive, Model3DDrawerTab, Model3DEvent, Model3DScheduler,
+    Model3DTabState, MorphTarget, PbrMaterial, PrimitiveTopologyMode, Scene3D, SceneBounds,
+    SceneNode, SceneStats, SceneTexture, ShadingMode, SkinData, UpAxis, Vertex3D, MAX_JOINTS,
+    MAX_MODEL3D_FILE_BYTES, MAX_TEXTURE_DIM,
+};
 pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
 pub use sniff::{
     is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, CodeLang, ContainerKind,
-    DataCodeFormat, DocumentFormat, ImageFormat, SniffResult, VideoFormat, ALL_AUDIO_EXTENSIONS,
-    ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
-    EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
+    DataCodeFormat, DocumentFormat, ImageFormat, Model3DFormat, SniffResult, VideoFormat,
+    ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
+    ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS, EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
 };
 pub use video::{
     build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,

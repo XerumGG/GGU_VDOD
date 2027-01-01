@@ -5,7 +5,8 @@ use iced::window;
 use viewer_core::{
     AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DataCodeDrawerTab,
     DataCodeViewMode, DeinterlaceMode, DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme,
-    DocumentZoomMode, PixelSample, TabId, TonemapMode, VideoAspectMode,
+    DocumentZoomMode, Model3DDrawerTab, PixelSample, ShadingMode, TabId, TonemapMode,
+    VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
@@ -326,6 +327,50 @@ pub enum Message {
     },
     DataCodeSqlitePage(isize),
 
+    // 3D Model viewport, shading, overlay, animation & snapshot controls
+    Model3DSetShadingMode(ShadingMode),
+    Model3DOpenChannelsMenu,
+    Model3DToggleWireframe,
+    Model3DToggleGrid,
+    Model3DToggleBbox,
+    Model3DToggleSkeleton,
+    Model3DToggleOrtho,
+    Model3DToggleUpAxis,
+    Model3DToggleTurntable,
+    Model3DResetCamera,
+    Model3DSetPresetView(Model3DCameraPreset),
+    Model3DCameraOrbit {
+        dyaw: f32,
+        dpitch: f32,
+    },
+    Model3DCameraPan {
+        dx: f32,
+        dy: f32,
+    },
+    Model3DCameraDolly(f32),
+    Model3DToggleAnimPlay,
+    Model3DStepAnim(f32),
+    Model3DSeekAnim(f32),
+    Model3DSelectClip(Option<usize>),
+    Model3DOpenClipMenu,
+    Model3DToggleAnimLoop,
+    Model3DCycleAnimSpeed,
+    Model3DTogglePrimitiveVisible(usize),
+    Model3DSetMorphWeight {
+        primitive_index: usize,
+        morph_index: usize,
+        weight: f32,
+    },
+    Model3DSceneSearchChanged(String),
+    Model3DSelectDrawerTab(Model3DDrawerTab),
+    Model3DRequestSnapshot,
+    Model3DSnapshotReady {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    Model3DAnimFrame(std::time::Instant),
+
     // Global Ctrl+F search across all 5 containers
     GlobalFind,
 
@@ -343,4 +388,12 @@ pub enum Message {
     KeyPressed(keyboard::Key, keyboard::Modifiers),
     KeyReleased(keyboard::Key, keyboard::Modifiers),
     WindowIdResolved(Option<window::Id>),
+}
+
+/// Camera viewpoint preset for 3D Model inspection (`1` Front, `3` Right, `7` Top).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model3DCameraPreset {
+    Front,
+    Right,
+    Top,
 }

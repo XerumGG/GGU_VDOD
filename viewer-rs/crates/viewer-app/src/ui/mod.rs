@@ -5,6 +5,8 @@ pub mod data_code_view;
 pub mod document_view;
 pub mod gpu_canvas;
 pub mod inspector;
+pub mod model3d_gpu;
+pub mod model3d_view;
 pub mod native_menu;
 pub mod tab_strip;
 pub mod video_host;

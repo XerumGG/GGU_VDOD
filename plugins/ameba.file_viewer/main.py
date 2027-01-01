@@ -1167,7 +1167,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.subtitle_label.setText(
                 self._t(
                     "description",
-                    "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, and code viewer powered by GGU Viewer.",
+                    "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, code, and 3D model viewer powered by GGU Viewer.",
                 )
             )
             self.launch_btn.setText(self._t("btn_launch", "Launch GGU Viewer"))

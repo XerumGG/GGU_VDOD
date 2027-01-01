@@ -5,7 +5,8 @@ use viewer_core::{
     AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode, CropRect,
     DataCodeFormat, DataCodeLoadResult, DataCodeTabState, DataCodeViewMode, DecodedImage,
     DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState, DocumentZoomMode,
-    PixelBuffer, TonemapMode, VideoAspectMode, VideoTabState,
+    Model3DTabState, PixelBuffer, Scene3D, ShadingMode, TonemapMode, UpAxis, VideoAspectMode,
+    VideoTabState,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
@@ -15,7 +16,7 @@ use crate::state::TabEntry;
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::data_code_view::{data_code_goto_line_input_id, resolve_active_sheet};
 use crate::ui::document_view::doc_page_input_id;
-use crate::ui::native_menu::VideoMenuKind;
+use crate::ui::native_menu::{VideoMenuKind, MODEL3D_CHANNEL_MODES};
 
 pub const CONTEXT_BAR_HEIGHT: f32 = 36.0;
 
@@ -1133,6 +1134,202 @@ pub fn view_document_context_bar<'a>(
                 right_group.into(),
             ]
         }
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Morphing 36px Context Bar for 3D Model tabs.
+#[allow(clippy::too_many_arguments)]
+pub fn view_model3d_context_bar<'a>(
+    mstate: &'a Model3DTabState,
+    scene: Option<&'a Scene3D>,
+    inspector_open: bool,
+    ameba_ipc_active: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let is_channel_mode = MODEL3D_CHANNEL_MODES.contains(&mstate.shading_mode);
+    let is_rigged = scene.is_some_and(|s| !s.skins.is_empty());
+
+    let shading_group = row![
+        pill_btn(
+            None,
+            i18n.t("m3d_shade_pbr"),
+            mstate.shading_mode == ShadingMode::Pbr,
+            theme,
+            Message::Model3DSetShadingMode(ShadingMode::Pbr),
+        ),
+        pill_btn(
+            None,
+            i18n.t("m3d_shade_matcap"),
+            mstate.shading_mode == ShadingMode::MatCap,
+            theme,
+            Message::Model3DSetShadingMode(ShadingMode::MatCap),
+        ),
+        pill_btn(
+            None,
+            i18n.t("m3d_shade_normals"),
+            mstate.shading_mode == ShadingMode::Normals,
+            theme,
+            Message::Model3DSetShadingMode(ShadingMode::Normals),
+        ),
+        pill_btn(
+            None,
+            i18n.t("m3d_shade_uv"),
+            mstate.shading_mode == ShadingMode::UvChecker,
+            theme,
+            Message::Model3DSetShadingMode(ShadingMode::UvChecker),
+        ),
+        pill_btn(
+            Some(icons::CHEVRON_DOWN),
+            i18n.t("m3d_channels"),
+            is_channel_mode,
+            theme,
+            Message::Model3DOpenChannelsMenu,
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let mut overlay_items: Vec<Element<'a, Message>> = vec![
+        pill_btn(
+            Some(icons::WIREFRAME),
+            i18n.t("m3d_wire"),
+            mstate.wireframe,
+            theme,
+            Message::Model3DToggleWireframe,
+        ),
+        pill_btn(
+            Some(icons::GRID),
+            i18n.t("m3d_grid"),
+            mstate.show_grid,
+            theme,
+            Message::Model3DToggleGrid,
+        ),
+        pill_btn(
+            Some(icons::BBOX),
+            i18n.t("m3d_bbox"),
+            mstate.show_bbox,
+            theme,
+            Message::Model3DToggleBbox,
+        ),
+    ];
+    if is_rigged {
+        overlay_items.push(pill_btn(
+            Some(icons::BONE),
+            i18n.t("m3d_skeleton"),
+            mstate.show_skeleton,
+            theme,
+            Message::Model3DToggleSkeleton,
+        ));
+    }
+    let overlay_group = row(overlay_items).spacing(2).align_y(Vertical::Center);
+
+    let axis_lbl = match mstate.up_axis {
+        UpAxis::YUp => i18n.t("m3d_y_up"),
+        UpAxis::ZUp => i18n.t("m3d_z_up"),
+    };
+    let proj_lbl = if mstate.orthographic {
+        i18n.t("m3d_ortho")
+    } else {
+        i18n.t("m3d_persp")
+    };
+
+    let cam_group = row![
+        pill_btn(
+            None,
+            proj_lbl,
+            mstate.orthographic,
+            theme,
+            Message::Model3DToggleOrtho,
+        ),
+        pill_btn(
+            Some(icons::AXIS),
+            axis_lbl,
+            mstate.up_axis == UpAxis::ZUp,
+            theme,
+            Message::Model3DToggleUpAxis,
+        ),
+        pill_btn(
+            Some(icons::TURNTABLE),
+            i18n.t("m3d_turntable"),
+            mstate.turntable,
+            theme,
+            Message::Model3DToggleTurntable,
+        ),
+        pill_btn(
+            Some(icons::SNAPSHOT),
+            i18n.t("m3d_snapshot"),
+            false,
+            theme,
+            Message::Model3DRequestSnapshot,
+        ),
+        icon_only_btn(icons::RESET, false, theme, Message::Model3DResetCamera),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let mut right_items: Vec<Element<'a, Message>> = vec![icon_only_btn(
+        icons::INSPECTOR,
+        inspector_open,
+        theme,
+        Message::ToggleInspector,
+    )];
+    if ameba_ipc_active {
+        right_items.push(pill_btn(
+            Some(icons::CONVERTER),
+            i18n.t("open_in_converter"),
+            false,
+            theme,
+            Message::OpenInConverter,
+        ));
+    }
+    right_items.push(icon_only_btn(
+        icons::FULLSCREEN,
+        false,
+        theme,
+        Message::ToggleFullscreenCanvas,
+    ));
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            cam_group.into(),
+            v_sep(theme),
+            overlay_group.into(),
+            v_sep(theme),
+            shading_group.into(),
+        ]
+    } else {
+        vec![
+            shading_group.into(),
+            v_sep(theme),
+            overlay_group.into(),
+            v_sep(theme),
+            cam_group.into(),
+            Space::with_width(Length::Fill).into(),
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+        ]
     };
 
     container(

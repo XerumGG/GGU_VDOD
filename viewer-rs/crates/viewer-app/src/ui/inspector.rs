@@ -13,8 +13,8 @@ use iced::{
 use viewer_core::{
     AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DataCodeDrawerTab,
     DataCodeLoadResult, DataCodeTabState, DeinterlaceMode, DocumentDrawerTab, DocumentTabState,
-    Histogram, OutlineItem, PixelSample, VideoAspectMode, VideoMediaInfo, VideoTabState,
-    AUDIO_EQ_FREQUENCIES,
+    Histogram, Model3DDrawerTab, Model3DTabState, OutlineItem, PixelSample, Scene3D,
+    VideoAspectMode, VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
@@ -34,6 +34,11 @@ pub const INSPECTOR_WIDTH: f32 = 320.0;
 /// Stable widget ID for the Image EXIF/AI metadata search input (`Ctrl+F`).
 pub fn image_metadata_search_input_id() -> text_input::Id {
     text_input::Id::new("ggu_img_meta_search_input")
+}
+
+/// Stable widget ID for the 3D Scene search input (`Ctrl+F`).
+pub fn model3d_scene_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_m3d_scene_search_input")
 }
 
 /// Stable widget ID for the Audio tag search input (`Ctrl+F`).
@@ -2562,6 +2567,418 @@ fn small_pill_owned<'a>(
     .style(move |_t, status| theme.icon_button_style(active, false, status))
     .on_press(msg)
     .into()
+}
+
+/// 3-tab 3D Model Right Inspector (`Scene` | `Materials` | `Info`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_model3d_drawer<'a>(
+    entry: &'a TabEntry,
+    mstate: &'a Model3DTabState,
+    scene: Option<&'a Scene3D>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header = row![
+        icons::icon(icons::CUBE, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .wrapping(text::Wrapping::None)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("m3d_tab_scene"),
+            mstate.drawer_tab == Model3DDrawerTab::Scene,
+            theme,
+            Message::Model3DSelectDrawerTab(Model3DDrawerTab::Scene),
+        ),
+        drawer_tab_btn(
+            i18n.t("m3d_tab_materials"),
+            mstate.drawer_tab == Model3DDrawerTab::Materials,
+            theme,
+            Message::Model3DSelectDrawerTab(Model3DDrawerTab::Materials),
+        ),
+        drawer_tab_btn(
+            i18n.t("m3d_tab_info"),
+            mstate.drawer_tab == Model3DDrawerTab::Info,
+            theme,
+            Message::Model3DSelectDrawerTab(Model3DDrawerTab::Info),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match mstate.drawer_tab {
+        Model3DDrawerTab::Scene => view_m3d_scene_sections(mstate, scene, theme, i18n),
+        Model3DDrawerTab::Materials => view_m3d_materials_sections(scene, theme, i18n),
+        Model3DDrawerTab::Info => view_m3d_info_sections(entry, mstate, scene, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_m3d_scene_sections<'a>(
+    mstate: &'a Model3DTabState,
+    scene: Option<&'a Scene3D>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
+    let search_bar = text_input(i18n.t("m3d_search_placeholder"), &mstate.scene_search)
+        .id(model3d_scene_search_input_id())
+        .on_input(Message::Model3DSceneSearchChanged)
+        .padding([5, 8])
+        .size(11)
+        .style(move |_t, status| theme.text_input_style(status));
+
+    let Some(sc) = scene else {
+        return vec![section_card(
+            i18n.t("m3d_tab_scene"),
+            vec![search_bar.into(), ui_text(i18n.t("m3d_loading")).size(11).color(theme.text_muted).into()],
+            theme,
+        )];
+    };
+
+    let q = mstate.scene_search.trim().to_ascii_lowercase();
+    let mut mesh_rows: Vec<Element<'a, Message>> = vec![search_bar.into()];
+    for (p_idx, prim) in sc.primitives.iter().enumerate() {
+        let name = if prim.name.trim().is_empty() {
+            format!("Mesh {}", p_idx + 1)
+        } else {
+            prim.name.clone()
+        };
+        if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) {
+            continue;
+        }
+        let hidden = mstate.hidden_primitives.contains(&p_idx);
+        let tri_count = if prim.indices.is_empty() {
+            prim.vertices.len() / 3
+        } else {
+            prim.indices.len() / 3
+        };
+        let count_lbl = match prim.topology {
+            viewer_core::PrimitiveTopologyMode::Triangles => format!("{tri_count} tris"),
+            viewer_core::PrimitiveTopologyMode::Points => format!("{} pts", prim.vertices.len()),
+        };
+        mesh_rows.push(
+            button(
+                row![
+                    icons::icon(
+                        icons::CUBE,
+                        12.0,
+                        if hidden {
+                            with_alpha(theme.text_muted, 0.45)
+                        } else {
+                            theme.accent
+                        },
+                    ),
+                    container(
+                        ui_text(ltr_isolate(&name))
+                            .size(11)
+                            .wrapping(text::Wrapping::None)
+                            .color(if hidden {
+                                theme.text_muted
+                            } else {
+                                theme.text_primary
+                            }),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                    ui_text(ltr_isolate(&count_lbl))
+                        .size(10)
+                        .wrapping(text::Wrapping::None)
+                        .color(theme.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(move |_t, status| theme.icon_button_style(!hidden, false, status))
+            .on_press(Message::Model3DTogglePrimitiveVisible(p_idx))
+            .into(),
+        );
+    }
+    sections.push(section_card(i18n.t("m3d_section_meshes"), mesh_rows, theme));
+
+    // Skeleton / Bones card (when rigged)
+    if !sc.skins.is_empty() {
+        let mut bone_rows: Vec<Element<'a, Message>> = Vec::new();
+        for skin in &sc.skins {
+            for &node_idx in skin.joints.iter().take(64) {
+                let bname = sc
+                    .nodes
+                    .get(node_idx)
+                    .map(|n| n.name.as_str())
+                    .unwrap_or("Bone");
+                if !q.is_empty() && !bname.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                bone_rows.push(
+                    row![
+                        icons::icon(icons::BONE, 11.0, theme.text_muted),
+                        ui_text(ltr_isolate(bname))
+                            .size(10.5)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_primary),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center)
+                    .into(),
+                );
+            }
+        }
+        if !bone_rows.is_empty() {
+            sections.push(section_card(i18n.t("m3d_section_bones"), bone_rows, theme));
+        }
+    }
+
+    // Morph Targets / Blendshapes (`0.0..=1.0` sliders when present)
+    let mut morph_rows: Vec<Element<'a, Message>> = Vec::new();
+    for (p_idx, prim) in sc.primitives.iter().enumerate() {
+        for (m_idx, mt) in prim.morph_targets.iter().enumerate() {
+            let cur_w = mstate
+                .morph_weights
+                .get(&p_idx)
+                .and_then(|v| v.get(m_idx))
+                .copied()
+                .unwrap_or(0.0);
+            let lbl = if mt.name.trim().is_empty() {
+                format!("Morph {}", m_idx + 1)
+            } else {
+                mt.name.clone()
+            };
+            morph_rows.push(
+                column![
+                    row![
+                        ui_text(ltr_isolate(&lbl))
+                            .size(10.5)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_primary)
+                            .width(Length::Fill),
+                        ui_text(ltr_isolate(&format!("{cur_w:.2}")))
+                            .size(10)
+                            .wrapping(text::Wrapping::None)
+                            .color(theme.text_muted),
+                    ]
+                    .spacing(4),
+                    slider(0.0..=1.0, cur_w, move |val| Message::Model3DSetMorphWeight {
+                        primitive_index: p_idx,
+                        morph_index: m_idx,
+                        weight: val,
+                    })
+                    .step(0.01_f32),
+                ]
+                .spacing(2)
+                .into(),
+            );
+        }
+    }
+    if !morph_rows.is_empty() {
+        sections.push(section_card(i18n.t("m3d_section_morphs"), morph_rows, theme));
+    }
+
+    sections
+}
+
+fn view_m3d_materials_sections<'a>(
+    scene: Option<&'a Scene3D>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let Some(sc) = scene else {
+        return vec![section_card(
+            i18n.t("m3d_tab_materials"),
+            vec![ui_text(i18n.t("m3d_loading")).size(11).color(theme.text_muted).into()],
+            theme,
+        )];
+    };
+    if sc.materials.is_empty() {
+        return vec![section_card(
+            i18n.t("m3d_tab_materials"),
+            vec![ui_text(i18n.t("m3d_no_materials")).size(11).color(theme.text_muted).into()],
+            theme,
+        )];
+    }
+
+    let mut sections = Vec::with_capacity(sc.materials.len());
+    for (idx, mat) in sc.materials.iter().enumerate() {
+        let title = if mat.name.trim().is_empty() {
+            format!("Material {}", idx + 1)
+        } else {
+            mat.name.clone()
+        };
+        let bc = mat.base_color_factor;
+        let r = (bc[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g = (bc[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b = (bc[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let swatch_color = rgb8(r, g, b);
+        let hex = format_rgb_hex(r, g, b);
+
+        let mut rows: Vec<Element<'a, Message>> = vec![
+            row![
+                container(Space::new(Length::Fixed(18.0), Length::Fixed(18.0))).style(
+                    move |_t| container::Style {
+                        background: Some(Background::Color(swatch_color)),
+                        border: Border {
+                            color: theme.border,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    },
+                ),
+                ui_text(ltr_isolate(&hex))
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_primary)
+                    .width(Length::Fill),
+                if mat.double_sided {
+                    badge(i18n.t("m3d_double_sided").to_string(), theme.accent, theme)
+                } else {
+                    badge(format!("{:?}", mat.alpha_mode), theme.text_muted, theme)
+                },
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+            kv_row(
+                i18n.t("m3d_ch_metallic"),
+                format!("{:.2}", mat.metallic_factor),
+                theme,
+            ),
+            kv_row(
+                i18n.t("m3d_ch_roughness"),
+                format!("{:.2}", mat.roughness_factor),
+                theme,
+            ),
+        ];
+
+        for (slot_lbl, tex_idx) in [
+            ("Base Color", mat.base_color_texture),
+            ("Metal/Rough", mat.metallic_roughness_texture),
+            ("Normal", mat.normal_texture),
+            ("Emissive", mat.emissive_texture),
+            ("Occlusion", mat.occlusion_texture),
+        ] {
+            if let Some(ti) = tex_idx {
+                if let Some(tex) = sc.textures.get(ti) {
+                    rows.push(kv_row(
+                        slot_lbl,
+                        format!("{} x {}", tex.width, tex.height),
+                        theme,
+                    ));
+                }
+            }
+        }
+        sections.push(section_card_owned(title, rows, theme));
+    }
+    sections
+}
+
+fn view_m3d_info_sections<'a>(
+    entry: &'a TabEntry,
+    mstate: &'a Model3DTabState,
+    scene: Option<&'a Scene3D>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut rows: Vec<Element<'a, Message>> = vec![
+        kv_row(
+            i18n.t("dc_label_format"),
+            ltr_isolate(mstate.format.display_name()),
+            theme,
+        ),
+        kv_row("MIME", ltr_isolate(mstate.format.mime()), theme),
+    ];
+    if let Ok(meta) = std::fs::metadata(&entry.meta.path) {
+        rows.push(kv_row(
+            i18n.t("label_file_size"),
+            ltr_isolate(&format_file_size(meta.len())),
+            theme,
+        ));
+    }
+    if let Some(sc) = scene {
+        let st = &sc.stats;
+        let dx = sc.bounds.max[0] - sc.bounds.min[0];
+        let dy = sc.bounds.max[1] - sc.bounds.min[1];
+        let dz = sc.bounds.max[2] - sc.bounds.min[2];
+        rows.push(kv_row(i18n.t("m3d_label_vertices"), format!("{}", st.vertices), theme));
+        rows.push(kv_row(i18n.t("m3d_label_triangles"), format!("{}", st.triangles), theme));
+        if st.points > 0 {
+            rows.push(kv_row(i18n.t("m3d_label_points"), format!("{}", st.points), theme));
+        }
+        rows.push(kv_row(i18n.t("m3d_section_meshes"), format!("{}", st.meshes), theme));
+        rows.push(kv_row(i18n.t("m3d_tab_materials"), format!("{}", st.materials), theme));
+        rows.push(kv_row(i18n.t("m3d_label_textures"), format!("{}", st.textures), theme));
+        rows.push(kv_row(i18n.t("m3d_section_bones"), format!("{}", st.bones), theme));
+        rows.push(kv_row(i18n.t("m3d_label_animations"), format!("{}", st.animations), theme));
+        rows.push(kv_row(
+            i18n.t("m3d_label_bounds"),
+            format!("{dx:.2} x {dy:.2} x {dz:.2}"),
+            theme,
+        ));
+    }
+    vec![
+        section_card(i18n.t("m3d_tab_info"), rows, theme),
+        view_sha256_section(entry, theme, i18n),
+    ]
+}
+
+fn section_card_owned<'a>(
+    title: String,
+    mut children: Vec<Element<'a, Message>>,
+    theme: ViewerTheme,
+) -> Element<'a, Message> {
+    let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(children.len() + 1);
+    items.push(
+        ui_text(ltr_isolate(&title))
+            .size(11)
+            .wrapping(text::Wrapping::None)
+            .color(theme.accent)
+            .into(),
+    );
+    items.append(&mut children);
+
+    container(column(items).spacing(6).padding(10))
+        .width(Length::Fill)
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(theme.tab_inactive_bg)),
+            border: Border {
+                color: theme.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// 3-tab Data, Spreadsheet, Database & Code Right Drawer (`Outline` | `Search` | `Info`,

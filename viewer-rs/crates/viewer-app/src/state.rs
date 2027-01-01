@@ -8,9 +8,10 @@ use std::sync::Arc;
 use viewer_core::{
     is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
     DataCodeFormat, DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram,
-    ImageFormat, ImageMetadata, LrcLine, OutlineItem, PaletteSwatch, PixelBuffer, PixelSample,
-    Rotation, SyntaxTokenKind, TabId, TabMeta, TransformState, VideoFormat, VideoMediaInfo,
-    ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    ImageFormat, ImageMetadata, LrcLine, Model3DFormat, OutlineItem, PaletteSwatch, PixelBuffer,
+    PixelSample, Rotation, SyntaxTokenKind, TabId, TabMeta, TransformState, VideoFormat,
+    VideoMediaInfo, ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
+    ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
 use crate::icons;
 use crate::theme::{rgb8, ViewerTheme};
@@ -190,6 +191,8 @@ pub struct TabEntry {
     pub data_code_searching: bool,
     pub data_code_loaded: bool,
     pub data_code_parse_note: Option<String>,
+    pub model3d_loading: bool,
+    pub model3d_loaded: bool,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -224,6 +227,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -257,6 +262,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -290,6 +297,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -323,6 +332,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -356,6 +367,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -364,14 +377,56 @@ impl TabEntry {
         }
     }
 
-    /// Create a Document, Audio, Video, DataCode, or Image tab using magic-byte sniffing when the
-    /// file exists (accurately routing `.ts` MPEG-TS vs. TypeScript, `.xml` Android VectorDrawable
-    /// vs. XML, `.hevc` vs `.heic`, `.m4a`, `.qoa` vs `.qoi`, ZIP Office/EPUB/CBZ/XLSX/ODS, SQLite
-    /// magic header, etc.), falling back to O(1) extension classification for non-existent paths.
+    pub fn new_model3d(id: TabId, path: PathBuf, fmt: Model3DFormat) -> Self {
+        let meta = TabMeta::new_model3d(id, path, fmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
+            model3d_loading: true,
+            model3d_loaded: false,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create a Document, Audio, Video, DataCode, Model3D, or Image tab using magic-byte sniffing
+    /// when the file exists (accurately routing `.amf` XML/ZIP 3D vs binary Audio, `.ts` MPEG-TS
+    /// vs TypeScript, `.xml` VectorDrawable vs XML, `.3mf`, `.glb`, `.fbx`, `.vox`, `.md2`, etc.),
+    /// falling back to O(1) extension classification for non-existent paths.
     pub fn new_media(id: TabId, path: PathBuf) -> Self {
         if path.is_file() {
             if let Ok(sniff) = sniff_file(&path) {
                 return match sniff.container_kind {
+                    ContainerKind::Model3D => {
+                        let mfmt = sniff
+                            .model3d_format
+                            .or_else(|| guess_model3d_format_from_extension(&path))
+                            .unwrap_or(Model3DFormat::Glb);
+                        Self::new_model3d(id, path, mfmt)
+                    }
                     ContainerKind::Document => {
                         let dfmt = sniff
                             .document_format
@@ -411,7 +466,9 @@ impl TabEntry {
             }
         }
 
-        if let Some(dfmt) = guess_document_format_from_extension(&path) {
+        if let Some(mfmt) = guess_model3d_format_from_extension(&path) {
+            Self::new_model3d(id, path, mfmt)
+        } else if let Some(dfmt) = guess_document_format_from_extension(&path) {
             Self::new_document(id, path, dfmt)
         } else if let Some(afmt) = guess_audio_format_from_extension(&path) {
             Self::new_audio(id, path, afmt)
@@ -440,6 +497,10 @@ impl TabEntry {
         !self.is_new_tab && self.meta.container_kind == ContainerKind::DataCode
     }
 
+    pub fn is_model3d(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Model3D
+    }
+
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
         let mut meta = TabMeta::new(id, PathBuf::new(), ImageFormat::Unknown);
         meta.title = title;
@@ -466,6 +527,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -479,10 +542,11 @@ impl TabEntry {
         let is_aud = meta.container_kind == ContainerKind::Audio;
         let is_doc = meta.container_kind == ContainerKind::Document;
         let is_dc = meta.container_kind == ContainerKind::DataCode;
+        let is_m3d = meta.container_kind == ContainerKind::Model3D;
         Self {
             meta,
             is_new_tab: false,
-            loading: !is_vid && !is_aud && !is_doc && !is_dc,
+            loading: !is_vid && !is_aud && !is_doc && !is_dc && !is_m3d,
             error: None,
             needs_magick: false,
             needs_libmpv: false,
@@ -502,6 +566,8 @@ impl TabEntry {
             data_code_searching: false,
             data_code_loaded: false,
             data_code_parse_note: None,
+            model3d_loading: is_m3d,
+            model3d_loaded: false,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -759,15 +825,14 @@ fn is_mpeg_ts_on_disk(path: &Path) -> bool {
     is_mpeg_ts_bytes(&head)
 }
 
-/// True if an on-disk file should be accepted into viewer tabs across all 5 containers.
-/// For `.ts` files, inspects the first 512 bytes (`WinError 32` safe): accepts valid MPEG-TS
-/// sync streams as Video AND clean UTF-8 (non-NUL) TypeScript source files as DataCode.
+/// True if an on-disk file should be accepted into viewer tabs across all 6 containers.
+/// Magic-gates `.ts` (MPEG-TS Video vs UTF-8 TypeScript) and `.amf` (XML/ZIP 3D vs Audio).
 pub fn is_accepted_media_file(path: &Path) -> bool {
-    let is_ts = path
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("ts"));
-    if is_ts {
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() == Some("ts") {
         let Ok(file) = fs::File::open(path) else {
             return false;
         };
@@ -779,6 +844,10 @@ pub fn is_accepted_media_file(path: &Path) -> bool {
             return true;
         }
         return !head.contains(&0) && std::str::from_utf8(&head).is_ok();
+    }
+    if ext.as_deref() == Some("amf") {
+        return sniff_file(path)
+            .is_ok_and(|s| s.container_kind == ContainerKind::Model3D);
     }
     is_known_media_extension(path)
 }
@@ -814,6 +883,9 @@ fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         collect_dir_media(&sub, depth + 1, out);
     }
 }
+
+/// Canonical 3D Model extensions synced directly with `viewer_core::ALL_MODEL3D_EXTENSIONS` (13).
+pub const MODEL3D_EXTENSIONS: &[&str] = ALL_MODEL3D_EXTENSIONS;
 
 /// Canonical Data, Spreadsheet, Database & Code extensions synced with `viewer_core` (132).
 pub const DATA_CODE_EXTENSIONS: &[&str] = ALL_DATA_CODE_EXTENSIONS;
@@ -851,15 +923,15 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "rla", "palm",
 ];
 
-/// Build the deduplicated union of `SUPPORTED_IMAGE_EXTENSIONS`, `ALL_VIDEO_EXTENSIONS`,
-/// `ALL_AUDIO_EXTENSIONS`, `ALL_DOCUMENT_EXTENSIONS`, and `ALL_DATA_CODE_EXTENSIONS`.
+/// Build the deduplicated union of all 6 containers' extensions.
 pub fn supported_media_extensions() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(
         SUPPORTED_IMAGE_EXTENSIONS.len()
             + ALL_VIDEO_EXTENSIONS.len()
             + ALL_AUDIO_EXTENSIONS.len()
             + ALL_DOCUMENT_EXTENSIONS.len()
-            + ALL_DATA_CODE_EXTENSIONS.len(),
+            + ALL_DATA_CODE_EXTENSIONS.len()
+            + ALL_MODEL3D_EXTENSIONS.len(),
     );
     let mut seen = HashSet::new();
     for &ext in SUPPORTED_IMAGE_EXTENSIONS
@@ -868,6 +940,7 @@ pub fn supported_media_extensions() -> Vec<&'static str> {
         .chain(ALL_AUDIO_EXTENSIONS.iter())
         .chain(ALL_DOCUMENT_EXTENSIONS.iter())
         .chain(ALL_DATA_CODE_EXTENSIONS.iter())
+        .chain(ALL_MODEL3D_EXTENSIONS.iter())
     {
         if seen.insert(ext) {
             out.push(ext);
@@ -881,14 +954,21 @@ pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
 }
 
-/// True if `path` has a recognized image, video, audio, document, OR data/code extension
+/// True if `path` has a recognized image, video, audio, document, data/code, OR 3D model extension
 /// (including dotfiles `.env`, `.gitignore`, `.editorconfig`, `CMakeLists.txt`).
 pub fn is_known_media_extension(path: &Path) -> bool {
-    guess_document_format_from_extension(path).is_some()
+    guess_model3d_format_from_extension(path).is_some()
+        || guess_document_format_from_extension(path).is_some()
         || guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
         || guess_data_code_format_from_extension(path).is_some()
         || is_known_image_extension(path)
+}
+
+/// O(1) extension-only 3D model container classification delegating directly to `viewer_core`.
+pub fn guess_model3d_format_from_extension(path: &Path) -> Option<Model3DFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    Model3DFormat::from_extension(ext)
 }
 
 /// O(1) extension/filename classification for Data, Spreadsheet, Database & Code files
@@ -924,7 +1004,7 @@ pub fn data_code_icon_bytes(format: DataCodeFormat) -> &'static [u8] {
     }
 }
 
-/// Target search drawer/input resolved by global `Ctrl+F` across all 5 containers.
+/// Target search drawer/input resolved by global `Ctrl+F` across all 6 containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalFindTarget {
     ImageMetadata,
@@ -932,6 +1012,7 @@ pub enum GlobalFindTarget {
     AudioTags,
     DocumentSearch,
     DataCodeSearch,
+    Model3DScene,
 }
 
 /// Pure routing helper mapping every `ContainerKind` to its `Ctrl+F` search target.
@@ -942,6 +1023,7 @@ pub fn resolve_global_find_target(container: ContainerKind) -> GlobalFindTarget 
         ContainerKind::Audio => GlobalFindTarget::AudioTags,
         ContainerKind::Document => GlobalFindTarget::DocumentSearch,
         ContainerKind::DataCode => GlobalFindTarget::DataCodeSearch,
+        ContainerKind::Model3D => GlobalFindTarget::Model3DScene,
     }
 }
 
@@ -1920,11 +2002,24 @@ mod tests {
         assert_eq!(AUDIO_EXTENSIONS, ALL_AUDIO_EXTENSIONS);
         assert_eq!(DOCUMENT_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS);
         assert_eq!(DATA_CODE_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS);
+        assert_eq!(MODEL3D_EXTENSIONS, ALL_MODEL3D_EXTENSIONS);
         assert_eq!(VIDEO_EXTENSIONS.len(), 84);
         assert_eq!(AUDIO_EXTENSIONS.len(), 125);
         assert_eq!(DOCUMENT_EXTENSIONS.len(), 15);
         assert_eq!(DATA_CODE_EXTENSIONS.len(), 132);
+        assert_eq!(MODEL3D_EXTENSIONS.len(), 13);
         assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
+
+        for &ext in MODEL3D_EXTENSIONS {
+            let p = PathBuf::from(format!("mesh.{ext}"));
+            assert!(
+                guess_model3d_format_from_extension(&p).is_some(),
+                "model3d extension .{ext} not mapped"
+            );
+            assert!(all_media.contains(&ext), ".{ext} missing from supported_media_extensions");
+            let entry = TabEntry::new_media(TabId(50), p);
+            assert!(entry.is_model3d(), ".{ext} must classify as Model3D");
+        }
 
         for &ext in DOCUMENT_EXTENSIONS {
             let p = PathBuf::from(format!("doc.{ext}"));
@@ -2390,6 +2485,7 @@ mod tests {
         assert_eq!(resolve_global_find_target(ContainerKind::Audio), GlobalFindTarget::AudioTags);
         assert_eq!(resolve_global_find_target(ContainerKind::Document), GlobalFindTarget::DocumentSearch);
         assert_eq!(resolve_global_find_target(ContainerKind::DataCode), GlobalFindTarget::DataCodeSearch);
+        assert_eq!(resolve_global_find_target(ContainerKind::Model3D), GlobalFindTarget::Model3DScene);
 
         // Pure code/text/data folder opens all DataCode files including .md/.txt/.ini/.db/.env
         let dir = tempfile::tempdir().expect("tempdir");

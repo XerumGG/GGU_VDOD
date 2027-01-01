@@ -11,9 +11,11 @@ use crate::data_code::DataCodeTabState;
 use crate::decoders::{decode_file, DecodeOptions};
 use crate::document::DocumentTabState;
 use crate::error::ViewerError;
+use crate::model3d::Model3DTabState;
 use crate::ops::TransformState;
 use crate::sniff::{
-    AudioFormat, ContainerKind, DataCodeFormat, DocumentFormat, ImageFormat, VideoFormat,
+    AudioFormat, ContainerKind, DataCodeFormat, DocumentFormat, ImageFormat, Model3DFormat,
+    VideoFormat,
 };
 use crate::video::VideoTabState;
 
@@ -70,6 +72,7 @@ pub struct TabMeta {
     pub audio_format: Option<AudioFormat>,
     pub document_format: Option<DocumentFormat>,
     pub data_code_format: Option<DataCodeFormat>,
+    pub model3d_format: Option<Model3DFormat>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub channel: ChannelMode,
@@ -90,6 +93,8 @@ pub struct TabMeta {
     pub document: Option<Box<DocumentTabState>>,
     /// Boxed data/code state (only allocated for DataCode tabs — 8 bytes inline on `TabMeta`).
     pub data_code: Option<Box<DataCodeTabState>>,
+    /// Boxed 3D model state (only allocated for Model3D tabs — 8 bytes inline on `TabMeta`).
+    pub model3d: Option<Box<Model3DTabState>>,
 }
 
 impl TabMeta {
@@ -109,6 +114,7 @@ impl TabMeta {
             audio_format: None,
             document_format: None,
             data_code_format: None,
+            model3d_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -125,6 +131,7 @@ impl TabMeta {
             audio: None,
             document: None,
             data_code: None,
+            model3d: None,
         }
     }
 
@@ -144,6 +151,7 @@ impl TabMeta {
             audio_format: None,
             document_format: None,
             data_code_format: None,
+            model3d_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -160,6 +168,7 @@ impl TabMeta {
             audio: None,
             document: None,
             data_code: None,
+            model3d: None,
         }
     }
 
@@ -179,6 +188,7 @@ impl TabMeta {
             audio_format: Some(audio_format),
             document_format: None,
             data_code_format: None,
+            model3d_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -195,6 +205,7 @@ impl TabMeta {
             audio: Some(Box::new(AudioTabState::default())),
             document: None,
             data_code: None,
+            model3d: None,
         }
     }
 
@@ -214,6 +225,7 @@ impl TabMeta {
             audio_format: None,
             document_format: Some(doc_format),
             data_code_format: None,
+            model3d_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -230,6 +242,7 @@ impl TabMeta {
             audio: None,
             document: Some(Box::new(DocumentTabState::new(doc_format))),
             data_code: None,
+            model3d: None,
         }
     }
 
@@ -249,6 +262,7 @@ impl TabMeta {
             audio_format: None,
             document_format: None,
             data_code_format: Some(fmt),
+            model3d_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -265,6 +279,44 @@ impl TabMeta {
             audio: None,
             document: None,
             data_code: Some(Box::new(DataCodeTabState::new(fmt))),
+            model3d: None,
+        }
+    }
+
+    pub fn new_model3d(id: TabId, path: PathBuf, fmt: Model3DFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Model3D,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: None,
+            data_code_format: None,
+            model3d_format: Some(fmt),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidGray,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: None,
+            data_code: None,
+            model3d: Some(Box::new(Model3DTabState::new(fmt))),
         }
     }
 
@@ -282,6 +334,10 @@ impl TabMeta {
 
     pub fn is_data_code(&self) -> bool {
         self.container_kind == ContainerKind::DataCode
+    }
+
+    pub fn is_model3d(&self) -> bool {
+        self.container_kind == ContainerKind::Model3D
     }
 
     pub fn video_state(&self) -> Option<&VideoTabState> {
@@ -320,6 +376,16 @@ impl TabMeta {
         let fmt = self.data_code_format.unwrap_or(DataCodeFormat::PlainText);
         self.data_code
             .get_or_insert_with(|| Box::new(DataCodeTabState::new(fmt)))
+    }
+
+    pub fn model3d_state(&self) -> Option<&Model3DTabState> {
+        self.model3d.as_deref()
+    }
+
+    pub fn model3d_state_mut(&mut self) -> &mut Model3DTabState {
+        let fmt = self.model3d_format.unwrap_or(Model3DFormat::Glb);
+        self.model3d
+            .get_or_insert_with(|| Box::new(Model3DTabState::new(fmt)))
     }
 }
 

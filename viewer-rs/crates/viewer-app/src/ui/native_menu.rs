@@ -415,6 +415,181 @@ pub fn show_data_sheet_menu(
     None
 }
 
+/// Canonical diagnostic channel modes shown in the `Channels` Win32 popup menu.
+pub const MODEL3D_CHANNEL_MODES: [viewer_core::ShadingMode; 5] = [
+    viewer_core::ShadingMode::Albedo,
+    viewer_core::ShadingMode::Metallic,
+    viewer_core::ShadingMode::Roughness,
+    viewer_core::ShadingMode::Backface,
+    viewer_core::ShadingMode::Depth,
+];
+
+/// Deterministically encode a 3D diagnostic `ShadingMode` to a Win32 menu command ID.
+pub fn encode_model3d_channel_cmd(mode: viewer_core::ShadingMode) -> u32 {
+    4000 + mode.as_u32()
+}
+
+/// Decode a Win32 menu command ID back into a 3D diagnostic `ShadingMode`.
+pub fn decode_model3d_channel_cmd(cmd: u32) -> Option<viewer_core::ShadingMode> {
+    if (4000..=4008).contains(&cmd) {
+        Some(viewer_core::ShadingMode::from_u32(cmd - 4000))
+    } else {
+        None
+    }
+}
+
+/// Display a native Win32 dark/light popup menu for 3D diagnostic channels.
+#[cfg(windows)]
+pub fn show_model3d_channels_menu(
+    parent_hwnd: isize,
+    active: viewer_core::ShadingMode,
+    theme: ViewerTheme,
+    i18n: &I18n,
+) -> Option<viewer_core::ShadingMode> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, MF_CHECKED, MF_STRING, MF_UNCHECKED, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 {
+        return None;
+    }
+    apply_win32_menu_theme(theme);
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+
+    for mode in MODEL3D_CHANNEL_MODES {
+        let key = match mode {
+            viewer_core::ShadingMode::Albedo => "m3d_ch_albedo",
+            viewer_core::ShadingMode::Metallic => "m3d_ch_metallic",
+            viewer_core::ShadingMode::Roughness => "m3d_ch_roughness",
+            viewer_core::ShadingMode::Backface => "m3d_ch_backface",
+            viewer_core::ShadingMode::Depth => "m3d_ch_depth",
+            _ => "m3d_shade_pbr",
+        };
+        let label = i18n.t(key).replace('&', "&&");
+        let wide: Vec<u16> = OsStr::new(&label)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let flags = MF_STRING | if active == mode { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe {
+            let _ = AppendMenuW(root, flags, encode_model3d_channel_cmd(mode) as usize, wide.as_ptr());
+        }
+    }
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        if cmd > 0 {
+            decode_model3d_channel_cmd(cmd as u32)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_model3d_channels_menu(
+    _parent_hwnd: isize,
+    _active: viewer_core::ShadingMode,
+    _theme: ViewerTheme,
+    _i18n: &I18n,
+) -> Option<viewer_core::ShadingMode> {
+    None
+}
+
+/// Display a native Win32 dark/light popup menu for selecting a 3D Animation clip index.
+#[cfg(windows)]
+pub fn show_model3d_clip_menu(
+    parent_hwnd: isize,
+    clip_names: &[String],
+    active_idx: Option<usize>,
+    theme: ViewerTheme,
+) -> Option<usize> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
+        TrackPopupMenuEx, MF_CHECKED, MF_STRING, MF_UNCHECKED, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if parent_hwnd == 0 || clip_names.is_empty() {
+        return None;
+    }
+    apply_win32_menu_theme(theme);
+    let root = unsafe { CreatePopupMenu() };
+    if root.is_null() {
+        return None;
+    }
+
+    for (idx, name) in clip_names.iter().enumerate() {
+        let label = name.replace('&', "&&");
+        let wide: Vec<u16> = OsStr::new(&label)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let flags = MF_STRING | if active_idx == Some(idx) { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe {
+            let _ = AppendMenuW(root, flags, idx + 1, wide.as_ptr());
+        }
+    }
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let hwnd = parent_hwnd as HWND;
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            root,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            hwnd,
+            ptr::null(),
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+        let _ = DestroyMenu(root);
+        if cmd > 0 {
+            Some((cmd - 1) as usize)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_model3d_clip_menu(
+    _parent_hwnd: isize,
+    _clip_names: &[String],
+    _active_idx: Option<usize>,
+    _theme: ViewerTheme,
+) -> Option<usize> {
+    None
+}
+
 #[cfg(windows)]
 fn to_menu_wide(label: &str) -> Vec<u16> {
     use std::ffi::OsStr;
@@ -753,6 +928,12 @@ mod tests {
 
     #[test]
     fn encodes_and_decodes_all_native_menu_commands_roundtrip() {
+        for mode in MODEL3D_CHANNEL_MODES {
+            let cmd = encode_model3d_channel_cmd(mode);
+            assert_eq!(decode_model3d_channel_cmd(cmd), Some(mode));
+        }
+        assert_eq!(decode_model3d_channel_cmd(0), None);
+        assert_eq!(decode_model3d_channel_cmd(9999), None);
         let samples = [
             NativeMenuAction::TogglePause,
             NativeMenuAction::PrevTab,

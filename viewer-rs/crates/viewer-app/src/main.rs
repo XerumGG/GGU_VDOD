@@ -33,9 +33,10 @@ use viewer_core::{
     DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler, DecodedImageCache,
     DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode, DocumentPageCache,
     DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode, FlatTreeRow,
-    Histogram, ImageMetadata, MpvEngine, MpvEventKind, PaletteSwatch, PixelSample, RenderedDocPage,
-    SortDir, SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, VideoLoopMode, VideoTabState,
-    ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
+    Histogram, ImageMetadata, Model3DDrawerTab, Model3DEvent, Model3DFormat, Model3DScheduler,
+    Model3DTabState, MpvEngine, MpvEventKind, PaletteSwatch, PixelSample, RenderedDocPage,
+    Scene3D, SortDir, SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, UpAxis, VideoLoopMode,
+    VideoTabState, ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
 };
 
 use crate::cli::CliArgs;
@@ -44,7 +45,9 @@ use crate::ipc::{
     current_user_pipe_name, send_open_in_converter_async, start_pipe_server,
     try_forward_to_existing, IpcMessage,
 };
-use crate::message::{AudioDrawerTab, CompareMode, Message, PlaybackSpeed, VideoDrawerTab};
+use crate::message::{
+    AudioDrawerTab, CompareMode, Message, Model3DCameraPreset, PlaybackSpeed, VideoDrawerTab,
+};
 use crate::state::{
     active_pixel_buffer, apply_sepia_tint_rgba, build_doc_page_offsets, compute_doc_effective_zoom,
     compute_fit_zoom, compute_spread_pairs, compute_tab_strip_available_width,
@@ -53,8 +56,8 @@ use crate::state::{
     quantize_doc_dpi, resolve_global_find_target, slice_spectrogram_rgba,
     supported_media_extensions, visible_fixed_row_range, visible_page_range_from_scroll,
     GlobalFindTarget, Sha256State, TabEntry, AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS,
-    DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS,
-    VIDEO_EXTENSIONS,
+    DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, MODEL3D_EXTENSIONS,
+    SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 use crate::ui::audio_transport::view_audio_transport;
@@ -62,7 +65,7 @@ use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
     view_animation_pill, view_audio_context_bar, view_context_bar, view_data_code_context_bar,
     view_doc_backend_banner, view_document_context_bar, view_libmpv_banner, view_magick_banner,
-    view_video_context_bar, CONTEXT_BAR_HEIGHT,
+    view_model3d_context_bar, view_video_context_bar, CONTEXT_BAR_HEIGHT,
 };
 use crate::ui::data_code_view::{
     data_code_goto_line_input_id, data_code_scroll_id, data_code_search_input_id,
@@ -76,12 +79,18 @@ use crate::ui::document_view::{
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
 use crate::ui::inspector::{
     audio_tag_search_input_id, image_metadata_search_input_id, jump_to_time_input_id,
-    view_audio_drawer, view_data_code_drawer, view_document_drawer, view_inspector,
-    view_video_drawer, INSPECTOR_WIDTH,
+    model3d_scene_search_input_id, view_audio_drawer, view_data_code_drawer, view_document_drawer,
+    view_inspector, view_model3d_drawer, view_video_drawer, INSPECTOR_WIDTH,
 };
+use crate::ui::model3d_gpu::{
+    apply_dolly, apply_orbit, apply_pan, apply_preset_view, should_request_anim_frames,
+    SnapshotSlot,
+};
+use crate::ui::model3d_view::view_model3d_canvas;
 use crate::ui::native_menu::{
-    apply_win32_menu_theme, show_audio_speed_menu, show_data_sheet_menu, show_video_native_menu,
-    NativeMenuAction, VideoMenuKind,
+    apply_win32_menu_theme, show_audio_speed_menu, show_data_sheet_menu,
+    show_model3d_channels_menu, show_model3d_clip_menu, show_video_native_menu, NativeMenuAction,
+    VideoMenuKind,
 };
 use crate::ui::tab_strip::{
     view_new_tab, view_tab_search_panel, view_tab_strip, TITLEBAR_HEIGHT,
@@ -92,7 +101,45 @@ use crate::ui::video_host::{
 };
 use crate::ui::video_transport::view_video_transport;
 
+fn install_crash_log_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let log_dir = base.join("AMEBA_Studio").join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let log_path = log_dir.join("ggu_viewer_crash.log");
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        let bt = std::backtrace::Backtrace::capture();
+        let entry = format!(
+            "[{ts}] PANIC at {loc}: {payload}\nBacktrace (set RUST_BACKTRACE=1 for full symbols):\n{bt}\n---\n"
+        );
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            let _ = f.write_all(entry.as_bytes());
+        }
+    }));
+}
+
 fn main() -> iced::Result {
+    install_crash_log_hook();
     let cli = CliArgs::parse_env();
     let pipe_name = current_user_pipe_name();
 
@@ -235,6 +282,15 @@ struct ViewerApp {
     dc_sqlite_offset: usize,
     dc_scroll_y: f32,
     dc_viewport_h: f32,
+
+    // Native wgpu 3D Model scheduler, scene cache, animation clock & snapshot capture
+    m3d_scheduler: Model3DScheduler,
+    m3d_scenes: HashMap<TabId, (u64, Arc<Scene3D>)>,
+    m3d_next_gen: u64,
+    m3d_morph_revision: u64,
+    m3d_last_frame: Option<Instant>,
+    m3d_snapshot_req_id: u64,
+    m3d_snapshot_slot: SnapshotSlot,
 
     // UI toggles
     fullscreen_canvas: bool,
@@ -380,6 +436,14 @@ impl ViewerApp {
             dc_scroll_y: 0.0,
             dc_viewport_h: 720.0,
 
+            m3d_scheduler: Model3DScheduler::new(),
+            m3d_scenes: HashMap::new(),
+            m3d_next_gen: 1,
+            m3d_morph_revision: 1,
+            m3d_last_frame: None,
+            m3d_snapshot_req_id: 0,
+            m3d_snapshot_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
+
             fullscreen_canvas: false,
             inspector_open: false,
             metadata_search: String::new(),
@@ -462,7 +526,16 @@ impl ViewerApp {
             }
             _ => None,
         });
-        Subscription::batch([tick, events])
+        let mut subs = vec![tick, events];
+        // Zero Idle GPU Drain: ONLY subscribe to display frames while active 3D tab animates or spins
+        if let Some(entry) = self.active_entry() {
+            if let Some(ms) = entry.meta.model3d_state() {
+                if should_request_anim_frames(entry.is_model3d(), ms.anim_playing, ms.turntable) {
+                    subs.push(window::frames().map(Message::Model3DAnimFrame));
+                }
+            }
+        }
+        Subscription::batch(subs)
     }
 
     fn decode_options(&self) -> DecodeOptions {
@@ -574,6 +647,8 @@ impl ViewerApp {
             self.activate_document_tab(id);
         } else if self.tabs[idx].is_data_code() {
             self.activate_data_code_tab(id);
+        } else if self.tabs[idx].is_model3d() {
+            self.activate_model3d_tab(id);
         } else {
             self.schedule_active_window();
         }
@@ -974,6 +1049,40 @@ impl ViewerApp {
         }
     }
 
+    fn with_active_model3d_mut(&mut self, f: impl FnOnce(&mut Model3DTabState)) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_model3d() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let ms = self.tabs[idx].meta.model3d_state_mut();
+        f(ms);
+        Some(id)
+    }
+
+    fn activate_model3d_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_model3d() {
+            return;
+        }
+        self.m3d_last_frame = None;
+        if !self.m3d_scenes.contains_key(&id) {
+            let path = self.tabs[idx].meta.path.clone();
+            let fmt = self.tabs[idx]
+                .meta
+                .model3d_format
+                .unwrap_or(Model3DFormat::Glb);
+            if let Some(entry) = self.tabs.get_mut(idx) {
+                entry.model3d_loading = true;
+                entry.error = None;
+            }
+            self.m3d_scheduler.schedule_load(id, path, fmt);
+        }
+        self.sync_video_host_layout();
+    }
+
     fn handle_global_find(&mut self) -> Task<Message> {
         let Some(entry) = self.active_entry() else {
             return Task::none();
@@ -1005,6 +1114,12 @@ impl ViewerApp {
                     d.drawer_tab = DataCodeDrawerTab::Search;
                 });
                 text_input::focus(data_code_search_input_id())
+            }
+            GlobalFindTarget::Model3DScene => {
+                let _ = self.with_active_model3d_mut(|m| {
+                    m.drawer_tab = Model3DDrawerTab::Scene;
+                });
+                text_input::focus(model3d_scene_search_input_id())
             }
         }
     }
@@ -1589,6 +1704,7 @@ impl ViewerApp {
         }
         self.dc_cache.remove(&id);
         self.dc_cache_order.retain(|&tid| tid != id);
+        self.m3d_scenes.remove(&id);
         if self.active_tab == Some(id) {
             self.dc_highlights.clear();
             self.dc_md_highlights.clear();
@@ -2068,6 +2184,7 @@ impl ViewerApp {
                 if let Some(files) = rfd::FileDialog::new()
                     .add_filter("Supported Media", &all_media)
                     .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
+                    .add_filter("3D Models", MODEL3D_EXTENSIONS)
                     .add_filter("Documents", DOCUMENT_EXTENSIONS)
                     .add_filter("Data, Spreadsheets & Code", DATA_CODE_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
@@ -3602,6 +3719,240 @@ impl ViewerApp {
             Message::DismissDocBanner => {
                 self.doc_banner_dismissed = true;
             }
+            // 3D Model viewport, shading, overlay, animation & snapshot controls
+            Message::Model3DSetShadingMode(mode) => {
+                let _ = self.with_active_model3d_mut(|m| m.shading_mode = mode);
+            }
+            Message::Model3DOpenChannelsMenu => {
+                if let (Some(parent), Some(cur)) = (
+                    self.parent_hwnd,
+                    self.active_entry()
+                        .and_then(|e| e.meta.model3d_state())
+                        .map(|m| m.shading_mode),
+                ) {
+                    if let Some(chosen) =
+                        show_model3d_channels_menu(parent, cur, self.theme, &self.i18n)
+                    {
+                        return self.update(Message::Model3DSetShadingMode(chosen));
+                    }
+                }
+            }
+            Message::Model3DToggleWireframe => {
+                let _ = self.with_active_model3d_mut(|m| m.wireframe = !m.wireframe);
+            }
+            Message::Model3DToggleGrid => {
+                let _ = self.with_active_model3d_mut(|m| m.show_grid = !m.show_grid);
+            }
+            Message::Model3DToggleBbox => {
+                let _ = self.with_active_model3d_mut(|m| m.show_bbox = !m.show_bbox);
+            }
+            Message::Model3DToggleSkeleton => {
+                let _ = self.with_active_model3d_mut(|m| m.show_skeleton = !m.show_skeleton);
+            }
+            Message::Model3DToggleOrtho => {
+                let _ = self.with_active_model3d_mut(|m| m.orthographic = !m.orthographic);
+            }
+            Message::Model3DToggleUpAxis => {
+                let _ = self.with_active_model3d_mut(|m| {
+                    m.up_axis = match m.up_axis {
+                        UpAxis::YUp => UpAxis::ZUp,
+                        UpAxis::ZUp => UpAxis::YUp,
+                    };
+                });
+            }
+            Message::Model3DToggleTurntable => {
+                self.m3d_last_frame = Some(Instant::now());
+                let _ = self.with_active_model3d_mut(|m| m.turntable = !m.turntable);
+            }
+            Message::Model3DResetCamera => {
+                let bounds = self
+                    .active_tab
+                    .and_then(|id| self.m3d_scenes.get(&id))
+                    .map(|(_, s)| s.bounds);
+                if let Some(b) = bounds {
+                    let _ = self.with_active_model3d_mut(|m| m.frame_bounds(&b));
+                }
+            }
+            Message::Model3DSetPresetView(preset) => {
+                let bounds = self
+                    .active_tab
+                    .and_then(|id| self.m3d_scenes.get(&id))
+                    .map(|(_, s)| s.bounds);
+                if let Some(b) = bounds {
+                    let _ = self.with_active_model3d_mut(|m| apply_preset_view(m, preset, &b));
+                }
+            }
+            Message::Model3DCameraOrbit { dyaw, dpitch } => {
+                let _ = self.with_active_model3d_mut(|m| apply_orbit(m, dyaw, dpitch));
+            }
+            Message::Model3DCameraPan { dx, dy } => {
+                let _ = self.with_active_model3d_mut(|m| apply_pan(m, dx, dy));
+            }
+            Message::Model3DCameraDolly(delta) => {
+                let radius = self
+                    .active_tab
+                    .and_then(|id| self.m3d_scenes.get(&id))
+                    .map(|(_, s)| s.bounds.radius)
+                    .unwrap_or(1.0);
+                let _ = self.with_active_model3d_mut(|m| apply_dolly(m, delta, radius));
+            }
+            Message::Model3DToggleAnimPlay => {
+                self.m3d_last_frame = Some(Instant::now());
+                let _ = self.with_active_model3d_mut(|m| m.anim_playing = !m.anim_playing);
+            }
+            Message::Model3DStepAnim(dt) => {
+                let dur = self.active_tab.and_then(|id| {
+                    let sc = &self.m3d_scenes.get(&id)?.1;
+                    let idx = self.active_entry()?.meta.model3d_state()?.anim_clip.unwrap_or(0);
+                    Some(sc.animations.get(idx)?.duration_sec.max(0.001))
+                });
+                if let Some(d) = dur {
+                    let _ = self.with_active_model3d_mut(|m| {
+                        m.anim_playing = false;
+                        m.anim_time = (m.anim_time + dt).rem_euclid(d);
+                    });
+                }
+            }
+            Message::Model3DSeekAnim(t) => {
+                let _ = self.with_active_model3d_mut(|m| m.anim_time = t.max(0.0));
+            }
+            Message::Model3DSelectClip(clip) => {
+                let _ = self.with_active_model3d_mut(|m| {
+                    m.anim_clip = clip;
+                    m.anim_time = 0.0;
+                });
+            }
+            Message::Model3DOpenClipMenu => {
+                if let (Some(parent), Some(id)) = (self.parent_hwnd, self.active_tab) {
+                    let names: Vec<String> = self
+                        .m3d_scenes
+                        .get(&id)
+                        .map(|(_, s)| s.animations.iter().map(|c| c.name.clone()).collect())
+                        .unwrap_or_default();
+                    let active_idx = self
+                        .active_entry()
+                        .and_then(|e| e.meta.model3d_state())
+                        .and_then(|m| m.anim_clip)
+                        .or(Some(0));
+                    if let Some(chosen) =
+                        show_model3d_clip_menu(parent, &names, active_idx, self.theme)
+                    {
+                        return self.update(Message::Model3DSelectClip(Some(chosen)));
+                    }
+                }
+            }
+            Message::Model3DToggleAnimLoop => {
+                let _ = self.with_active_model3d_mut(|m| m.anim_loop = !m.anim_loop);
+            }
+            Message::Model3DCycleAnimSpeed => {
+                let _ = self.with_active_model3d_mut(|m| {
+                    m.anim_speed = if m.anim_speed < 0.4 {
+                        0.5
+                    } else if m.anim_speed < 0.9 {
+                        1.0
+                    } else if m.anim_speed < 1.9 {
+                        2.0
+                    } else {
+                        0.25
+                    };
+                });
+            }
+            Message::Model3DTogglePrimitiveVisible(p_idx) => {
+                let _ = self.with_active_model3d_mut(|m| {
+                    if !m.hidden_primitives.remove(&p_idx) {
+                        m.hidden_primitives.insert(p_idx);
+                    }
+                });
+            }
+            Message::Model3DSetMorphWeight {
+                primitive_index,
+                morph_index,
+                weight,
+            } => {
+                let morph_count = self
+                    .active_tab
+                    .and_then(|id| self.m3d_scenes.get(&id))
+                    .and_then(|(_, s)| s.primitives.get(primitive_index))
+                    .map(|p| p.morph_targets.len())
+                    .unwrap_or(0);
+                if morph_count > 0 {
+                    self.m3d_morph_revision = self.m3d_morph_revision.wrapping_add(1);
+                    let _ = self.with_active_model3d_mut(|m| {
+                        let vec = m
+                            .morph_weights
+                            .entry(primitive_index)
+                            .or_insert_with(|| vec![0.0; morph_count]);
+                        if vec.len() < morph_count {
+                            vec.resize(morph_count, 0.0);
+                        }
+                        vec[morph_index] = weight.clamp(0.0, 1.0);
+                    });
+                }
+            }
+            Message::Model3DSceneSearchChanged(q) => {
+                let _ = self.with_active_model3d_mut(|m| m.scene_search = q);
+            }
+            Message::Model3DSelectDrawerTab(tab) => {
+                let _ = self.with_active_model3d_mut(|m| m.drawer_tab = tab);
+            }
+            Message::Model3DRequestSnapshot => {
+                self.m3d_snapshot_req_id = self.m3d_snapshot_req_id.wrapping_add(1);
+            }
+            Message::Model3DSnapshotReady { width, height, rgba } => {
+                let stem = self
+                    .active_entry()
+                    .and_then(|e| e.meta.path.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model");
+                let suggested = format!("{stem}_snapshot.png");
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(&suggested)
+                    .add_filter("PNG Image", &["png"])
+                    .save_file()
+                {
+                    let buf = viewer_core::PixelBuffer::new_rgba8(width, height, rgba);
+                    match encode_png(&buf) {
+                        Ok(bytes) if std::fs::write(&dest, &bytes).is_ok() => {
+                            self.show_toast(self.i18n.t("m3d_snapshot_saved").to_string());
+                        }
+                        _ => {
+                            self.show_toast(self.i18n.t("m3d_snapshot_failed").to_string());
+                        }
+                    }
+                }
+            }
+            Message::Model3DAnimFrame(now) => {
+                let dt = self
+                    .m3d_last_frame
+                    .replace(now)
+                    .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.0, 0.1))
+                    .unwrap_or(0.016);
+                let active_dur = self.active_tab.and_then(|id| {
+                    let sc = &self.m3d_scenes.get(&id)?.1;
+                    let idx = self.active_entry()?.meta.model3d_state()?.anim_clip.unwrap_or(0);
+                    Some(sc.animations.get(idx)?.duration_sec)
+                });
+                let _ = self.with_active_model3d_mut(|m| {
+                    if m.turntable {
+                        m.cam_yaw += dt * 0.65;
+                    }
+                    if m.anim_playing {
+                        if let Some(dur) = active_dur.filter(|&d| d > 0.001) {
+                            let next = m.anim_time + dt * m.anim_speed;
+                            if next >= dur {
+                                if m.anim_loop {
+                                    m.anim_time = next % dur;
+                                } else {
+                                    m.anim_time = dur;
+                                    m.anim_playing = false;
+                                }
+                            } else {
+                                m.anim_time = next;
+                            }
+                        }
+                    }
+                });
+            }
             Message::GlobalFind => {
                 return self.handle_global_find();
             }
@@ -4729,6 +5080,52 @@ impl ViewerApp {
                     };
                 }
 
+                // 4e. Drain background Model3DScheduler events & ready transparent PNG snapshots
+                for ev in self.m3d_scheduler.drain_events() {
+                    let Model3DEvent::Loaded { tab_id, result, .. } = ev;
+                    match result {
+                        Ok(scene) => {
+                            let gen = self.m3d_next_gen;
+                            self.m3d_next_gen = self.m3d_next_gen.wrapping_add(1);
+                            let bounds = scene.bounds;
+                            let has_anim = !scene.animations.is_empty();
+                            self.m3d_scenes.insert(tab_id, (gen, scene));
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                            {
+                                entry.model3d_loading = false;
+                                entry.model3d_loaded = true;
+                                entry.error = None;
+                                let ms = entry.meta.model3d_state_mut();
+                                ms.frame_bounds(&bounds);
+                                if has_anim && ms.anim_clip.is_none() {
+                                    ms.anim_clip = Some(0);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(entry) =
+                                self.tabs.iter_mut().find(|t| t.meta.id == tab_id)
+                            {
+                                entry.model3d_loading = false;
+                                entry.error = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+                let ready_snap = self
+                    .m3d_snapshot_slot
+                    .lock()
+                    .ok()
+                    .and_then(|mut s| s.take());
+                if let Some((width, height, rgba)) = ready_snap {
+                    return self.update(Message::Model3DSnapshotReady {
+                        width,
+                        height,
+                        rgba,
+                    });
+                }
+
                 // 5. Drain Win32 VideoHostWindow events & poll MpvEngine (~80ms)
                 let host_events: Vec<VideoHostEvent> = self
                     .video_host_rx
@@ -4865,6 +5262,7 @@ impl ViewerApp {
         let is_audio = self.active_entry().is_some_and(TabEntry::is_audio);
         let is_doc = self.active_entry().is_some_and(TabEntry::is_document);
         let is_dc = self.active_entry().is_some_and(TabEntry::is_data_code);
+        let is_m3d = self.active_entry().is_some_and(TabEntry::is_model3d);
         let doc_rtl = self
             .active_entry()
             .and_then(|e| e.meta.document_state())
@@ -4906,7 +5304,9 @@ impl ViewerApp {
                 }
             }
             Key::Named(Named::Space) if !is_doc && !is_dc => {
-                if is_video {
+                if is_m3d {
+                    return self.update(Message::Model3DToggleAnimPlay);
+                } else if is_video {
                     return self.update(Message::VideoTogglePause);
                 } else if is_audio {
                     return self.update(Message::AudioTogglePause);
@@ -4988,10 +5388,46 @@ impl ViewerApp {
                     return self.update(Message::VideoFocusJumpToTime);
                 }
                 "f" if !ctrl => {
+                    if is_m3d {
+                        return self.update(Message::Model3DResetCamera);
+                    }
                     return self.update(Message::ToggleFullscreenCanvas);
                 }
                 "i" if !ctrl => {
                     return self.update(Message::ToggleInspector);
+                }
+                "r" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DResetCamera);
+                }
+                "1" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DSetPresetView(Model3DCameraPreset::Front));
+                }
+                "3" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DSetPresetView(Model3DCameraPreset::Right));
+                }
+                "7" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DSetPresetView(Model3DCameraPreset::Top));
+                }
+                "5" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleOrtho);
+                }
+                "g" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleGrid);
+                }
+                "b" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleBbox);
+                }
+                "w" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleWireframe);
+                }
+                "t" if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DToggleTurntable);
+                }
+                "," if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DStepAnim(-1.0 / 30.0));
+                }
+                "." if !ctrl && is_m3d => {
+                    return self.update(Message::Model3DStepAnim(1.0 / 30.0));
                 }
                 "m" if !ctrl && is_video => {
                     return self.update(Message::VideoToggleMute);
@@ -5020,13 +5456,13 @@ impl ViewerApp {
                 "h" if !ctrl && is_video => {
                     return self.update(Message::VideoAdjustSubDelay(50));
                 }
-                "r" if !ctrl && !is_video && !is_audio && !is_doc && !is_dc => {
+                "r" if !ctrl && !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" if !is_video && !is_audio && !is_doc && !is_dc => {
+                "0" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" if !is_video && !is_audio && !is_doc && !is_dc => {
+                "1" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -5058,7 +5494,19 @@ impl ViewerApp {
         // Context-sensitive bar (morphs between Image, Video, Audio, Document, and DataCode modes; hidden in fullscreen)
         if let Some(entry) = active_entry {
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                if entry.is_data_code() {
+                if entry.is_model3d() {
+                    if let Some(mstate) = entry.meta.model3d_state() {
+                        let scene_ref = self.m3d_scenes.get(&entry.meta.id).map(|(_, s)| s.as_ref());
+                        root_col.push(view_model3d_context_bar(
+                            mstate,
+                            scene_ref,
+                            self.inspector_open,
+                            self.ameba_ipc.is_some(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_data_code() {
                     if let Some(dstate) = entry.meta.data_code_state() {
                         let loaded = self.dc_cache.get(&entry.meta.id).map(|a| a.as_ref());
                         root_col.push(view_data_code_context_bar(
@@ -5142,6 +5590,80 @@ impl ViewerApp {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_model3d() => {
+                let mstate = entry.meta.model3d_state();
+                let scene_pair = self.m3d_scenes.get(&entry.meta.id);
+                let live_ids: Vec<TabId> = self.tabs.iter().map(|t| t.meta.id).collect();
+                let m3d_surface: Element<'_, Message> = if let Some(ms) = mstate {
+                    view_model3d_canvas(
+                        entry,
+                        ms,
+                        scene_pair.map(|(_, s)| s),
+                        scene_pair.map(|(g, _)| *g).unwrap_or(0),
+                        self.m3d_morph_revision,
+                        live_ids,
+                        self.m3d_snapshot_req_id,
+                        std::sync::Arc::clone(&self.m3d_snapshot_slot),
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(ms)) = (self.inspector_open, mstate) {
+                        main_row.push(view_model3d_drawer(
+                            entry,
+                            ms,
+                            scene_pair.map(|(_, s)| s.as_ref()),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(m3d_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(m3d_surface);
+                    if let (true, Some(ms)) = (self.inspector_open, mstate) {
+                        main_row.push(view_model3d_drawer(
+                            entry,
+                            ms,
+                            scene_pair.map(|(_, s)| s.as_ref()),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             }
             Some(entry) if entry.is_data_code() => {
                 let dstate = entry.meta.data_code_state();

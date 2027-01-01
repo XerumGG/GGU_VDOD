@@ -6,7 +6,7 @@
   "tier": "official",
   "category": "media",
   "surface": "workspace_tab",
-  "description": "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, and code viewer powered by GGU Viewer.",
+  "description": "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, code, and 3D model viewer powered by GGU Viewer.",
   "icon": "icon.svg",
   "runtime": "python_sdk",
   "entry": "main:Plugin",
@@ -27,7 +27,7 @@
   "i18n": {
     "en": {
       "name": "GGU Viewer",
-      "description": "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, and code viewer powered by GGU Viewer.",
+      "description": "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, code, and 3D model viewer powered by GGU Viewer.",
       "cmd_launch": "Launch GGU Viewer",
       "cmd_open_path": "Open File in GGU Viewer",
       "cmd_open_paths": "Open Files in GGU Viewer",
@@ -67,7 +67,7 @@
     },
     "ar": {
       "name": "عارض GGU",
-      "description": "عارض أصلي سريع بتسريع الرسوميات للصور والفيديو والصوت والمستندات والبيانات وجداول البيانات وقواعد البيانات والأكواد مدعوم من GGU Viewer.",
+      "description": "عارض أصلي سريع بتسريع الرسوميات للصور والفيديو والصوت والمستندات والبيانات وجداول البيانات وقواعد البيانات والأكواد والنماذج ثلاثية الأبعاد مدعوم من GGU Viewer.",
       "cmd_launch": "تشغيل عارض GGU",
       "cmd_open_path": "فتح ملف في عارض GGU",
       "cmd_open_paths": "فتح ملفات في عارض GGU",
@@ -107,7 +107,7 @@
     },
     "bn": {
       "name": "GGU ভিউয়ার",
-      "description": "GGU Viewer দ্বারা চালিত দ্রুত GPU-ত্বরিত নেটিভ ছবি, ভিডিও, অডিও, ডকুমেন্ট, ডেটা, স্প্রেডশিট, ডাটাবেস ও কোড ভিউয়ার।",
+      "description": "GGU Viewer দ্বারা চালিত দ্রুত GPU-ত্বরিত নেটিভ ছবি, ভিডিও, অডিও, ডকুমেন্ট, ডেটা, স্প্রেডশিট, ডাটাবেস, কোড ও 3D মডেল ভিউয়ার।",
       "cmd_launch": "GGU ভিউয়ার চালু করুন",
       "cmd_open_path": "GGU ভিউয়ারে ফাইল খুলুন",
       "cmd_open_paths": "GGU ভিউয়ারে ফাইলসমূহ খুলুন",
@@ -147,7 +147,7 @@
     },
     "de": {
       "name": "GGU Viewer",
-      "description": "Schneller GPU-beschleunigter nativer Bild-, Video-, Audio-, Dokument-, Daten-, Tabellen-, Datenbank- und Code-Betrachter auf Basis von GGU Viewer.",
+      "description": "Schneller GPU-beschleunigter nativer Bild-, Video-, Audio-, Dokument-, Daten-, Tabellen-, Datenbank-, Code- und 3D-Modell-Betrachter auf Basis von GGU Viewer.",
       "cmd_launch": "GGU Viewer starten",
       "cmd_open_path": "Datei in GGU Viewer öffnen",
       "cmd_open_paths": "Dateien in GGU Viewer öffnen",
@@ -187,7 +187,7 @@
     },
     "es": {
       "name": "GGU Viewer",
-      "description": "Visor nativo rápido acelerado por GPU para imágenes, video, audio, documentos, datos, hojas de cálculo, bases de datos y código con GGU Viewer.",
+      "description": "Visor nativo rápido acelerado por GPU para imágenes, video, audio, documentos, datos, hojas de cálculo, bases de datos, código y modelos 3D con GGU Viewer.",
       "cmd_launch": "Iniciar GGU Viewer",
       "cmd_open_path": "Abrir archivo en GGU Viewer",
       "cmd_open_paths": "Abrir archivos en GGU Viewer",
@@ -227,7 +227,7 @@
     },
     "fr": {
       "name": "GGU Viewer",
-      "description": "Visionneuse native rapide accélérée par GPU pour images, vidéos, audio, documents, données, feuilles de calcul, bases de données et code avec GGU Viewer.",
+      "description": "Visionneuse native rapide accélérée par GPU pour images, vidéos, audio, documents, données, feuilles de calcul, bases de données, code et modèles 3D avec GGU Viewer.",
       "cmd_launch": "Lancer GGU Viewer",
       "cmd_open_path": "Ouvrir le fichier dans GGU Viewer",
       "cmd_open_paths": "Ouvrir des fichiers dans GGU Viewer",
@@ -267,7 +267,7 @@
     },
     "hi": {
       "name": "GGU व्यूअर",
-      "description": "GGU Viewer द्वारा संचालित तेज़ GPU-त्वरित नेटिव छवि, वीडियो, ऑडियो, दस्तावेज़, डेटा, स्प्रेडशीट, डेटाबेस और कोड व्यूअर।",
+      "description": "GGU Viewer द्वारा संचालित तेज़ GPU-त्वरित नेटिव छवि, वीडियो, ऑडियो, दस्तावेज़, डेटा, स्प्रेडशीट, डेटाबेस, कोड और 3D मॉडल व्यूअर।",
       "cmd_launch": "GGU व्यूअर लॉन्च करें",
       "cmd_open_path": "GGU व्यूअर में फ़ाइल खोलें",
       "cmd_open_paths": "GGU व्यूअर में फ़ाइलें खोलें",
@@ -307,7 +307,7 @@
     },
     "ja": {
       "name": "GGU Viewer",
-      "description": "GGU Viewer による高速な GPU アクセラレーション対応ネイティブ画像・動画・音声・ドキュメント・データ・スプレッドシート・データベース・コードビューアー。",
+      "description": "GGU Viewer による高速な GPU アクセラレーション対応ネイティブ画像・動画・音声・ドキュメント・データ・スプレッドシート・データベース・コード・3D モデルビューアー。",
       "cmd_launch": "GGU Viewer を起動",
       "cmd_open_path": "GGU Viewer でファイルを開く",
       "cmd_open_paths": "GGU Viewer で複数のファイルを開く",
@@ -347,7 +347,7 @@
     },
     "pt": {
       "name": "GGU Viewer",
-      "description": "Visualizador nativo rápido com aceleração por GPU para imagens, vídeos, áudio, documentos, dados, planilhas, bancos de dados e código via GGU Viewer.",
+      "description": "Visualizador nativo rápido com aceleração por GPU para imagens, vídeos, áudio, documentos, dados, planilhas, bancos de dados, código e modelos 3D via GGU Viewer.",
       "cmd_launch": "Iniciar GGU Viewer",
       "cmd_open_path": "Abrir arquivo no GGU Viewer",
       "cmd_open_paths": "Abrir arquivos no GGU Viewer",
@@ -387,7 +387,7 @@
     },
     "ru": {
       "name": "GGU Viewer",
-      "description": "Быстрый нативный просмотрщик изображений, видео, аудио, документов, данных, таблиц, баз данных и кода с ускорением GPU на базе GGU Viewer.",
+      "description": "Быстрый нативный просмотрщик изображений, видео, аудио, документов, данных, таблиц, баз данных, кода и 3D-моделей с ускорением GPU на базе GGU Viewer.",
       "cmd_launch": "Запустить GGU Viewer",
       "cmd_open_path": "Открыть файл в GGU Viewer",
       "cmd_open_paths": "Открыть файлы в GGU Viewer",
@@ -427,7 +427,7 @@
     },
     "zh": {
       "name": "GGU Viewer",
-      "description": "由 GGU Viewer 驱动的高速 GPU 加速原生图像、视频、音频、文档、数据、电子表格、数据库与代码查看器。",
+      "description": "由 GGU Viewer 驱动的高速 GPU 加速原生图像、视频、音频、文档、数据、电子表格、数据库、代码与 3D 模型查看器。",
       "cmd_launch": "启动 GGU Viewer",
       "cmd_open_path": "在 GGU Viewer 中打开文件",
       "cmd_open_paths": "在 GGU Viewer 中打开多个文件",

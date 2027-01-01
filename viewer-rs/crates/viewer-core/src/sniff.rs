@@ -77,6 +77,13 @@ pub const ALL_DATA_CODE_EXTENSIONS: &[&str] = &[
     "wat", "s", "asm", "tex", "bib", "diff", "patch",
 ];
 
+/// Canonical list of all recognized 3D Model file extensions (13 unique; `.amf` is magic-gated
+/// to `Model3DFormat::Amf` for XML/ZIP vs `AudioFormat::Tracker` for ASYLUM/DSMI binary so static
+/// cross-container overlap across all 6 containers stays strictly zero).
+pub const ALL_MODEL3D_EXTENSIONS: &[&str] = &[
+    "glb", "gltf", "fbx", "obj", "stl", "ply", "3mf", "vox", "md2", "pcd", "xyz", "bbmodel", "off",
+];
+
 /// Strictly excluded binary/archive/font/pseudo/MIDI extensions (18 — never classified as media).
 pub const EXCLUDED_MEDIA_EXTENSIONS: &[&str] = &[
     "bin", "data", "pfa", "pfb", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo",
@@ -101,7 +108,7 @@ pub fn is_mpeg_ts_bytes(bytes: &[u8]) -> bool {
     false
 }
 
-/// High-level media container kind across all 5 GGU Viewer pillars.
+/// High-level media container kind across all 6 GGU Viewer pillars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ContainerKind {
     #[default]
@@ -110,6 +117,107 @@ pub enum ContainerKind {
     Audio,
     Document,
     DataCode,
+    Model3D,
+}
+
+/// Every 3D model / point-cloud / voxel format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Model3DFormat {
+    Glb,
+    Gltf,
+    Fbx,
+    Obj,
+    Stl,
+    Ply,
+    ThreeMf,
+    Amf,
+    Vox,
+    Md2,
+    Pcd,
+    Xyz,
+    Bbmodel,
+    Off,
+}
+
+impl Model3DFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Glb => "model/gltf-binary",
+            Self::Gltf => "model/gltf+json",
+            Self::Fbx => "application/octet-stream",
+            Self::Obj => "model/obj",
+            Self::Stl => "model/stl",
+            Self::Ply => "application/x-ply",
+            Self::ThreeMf => "model/3mf",
+            Self::Amf => "application/x-amf",
+            Self::Vox => "application/x-magicavoxel",
+            Self::Md2 => "application/x-quake-md2",
+            Self::Pcd => "application/x-pcd",
+            Self::Xyz => "chemical/x-xyz",
+            Self::Bbmodel => "application/x-blockbench+json",
+            Self::Off => "application/x-geomview-off",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Glb => "glTF Binary",
+            Self::Gltf => "glTF 2.0",
+            Self::Fbx => "FBX",
+            Self::Obj => "Wavefront OBJ",
+            Self::Stl => "STL",
+            Self::Ply => "PLY",
+            Self::ThreeMf => "3MF",
+            Self::Amf => "AMF",
+            Self::Vox => "MagicaVoxel VOX",
+            Self::Md2 => "Quake II MD2",
+            Self::Pcd => "PCD Point Cloud",
+            Self::Xyz => "XYZ Point Cloud",
+            Self::Bbmodel => "Blockbench Model",
+            Self::Off => "OFF Mesh",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Glb => &["glb"],
+            Self::Gltf => &["gltf"],
+            Self::Fbx => &["fbx"],
+            Self::Obj => &["obj"],
+            Self::Stl => &["stl"],
+            Self::Ply => &["ply"],
+            Self::ThreeMf => &["3mf"],
+            Self::Amf => &["amf"],
+            Self::Vox => &["vox"],
+            Self::Md2 => &["md2"],
+            Self::Pcd => &["pcd"],
+            Self::Xyz => &["xyz"],
+            Self::Bbmodel => &["bbmodel"],
+            Self::Off => &["off"],
+        }
+    }
+
+    /// Map a lowercase file extension (without leading dot) to a `Model3DFormat`, if statically
+    /// unambiguous. Note: `"amf"` intentionally returns `None` here because `.amf` is magic-gated
+    /// between XML/ZIP 3D meshes and ASYLUM/DSMI audio trackers.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().trim_start_matches('.') {
+            "glb" => Some(Self::Glb),
+            "gltf" => Some(Self::Gltf),
+            "fbx" => Some(Self::Fbx),
+            "obj" => Some(Self::Obj),
+            "stl" => Some(Self::Stl),
+            "ply" => Some(Self::Ply),
+            "3mf" => Some(Self::ThreeMf),
+            "vox" => Some(Self::Vox),
+            "md2" => Some(Self::Md2),
+            "pcd" => Some(Self::Pcd),
+            "xyz" => Some(Self::Xyz),
+            "bbmodel" => Some(Self::Bbmodel),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
 }
 
 /// Programming / shader / markup / shell language recognized for `DataCodeFormat::Code`.
@@ -1536,6 +1644,7 @@ pub struct SniffResult {
     pub audio_format: Option<AudioFormat>,
     pub document_format: Option<DocumentFormat>,
     pub data_code_format: Option<DataCodeFormat>,
+    pub model3d_format: Option<Model3DFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
@@ -1590,6 +1699,7 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
         && res.audio_format.is_none()
         && res.document_format.is_none()
         && res.data_code_format.is_none()
+        && res.model3d_format.is_none()
         && res.format == ImageFormat::Unknown
     {
         if let Some(ext) = res.declared_extension.as_deref() {
@@ -1660,6 +1770,8 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     let mut has_fdseq = false;
     let mut has_epub_container = false;
     let mut has_odt_content = false;
+    let mut has_3mf = false;
+    let mut has_amf_entry = false;
     let mut has_image_entry = false;
 
     for i in 0..archive.len().min(2048) {
@@ -1673,12 +1785,16 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
                 "ppt/presentation.xml" => has_pptx = true,
                 "xl/workbook.xml" => has_xlsx = true,
                 "xl/workbook.bin" => has_xlsb = true,
+                "3d/3dmodel.model" => has_3mf = true,
                 "fixeddocumentsequence.fdseq" | "fixeddocseq.fdseq" => has_fdseq = true,
                 "meta-inf/container.xml" => has_epub_container = true,
                 "content.xml" => has_odt_content = true,
                 _ => {
                     if name.ends_with(".fdseq") {
                         has_fdseq = true;
+                    } else if name.ends_with(".amf") || (ext == Some("amf") && name.ends_with(".xml"))
+                    {
+                        has_amf_entry = true;
                     } else if is_cbz_image_entry_name(&name) {
                         has_image_entry = true;
                     }
@@ -1700,6 +1816,15 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
             ImageFormat::Kra
         };
         return Some(make_image_sniff_result(fmt, declared_ext));
+    }
+    if has_3mf {
+        return Some(make_model3d_sniff_result(
+            Model3DFormat::ThreeMf,
+            declared_ext,
+        ));
+    }
+    if has_amf_entry {
+        return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
     }
     if has_xlsx {
         return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
@@ -1771,6 +1896,7 @@ fn make_image_sniff_result(format: ImageFormat, declared_ext: Option<String>) ->
         audio_format: None,
         document_format: None,
         data_code_format: None,
+        model3d_format: None,
         mime: format.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -1794,6 +1920,7 @@ fn make_document_sniff_result(
         audio_format: None,
         document_format: Some(dfmt),
         data_code_format: None,
+        model3d_format: None,
         mime: dfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -1817,6 +1944,7 @@ fn make_data_code_sniff_result(
         audio_format: None,
         document_format: None,
         data_code_format: Some(dcfmt),
+        model3d_format: None,
         mime: dcfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -1824,15 +1952,46 @@ fn make_data_code_sniff_result(
     }
 }
 
-/// Classify a media format (Image, Video, Audio, Document, or DataCode) from its leading bytes
-/// (up to 8192 bytes inspected, plus full ZIP central directory if an in-memory ZIP is provided)
-/// and optional path.
+fn make_model3d_sniff_result(
+    mfmt: Model3DFormat,
+    declared_ext: Option<String>,
+) -> SniffResult {
+    let expected = mfmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Model3D,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        data_code_format: None,
+        model3d_format: Some(mfmt),
+        mime: mfmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+/// Classify a media format (Image, Video, Audio, Document, DataCode, or Model3D) from its leading
+/// bytes (up to 8192 bytes inspected, plus full ZIP central directory if an in-memory ZIP is
+/// provided) and optional path.
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
     let declared_ext = path.and_then(path_declared_extension);
 
+    // 0. Magic-gated `.amf` disambiguation: XML/ZIP -> Model3D(Amf), binary `AMF`/`ASYLUM` -> Audio(Tracker).
+    if declared_ext.as_deref() == Some("amf") {
+        if let Some(res) = detect_amf_disambiguation(bytes, head, declared_ext.clone()) {
+            return res;
+        }
+    }
+
     // 1. Check unambiguous Audio container magic bytes first (disambiguates `OggS`, `.m4a`/`.alac`,
-    //    `.mka`, `.wma` cleanly without colliding with Video, Document, DataCode, or Image containers).
+    //    `.mka`, `.wma` cleanly without colliding with Video, Document, DataCode, Model3D, or Image).
     if let Some(afmt) = detect_audio_format_magic(head, declared_ext.as_deref()) {
         let expected = afmt.expected_extensions();
         let extension_mismatch = match &declared_ext {
@@ -1846,6 +2005,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             audio_format: Some(afmt),
             document_format: None,
             data_code_format: None,
+            model3d_format: None,
             mime: afmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -1868,6 +2028,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             audio_format: None,
             document_format: None,
             data_code_format: None,
+            model3d_format: None,
             mime: vfmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -1875,25 +2036,31 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         };
     }
 
-    // 3. Check unambiguous DataCode magic bytes (SQLite, RTF, OLE2 .xls) before Document/Image
+    // 3. Check unambiguous 3D Model magic bytes (GLB, FBX, VOX, MD2, PLY, 3MF ZIP, STL, PCD, OFF,
+    //    glTF JSON, Blockbench JSON) before generic Document/DataCode JSON/XML fallbacks.
+    if let Some(res) = detect_model3d_format_magic(bytes, head, declared_ext.clone()) {
+        return res;
+    }
+
+    // 4. Check unambiguous DataCode magic bytes (SQLite, RTF, OLE2 .xls) before Document/Image
     if let Some(res) = detect_data_code_format_magic(head, declared_ext.clone()) {
         return res;
     }
 
-    // 4. Check Document container magic bytes & ZIP-entry disambiguation
-    //    (also routes XLSX/XLSB/ODS ZIPs to DataCode, while KRA/ORA yield to Image).
+    // 5. Check Document container magic bytes & ZIP-entry disambiguation
+    //    (also routes XLSX/XLSB/ODS ZIPs to DataCode and 3MF/AMF ZIPs to Model3D, while KRA/ORA yield to Image).
     if let Some(res) = detect_document_format_magic(bytes, head, declared_ext.clone()) {
         return res;
     }
 
-    // 5. Check Image magic bytes & image extension fallback (keeps Android VectorDrawable `.xml`
+    // 6. Check Image magic bytes & image extension fallback (keeps Android VectorDrawable `.xml`
     //    and `.svg`/`.piskel`/`.kra`/`.ora` strictly in ContainerKind::Image!).
     let format = detect_format(head, declared_ext.as_deref());
     if format != ImageFormat::Unknown {
         return make_image_sniff_result(format, declared_ext);
     }
 
-    // 6. Extension fallback for Document / DataCode / Audio / Video containers whose magic could not be identified
+    // 7. Extension fallback for Document / Model3D / DataCode / Audio / Video containers whose magic could not be identified
     if let Some(ext) = declared_ext.as_deref() {
         // Strictly reject excluded extensions (never fall back on them).
         if EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
@@ -1904,11 +2071,15 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 audio_format: None,
                 document_format: None,
                 data_code_format: None,
+                model3d_format: None,
                 mime: ImageFormat::Unknown.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
                 expected_extensions: &[],
             };
+        }
+        if let Some(mfmt) = Model3DFormat::from_extension(ext) {
+            return make_model3d_sniff_result(mfmt, declared_ext);
         }
         if let Some(dfmt) = DocumentFormat::from_extension(ext) {
             return SniffResult {
@@ -1918,6 +2089,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 audio_format: None,
                 document_format: Some(dfmt),
                 data_code_format: None,
+                model3d_format: None,
                 mime: dfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1932,6 +2104,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 audio_format: Some(afmt),
                 document_format: None,
                 data_code_format: None,
+                model3d_format: None,
                 mime: afmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1946,6 +2119,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 audio_format: None,
                 document_format: None,
                 data_code_format: None,
+                model3d_format: None,
                 mime: vfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1960,6 +2134,7 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 audio_format: None,
                 document_format: None,
                 data_code_format: Some(dcfmt),
+                model3d_format: None,
                 mime: dcfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -1975,11 +2150,179 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         audio_format: None,
         document_format: None,
         data_code_format: None,
+        model3d_format: None,
         mime: ImageFormat::Unknown.mime(),
         extension_mismatch: false,
         declared_extension: declared_ext,
         expected_extensions: &[],
     }
+}
+
+fn detect_amf_disambiguation(
+    full_bytes: &[u8],
+    head: &[u8],
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    if head.starts_with(&[b'P', b'K', 0x03, 0x04]) {
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(full_bytes)) {
+            for i in 0..archive.len().min(64) {
+                if let Ok(entry) = archive.by_index_raw(i) {
+                    let name = entry.name().to_ascii_lowercase();
+                    if name.ends_with(".amf") || name.ends_with(".xml") {
+                        return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
+                    }
+                }
+            }
+        }
+        if find_subslice(head, b".amf").is_some() || find_subslice(head, b"<amf").is_some() {
+            return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
+        }
+    }
+
+    // XML / plain AMF 3D mesh check
+    let slice = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    if let Ok(text) = std::str::from_utf8(&slice[..slice.len().min(1024)]) {
+        let lower = text.trim_start().to_ascii_lowercase();
+        if lower.starts_with("<?xml") || lower.starts_with("<amf") {
+            return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
+        }
+    }
+
+    // ASYLUM / DSMI tracker module check (`AMF` or `ASYLUM`)
+    if head.starts_with(b"AMF") || head.starts_with(b"ASYLUM") {
+        let afmt = AudioFormat::Tracker;
+        return Some(SniffResult {
+            container_kind: ContainerKind::Audio,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: Some(afmt),
+            document_format: None,
+            data_code_format: None,
+            model3d_format: None,
+            mime: afmt.mime(),
+            extension_mismatch: false,
+            declared_extension: declared_ext,
+            expected_extensions: afmt.expected_extensions(),
+        });
+    }
+
+    None
+}
+
+fn detect_model3d_format_magic(
+    full_bytes: &[u8],
+    head: &[u8],
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    if head.is_empty() {
+        return None;
+    }
+    let ext = declared_ext.as_deref();
+
+    // 1. glTF Binary (`.glb`): `glTF` magic (`0x46546C67`)
+    if head.len() >= 12 && head.starts_with(b"glTF") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Glb, declared_ext));
+    }
+
+    // 2. Kaydara FBX Binary or ASCII FBX
+    if head.starts_with(b"Kaydara FBX Binary  \0") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Fbx, declared_ext));
+    }
+    if head.starts_with(b"; FBX ") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Fbx, declared_ext));
+    }
+
+    // 3. MagicaVoxel `.vox`
+    if head.len() >= 8 && head.starts_with(b"VOX ") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Vox, declared_ext));
+    }
+
+    // 4. Quake II `.md2` (`IDP2` + LE version 8)
+    if head.len() >= 8
+        && head.starts_with(b"IDP2")
+        && u32::from_le_bytes([head[4], head[5], head[6], head[7]]) == 8
+    {
+        return Some(make_model3d_sniff_result(Model3DFormat::Md2, declared_ext));
+    }
+
+    // 5. Stanford `.ply`
+    if head.starts_with(b"ply\n") || head.starts_with(b"ply\r\n") {
+        return Some(make_model3d_sniff_result(Model3DFormat::Ply, declared_ext));
+    }
+
+    // 6. 3MF ZIP container (`3D/3dmodel.model`)
+    if head.starts_with(&[b'P', b'K', 0x03, 0x04]) {
+        if find_subslice(head, b"3D/3dmodel.model").is_some()
+            || find_subslice(head, b"3d/3dmodel.model").is_some()
+        {
+            return Some(make_model3d_sniff_result(
+                Model3DFormat::ThreeMf,
+                declared_ext,
+            ));
+        }
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(full_bytes)) {
+            if let Some(res) = classify_zip_archive(&mut archive, declared_ext.clone()) {
+                if res.container_kind == ContainerKind::Model3D {
+                    return Some(res);
+                }
+            }
+        }
+    }
+
+    // 7. STL (ASCII `solid ` validated against false binary headers matching `84 + tri_count * 50`)
+    if ext == Some("stl") {
+        if full_bytes.len() >= 84 {
+            let tri_count = u32::from_le_bytes([
+                full_bytes[80],
+                full_bytes[81],
+                full_bytes[82],
+                full_bytes[83],
+            ]) as u64;
+            if 84 + tri_count.saturating_mul(50) == full_bytes.len() as u64 {
+                return Some(make_model3d_sniff_result(Model3DFormat::Stl, declared_ext));
+            }
+        }
+        return Some(make_model3d_sniff_result(Model3DFormat::Stl, declared_ext));
+    }
+    if head.starts_with(b"solid ") && find_subslice(&head[..head.len().min(512)], b"facet").is_some()
+    {
+        return Some(make_model3d_sniff_result(Model3DFormat::Stl, declared_ext));
+    }
+
+    // 8. Text-based 3D headers: PCD, OFF/COFF/NOFF, glTF JSON, Blockbench JSON
+    let slice = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    if let Ok(text) = std::str::from_utf8(&slice[..slice.len().min(2048)]) {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("# .PCD")
+            || (trimmed.starts_with("VERSION ") && trimmed.contains("POINTS"))
+        {
+            return Some(make_model3d_sniff_result(Model3DFormat::Pcd, declared_ext));
+        }
+        if matches!(
+            trimmed.lines().next().map(str::trim),
+            Some("OFF" | "COFF" | "NOFF" | "NCOFF")
+        ) || (ext == Some("off") && (trimmed.starts_with("OFF") || trimmed.starts_with("COFF")))
+        {
+            return Some(make_model3d_sniff_result(Model3DFormat::Off, declared_ext));
+        }
+        if trimmed.starts_with('{') {
+            if ext == Some("gltf") && trimmed.contains("\"asset\"") {
+                return Some(make_model3d_sniff_result(Model3DFormat::Gltf, declared_ext));
+            }
+            if ext == Some("bbmodel")
+                && (trimmed.contains("\"meta\"")
+                    || trimmed.contains("\"elements\"")
+                    || trimmed.contains("\"model_format\""))
+            {
+                return Some(make_model3d_sniff_result(
+                    Model3DFormat::Bbmodel,
+                    declared_ext,
+                ));
+            }
+        }
+    }
+
+    None
 }
 
 fn detect_data_code_format_magic(
