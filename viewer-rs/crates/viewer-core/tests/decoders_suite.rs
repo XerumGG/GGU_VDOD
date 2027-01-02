@@ -1347,8 +1347,6 @@ fn test_expanded_image_formats_sniffing_and_exclusions() {
         ("lyrics.lrc", b"[00:01.00]hello"),
         ("notes.txt", b"plain text"),
         ("doc.xps", b"PK\x03\x04"),
-        ("font.pfa", b"%!PS-AdobeFont-1.0"),
-        ("font.pfb", b"\x80\x01\x00\x00"),
         ("script.msl", b"<image/>"),
         ("audio.mpc", b"MPCK"),
         ("print.pcl", b"\x1bE"),
@@ -1367,13 +1365,23 @@ fn test_expanded_image_formats_sniffing_and_exclusions() {
         );
     }
 
-    // 3. Universal sweep: ALL 18 excluded extensions MUST NOT classify as Image, Video, Audio, Document, or DataCode
-    //    (xps/ps/eps graduated to Document in Phase 4; lrc/srt/ass/txt/md/sol/mm graduated to DataCode in Phase 5).
-    assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
+    // Type 1 fonts `.pfa`/`.pfb` graduated to ContainerKind::Font in Phase 8.
+    let pfa = sniff_bytes(b"%!PS-AdobeFont-1.0\n", Some(Path::new("font.pfa")));
+    assert_eq!(pfa.container_kind, ContainerKind::Font);
+    assert_eq!(pfa.font_format, Some(viewer_core::FontFormat::Pfa));
+    let pfb = sniff_bytes(
+        &[0x80, 0x01, 0x06, 0x00, 0x00, 0x00, b'%', b'!', b'P', b'S'],
+        Some(Path::new("font.pfb")),
+    );
+    assert_eq!(pfb.container_kind, ContainerKind::Font);
+    assert_eq!(pfb.font_format, Some(viewer_core::FontFormat::Pfb));
+
+    // 3. Universal sweep: ALL 16 excluded extensions MUST NOT classify as any of the 9 containers
+    //    (xps/ps/eps -> Document Phase 4; lrc/srt/ass/txt/md/sol/mm -> DataCode Phase 5; pfa/pfb -> Font Phase 8).
+    assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 16);
     for &ext in viewer_core::EXCLUDED_MEDIA_EXTENSIONS {
         let fname = format!("blocked.{ext}");
         let payload: &[u8] = match ext {
-            "pfa" => b"%!PS-AdobeFont-1.0\n",
             "mid" | "midi" => b"MThd\x00\x00\x00\x06",
             _ => b"not a media file\x00\x00",
         };
@@ -1398,6 +1406,14 @@ fn test_expanded_image_formats_sniffing_and_exclusions() {
         assert_eq!(
             res.data_code_format, None,
             "excluded .{ext} leaked as DataCode: {res:?}"
+        );
+        assert_eq!(
+            res.font_format, None,
+            "excluded .{ext} leaked as Font: {res:?}"
+        );
+        assert_eq!(
+            res.photometric_format, None,
+            "excluded .{ext} leaked as Photometric: {res:?}"
         );
     }
 

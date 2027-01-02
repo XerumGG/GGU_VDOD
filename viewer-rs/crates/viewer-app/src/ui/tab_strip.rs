@@ -13,9 +13,10 @@ use crate::icons;
 use crate::message::Message;
 use crate::state::{
     compute_tab_strip_available_width, compute_visible_tab_window, data_code_icon_bytes,
-    fuzzy_match_tab, guess_audio_format_from_extension, guess_data_code_format_from_extension,
-    guess_document_format_from_extension, guess_model3d_format_from_extension,
-    guess_video_format_from_extension, TabEntry,
+    fuzzy_match_tab, guess_archive_format_from_path, guess_audio_format_from_extension,
+    guess_data_code_format_from_extension, guess_document_format_from_extension,
+    guess_font_format_from_extension, guess_model3d_format_from_extension,
+    guess_photometric_format_from_extension, guess_video_format_from_extension, TabEntry,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
 
@@ -107,7 +108,7 @@ pub fn view_tab_strip<'a>(
             win.inactive_tab_width
         };
 
-        let tab_el = build_single_tab(entry, is_active, is_hovered, width, theme);
+        let tab_el = build_single_tab(entry, is_active, is_hovered, width, theme, i18n);
         tab_row_items.push(tab_el);
 
         // Subtle vertical separator between adjacent inactive tabs
@@ -271,6 +272,7 @@ fn build_single_tab<'a>(
     is_hovered: bool,
     width: f32,
     theme: ViewerTheme,
+    i18n: &'a I18n,
 ) -> Element<'a, Message> {
     let tab_id = entry.meta.id;
     let icon_color = if is_active {
@@ -283,6 +285,12 @@ fn build_single_tab<'a>(
 
     let tab_icon = if entry.is_new_tab {
         icons::icon(icons::PLUS, 12.0, icon_color)
+    } else if entry.is_font() {
+        icons::icon(icons::FONT, 12.0, icon_color)
+    } else if entry.is_photometric() {
+        icons::icon(icons::LIGHTBULB, 12.0, icon_color)
+    } else if entry.is_archive() {
+        icons::icon(icons::ARCHIVE, 12.0, icon_color)
     } else if entry.is_model3d() {
         icons::icon(icons::CUBE, 12.0, icon_color)
     } else if entry.is_data_code() {
@@ -427,9 +435,10 @@ fn build_single_tab<'a>(
         .on_enter(Message::HoverTab(Some(tab_id)))
         .on_exit(Message::HoverTab(None));
 
-    // Show clean themed tooltip with `filename (WxH)` on compressed tabs
-    if !is_active && width < 140.0 {
-        let tip_label = entry.tooltip_label();
+    // Show clean themed tooltip with `filename (WxH)` on compressed tabs,
+    // and archive provenance on peeked child tabs.
+    if (!is_active && width < 140.0) || entry.is_peeked() {
+        let tip_label = entry.tooltip_label_with_i18n(i18n);
         let tip_card = container(
             ui_text(tip_label)
                 .size(11)
@@ -596,6 +605,20 @@ pub fn view_tab_search_panel<'a>(
             icons::icon(
                 if entry.is_new_tab {
                     icons::PLUS
+                } else if entry.is_font() {
+                    icons::FONT
+                } else if entry.is_photometric() {
+                    icons::LIGHTBULB
+                } else if entry.is_archive() {
+                    icons::ARCHIVE
+                } else if entry.is_model3d() {
+                    icons::CUBE
+                } else if entry.is_data_code() {
+                    let fmt = entry
+                        .meta
+                        .data_code_format
+                        .unwrap_or(viewer_core::DataCodeFormat::PlainText);
+                    data_code_icon_bytes(fmt)
                 } else if entry.is_document() {
                     icons::DOCUMENT
                 } else if entry.is_audio() {
@@ -767,7 +790,13 @@ pub fn view_new_tab<'a>(
             let path_display = p.to_string_lossy().into_owned();
             let path_clone = p.clone();
 
-            let recent_icon = if guess_model3d_format_from_extension(p).is_some() {
+            let recent_icon = if guess_font_format_from_extension(p).is_some() {
+                icons::FONT
+            } else if guess_photometric_format_from_extension(p).is_some() {
+                icons::LIGHTBULB
+            } else if guess_archive_format_from_path(p).is_some() {
+                icons::ARCHIVE
+            } else if guess_model3d_format_from_extension(p).is_some() {
                 icons::CUBE
             } else if guess_document_format_from_extension(p).is_some() {
                 icons::DOCUMENT

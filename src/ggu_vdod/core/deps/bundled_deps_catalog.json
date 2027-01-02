@@ -200,6 +200,21 @@
       "binaries": {
         "assimp": "Release/assimp-vc145-mt.dll"
       }
+    },
+    "7zip": {
+      "id": "7zip",
+      "name": "7-Zip",
+      "version": "26.07",
+      "update_policy": "pinned",
+      "arch": "win-x64",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.07/7z2607-x64.exe",
+      "sha256": "8e060d5a418d7f546bfe731676c8eccf7955f529f17b15a33bf4059200c37e49",
+      "size_bytes": 1662272,
+      "extract": "7z",
+      "binaries": {
+        "7zip": "7z.exe",
+        "7z": "7z.exe"
+      }
     }
   }
 }

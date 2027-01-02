@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use iced::keyboard;
 use iced::window;
 use viewer_core::{
-    AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode, CropRect, DataCodeDrawerTab,
-    DataCodeViewMode, DeinterlaceMode, DocumentDrawerTab, DocumentLayoutMode, DocumentReadingTheme,
-    DocumentZoomMode, Model3DDrawerTab, PixelSample, ShadingMode, StudioLightPreset, TabId,
-    TonemapMode, VideoAspectMode,
+    ArchiveDrawerTab, ArchiveSortKey, AudioChannelMode, AudioEqPreset, AudioViewMode, ChannelMode,
+    CropRect, DataCodeDrawerTab, DataCodeViewMode, DeinterlaceMode, DocumentDrawerTab,
+    DocumentLayoutMode, DocumentReadingTheme, DocumentZoomMode, FontDrawerTab, FontSpecimenPreset,
+    FontViewMode, Model3DDrawerTab, PhotometricDrawerTab, PhotometricViewMode, PixelSample,
+    ShadingMode, StudioLightPreset, TabId, TonemapMode, VideoAspectMode,
 };
 
 use crate::ui::native_menu::VideoMenuKind;
@@ -394,7 +395,73 @@ pub enum Message {
     RetryActiveTabModel3DBackend,
     DismissModel3DBanner,
 
-    // Global Ctrl+F search across all 5 containers
+    // Archive & Disk Image controls
+    ArchiveNavigateDir(String),
+    ArchiveNavigateUp,
+    ArchiveToggleFlatMode,
+    ArchiveSortBy(ArchiveSortKey),
+    ArchiveRowClick(u32),
+    ArchiveScrolled(f32, f32),
+    ArchiveJumpSegment(usize),
+    ArchiveSearchQueryChanged(String),
+    ArchiveClearSearch,
+    ArchiveSelectDrawerTab(ArchiveDrawerTab),
+    ArchiveToggleColumnsMenu,
+    ArchiveToggleColumn(ArchiveSortKey),
+    ArchiveToggleMoreMenu,
+    ArchiveClosePopovers,
+    ArchivePeekActive,
+    ArchivePeekEntry(u32),
+    ArchiveCancelPeek,
+    ArchiveExtractSelected,
+    ArchiveExtractAll,
+    ArchiveExtractEntry(u32),
+    ArchiveCancelExtract,
+    ArchivePasswordInputChanged(String),
+    ArchivePasswordSubmit,
+    ArchivePasswordCancel,
+    ArchiveCancelLoading,
+    ArchiveRefresh,
+    ArchiveDismissNotice,
+    ArchiveRetryBackend,
+    ArchiveDismissBackendBanner,
+    ArchiveStartSha256,
+    ArchiveCancelSha256,
+
+    // Font Studio controls
+    FontSetViewMode(FontViewMode),
+    FontSelectDrawerTab(FontDrawerTab),
+    FontSelectFace(usize),
+    FontSampleTextChanged(String),
+    FontSelectPreset(FontSpecimenPreset),
+    FontSetSpecimenSize(f32),
+    FontStepSpecimenSize(f32),
+    FontSetTracking(f32),
+    FontToggleGuides,
+    FontToggleControlPoints,
+    FontSetAxisValue([u8; 4], f32),
+    FontSelectNamedInstance(usize),
+    FontResetAxes,
+    FontGlyphSearchChanged(String),
+    FontGlyphTileClicked(u32),
+    FontGlyphGridScrolled(f32, f32),
+    FontGlyphSegmentJump(usize),
+
+    // Photometric Studio controls
+    PhotometricSetViewMode(PhotometricViewMode),
+    PhotometricSelectDrawerTab(PhotometricDrawerTab),
+    PhotometricToggleLogScale,
+    PhotometricToggleC0,
+    PhotometricToggleC90,
+    PhotometricStepCPlane(f32),
+    PhotometricSetCPlane(f32),
+    PhotometricSetWallDistance(f32),
+    PhotometricSetExposureMult(f32),
+    PhotometricSetCct(f32),
+    PhotometricSearchChanged(String),
+    PhotometricTableScrolled(f32, f32),
+
+    // Global Ctrl+F search across all 9 containers
     GlobalFind,
 
     // Modifiers & global wheel (for Ctrl+Wheel document/code zoom)

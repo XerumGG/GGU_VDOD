@@ -82,6 +82,15 @@ pub const SLICE: &[u8] = include_bytes!("../assets/icons/slice.svg");
 pub const EXPLODE: &[u8] = include_bytes!("../assets/icons/explode.svg");
 pub const SUN: &[u8] = include_bytes!("../assets/icons/sun.svg");
 pub const VIDEO_EXPORT: &[u8] = include_bytes!("../assets/icons/video_export.svg");
+pub const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
+pub const FOLDER_UP: &[u8] = include_bytes!("../assets/icons/folder_up.svg");
+pub const EXTRACT: &[u8] = include_bytes!("../assets/icons/extract.svg");
+pub const PEEK: &[u8] = include_bytes!("../assets/icons/peek.svg");
+pub const LIST_FLAT: &[u8] = include_bytes!("../assets/icons/list_flat.svg");
+pub const FONT: &[u8] = include_bytes!("../assets/icons/font.svg");
+pub const GLYPH_GRID: &[u8] = include_bytes!("../assets/icons/glyph_grid.svg");
+pub const LIGHTBULB: &[u8] = include_bytes!("../assets/icons/lightbulb.svg");
+pub const POLAR_PLOT: &[u8] = include_bytes!("../assets/icons/polar_plot.svg");
 
 /// Render a crisp bundled SVG icon tinted with `color` at `size` px.
 pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {

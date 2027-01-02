@@ -5,6 +5,7 @@
 //! ZERO UI or windowing imports — strictly pure Rust core logic with Windows `WinError 32`
 //! file-handle safety (every disk read opens, reads, and immediately drops the file handle).
 
+pub mod archive;
 pub mod audio;
 pub mod buffer;
 pub mod cache;
@@ -12,12 +13,31 @@ pub mod data_code;
 pub mod decoders;
 pub mod document;
 pub mod error;
+pub mod font;
 pub mod inspect;
 pub mod model3d;
 pub mod ops;
+pub mod photometric;
 pub mod sniff;
 pub mod video;
 
+pub use archive::{
+    cleanup_peek_cache, cleanup_stale_peek_sessions, compute_archive_sha256_cancellable,
+    create_safe_parent_dirs, decode_b64_bytes, decode_ihex_bytes, default_peek_root_dir,
+    discover_sevenz_path, discover_sevenz_path_in, extract_archive_auto, extract_native,
+    extract_sevenz, format_unix_timestamp, global_peek_cache, is_unix_special_mode,
+    is_windows_reserved_name, list_archive_auto, list_native, list_sevenz, make_staging_path,
+    normalize_index_path, open_source_file, parse_iso_datetime_unix, parse_sevenz_slt,
+    peek_member_auto, peek_native_entry, peek_sevenz_entry, publish_no_clobber,
+    read_bounded_bytes, reject_link_or_reparse, release_peek_lease,
+    resolve_archive_companion_path, sanitize_archive_rel_path, sanitize_cache_suffix,
+    single_stream_entry_name, stream_to_staged_file, validate_split_volumes, write_peek_file,
+    ArchiveColumnVisibility, ArchiveDrawerTab, ArchiveEngine, ArchiveEntry, ArchiveEvent,
+    ArchiveIndex, ArchiveLimits, ArchiveOp, ArchiveScheduler, ArchiveSortKey, ArchiveStats,
+    ArchiveStatusCode, ArchiveTabState, ContainerBreakdown, DestinationCollisionGuard, PeekCache,
+    PeekKey, PeekLease, RawArchiveEntry, SourceFingerprint, StagedCopyStats, TempPartGuard,
+    EXTRACT_MAX_TOTAL_BYTES, MAX_NESTED_DEPTH, PEEK_CACHE_MAX_BYTES, PEEK_MAX_BYTES,
+};
 pub use audio::{
     analyze_audio_file, deduplicate_and_format_tags, discover_ffmpeg_path,
     discover_ffmpeg_path_in, format_tag_key, parse_lrc, read_audio_metadata,
@@ -64,6 +84,12 @@ pub use document::{
     SearchHit, SearchMatchBox, DEFAULT_DOCUMENT_PAGE_CACHE_BYTES,
 };
 pub use error::{Result, ViewerError};
+pub use font::{
+    extract_glyph_outline, load_font_bytes, load_font_document, parse_bdf_font, parse_pcf_font,
+    search_glyphs, BdfGlyphBitmap, FontAxis, FontDocument, FontDrawerTab, FontEvent, FontFace,
+    FontMetadata, FontMetrics, FontNamedInstance, FontScheduler, FontSpecimenPreset, FontTabState,
+    FontViewMode, GlyphEntry, GlyphOutline, OutlineCmd, SfntTableEntry,
+};
 pub use inspect::{
     compute_histogram, compute_sha256, extract_metadata, extract_palette, parse_png_text_chunks,
     Histogram, ImageMetadata, PaletteSwatch,
@@ -84,11 +110,18 @@ pub use model3d::{
 pub use ops::{
     apply_transforms, encode_jpeg, encode_png, encode_webp, CropRect, Rotation, TransformState,
 };
+pub use photometric::{
+    kelvin_to_rgb, load_photometric_document, parse_ies, parse_ldt, render_wall_wash_rgba,
+    PhotometricDocument, PhotometricDrawerTab, PhotometricEvent, PhotometricScheduler,
+    PhotometricSymmetry, PhotometricTabState, PhotometricViewMode,
+};
 pub use sniff::{
-    is_mpeg_ts_bytes, sniff_bytes, sniff_file, AudioFormat, CodeLang, ContainerKind,
-    DataCodeFormat, DocumentFormat, ImageFormat, Model3DFormat, SniffResult, VideoFormat,
-    ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS,
-    ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS, EXCLUDED_MEDIA_EXTENSIONS, SNIFF_HEADER_BYTES,
+    is_mpeg_ts_bytes, sniff_bytes, sniff_file, ArchiveFormat, AudioFormat, CodeLang, ContainerKind,
+    DataCodeFormat, DocumentFormat, FontFormat, ImageFormat, Model3DFormat, PhotometricFormat,
+    SniffResult, VideoFormat, ALL_ARCHIVE_EXTENSIONS, ALL_AUDIO_EXTENSIONS,
+    ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_FONT_EXTENSIONS, ALL_MODEL3D_EXTENSIONS,
+    ALL_PHOTOMETRIC_EXTENSIONS, ALL_VIDEO_EXTENSIONS, EXCLUDED_MEDIA_EXTENSIONS,
+    SNIFF_HEADER_BYTES,
 };
 pub use video::{
     build_audio_eq_lavfi_filter, default_mpv_vo_attempts, discover_mpv_path,

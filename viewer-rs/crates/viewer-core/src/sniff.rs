@@ -80,7 +80,7 @@ pub const ALL_DATA_CODE_EXTENSIONS: &[&str] = &[
 /// Canonical list of all recognized 3D Model file extensions (31 unique; `.amf` is magic-gated
 /// to `Model3DFormat::Amf` for XML/ZIP vs `AudioFormat::Tracker` for ASYLUM/DSMI binary, and `.ase`
 /// is magic-gated to `Model3DFormat::Ase` for `*3DSMAX_ASCIIEXPORT` vs `ImageFormat::Aseprite`,
-/// so static cross-container overlap across all 6 containers stays strictly zero).
+/// so static cross-container overlap across all 7 containers stays strictly zero).
 pub const ALL_MODEL3D_EXTENSIONS: &[&str] = &[
     // Native pure-Rust / static ufbx (13 statically unambiguous; .amf is magic-gated)
     "glb", "gltf", "fbx", "obj", "stl", "ply", "3mf", "vox", "md2", "pcd", "xyz", "bbmodel", "off",
@@ -90,10 +90,38 @@ pub const ALL_MODEL3D_EXTENSIONS: &[&str] = &[
     "blend", "usd", "usda", "usdc", "usdz", "abc",
 ];
 
-/// Strictly excluded binary/archive/font/pseudo/MIDI extensions (18 — never classified as media).
+/// Canonical list of all recognized Archive & Disk-Image candidate extensions (62 total:
+/// 24 pure-Rust Layer A + 38 optional 7-Zip Layer B; strictly zero overlap with all 6 other
+/// container lists and `EXCLUDED_MEDIA_EXTENSIONS`).
+pub const ALL_ARCHIVE_EXTENSIONS: &[&str] = &[
+    // Layer A — pure-Rust native (24)
+    "zip", "sb3", "jar", "apk", "gmd2", "brarchive",
+    "tar", "cbt", "tgz", "tbz2", "txz", "tzst",
+    "gz", "bz2", "xz", "zst", "lzma",
+    "7z", "cb7",
+    "ar", "cpio", "wad", "b64", "ihex",
+    // Layer B — optional 7-Zip backend (38)
+    "rar", "cbr", "iso", "udf", "dmg", "vhd", "vhdx", "vmdk", "qcow", "qcow2", "vdi",
+    "mbr", "gpt", "apfs", "hfs", "ntfs", "fat", "ext", "squashfs", "cramfs",
+    "wim", "simg", "cab", "msi", "nsis", "chm", "hxs", "rpm", "xar",
+    "arj", "lzh", "z", "lzma86", "mslz", "mub", "pmd", "scap", "001",
+];
+
+/// Canonical list of all recognized Font file extensions (10; strictly zero overlap with all
+/// other 8 container lists and `EXCLUDED_MEDIA_EXTENSIONS`).
+pub const ALL_FONT_EXTENSIONS: &[&str] = &[
+    "ttf", "otf", "ttc", "otc", "woff", "woff2", "pfb", "pfa", "bdf", "pcf",
+];
+
+/// Canonical list of all recognized Photometric luminaire file extensions (2; strictly zero
+/// overlap with all other 8 container lists and `EXCLUDED_MEDIA_EXTENSIONS`).
+pub const ALL_PHOTOMETRIC_EXTENSIONS: &[&str] = &["ies", "ldt"];
+
+/// Strictly excluded binary/pseudo/MIDI extensions (16 — never classified as media; `pfa` and
+/// `pfb` graduated into `ALL_FONT_EXTENSIONS`).
 pub const EXCLUDED_MEDIA_EXTENSIONS: &[&str] = &[
-    "bin", "data", "pfa", "pfb", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo",
-    "png24", "png32", "concat", "lavfi", "mid", "midi",
+    "bin", "data", "amf", "ace", "msl", "pcl", "vst", "rgb", "rgba", "rawvideo", "png24", "png32",
+    "concat", "lavfi", "mid", "midi",
 ];
 
 /// Returns `true` if `bytes` contain valid repeating MPEG-TS (`0x47` at `0, 188[, 376]`) or
@@ -114,7 +142,7 @@ pub fn is_mpeg_ts_bytes(bytes: &[u8]) -> bool {
     false
 }
 
-/// High-level media container kind across all 6 GGU Viewer pillars.
+/// High-level media container kind across all 9 GGU Viewer pillars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ContainerKind {
     #[default]
@@ -124,6 +152,515 @@ pub enum ContainerKind {
     Document,
     DataCode,
     Model3D,
+    Archive,
+    Font,
+    Photometric,
+}
+
+/// Every outline, web, PostScript Type 1, and bitmap font format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontFormat {
+    Ttf,
+    Otf,
+    Ttc,
+    Otc,
+    Woff,
+    Woff2,
+    Pfb,
+    Pfa,
+    Bdf,
+    Pcf,
+}
+
+impl FontFormat {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Ttf => "TrueType Font",
+            Self::Otf => "OpenType Font",
+            Self::Ttc => "TrueType Collection",
+            Self::Otc => "OpenType Collection",
+            Self::Woff => "WOFF 1.0 Web Font",
+            Self::Woff2 => "WOFF 2.0 Web Font",
+            Self::Pfb => "PostScript Type 1 (PFB)",
+            Self::Pfa => "PostScript Type 1 (PFA)",
+            Self::Bdf => "Glyph Bitmap Distribution (BDF)",
+            Self::Pcf => "Portable Compiled Font (PCF)",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Ttf => "font/ttf",
+            Self::Otf => "font/otf",
+            Self::Ttc | Self::Otc => "font/collection",
+            Self::Woff => "font/woff",
+            Self::Woff2 => "font/woff2",
+            Self::Pfb | Self::Pfa => "application/x-font-type1",
+            Self::Bdf => "application/x-font-bdf",
+            Self::Pcf => "application/x-font-pcf",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Ttf => &["ttf"],
+            Self::Otf => &["otf"],
+            Self::Ttc => &["ttc"],
+            Self::Otc => &["otc"],
+            Self::Woff => &["woff"],
+            Self::Woff2 => &["woff2"],
+            Self::Pfb => &["pfb"],
+            Self::Pfa => &["pfa"],
+            Self::Bdf => &["bdf"],
+            Self::Pcf => &["pcf"],
+        }
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().trim_start_matches('.') {
+            "ttf" => Some(Self::Ttf),
+            "otf" => Some(Self::Otf),
+            "ttc" => Some(Self::Ttc),
+            "otc" => Some(Self::Otc),
+            "woff" => Some(Self::Woff),
+            "woff2" => Some(Self::Woff2),
+            "pfb" => Some(Self::Pfb),
+            "pfa" => Some(Self::Pfa),
+            "bdf" => Some(Self::Bdf),
+            "pcf" => Some(Self::Pcf),
+            _ => None,
+        }
+    }
+
+    pub fn is_bitmap(self) -> bool {
+        matches!(self, Self::Bdf | Self::Pcf)
+    }
+
+    pub fn is_web_font(self) -> bool {
+        matches!(self, Self::Woff | Self::Woff2)
+    }
+
+    pub fn is_type1(self) -> bool {
+        matches!(self, Self::Pfb | Self::Pfa)
+    }
+
+    pub fn is_collection(self) -> bool {
+        matches!(self, Self::Ttc | Self::Otc)
+    }
+}
+
+/// Every photometric luminaire distribution format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PhotometricFormat {
+    Ies,
+    Ldt,
+}
+
+impl PhotometricFormat {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Ies => "IESNA LM-63 Photometric",
+            Self::Ldt => "EULUMDAT Photometric",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Ies => "application/x-iesna-lm63",
+            Self::Ldt => "application/x-eulumdat",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Ies => &["ies"],
+            Self::Ldt => &["ldt"],
+        }
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().trim_start_matches('.') {
+            "ies" => Some(Self::Ies),
+            "ldt" => Some(Self::Ldt),
+            _ => None,
+        }
+    }
+}
+
+/// Every archive, compressed stream, firmware, and disk-image format recognized by `viewer-core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ArchiveFormat {
+    // Layer A — pure-Rust native (24 extension candidates)
+    Zip,
+    Sb3,
+    Jar,
+    Apk,
+    Gmd2,
+    BrArchive,
+    Tar,
+    Cbt,
+    TarGz,
+    TarBz2,
+    TarXz,
+    TarZst,
+    Gz,
+    Bz2,
+    Xz,
+    Zst,
+    Lzma,
+    SevenZ,
+    Cb7,
+    Ar,
+    Cpio,
+    Wad,
+    B64,
+    IHex,
+    // Layer B — optional 7-Zip backend (38 extension candidates)
+    Rar,
+    Cbr,
+    Iso,
+    Udf,
+    Dmg,
+    Vhd,
+    Vhdx,
+    Vmdk,
+    Qcow,
+    Qcow2,
+    Vdi,
+    Mbr,
+    Gpt,
+    Apfs,
+    Hfs,
+    Ntfs,
+    Fat,
+    Ext,
+    SquashFs,
+    CramFs,
+    Wim,
+    Simg,
+    Cab,
+    Msi,
+    Nsis,
+    Chm,
+    Hxs,
+    Rpm,
+    Xar,
+    Arj,
+    Lzh,
+    CompressZ,
+    Lzma86,
+    Mslz,
+    Mub,
+    Pmd,
+    Scap,
+    SplitVolume,
+}
+
+impl ArchiveFormat {
+    /// True if handled natively in pure Rust without requiring optional `7z.exe`.
+    pub fn is_native_layer_a(self) -> bool {
+        matches!(
+            self,
+            Self::Zip
+                | Self::Sb3
+                | Self::Jar
+                | Self::Apk
+                | Self::Gmd2
+                | Self::BrArchive
+                | Self::Tar
+                | Self::Cbt
+                | Self::TarGz
+                | Self::TarBz2
+                | Self::TarXz
+                | Self::TarZst
+                | Self::Gz
+                | Self::Bz2
+                | Self::Xz
+                | Self::Zst
+                | Self::Lzma
+                | Self::SevenZ
+                | Self::Cb7
+                | Self::Ar
+                | Self::Cpio
+                | Self::Wad
+                | Self::B64
+                | Self::IHex
+        )
+    }
+
+    /// True if handled by the optional Layer B `7z.exe` backend.
+    pub fn is_sevenz_layer_b(self) -> bool {
+        !self.is_native_layer_a()
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP Archive",
+            Self::Sb3 => "Scratch 3 Project",
+            Self::Jar => "Java JAR",
+            Self::Apk => "Android APK",
+            Self::Gmd2 => "Geometry Dash Level",
+            Self::BrArchive => "Brotli Archive",
+            Self::Tar => "TAR Archive",
+            Self::Cbt => "Comic Book TAR",
+            Self::TarGz => "Gzipped TAR",
+            Self::TarBz2 => "Bzip2 TAR",
+            Self::TarXz => "XZ TAR",
+            Self::TarZst => "Zstd TAR",
+            Self::Gz => "GZIP Stream",
+            Self::Bz2 => "BZIP2 Stream",
+            Self::Xz => "XZ Stream",
+            Self::Zst => "Zstandard Stream",
+            Self::Lzma => "LZMA Stream",
+            Self::SevenZ => "7-Zip Archive",
+            Self::Cb7 => "Comic Book 7Z",
+            Self::Ar => "Unix AR Archive",
+            Self::Cpio => "CPIO Archive",
+            Self::Wad => "Doom WAD",
+            Self::B64 => "Base64 Payload",
+            Self::IHex => "Intel HEX",
+            Self::Rar => "RAR Archive",
+            Self::Cbr => "Comic Book RAR",
+            Self::Iso => "ISO 9660 Image",
+            Self::Udf => "UDF Image",
+            Self::Dmg => "Apple DMG Image",
+            Self::Vhd => "Hyper-V VHD",
+            Self::Vhdx => "Hyper-V VHDX",
+            Self::Vmdk => "VMware VMDK",
+            Self::Qcow => "QEMU QCOW",
+            Self::Qcow2 => "QEMU QCOW2",
+            Self::Vdi => "VirtualBox VDI",
+            Self::Mbr => "MBR Partition Image",
+            Self::Gpt => "GPT Partition Image",
+            Self::Apfs => "Apple APFS Image",
+            Self::Hfs => "Apple HFS Image",
+            Self::Ntfs => "NTFS Volume Image",
+            Self::Fat => "FAT Volume Image",
+            Self::Ext => "Linux EXT Image",
+            Self::SquashFs => "SquashFS Image",
+            Self::CramFs => "CramFS Image",
+            Self::Wim => "Windows WIM",
+            Self::Simg => "Android Sparse Image",
+            Self::Cab => "Windows Cabinet",
+            Self::Msi => "Windows Installer MSI",
+            Self::Nsis => "NSIS Installer",
+            Self::Chm => "Compiled HTML Help",
+            Self::Hxs => "Microsoft Help HXS",
+            Self::Rpm => "RPM Package",
+            Self::Xar => "XAR Archive",
+            Self::Arj => "ARJ Archive",
+            Self::Lzh => "LZH / LHA Archive",
+            Self::CompressZ => "Unix Compress (.Z)",
+            Self::Lzma86 => "LZMA86 Stream",
+            Self::Mslz => "MSLZ Archive",
+            Self::Mub => "MUB Archive",
+            Self::Pmd => "PMD Archive",
+            Self::Scap => "UEFI Capsule",
+            Self::SplitVolume => "Split Archive (.001)",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Zip | Self::Sb3 | Self::BrArchive => "application/zip",
+            Self::Jar => "application/java-archive",
+            Self::Apk => "application/vnd.android.package-archive",
+            Self::Gmd2 => "application/octet-stream",
+            Self::Tar | Self::Cbt => "application/x-tar",
+            Self::TarGz => "application/gzip",
+            Self::TarBz2 => "application/x-bzip2",
+            Self::TarXz => "application/x-xz",
+            Self::TarZst => "application/zstd",
+            Self::Gz => "application/gzip",
+            Self::Bz2 => "application/x-bzip2",
+            Self::Xz => "application/x-xz",
+            Self::Zst => "application/zstd",
+            Self::Lzma | Self::Lzma86 => "application/x-lzma",
+            Self::SevenZ | Self::Cb7 => "application/x-7z-compressed",
+            Self::Ar => "application/x-archive",
+            Self::Cpio => "application/x-cpio",
+            Self::Wad => "application/x-doom",
+            Self::B64 => "text/plain",
+            Self::IHex => "text/plain",
+            Self::Rar | Self::Cbr => "application/vnd.rar",
+            Self::Iso => "application/x-iso9660-image",
+            Self::Udf => "application/x-udf",
+            Self::Dmg => "application/x-apple-diskimage",
+            Self::Vhd | Self::Vhdx => "application/x-vhd",
+            Self::Vmdk => "application/x-vmdk",
+            Self::Qcow | Self::Qcow2 => "application/x-qcow",
+            Self::Vdi => "application/x-virtualbox-vdi",
+            Self::Cab => "application/vnd.ms-cab-compressed",
+            Self::Msi => "application/x-msi",
+            Self::Chm => "application/vnd.ms-htmlhelp",
+            Self::Rpm => "application/x-rpm",
+            Self::Xar => "application/x-xar",
+            Self::Arj => "application/x-arj",
+            Self::Lzh => "application/x-lzh-compressed",
+            Self::CompressZ => "application/x-compress",
+            _ => "application/octet-stream",
+        }
+    }
+
+    pub fn expected_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Zip => &["zip"],
+            Self::Sb3 => &["sb3"],
+            Self::Jar => &["jar"],
+            Self::Apk => &["apk"],
+            Self::Gmd2 => &["gmd2"],
+            Self::BrArchive => &["brarchive"],
+            Self::Tar => &["tar"],
+            Self::Cbt => &["cbt"],
+            Self::TarGz => &["tgz", "gz"],
+            Self::TarBz2 => &["tbz2", "bz2"],
+            Self::TarXz => &["txz", "xz"],
+            Self::TarZst => &["tzst", "zst"],
+            Self::Gz => &["gz"],
+            Self::Bz2 => &["bz2"],
+            Self::Xz => &["xz"],
+            Self::Zst => &["zst"],
+            Self::Lzma => &["lzma"],
+            Self::SevenZ => &["7z"],
+            Self::Cb7 => &["cb7"],
+            Self::Ar => &["ar"],
+            Self::Cpio => &["cpio"],
+            Self::Wad => &["wad"],
+            Self::B64 => &["b64"],
+            Self::IHex => &["ihex"],
+            Self::Rar => &["rar"],
+            Self::Cbr => &["cbr"],
+            Self::Iso => &["iso"],
+            Self::Udf => &["udf"],
+            Self::Dmg => &["dmg"],
+            Self::Vhd => &["vhd"],
+            Self::Vhdx => &["vhdx"],
+            Self::Vmdk => &["vmdk"],
+            Self::Qcow => &["qcow"],
+            Self::Qcow2 => &["qcow2"],
+            Self::Vdi => &["vdi"],
+            Self::Mbr => &["mbr"],
+            Self::Gpt => &["gpt"],
+            Self::Apfs => &["apfs"],
+            Self::Hfs => &["hfs"],
+            Self::Ntfs => &["ntfs"],
+            Self::Fat => &["fat"],
+            Self::Ext => &["ext"],
+            Self::SquashFs => &["squashfs"],
+            Self::CramFs => &["cramfs"],
+            Self::Wim => &["wim"],
+            Self::Simg => &["simg"],
+            Self::Cab => &["cab"],
+            Self::Msi => &["msi"],
+            Self::Nsis => &["nsis"],
+            Self::Chm => &["chm"],
+            Self::Hxs => &["hxs"],
+            Self::Rpm => &["rpm"],
+            Self::Xar => &["xar"],
+            Self::Arj => &["arj"],
+            Self::Lzh => &["lzh"],
+            Self::CompressZ => &["z"],
+            Self::Lzma86 => &["lzma86"],
+            Self::Mslz => &["mslz"],
+            Self::Mub => &["mub"],
+            Self::Pmd => &["pmd"],
+            Self::Scap => &["scap"],
+            Self::SplitVolume => &["001"],
+        }
+    }
+
+    /// Detect compound `.tar.*` suffixes before inspecting lone compressor extensions.
+    pub fn compound_suffix_match(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        if name.ends_with(".tar.gz") {
+            Some(Self::TarGz)
+        } else if name.ends_with(".tar.bz2") {
+            Some(Self::TarBz2)
+        } else if name.ends_with(".tar.xz") {
+            Some(Self::TarXz)
+        } else if name.ends_with(".tar.zst") {
+            Some(Self::TarZst)
+        } else {
+            None
+        }
+    }
+
+    /// Match a full path (checking compound `.tar.*` suffixes first, then single extension).
+    pub fn from_path(path: &Path) -> Option<Self> {
+        if let Some(compound) = Self::compound_suffix_match(path) {
+            return Some(compound);
+        }
+        let ext = path.extension()?.to_str()?;
+        Self::from_extension(ext)
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().trim_start_matches('.') {
+            "zip" => Some(Self::Zip),
+            "sb3" => Some(Self::Sb3),
+            "jar" => Some(Self::Jar),
+            "apk" => Some(Self::Apk),
+            "gmd2" => Some(Self::Gmd2),
+            "brarchive" => Some(Self::BrArchive),
+            "tar" => Some(Self::Tar),
+            "cbt" => Some(Self::Cbt),
+            "tgz" => Some(Self::TarGz),
+            "tbz2" => Some(Self::TarBz2),
+            "txz" => Some(Self::TarXz),
+            "tzst" => Some(Self::TarZst),
+            "gz" => Some(Self::Gz),
+            "bz2" => Some(Self::Bz2),
+            "xz" => Some(Self::Xz),
+            "zst" => Some(Self::Zst),
+            "lzma" => Some(Self::Lzma),
+            "7z" => Some(Self::SevenZ),
+            "cb7" => Some(Self::Cb7),
+            "ar" => Some(Self::Ar),
+            "cpio" => Some(Self::Cpio),
+            "wad" => Some(Self::Wad),
+            "b64" => Some(Self::B64),
+            "ihex" => Some(Self::IHex),
+            "rar" => Some(Self::Rar),
+            "cbr" => Some(Self::Cbr),
+            "iso" => Some(Self::Iso),
+            "udf" => Some(Self::Udf),
+            "dmg" => Some(Self::Dmg),
+            "vhd" => Some(Self::Vhd),
+            "vhdx" => Some(Self::Vhdx),
+            "vmdk" => Some(Self::Vmdk),
+            "qcow" => Some(Self::Qcow),
+            "qcow2" => Some(Self::Qcow2),
+            "vdi" => Some(Self::Vdi),
+            "mbr" => Some(Self::Mbr),
+            "gpt" => Some(Self::Gpt),
+            "apfs" => Some(Self::Apfs),
+            "hfs" => Some(Self::Hfs),
+            "ntfs" => Some(Self::Ntfs),
+            "fat" => Some(Self::Fat),
+            "ext" => Some(Self::Ext),
+            "squashfs" => Some(Self::SquashFs),
+            "cramfs" => Some(Self::CramFs),
+            "wim" => Some(Self::Wim),
+            "simg" => Some(Self::Simg),
+            "cab" => Some(Self::Cab),
+            "msi" => Some(Self::Msi),
+            "nsis" => Some(Self::Nsis),
+            "chm" => Some(Self::Chm),
+            "hxs" => Some(Self::Hxs),
+            "rpm" => Some(Self::Rpm),
+            "xar" => Some(Self::Xar),
+            "arj" => Some(Self::Arj),
+            "lzh" => Some(Self::Lzh),
+            "z" => Some(Self::CompressZ),
+            "lzma86" => Some(Self::Lzma86),
+            "mslz" => Some(Self::Mslz),
+            "mub" => Some(Self::Mub),
+            "pmd" => Some(Self::Pmd),
+            "scap" => Some(Self::Scap),
+            "001" => Some(Self::SplitVolume),
+            _ => None,
+        }
+    }
 }
 
 /// Every 3D model / point-cloud / voxel format recognized by `viewer-core`.
@@ -1772,6 +2309,9 @@ pub struct SniffResult {
     pub document_format: Option<DocumentFormat>,
     pub data_code_format: Option<DataCodeFormat>,
     pub model3d_format: Option<Model3DFormat>,
+    pub archive_format: Option<ArchiveFormat>,
+    pub font_format: Option<FontFormat>,
+    pub photometric_format: Option<PhotometricFormat>,
     pub mime: &'static str,
     pub extension_mismatch: bool,
     pub declared_extension: Option<String>,
@@ -1798,11 +2338,17 @@ fn path_declared_extension(path: &Path) -> Option<String> {
 /// the ZIP central directory to disambiguate `.epub`/`.odt`/`.docx`/`.pptx`/`.xps`/`.oxps`/`.cbz`
 /// vs `.xlsx`/`.xlsm`/`.xlsb`/`.ods` vs `.kra`/`.ora`, dropping the file handle immediately afterward.
 pub fn sniff_file(path: &Path) -> Result<SniffResult> {
+    let declared_ext = path_declared_extension(path);
+    let read_limit = if matches!(declared_ext.as_deref(), Some("b64" | "ihex")) {
+        2 * 1024 * 1024
+    } else {
+        SNIFF_HEADER_BYTES
+    };
     let buf = {
         let mut file = File::open(path)?;
-        let mut buf = vec![0u8; SNIFF_HEADER_BYTES];
+        let mut buf = vec![0u8; read_limit];
         let mut read_total = 0;
-        while read_total < SNIFF_HEADER_BYTES {
+        while read_total < read_limit {
             let n = file.read(&mut buf[read_total..])?;
             if n == 0 {
                 break;
@@ -1814,11 +2360,28 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
     };
 
     // For ZIP archives on disk, inspect central directory if the 8 KiB header alone wasn't complete.
-    if buf.starts_with(&[b'P', b'K', 0x03, 0x04]) {
-        let declared_ext = path_declared_extension(path);
-        if let Some(zip_res) = sniff_zip_file_on_disk(path, declared_ext) {
+    if buf.starts_with(&[b'P', b'K', 0x03, 0x04]) || buf.starts_with(&[b'P', b'K', 0x05, 0x06]) {
+        if let Some(zip_res) = sniff_zip_file_on_disk(path, declared_ext.clone()) {
             return Ok(zip_res);
         }
+        // Not a recognized Document / Spreadsheet / Image / 3D package -> opens as Archive!
+        let afmt = declared_ext
+            .as_deref()
+            .and_then(ArchiveFormat::from_extension)
+            .filter(|f| {
+                matches!(
+                    f,
+                    ArchiveFormat::Zip
+                        | ArchiveFormat::Sb3
+                        | ArchiveFormat::Jar
+                        | ArchiveFormat::Apk
+                        | ArchiveFormat::Gmd2
+                        | ArchiveFormat::BrArchive
+                        | ArchiveFormat::SplitVolume
+                )
+            })
+            .unwrap_or(ArchiveFormat::Zip);
+        return Ok(make_archive_sniff_result(afmt, declared_ext));
     }
 
     let res = sniff_bytes(&buf, Some(path));
@@ -1827,8 +2390,16 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
         && res.document_format.is_none()
         && res.data_code_format.is_none()
         && res.model3d_format.is_none()
+        && res.archive_format.is_none()
+        && res.font_format.is_none()
+        && res.photometric_format.is_none()
         && res.format == ImageFormat::Unknown
     {
+        // Targeted bounded offset read at byte 32769 for ISO 9660 (`CD001`) / UDF (`NSR02`/`NSR03`)
+        // — never reads the whole file and never slows normal media sniffs!
+        if let Some(iso_fmt) = probe_iso_udf_on_disk(path) {
+            return Ok(make_archive_sniff_result(iso_fmt, res.declared_extension));
+        }
         if let Some(ext) = res.declared_extension.as_deref() {
             if ext == "ts" {
                 return Err(crate::error::ViewerError::UnsupportedFormat(format!(
@@ -1839,6 +2410,35 @@ pub fn sniff_file(path: &Path) -> Result<SniffResult> {
         }
     }
     Ok(res)
+}
+
+fn probe_iso_udf_on_disk(path: &Path) -> Option<ArchiveFormat> {
+    use std::io::{Seek, SeekFrom};
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() < 32769 + 5 {
+        return None;
+    }
+    let mut f = File::open(path).ok()?;
+    let mut sig = [0u8; 5];
+    for offset in [32769u64, 34817u64, 36865u64] {
+        if meta.len() < offset + 5 {
+            break;
+        }
+        f.seek(SeekFrom::Start(offset)).ok()?;
+        f.read_exact(&mut sig).ok()?;
+        if &sig == b"CD001" {
+            let is_udf_ext = path_declared_extension(path).as_deref() == Some("udf");
+            return Some(if is_udf_ext {
+                ArchiveFormat::Udf
+            } else {
+                ArchiveFormat::Iso
+            });
+        }
+        if &sig == b"NSR02" || &sig == b"NSR03" || &sig == b"BEA01" {
+            return Some(ArchiveFormat::Udf);
+        }
+    }
+    None
 }
 
 fn sniff_zip_file_on_disk(path: &Path, declared_ext: Option<String>) -> Option<SniffResult> {
@@ -1887,6 +2487,7 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
     }
 
     // 3. Inspect entry names across the central directory
+    let mut has_content_types = false;
     let mut has_maindoc = false;
     let mut has_stack = false;
     let mut has_merged = false;
@@ -1907,6 +2508,7 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
         if let Ok(entry) = archive.by_index_raw(i) {
             let name = entry.name().to_ascii_lowercase();
             match name.as_str() {
+                "[content_types].xml" => has_content_types = true,
                 "maindoc.xml" => has_maindoc = true,
                 "stack.xml" => has_stack = true,
                 "mergedimage.png" => has_merged = true,
@@ -1939,13 +2541,18 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
         }
     }
 
+    let is_explicit_archive_ext = matches!(
+        ext,
+        Some("zip" | "sb3" | "jar" | "apk" | "gmd2" | "brarchive")
+    );
+
     if has_maindoc {
         return Some(make_image_sniff_result(ImageFormat::Kra, declared_ext));
     }
     if has_stack {
         return Some(make_image_sniff_result(ImageFormat::Ora, declared_ext));
     }
-    if has_merged {
+    if has_merged && matches!(ext, Some("kra" | "ora")) {
         let fmt = if ext == Some("ora") {
             ImageFormat::Ora
         } else {
@@ -1953,34 +2560,34 @@ fn classify_zip_archive<R: Read + std::io::Seek>(
         };
         return Some(make_image_sniff_result(fmt, declared_ext));
     }
-    if has_3mf {
+    if has_3mf && (has_content_types || ext == Some("3mf")) {
         return Some(make_model3d_sniff_result(
             Model3DFormat::ThreeMf,
             declared_ext,
         ));
     }
-    if has_amf_entry {
+    if has_amf_entry && ext == Some("amf") {
         return Some(make_model3d_sniff_result(Model3DFormat::Amf, declared_ext));
     }
     if has_dae_entry && ext == Some("kmz") {
         return Some(make_model3d_sniff_result(Model3DFormat::Kmz, declared_ext));
     }
-    if has_usd_entry {
+    if has_usd_entry && (ext == Some("usdz") || !is_explicit_archive_ext) {
         return Some(make_model3d_sniff_result(Model3DFormat::Usdz, declared_ext));
     }
-    if has_xlsx {
+    if has_xlsx && (has_content_types || matches!(ext, Some("xlsx" | "xlsm"))) {
         return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
     }
-    if has_xlsb {
+    if has_xlsb && (has_content_types || ext == Some("xlsb")) {
         return Some(make_data_code_sniff_result(DataCodeFormat::Xlsb, declared_ext));
     }
-    if has_docx {
+    if has_docx && (has_content_types || ext == Some("docx")) {
         return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));
     }
-    if has_pptx {
+    if has_pptx && (has_content_types || ext == Some("pptx")) {
         return Some(make_document_sniff_result(DocumentFormat::Pptx, declared_ext));
     }
-    if has_fdseq {
+    if has_fdseq && (has_content_types || matches!(ext, Some("xps" | "oxps"))) {
         let fmt = if ext == Some("oxps") {
             DocumentFormat::Oxps
         } else {
@@ -2039,6 +2646,9 @@ fn make_image_sniff_result(format: ImageFormat, declared_ext: Option<String>) ->
         document_format: None,
         data_code_format: None,
         model3d_format: None,
+        archive_format: None,
+        font_format: None,
+        photometric_format: None,
         mime: format.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -2063,6 +2673,9 @@ fn make_document_sniff_result(
         document_format: Some(dfmt),
         data_code_format: None,
         model3d_format: None,
+        archive_format: None,
+        font_format: None,
+        photometric_format: None,
         mime: dfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -2087,6 +2700,9 @@ fn make_data_code_sniff_result(
         document_format: None,
         data_code_format: Some(dcfmt),
         model3d_format: None,
+        archive_format: None,
+        font_format: None,
+        photometric_format: None,
         mime: dcfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
@@ -2111,7 +2727,88 @@ fn make_model3d_sniff_result(
         document_format: None,
         data_code_format: None,
         model3d_format: Some(mfmt),
+        archive_format: None,
+        font_format: None,
+        photometric_format: None,
         mime: mfmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+fn make_archive_sniff_result(
+    afmt: ArchiveFormat,
+    declared_ext: Option<String>,
+) -> SniffResult {
+    let expected = afmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Archive,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        data_code_format: None,
+        model3d_format: None,
+        archive_format: Some(afmt),
+        font_format: None,
+        photometric_format: None,
+        mime: afmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+fn make_font_sniff_result(ffmt: FontFormat, declared_ext: Option<String>) -> SniffResult {
+    let expected = ffmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Font,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        data_code_format: None,
+        model3d_format: None,
+        archive_format: None,
+        font_format: Some(ffmt),
+        photometric_format: None,
+        mime: ffmt.mime(),
+        extension_mismatch,
+        declared_extension: declared_ext,
+        expected_extensions: expected,
+    }
+}
+
+fn make_photometric_sniff_result(
+    pfmt: PhotometricFormat,
+    declared_ext: Option<String>,
+) -> SniffResult {
+    let expected = pfmt.expected_extensions();
+    let extension_mismatch = match &declared_ext {
+        Some(ext) if !expected.is_empty() => !expected.contains(&ext.as_str()),
+        _ => false,
+    };
+    SniffResult {
+        container_kind: ContainerKind::Photometric,
+        format: ImageFormat::Unknown,
+        video_format: None,
+        audio_format: None,
+        document_format: None,
+        data_code_format: None,
+        model3d_format: None,
+        archive_format: None,
+        font_format: None,
+        photometric_format: Some(pfmt),
+        mime: pfmt.mime(),
         extension_mismatch,
         declared_extension: declared_ext,
         expected_extensions: expected,
@@ -2124,6 +2821,7 @@ fn make_model3d_sniff_result(
 pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     let head = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
     let declared_ext = path.and_then(path_declared_extension);
+    let compound_archive = path.and_then(ArchiveFormat::compound_suffix_match);
 
     // 0. Magic-gated `.amf` disambiguation: XML/ZIP -> Model3D(Amf), binary `AMF`/`ASYLUM` -> Audio(Tracker).
     if declared_ext.as_deref() == Some("amf") {
@@ -2159,6 +2857,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             mime: afmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
@@ -2182,11 +2883,25 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             mime: vfmt.mime(),
             extension_mismatch,
             declared_extension: declared_ext,
             expected_extensions: expected,
         };
+    }
+
+    // 2b. Check unambiguous Font magic bytes (SFNT, TTC/OTC, WOFF1/2, Type 1 PFA/PFB, BDF, PCF)
+    //     BEFORE Document/PS/EPS sniffing so `%!PS-AdobeFont` & `%!FontType1` always route to Font!
+    if let Some(res) = detect_font_format_magic(head, declared_ext.clone()) {
+        return res;
+    }
+
+    // 2c. Check unambiguous Photometric magic bytes (IESNA LM-63 / EULUMDAT `.ldt`).
+    if let Some(res) = detect_photometric_format_magic(head, declared_ext.clone()) {
+        return res;
     }
 
     // 3. Check unambiguous 3D Model magic bytes (GLB, FBX, VOX, MD2, PLY, 3MF ZIP, STL, PCD, OFF,
@@ -2207,13 +2922,22 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
     }
 
     // 6. Check Image magic bytes & image extension fallback (keeps Android VectorDrawable `.xml`
-    //    and `.svg`/`.piskel`/`.kra`/`.ora` strictly in ContainerKind::Image!).
+    //    and `.svg`/`.piskel`/`.kra`/`.ora`/`.svgz` strictly in ContainerKind::Image!).
     let format = detect_format(head, declared_ext.as_deref());
     if format != ImageFormat::Unknown {
         return make_image_sniff_result(format, declared_ext);
     }
 
-    // 7. Extension fallback for Document / Model3D / DataCode / Audio / Video containers whose magic could not be identified
+    // 6b. Check Archive & Disk-Image magic bytes (compound `.tar.*` checked BEFORE lone compressors,
+    //     generic ZIPs after KRA/ORA/Office/EPUB/3MF/USDZ/AMF/KMZ/CBZ disambiguation above, and
+    //     strict content validation for `.b64` / `.ihex`!).
+    if let Some(res) =
+        detect_archive_format_magic(bytes, head, declared_ext.clone(), compound_archive)
+    {
+        return res;
+    }
+
+    // 7. Extension fallback for Document / Model3D / DataCode / Audio / Video / Archive containers whose magic could not be identified
     if let Some(ext) = declared_ext.as_deref() {
         // Strictly reject excluded extensions (never fall back on them).
         if EXCLUDED_MEDIA_EXTENSIONS.contains(&ext) {
@@ -2225,6 +2949,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 document_format: None,
                 data_code_format: None,
                 model3d_format: None,
+                archive_format: None,
+                font_format: None,
+                photometric_format: None,
                 mime: ImageFormat::Unknown.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -2243,6 +2970,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 document_format: Some(dfmt),
                 data_code_format: None,
                 model3d_format: None,
+                archive_format: None,
+                font_format: None,
+                photometric_format: None,
                 mime: dfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -2258,6 +2988,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 document_format: None,
                 data_code_format: None,
                 model3d_format: None,
+                archive_format: None,
+                font_format: None,
+                photometric_format: None,
                 mime: afmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -2273,6 +3006,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 document_format: None,
                 data_code_format: None,
                 model3d_format: None,
+                archive_format: None,
+                font_format: None,
+                photometric_format: None,
                 mime: vfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
@@ -2288,11 +3024,42 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
                 document_format: None,
                 data_code_format: Some(dcfmt),
                 model3d_format: None,
+                archive_format: None,
+                font_format: None,
+                photometric_format: None,
                 mime: dcfmt.mime(),
                 extension_mismatch: false,
                 declared_extension: declared_ext,
                 expected_extensions: dcfmt.expected_extensions(),
             };
+        }
+        // `.b64` and `.ihex` are strictly content-validated in `detect_archive_format_magic` and
+        // MUST NOT fall back solely on extension when malformed!
+        if !matches!(ext, "b64" | "ihex") {
+            if let Some(afmt) = compound_archive.or_else(|| ArchiveFormat::from_extension(ext)) {
+                return SniffResult {
+                    container_kind: ContainerKind::Archive,
+                    format: ImageFormat::Unknown,
+                    video_format: None,
+                    audio_format: None,
+                    document_format: None,
+                    data_code_format: None,
+                    model3d_format: None,
+                    archive_format: Some(afmt),
+                    font_format: None,
+                    photometric_format: None,
+                    mime: afmt.mime(),
+                    extension_mismatch: false,
+                    declared_extension: declared_ext,
+                    expected_extensions: afmt.expected_extensions(),
+                };
+            }
+        }
+        if let Some(ffmt) = FontFormat::from_extension(ext) {
+            return make_font_sniff_result(ffmt, declared_ext);
+        }
+        if let Some(pfmt) = PhotometricFormat::from_extension(ext) {
+            return make_photometric_sniff_result(pfmt, declared_ext);
         }
     }
 
@@ -2304,6 +3071,9 @@ pub fn sniff_bytes(bytes: &[u8], path: Option<&Path>) -> SniffResult {
         document_format: None,
         data_code_format: None,
         model3d_format: None,
+        archive_format: None,
+        font_format: None,
+        photometric_format: None,
         mime: ImageFormat::Unknown.mime(),
         extension_mismatch: false,
         declared_extension: declared_ext,
@@ -2352,6 +3122,9 @@ fn detect_amf_disambiguation(
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             mime: afmt.mime(),
             extension_mismatch: false,
             declared_extension: declared_ext,
@@ -2360,6 +3133,310 @@ fn detect_amf_disambiguation(
     }
 
     None
+}
+
+fn detect_archive_format_magic(
+    full_bytes: &[u8],
+    head: &[u8],
+    declared_ext: Option<String>,
+    compound_archive: Option<ArchiveFormat>,
+) -> Option<SniffResult> {
+    let ext = declared_ext.as_deref();
+
+    // 1. Compound `.tar.*` extensions win when matching outer compressor magic (or fallback below).
+    if head.starts_with(&[0x1F, 0x8B]) {
+        // Note: `.svgz` already returned ImageFormat::Svgz in step 6!
+        let fmt = if compound_archive == Some(ArchiveFormat::TarGz) || ext == Some("tgz") {
+            ArchiveFormat::TarGz
+        } else {
+            ArchiveFormat::Gz
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+    if head.len() >= 4 && &head[0..3] == b"BZh" && (b'1'..=b'9').contains(&head[3]) {
+        let fmt = if compound_archive == Some(ArchiveFormat::TarBz2) || ext == Some("tbz2") {
+            ArchiveFormat::TarBz2
+        } else {
+            ArchiveFormat::Bz2
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+    if head.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0x00]) {
+        let fmt = if compound_archive == Some(ArchiveFormat::TarXz) || ext == Some("txz") {
+            ArchiveFormat::TarXz
+        } else {
+            ArchiveFormat::Xz
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+    if head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        let fmt = if compound_archive == Some(ArchiveFormat::TarZst) || ext == Some("tzst") {
+            ArchiveFormat::TarZst
+        } else {
+            ArchiveFormat::Zst
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+
+    // 2. 7-Zip (`7z\xBC\xAF\x27\x1C`)
+    if head.starts_with(&[b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C]) {
+        let fmt = if ext == Some("cb7") {
+            ArchiveFormat::Cb7
+        } else if ext == Some("001") {
+            ArchiveFormat::SplitVolume
+        } else {
+            ArchiveFormat::SevenZ
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+
+    // 3. RAR 4 / RAR 5
+    if head.starts_with(&[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00])
+        || head.starts_with(&[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00])
+    {
+        let fmt = if ext == Some("cbr") {
+            ArchiveFormat::Cbr
+        } else {
+            ArchiveFormat::Rar
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+
+    // 4. Generic ZIP (only reaches here after KRA/ORA/Office/EPUB/3MF/USDZ/AMF/KMZ/CBZ declined!)
+    if head.starts_with(&[b'P', b'K', 0x03, 0x04]) || head.starts_with(&[b'P', b'K', 0x05, 0x06]) {
+        let fmt = match ext {
+            Some("sb3") => ArchiveFormat::Sb3,
+            Some("jar") => ArchiveFormat::Jar,
+            Some("apk") => ArchiveFormat::Apk,
+            Some("gmd2") => ArchiveFormat::Gmd2,
+            Some("brarchive") => ArchiveFormat::BrArchive,
+            Some("001") => ArchiveFormat::SplitVolume,
+            _ => ArchiveFormat::Zip,
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+
+    // 5. TAR `ustar` at offset 257 with header checksum validation
+    if is_valid_tar_header(head) {
+        let fmt = if ext == Some("cbt") {
+            ArchiveFormat::Cbt
+        } else {
+            ArchiveFormat::Tar
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+
+    // 6. Unix AR (`!<arch>\n`)
+    if head.starts_with(b"!<arch>\n") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Ar, declared_ext));
+    }
+
+    // 7. CPIO (`070701`, `070702`, `070707`)
+    if head.len() >= 6 && matches!(&head[0..6], b"070701" | b"070702" | b"070707") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Cpio, declared_ext));
+    }
+
+    // 8. Doom WAD (`IWAD` / `PWAD` with sane directory header)
+    if head.len() >= 12 && (head.starts_with(b"IWAD") || head.starts_with(b"PWAD")) {
+        let num = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let ofs = i32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+        if num >= 0 && ofs >= 12 {
+            return Some(make_archive_sniff_result(ArchiveFormat::Wad, declared_ext));
+        }
+    }
+
+    // 9. Layer B magic bytes
+    if head.starts_with(b"MSCF") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Cab, declared_ext));
+    }
+    if head.starts_with(b"MSWIM\0\0\0") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Wim, declared_ext));
+    }
+    if head.starts_with(b"hsqs") || head.starts_with(b"sqsh") {
+        return Some(make_archive_sniff_result(
+            ArchiveFormat::SquashFs,
+            declared_ext,
+        ));
+    }
+    if head.starts_with(b"xar!") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Xar, declared_ext));
+    }
+    if head.starts_with(b"ITSF") {
+        let fmt = if ext == Some("hxs") {
+            ArchiveFormat::Hxs
+        } else {
+            ArchiveFormat::Chm
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+    if head.starts_with(&[0xED, 0xAB, 0xEE, 0xDB]) {
+        return Some(make_archive_sniff_result(ArchiveFormat::Rpm, declared_ext));
+    }
+    if head.starts_with(&[b'Q', b'F', b'I', 0xFB]) {
+        let fmt = if ext == Some("qcow") {
+            ArchiveFormat::Qcow
+        } else {
+            ArchiveFormat::Qcow2
+        };
+        return Some(make_archive_sniff_result(fmt, declared_ext));
+    }
+    if head.starts_with(b"vhdxfile") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Vhdx, declared_ext));
+    }
+    if head.starts_with(b"KDMV") {
+        return Some(make_archive_sniff_result(ArchiveFormat::Vmdk, declared_ext));
+    }
+
+    // 10. ISO 9660 (`CD001`) / UDF (`NSR02`/`NSR03`/`BEA01`) when full buffer covers offset 32769
+    for off in [32769usize, 34817usize, 36865usize] {
+        if let Some(sig) = full_bytes.get(off..off + 5) {
+            if sig == b"CD001" {
+                let fmt = if ext == Some("udf") {
+                    ArchiveFormat::Udf
+                } else {
+                    ArchiveFormat::Iso
+                };
+                return Some(make_archive_sniff_result(fmt, declared_ext));
+            }
+            if sig == b"NSR02" || sig == b"NSR03" || sig == b"BEA01" {
+                return Some(make_archive_sniff_result(ArchiveFormat::Udf, declared_ext));
+            }
+        }
+    }
+
+    // 11. Content-validated `.b64` / `.ihex` (only on explicit candidate extensions!)
+    if ext == Some("b64") && is_valid_b64_candidate(full_bytes) {
+        return Some(make_archive_sniff_result(ArchiveFormat::B64, declared_ext));
+    }
+    if ext == Some("ihex") && is_valid_ihex_candidate(full_bytes) {
+        return Some(make_archive_sniff_result(ArchiveFormat::IHex, declared_ext));
+    }
+
+    // 12. Valid LZMA stream on explicit `.lzma` extension (props byte <= 224, valid dict size)
+    if ext == Some("lzma") && head.len() >= 13 && head[0] <= 224 {
+        let dict_sz = u32::from_le_bytes([head[1], head[2], head[3], head[4]]);
+        if dict_sz >= 4096 {
+            return Some(make_archive_sniff_result(ArchiveFormat::Lzma, declared_ext));
+        }
+    }
+
+    None
+}
+
+fn is_valid_tar_header(head: &[u8]) -> bool {
+    if head.len() < 512 {
+        return false;
+    }
+    let magic = &head[257..263];
+    if magic != b"ustar\0" && magic != b"ustar " {
+        return false;
+    }
+    let chksum_field = &head[148..156];
+    let Ok(chksum_str) = std::str::from_utf8(chksum_field) else {
+        return false;
+    };
+    let trimmed = chksum_str.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    let Ok(expected) = u32::from_str_radix(trimmed, 8) else {
+        return false;
+    };
+    let mut unsigned_sum = 0u32;
+    let mut signed_sum = 0i32;
+    for (i, &b) in head[..512].iter().enumerate() {
+        let v = if (148..156).contains(&i) { b' ' } else { b };
+        unsigned_sum += v as u32;
+        signed_sum += (v as i8) as i32;
+    }
+    unsigned_sum == expected || (signed_sum as u32) == expected
+}
+
+fn is_valid_b64_candidate(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut non_ws = 0usize;
+    let mut eq_seen = 0usize;
+    let sample = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
+    for &b in sample {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            eq_seen += 1;
+            if eq_seen > 2 {
+                return false;
+            }
+        } else if b.is_ascii_alphanumeric() || b == b'+' || b == b'/' {
+            if eq_seen > 0 {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        non_ws += 1;
+    }
+    if bytes.len() <= SNIFF_HEADER_BYTES {
+        non_ws >= 4 && non_ws % 4 == 0
+    } else {
+        non_ws >= 4
+    }
+}
+
+fn is_valid_ihex_candidate(bytes: &[u8]) -> bool {
+    let truncated = bytes.len() > SNIFF_HEADER_BYTES;
+    let slice = &bytes[..bytes.len().min(SNIFF_HEADER_BYTES)];
+    let text = match std::str::from_utf8(slice) {
+        Ok(s) => s,
+        Err(e) if truncated => match std::str::from_utf8(&slice[..e.valid_up_to()]) {
+            Ok(s) => s,
+            Err(_) => return false,
+        },
+        Err(_) => return false,
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let check_lines = if truncated && !text.ends_with('\n') && lines.len() > 1 {
+        &lines[..lines.len() - 1]
+    } else {
+        &lines[..]
+    };
+    let mut valid_records = 0usize;
+    let mut seen_eof = false;
+    for line in check_lines {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let Some(body) = t.strip_prefix(':') else {
+            return false;
+        };
+        if body.len() < 10 || body.len() % 2 != 0 {
+            return false;
+        }
+        let mut sum = 0u8;
+        let mut rec_bytes = Vec::with_capacity(body.len() / 2);
+        for chunk in body.as_bytes().as_chunks::<2>().0 {
+            let Some(hi) = (chunk[0] as char).to_digit(16) else {
+                return false;
+            };
+            let Some(lo) = (chunk[1] as char).to_digit(16) else {
+                return false;
+            };
+            let v = ((hi << 4) | lo) as u8;
+            sum = sum.wrapping_add(v);
+            rec_bytes.push(v);
+        }
+        if rec_bytes.len() != rec_bytes[0] as usize + 5 || sum != 0 {
+            return false;
+        }
+        if rec_bytes[3] == 0x01 {
+            seen_eof = true;
+        }
+        valid_records += 1;
+    }
+    if !truncated {
+        valid_records > 0 && seen_eof
+    } else {
+        valid_records > 0
+    }
 }
 
 fn detect_model3d_format_magic(
@@ -2435,8 +3512,9 @@ fn detect_model3d_format_magic(
 
     // 6. 3MF / KMZ / USDZ ZIP containers
     if head.starts_with(&[b'P', b'K', 0x03, 0x04]) {
-        if find_subslice(head, b"3D/3dmodel.model").is_some()
-            || find_subslice(head, b"3d/3dmodel.model").is_some()
+        if (find_subslice(head, b"3D/3dmodel.model").is_some()
+            || find_subslice(head, b"3d/3dmodel.model").is_some())
+            && (find_subslice(head, b"[Content_Types].xml").is_some() || ext == Some("3mf"))
         {
             return Some(make_model3d_sniff_result(
                 Model3DFormat::ThreeMf,
@@ -2526,6 +3604,177 @@ fn detect_model3d_format_magic(
     None
 }
 
+fn detect_font_format_magic(head: &[u8], declared_ext: Option<String>) -> Option<SniffResult> {
+    if head.len() < 4 {
+        return None;
+    }
+    let ext = declared_ext.as_deref();
+
+    // WOFF1 / WOFF2
+    if head.starts_with(b"wOFF") && head.len() >= 12 {
+        return Some(make_font_sniff_result(FontFormat::Woff, declared_ext));
+    }
+    if head.starts_with(b"wOF2") && head.len() >= 12 {
+        return Some(make_font_sniff_result(FontFormat::Woff2, declared_ext));
+    }
+
+    // OpenType CFF (`OTTO`)
+    if head.starts_with(b"OTTO") && is_valid_sfnt_offset_table(head) {
+        return Some(make_font_sniff_result(FontFormat::Otf, declared_ext));
+    }
+
+    // TrueType/OpenType Collection (`ttcf`)
+    if head.starts_with(b"ttcf") && head.len() >= 12 {
+        let major = u16::from_be_bytes([head[4], head[5]]);
+        let num_fonts = u32::from_be_bytes([head[8], head[9], head[10], head[11]]);
+        if matches!(major, 1 | 2) && (1..=256).contains(&num_fonts) {
+            let fmt = if ext == Some("otc") {
+                FontFormat::Otc
+            } else {
+                FontFormat::Ttc
+            };
+            return Some(make_font_sniff_result(fmt, declared_ext));
+        }
+    }
+
+    // TrueType (`\x00\x01\x00\x00` or Apple `true`)
+    if (head.starts_with(&[0x00, 0x01, 0x00, 0x00]) || head.starts_with(b"true"))
+        && is_valid_sfnt_offset_table(head)
+    {
+        return Some(make_font_sniff_result(FontFormat::Ttf, declared_ext));
+    }
+
+    // BDF bitmap font (`STARTFONT `)
+    if head.starts_with(b"STARTFONT ") {
+        return Some(make_font_sniff_result(FontFormat::Bdf, declared_ext));
+    }
+
+    // X11 PCF bitmap font (`\x01fcp`)
+    if head.starts_with(&[0x01, b'f', b'c', b'p']) {
+        return Some(make_font_sniff_result(FontFormat::Pcf, declared_ext));
+    }
+
+    // PostScript Type 1 PFA (`%!PS-AdobeFont` / `%!FontType1`)
+    let stripped = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    if stripped.starts_with(b"%!PS-AdobeFont") || stripped.starts_with(b"%!FontType1") {
+        return Some(make_font_sniff_result(FontFormat::Pfa, declared_ext));
+    }
+
+    // PostScript Type 1 PFB (`\x80\x01` + LE u32 segment length + Type 1 header)
+    if head.len() >= 6 && head[0] == 0x80 && head[1] == 0x01 {
+        let seg_len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]);
+        let body = &head[6..];
+        let has_t1_hdr = body.starts_with(b"%!PS-AdobeFont") || body.starts_with(b"%!FontType1");
+        if seg_len > 0
+            && (has_t1_hdr || (ext == Some("pfb") && seg_len < 64 * 1024 * 1024))
+        {
+            return Some(make_font_sniff_result(FontFormat::Pfb, declared_ext));
+        }
+    }
+
+    None
+}
+
+fn is_valid_sfnt_offset_table(head: &[u8]) -> bool {
+    if head.len() < 12 {
+        return false;
+    }
+    let num_tables = u16::from_be_bytes([head[4], head[5]]);
+    let search_range = u16::from_be_bytes([head[6], head[7]]);
+    let entry_selector = u16::from_be_bytes([head[8], head[9]]);
+    if !(1..=256).contains(&num_tables) || search_range == 0 || search_range % 16 != 0 {
+        return false;
+    }
+    if entry_selector > 12 {
+        return false;
+    }
+    // Check first table tag is printable ASCII when present.
+    if head.len() >= 16 {
+        return head[12..16].iter().all(|&b| (0x20..=0x7E).contains(&b));
+    }
+    true
+}
+
+fn detect_photometric_format_magic(
+    head: &[u8],
+    declared_ext: Option<String>,
+) -> Option<SniffResult> {
+    let ext = declared_ext.as_deref();
+    let slice = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let prefix = &slice[..slice.len().min(512)];
+    if prefix.is_empty() {
+        return None;
+    }
+
+    // Must be printable ASCII text (allow CR/LF/TAB) to prevent binary false positives.
+    let is_ascii_text = prefix
+        .iter()
+        .all(|&b| matches!(b, b'\t' | b'\r' | b'\n' | 0x20..=0x7E));
+    if !is_ascii_text {
+        return None;
+    }
+    let text = std::str::from_utf8(prefix).ok()?;
+    let trimmed = text.trim_start();
+
+    // IESNA LM-63 (`IESNA...` header or `TILT=` directive in first 512 bytes)
+    if trimmed.starts_with("IESNA") {
+        return Some(make_photometric_sniff_result(
+            PhotometricFormat::Ies,
+            declared_ext,
+        ));
+    }
+    if text.lines().any(|line| {
+        if let Some(rest) = line.trim_start().strip_prefix("TILT=") {
+            let r = rest.trim();
+            r.starts_with("NONE") || r.starts_with("INCLUDE") || ext == Some("ies")
+        } else {
+            false
+        }
+    }) {
+        return Some(make_photometric_sniff_result(
+            PhotometricFormat::Ies,
+            declared_ext,
+        ));
+    }
+
+    // EULUMDAT (`.ldt` extension + plausible numeric header fields on lines 2..=6)
+    if ext == Some("ldt") {
+        let lines: Vec<&str> = slice
+            .split(|&b| b == b'\n')
+            .take(8)
+            .filter_map(|l| std::str::from_utf8(l).ok())
+            .map(|l| l.trim_end_matches('\r').trim())
+            .collect();
+        if lines.len() >= 6 {
+            let parse_num = |s: &str| -> Option<f32> {
+                if s.contains(',') && !s.contains('.') {
+                    s.replace(',', ".").parse::<f32>().ok()
+                } else {
+                    s.parse::<f32>().ok()
+                }
+            };
+            let ityp = parse_num(lines[1]);
+            let isym = parse_num(lines[2]);
+            let mc = parse_num(lines[3]);
+            let ng = parse_num(lines[5]);
+            if let (Some(it), Some(is), Some(m), Some(n)) = (ityp, isym, mc, ng) {
+                if (0.0..=3.0).contains(&it)
+                    && (0.0..=4.0).contains(&is)
+                    && m >= 1.0
+                    && n >= 1.0
+                {
+                    return Some(make_photometric_sniff_result(
+                        PhotometricFormat::Ldt,
+                        declared_ext,
+                    ));
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn detect_data_code_format_magic(
     head: &[u8],
     declared_ext: Option<String>,
@@ -2592,6 +3841,7 @@ fn detect_document_format_magic(
     }
     if head.starts_with(b"%!PS-Adobe")
         && !head.starts_with(b"%!PS-AdobeFont")
+        && !head.starts_with(b"%!FontType1")
         && !matches!(ext, Some("pfa" | "pfb"))
     {
         let probe = &head[..head.len().min(256)];
@@ -2637,20 +3887,31 @@ fn detect_document_format_magic(
         if find_subslice(head, b"application/vnd.oasis.opendocument.spreadsheet").is_some() {
             return Some(make_data_code_sniff_result(DataCodeFormat::Ods, declared_ext));
         }
-        if find_subslice(head, b"xl/workbook.xml").is_some() {
+        if find_subslice(head, b"xl/workbook.xml").is_some()
+            && (find_subslice(head, b"[Content_Types].xml").is_some()
+                || matches!(ext, Some("xlsx" | "xlsm")))
+        {
             return Some(make_data_code_sniff_result(DataCodeFormat::Xlsx, declared_ext));
         }
-        if find_subslice(head, b"xl/workbook.bin").is_some() {
+        if find_subslice(head, b"xl/workbook.bin").is_some()
+            && (find_subslice(head, b"[Content_Types].xml").is_some() || ext == Some("xlsb"))
+        {
             return Some(make_data_code_sniff_result(DataCodeFormat::Xlsb, declared_ext));
         }
-        if find_subslice(head, b"word/document.xml").is_some() {
+        if find_subslice(head, b"word/document.xml").is_some()
+            && (find_subslice(head, b"[Content_Types].xml").is_some() || ext == Some("docx"))
+        {
             return Some(make_document_sniff_result(DocumentFormat::Docx, declared_ext));
         }
-        if find_subslice(head, b"ppt/presentation.xml").is_some() {
+        if find_subslice(head, b"ppt/presentation.xml").is_some()
+            && (find_subslice(head, b"[Content_Types].xml").is_some() || ext == Some("pptx"))
+        {
             return Some(make_document_sniff_result(DocumentFormat::Pptx, declared_ext));
         }
-        if find_subslice(head, b"FixedDocumentSequence.fdseq").is_some()
-            || find_subslice(head, b"FixedDocSeq.fdseq").is_some()
+        if (find_subslice(head, b"FixedDocumentSequence.fdseq").is_some()
+            || find_subslice(head, b"FixedDocSeq.fdseq").is_some())
+            && (find_subslice(head, b"[Content_Types].xml").is_some()
+                || matches!(ext, Some("xps" | "oxps")))
         {
             let fmt = if ext == Some("oxps") {
                 DocumentFormat::Oxps
@@ -3567,11 +4828,11 @@ fn detect_format(head: &[u8], ext: Option<&str>) -> ImageFormat {
         }
     }
 
-    // 27. Gzipped SVG (.svgz)
+    // 27. Gzipped SVG (.svgz) — never steal `.tar.gz`/`.tgz` archives containing an SVG near byte 0!
     if head.len() >= 2
         && head[0] == 0x1F
         && head[1] == 0x8B
-        && (is_gzipped_svg(head) || ext == Some("svgz"))
+        && (ext == Some("svgz") || (ext != Some("tgz") && is_gzipped_svg(head)))
     {
         return ImageFormat::Svgz;
     }
@@ -3760,12 +5021,12 @@ fn is_gzipped_svg(head: &[u8]) -> bool {
             Err(_) => break,
         }
     }
-    if total == 0 {
+    if total == 0 || is_valid_tar_header(&out[..total]) {
         return false;
     }
     if let Ok(text) = std::str::from_utf8(&out[..total]) {
-        let lower = text.to_ascii_lowercase();
-        return lower.contains("<svg");
+        let lower = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_ascii_lowercase();
+        return lower.starts_with('<') && lower.contains("<svg");
     }
     false
 }

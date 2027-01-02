@@ -47,6 +47,8 @@ from ggu_vdod.ui.qt.main_window import QtMainWindow
 from ggu_vdod.ui.qt.theme import THEME_PRESETS, apply_theme
 
 HEX_COLOR_LITERAL_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_]+\}")
+BIDI_CONTROL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 ALL_11_LOCALES = ("ar", "bn", "de", "en", "es", "fr", "hi", "ja", "pt", "ru", "zh")
 
 
@@ -138,10 +140,21 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
         "mupdf": ">=1.24.0",
         "pdfium": ">=1.0.0",
         "assimp": ">=5.0.0",
+        "7zip": ">=24.0.0",
     }
-    assert set(ALL_11_LOCALES).issubset(set(manifest.i18n.keys()))
+    assert set(manifest.i18n.keys()) == set(ALL_11_LOCALES)
+    en_keys = set(manifest.i18n["en"].keys())
     for loc in ALL_11_LOCALES:
         loc_tbl = manifest.i18n[loc]
+        assert set(loc_tbl.keys()) == en_keys, f"Key parity mismatch in {loc}"
+        for key in en_keys:
+            val = loc_tbl[key]
+            assert val.strip(), f"Empty {key} in {loc}"
+            assert not BIDI_CONTROL_RE.search(val), f"Bidi control char in {loc}.{key}"
+            assert PLACEHOLDER_RE.findall(val) != [] or PLACEHOLDER_RE.findall(manifest.i18n["en"][key]) == []
+            assert set(PLACEHOLDER_RE.findall(val)) == set(PLACEHOLDER_RE.findall(manifest.i18n["en"][key])), (
+                f"Placeholder mismatch in {loc}.{key}"
+            )
         for key in (
             "mupdf_banner",
             "mupdf_install_btn",
@@ -158,12 +171,19 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
             "assimp_installing",
             "assimp_installed",
             "assimp_failed",
+            "sevenz_banner",
+            "sevenz_install_btn",
+            "sevenz_installing",
+            "sevenz_installed",
+            "sevenz_failed",
             "engines_status",
         ):
             assert key in loc_tbl and loc_tbl[key].strip(), f"Missing {key} in {loc}"
         assert "{mupdf}" in loc_tbl["engines_status"]
         assert "{pdfium}" in loc_tbl["engines_status"]
         assert "{assimp}" in loc_tbl["engines_status"]
+        assert "{sevenz}" in loc_tbl["engines_status"]
+    assert manifest.i18n["en"]["sevenz_install_btn"] == "Install Archive Engine (7-Zip)"
 
     svg_text = icon_path.read_text(encoding="utf-8")
     assert 'viewBox="0 0 24 24"' in svg_text
@@ -252,6 +272,20 @@ def test_manifest_svg_hygiene_and_imagemagick_dep_catalog() -> None:
     assert assimp_spec.url.startswith("https://github.com/assimp/assimp/releases/download/")
     assert assimp_spec.binaries.get("assimp") == "Release/assimp-vc145-mt.dll"
 
+    sevenz_spec = dep_catalog.get("7zip")
+    assert sevenz_spec is not None
+    assert sevenz_spec.id == "7zip"
+    assert sevenz_spec.name == "7-Zip"
+    assert sevenz_spec.extract == "7z"
+    assert sevenz_spec.version == "26.07"
+    assert satisfies(sevenz_spec.version, ">=24.0.0")
+    assert len(sevenz_spec.sha256) == 64
+    assert sevenz_spec.sha256 == "8e060d5a418d7f546bfe731676c8eccf7955f529f17b15a33bf4059200c37e49"
+    assert sevenz_spec.size_bytes == 1662272
+    assert sevenz_spec.url == "https://github.com/ip7z/7zip/releases/download/26.07/7z2607-x64.exe"
+    assert sevenz_spec.binaries.get("7zip") == "7z.exe"
+    assert sevenz_spec.binaries.get("7z") == "7z.exe"
+
 
 # ---------------------------------------------------------------------------
 # 2. Theme JSON Export (10+1 Tokens), IPC Payload, Pipe Name & Binary Precedence
@@ -305,6 +339,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
     pdfium_dll = tmp_path / "pdfium.dll"
     assimp_dll = tmp_path / "assimp-vc145-mt.dll"
     blender_exe = tmp_path / "blender.exe"
+    sevenz_exe = tmp_path / "7z.exe"
 
     payload = mod.build_ipc_payload(
         [sample_a, sample_b],
@@ -317,6 +352,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         pdfium_path=pdfium_dll,
         assimp_path=assimp_dll,
         blender_path=blender_exe,
+        sevenz_path=sevenz_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert payload == {
@@ -331,6 +367,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         "pdfium_path": str(pdfium_dll),
         "assimp_path": str(assimp_dll),
         "blender_path": str(blender_exe),
+        "sevenz_path": str(sevenz_exe),
         "ameba_ipc": r"\\.\pipe\ameba_main",
     }
 
@@ -338,6 +375,15 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
     assert wire.endswith(b"\n")
     assert b"\n" not in wire[:-1]
     assert json.loads(wire.decode("utf-8")) == payload
+
+    # Backward-compatible omission: callers without sevenz_path still emit valid payload
+    legacy_payload = mod.build_ipc_payload(
+        [sample_a],
+        theme_json=theme_json,
+        locale="en",
+    )
+    assert legacy_payload["sevenz_path"] is None
+    assert json.loads(mod.encode_ipc_line(legacy_payload).decode("utf-8"))["paths"] == [str(sample_a)]
 
     cli = mod.build_launch_command(
         tmp_path / "GGU_Viewer.exe",
@@ -351,6 +397,7 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         pdfium_path=pdfium_dll,
         assimp_path=assimp_dll,
         blender_path=blender_exe,
+        sevenz_path=sevenz_exe,
         ameba_ipc=r"\\.\pipe\ameba_main",
     )
     assert cli == [
@@ -373,6 +420,8 @@ def test_ipc_payload_pipe_name_sanitization_and_cli_args(tmp_path: Path) -> None
         str(assimp_dll),
         "--blender-path",
         str(blender_exe),
+        "--sevenz-path",
+        str(sevenz_exe),
         "--ameba-ipc",
         r"\\.\pipe\ameba_main",
         str(sample_a),
@@ -604,6 +653,18 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
         extract="zip",
         binaries={"assimp": "Release/assimp-vc145-mt.dll"},
     )
+    sevenz_zip, sevenz_sha = _make_dep_zip({"7z.exe": b"fake-7z", "7z.dll": b"fake-7z-dll"})
+    sevenz_spec = DepSpec(
+        id="7zip",
+        name="7-Zip",
+        version="26.07",
+        update_policy="pinned",
+        url="https://mock.local/deps/7zip.zip",
+        sha256=sevenz_sha,
+        size_bytes=len(sevenz_zip),
+        extract="zip",
+        binaries={"7zip": "7z.exe", "7z": "7z.exe"},
+    )
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == im_spec.url:
@@ -616,12 +677,14 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             return httpx.Response(200, content=pdfium_zip, headers={"Content-Length": str(len(pdfium_zip))})
         if str(request.url) == assimp_spec.url:
             return httpx.Response(200, content=assimp_zip, headers={"Content-Length": str(len(assimp_zip))})
+        if str(request.url) == sevenz_spec.url:
+            return httpx.Response(200, content=sevenz_zip, headers={"Content-Length": str(len(sevenz_zip))})
         return httpx.Response(404)
 
     current_lang = {"code": "en"}
     dep_mgr = DependencyManager(
         base_dir=tmp_path / "deps",
-        catalog=DepCatalog.from_specs([im_spec, mpv_spec, mupdf_spec, pdfium_spec, assimp_spec]),
+        catalog=DepCatalog.from_specs([im_spec, mpv_spec, mupdf_spec, pdfium_spec, assimp_spec, sevenz_spec]),
         transport=httpx.MockTransport(_handler),
     )
     plugins_root = tmp_path / "plugins_root"
@@ -635,19 +698,40 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
         bundled_plugins_dir=PLUGINS_ROOT,
     )
     try:
-        with patch("shutil.which", return_value=None):
+        # Isolate ProgramFiles, host C:\Program Files\7-Zip, and PATH so an installed host 7-Zip
+        # does not hide the optional banner before the 1-click Layer B install.
+        monkeypatch.setenv("ProgramFiles", str(tmp_path / "no_pf"))
+        monkeypatch.setenv("ProgramW6432", str(tmp_path / "no_pf64"))
+        monkeypatch.setenv("PATH", "")
+        inst_for_patch = host.get_active_instance("ameba.file_viewer")
+        assert inst_for_patch is not None
+        fv_mod = sys.modules[inst_for_patch.__class__.__module__]
+        real_pf_7z = Path(r"C:\Program Files\7-Zip\7z.exe")
+        orig_valid_7z = fv_mod._is_valid_sevenz_executable
+
+        def _block_host_sevenz(candidate: Path, **kw):
+            try:
+                if candidate.resolve() == real_pf_7z.resolve():
+                    return None
+            except OSError:
+                pass
+            return orig_valid_7z(candidate, **kw)
+
+        with patch("shutil.which", return_value=None), \
+                patch.object(fv_mod, "_is_valid_sevenz_executable", side_effect=_block_host_sevenz):
             widget = host.get_or_create_widget("ameba.file_viewer")
             assert widget is not None
             widget.show()
             qt_app.processEvents()
 
-            # Status ready and ImageMagick, libmpv, MuPDF, PDFium & Assimp optional banners visible
+            # Status ready and ImageMagick, libmpv, MuPDF, PDFium, Assimp & 7-Zip optional banners visible
             assert str(viewer_exe) in widget.status_badge.text()
             assert not widget.magick_banner.isHidden()
             assert not widget.mpv_banner.isHidden()
             assert not widget.mupdf_banner.isHidden()
             assert not widget.pdfium_banner.isHidden()
             assert not widget.assimp_banner.isHidden()
+            assert not widget.sevenz_banner.isHidden()
 
             # Verify all 11 locales render cleanly and Arabic enforces RTL
             for loc in ALL_11_LOCALES:
@@ -660,6 +744,7 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert widget.mupdf_install_btn.text().strip()
                 assert widget.pdfium_install_btn.text().strip()
                 assert widget.assimp_install_btn.text().strip()
+                assert widget.sevenz_install_btn.text().strip()
                 assert widget.engines_status_label.text().strip()
                 if loc == "ar":
                     assert widget.layoutDirection() == Qt.LayoutDirection.RightToLeft
@@ -712,6 +797,15 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 and widget.assimp_banner.isHidden(),
                 timeout_s=6.0,
             )
+
+            # Trigger 1-click non-blocking optional Archive Engine (7-Zip) Layer B install
+            widget.sevenz_install_btn.click()
+            assert _wait_until(
+                qt_app,
+                lambda: dep_mgr.is_installed("7zip", ">=24.0.0")
+                and widget.sevenz_banner.isHidden(),
+                timeout_s=6.0,
+            )
             rec = host.get_record("ameba.file_viewer")
             assert rec is not None
             assert "imagemagick" in rec.active_optional_deps
@@ -719,8 +813,9 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             assert "mupdf" in rec.active_optional_deps
             assert "pdfium" in rec.active_optional_deps
             assert "assimp" in rec.active_optional_deps
+            assert "7zip" in rec.active_optional_deps
 
-            # Launching after installs forwards --mpv-path/--mutool-path/--pdfium-path/--assimp-path on CLI & IPC
+            # Launching after installs forwards --mpv-path/--mutool-path/--pdfium-path/--assimp-path/--sevenz-path on CLI & IPC
             inst = host.get_active_instance("ameba.file_viewer")
             assert inst is not None
             sample_vid = tmp_path / "demo.mkv"
@@ -729,10 +824,12 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
             expected_mutool = dep_mgr.get_binary("mupdf", "mutool")
             expected_pdfium = dep_mgr.get_binary("pdfium")
             expected_assimp = dep_mgr.get_binary("assimp")
+            expected_sevenz = dep_mgr.get_binary("7zip", "7z")
             assert expected_mpv is not None
             assert expected_mutool is not None
             assert expected_pdfium is not None
             assert expected_assimp is not None
+            assert expected_sevenz is not None
             with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
                     patch.object(sys.modules[inst.__class__.__module__], "send_named_pipe_message", return_value=False):
                 assert inst.open_path(sample_vid) is True
@@ -745,6 +842,8 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert argv[argv.index("--pdfium-path") + 1] == str(expected_pdfium)
                 assert "--assimp-path" in argv
                 assert argv[argv.index("--assimp-path") + 1] == str(expected_assimp)
+                assert "--sevenz-path" in argv
+                assert argv[argv.index("--sevenz-path") + 1] == str(expected_sevenz)
                 assert argv[-1] == str(sample_vid)
 
             captured_ipc: list[dict] = []
@@ -760,6 +859,7 @@ def test_workspace_widget_11_locales_rtl_and_optional_magick_install(
                 assert captured_ipc[0]["mutool_path"] == str(expected_mutool)
                 assert captured_ipc[0]["pdfium_path"] == str(expected_pdfium)
                 assert captured_ipc[0]["assimp_path"] == str(expected_assimp)
+                assert captured_ipc[0]["sevenz_path"] == str(expected_sevenz)
                 assert captured_ipc[0]["paths"] == [str(sample_vid)]
 
             widget.shutdown()
@@ -1994,3 +2094,394 @@ def test_assimp_and_blender_lookup_and_cli_ipc_forwarding(
     finally:
         host.close()
         dep_mgr.close()
+
+
+# ---------------------------------------------------------------------------
+# 11. Phase 7 Archive Bridge: 7-Zip Discovery, Security, CLI/IPC & Extensions
+# ---------------------------------------------------------------------------
+
+
+def test_sevenz_binary_lookup_security_and_cli_ipc_forwarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tempfile
+
+    mod = _load_viewer_main_module()
+
+    deps_base = tmp_path / "deps_root"
+    nested_depth2 = deps_base / "7zip" / "26.07" / "7z.exe"
+    nested_depth3 = deps_base / "7zip" / "26.07" / "win-x64" / "7z.exe"
+    pf_root = tmp_path / "ProgramFiles"
+    pf_7z = pf_root / "7-Zip" / "7z.exe"
+    repo_root = tmp_path / "repo"
+    viewer_dir = repo_root / "viewer-rs" / "target" / "release"
+    viewer_exe = viewer_dir / "GGU_Viewer.exe"
+    app_rel_7z = repo_root / "7zip" / "7z.exe"
+    dep_7z = tmp_path / "dep_7z" / "7z.exe"
+    path_dir = tmp_path / "trusted_path"
+    path_7z = path_dir / "7z.exe"
+    cwd_dir = tmp_path / "untrusted_cwd"
+    cwd_7z = cwd_dir / "7z.exe"
+    archive_dir = tmp_path / "archive_folder"
+    archive_7z = archive_dir / "7z.exe"
+    peek_dir = Path(tempfile.gettempdir()) / "ggu_viewer_archive_peek" / "test_bridge_session"
+    peek_7z = peek_dir / "7z.exe"
+
+    for p in (
+        nested_depth2,
+        nested_depth3,
+        pf_7z,
+        viewer_exe,
+        app_rel_7z,
+        dep_7z,
+        path_7z,
+        cwd_7z,
+        archive_7z,
+        peek_7z,
+    ):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"MZ")
+
+    # Also place a decoy 7zr.exe in PATH — must never be selected
+    (path_dir / "7zr.exe").write_bytes(b"MZ")
+
+    fake_ctx_with_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: dep_7z if dep_id == "7zip" else None
+        )
+    )
+    fake_ctx_no_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(get_binary=lambda *_a, **_kw: None)
+    )
+    fake_ctx_peek_dep = types.SimpleNamespace(
+        deps=types.SimpleNamespace(
+            get_binary=lambda dep_id, _bin=None: peek_7z if dep_id == "7zip" else None
+        )
+    )
+
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setenv("ProgramFiles", str(pf_root))
+    monkeypatch.setenv("ProgramW6432", str(tmp_path / "no_pf64"))
+    monkeypatch.setenv("AMEBA_GGU_VIEWER_EXE", str(viewer_exe))
+    monkeypatch.setenv("PATH", str(path_dir))
+
+    try:
+        # 1. Layer B get_binary wins (and rejects peek dir)
+        assert (
+            mod.resolve_sevenz_binary(
+                fake_ctx_with_dep, repo_root=repo_root, deps_base_dir=deps_base
+            )
+            == dep_7z.resolve()
+        )
+
+        # 2. BFS depth-3 in deps/7zip wins over Program Files
+        assert (
+            mod.resolve_sevenz_binary(
+                fake_ctx_no_dep, repo_root=repo_root, deps_base_dir=deps_base
+            )
+            == nested_depth2.resolve()
+        )
+        nested_depth2.unlink()
+        assert (
+            mod.resolve_sevenz_binary(
+                fake_ctx_no_dep, repo_root=repo_root, deps_base_dir=deps_base
+            )
+            == nested_depth3.resolve()
+        )
+        nested_depth3.unlink()
+
+        # 3. Program Files beats app-relative and PATH
+        assert (
+            mod.resolve_sevenz_binary(
+                fake_ctx_no_dep, repo_root=repo_root, deps_base_dir=deps_base
+            )
+            == pf_7z.resolve()
+        )
+        # Skip C:\Program Files\7-Zip fallback when testing steps 4-5 on a dev box with 7-Zip installed
+        with patch.object(sys, "platform", "win32"):
+            pf_7z.unlink()
+            # Wait: also ensure real host C:\Program Files\7-Zip\7z.exe doesn't shadow steps 4-5
+            real_pf = Path(r"C:\Program Files\7-Zip\7z.exe")
+            orig_is_valid = mod._is_valid_sevenz_executable
+
+            def _block_host_pf(candidate: Path, **kw):
+                try:
+                    if candidate.resolve() == real_pf.resolve():
+                        return None
+                except OSError:
+                    pass
+                return orig_is_valid(candidate, **kw)
+
+            with patch.object(mod, "_is_valid_sevenz_executable", side_effect=_block_host_pf):
+                # 4. Validated app-relative ancestor (3 levels up from release/) beats PATH
+                assert (
+                    mod.resolve_sevenz_binary(
+                        fake_ctx_no_dep, repo_root=repo_root, deps_base_dir=deps_base
+                    )
+                    == app_rel_7z.resolve()
+                )
+                app_rel_7z.unlink()
+
+                # 5. Trusted absolute PATH beats nothing else and skips 7zr.exe
+                assert (
+                    mod.resolve_sevenz_binary(
+                        fake_ctx_no_dep, repo_root=repo_root, deps_base_dir=deps_base
+                    )
+                    == path_7z.resolve()
+                )
+                path_7z.unlink()
+
+                # 6. Untrusted cwd, relative PATH, archive_dir, and temp peek dir are ALL rejected
+                monkeypatch.setenv("PATH", f".{os.pathsep}{cwd_dir}{os.pathsep}{archive_dir}{os.pathsep}{peek_dir}")
+                assert (
+                    mod.resolve_sevenz_binary(
+                        fake_ctx_no_dep,
+                        repo_root=repo_root,
+                        deps_base_dir=deps_base,
+                        archive_dir=archive_dir,
+                    )
+                    is None
+                )
+                assert (
+                    mod.resolve_sevenz_binary(
+                        fake_ctx_peek_dep,
+                        repo_root=repo_root,
+                        deps_base_dir=deps_base,
+                        archive_dir=archive_dir,
+                    )
+                    is None
+                )
+                # Layer B returning archive_dir/7z.exe is also rejected
+                fake_ctx_archive_dep = types.SimpleNamespace(
+                    deps=types.SimpleNamespace(
+                        get_binary=lambda dep_id, _bin=None: archive_7z if dep_id == "7zip" else None
+                    )
+                )
+                assert (
+                    mod.resolve_sevenz_binary(
+                        fake_ctx_archive_dep,
+                        repo_root=repo_root,
+                        deps_base_dir=deps_base,
+                        archive_dir=archive_dir,
+                    )
+                    is None
+                )
+    finally:
+        import shutil as _shutil
+
+        _shutil.rmtree(peek_dir, ignore_errors=True)
+
+    # 7. Plugin.open_path forwards --sevenz-path on CLI and sevenz_path in IPC
+    sevenz_zip, sevenz_sha = _make_dep_zip({"7z.exe": b"fake-7z", "7z.dll": b"fake-7z-dll"})
+    sevenz_spec = DepSpec(
+        id="7zip",
+        name="7-Zip",
+        version="26.07",
+        update_policy="pinned",
+        url="https://mock.local/deps/7zip.zip",
+        sha256=sevenz_sha,
+        size_bytes=len(sevenz_zip),
+        extract="zip",
+        binaries={"7zip": "7z.exe", "7z": "7z.exe"},
+    )
+    dep_mgr = DependencyManager(
+        base_dir=tmp_path / "deps_live",
+        catalog=DepCatalog.from_specs([sevenz_spec]),
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, content=sevenz_zip, headers={"Content-Length": str(len(sevenz_zip))}
+            )
+        ),
+    )
+    dep_mgr.acquire("ameba.file_viewer", {"7zip": ">=24.0.0"})
+    expected_sevenz = dep_mgr.get_binary("7zip", "7z")
+    assert expected_sevenz is not None
+
+    plugins_root = tmp_path / "plugins_root_7z"
+    host = PluginHost(
+        plugins_dir=plugins_root / "plugins",
+        plugin_data_dir=plugins_root / "plugin_data",
+        state_store=PluginStateStore.for_base_dir(plugins_root),
+        catalog=PluginCatalog.from_manifests([]),
+        dep_manager=dep_mgr,
+        bundled_plugins_dir=PLUGINS_ROOT,
+    )
+    try:
+        inst = host.get_active_instance("ameba.file_viewer")
+        assert inst is not None
+        sample_rar = tmp_path / "bundle.rar"
+        sample_rar.write_bytes(b"Rar!\x1a\x07\x01\x00")
+        fv_mod = sys.modules[inst.__class__.__module__]
+
+        with patch("subprocess.Popen", return_value=MagicMock()) as mock_popen, \
+                patch.object(fv_mod, "send_named_pipe_message", return_value=False):
+            assert inst.open_path(sample_rar) is True
+            argv = mock_popen.call_args.args[0]
+            assert "--sevenz-path" in argv
+            assert argv[argv.index("--sevenz-path") + 1] == str(expected_sevenz.resolve())
+            assert argv[-1] == str(sample_rar)
+
+        captured_ipc: list[dict] = []
+        with patch("subprocess.Popen") as mock_popen, \
+                patch.object(
+                    fv_mod,
+                    "send_named_pipe_message",
+                    side_effect=lambda _pipe, payload, **_kw: (captured_ipc.append(payload), True)[1],
+                ):
+            assert inst.open_path(sample_rar) is True
+            mock_popen.assert_not_called()
+            assert captured_ipc[0]["sevenz_path"] == str(expected_sevenz.resolve())
+            assert captured_ipc[0]["paths"] == [str(sample_rar)]
+    finally:
+        host.close()
+        dep_mgr.close()
+
+
+def test_accepted_archive_extensions_62_and_owner_safety() -> None:
+    mod = _load_viewer_main_module()
+
+    assert len(mod.ACCEPTED_ARCHIVE_LAYER_A_EXTENSIONS) == 24
+    assert len(mod.ACCEPTED_ARCHIVE_LAYER_B_EXTENSIONS) == 38
+    assert mod.ACCEPTED_ARCHIVE_LAYER_A_EXTENSIONS.isdisjoint(mod.ACCEPTED_ARCHIVE_LAYER_B_EXTENSIONS)
+    assert len(mod.ACCEPTED_ARCHIVE_EXTENSIONS) == 62
+    assert all(ext == ext.lower() and not ext.startswith(".") for ext in mod.ACCEPTED_ARCHIVE_EXTENSIONS)
+
+    # Compound tar suffixes & representative Layer A/B extensions
+    for sample in (
+        "backup.tar.gz",
+        "backup.tar.bz2",
+        "backup.tar.xz",
+        "backup.tar.zst",
+        "project.sb3",
+        "mod.gmd2",
+        "pack.brarchive",
+        "doom.wad",
+        "disk.vhdx",
+        "linux.squashfs",
+        "split.001",
+        "firmware.scap",
+        "ARCHIVE.RAR",
+    ):
+        assert mod.is_accepted_archive_path(sample) is True, sample
+
+    # Existing non-archive owners must never be claimed as archive candidates
+    for non_archive in (
+        "cbz",
+        "flv",
+        "swf",
+        "svgz",
+        "kra",
+        "ora",
+        "krz",
+        "har",
+        "apm",
+        "docx",
+        "xlsx",
+        "pptx",
+        "epub",
+        "3mf",
+        "kmz",
+        "usdz",
+    ):
+        assert non_archive not in mod.ACCEPTED_ARCHIVE_EXTENSIONS, non_archive
+        assert mod.is_accepted_archive_path(f"sample.{non_archive}") is False
+
+    # Cross-check exact set parity if viewer-core sniff.rs defines ALL_ARCHIVE_EXTENSIONS
+    sniff_rs = PROJECT_ROOT / "viewer-rs" / "crates" / "viewer-core" / "src" / "sniff.rs"
+    sniff_text = sniff_rs.read_text(encoding="utf-8")
+    match = re.search(
+        r"ALL_ARCHIVE_EXTENSIONS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+        sniff_text,
+        flags=re.DOTALL,
+    )
+    if match is not None:
+        rust_exts = set(re.findall(r'"([^"]+)"', match.group(1)))
+        assert rust_exts == set(mod.ACCEPTED_ARCHIVE_EXTENSIONS)
+
+
+def test_accepted_font_and_photometric_extensions_and_plugin_locales() -> None:
+    mod = _load_viewer_main_module()
+
+    expected_fonts = ("ttf", "otf", "ttc", "otc", "woff", "woff2", "pfb", "pfa", "bdf", "pcf")
+    expected_photo = ("ies", "ldt")
+    assert mod.ACCEPTED_FONT_EXTENSIONS == expected_fonts
+    assert len(mod.ACCEPTED_FONT_EXTENSIONS) == 10
+    assert mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS == expected_photo
+    assert len(mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS) == 2
+    assert set(mod.ACCEPTED_FONT_EXTENSIONS).isdisjoint(set(mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS))
+    assert set(mod.ACCEPTED_FONT_EXTENSIONS).isdisjoint(mod.ACCEPTED_ARCHIVE_EXTENSIONS)
+    assert set(mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS).isdisjoint(mod.ACCEPTED_ARCHIVE_EXTENSIONS)
+    assert all(
+        ext == ext.lower() and not ext.startswith(".")
+        for ext in (*mod.ACCEPTED_FONT_EXTENSIONS, *mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS)
+    )
+
+    for sample in (
+        "Inter.ttf",
+        "SourceSerif.OTF",
+        "Noto.ttc",
+        "CJK.otc",
+        "web.woff",
+        "web.woff2",
+        "legacy.pfb",
+        "legacy.pfa",
+        "term.bdf",
+        "x11.pcf",
+    ):
+        assert mod.is_accepted_font_path(sample) is True, sample
+        assert mod.is_accepted_photometric_path(sample) is False, sample
+
+    for sample in ("downlight.ies", "flood.LDT"):
+        assert mod.is_accepted_photometric_path(sample) is True, sample
+        assert mod.is_accepted_font_path(sample) is False, sample
+
+    # Cross-check exact Rust parity and pfa/pfb graduation from EXCLUDED_MEDIA_EXTENSIONS.
+    sniff_rs = PROJECT_ROOT / "viewer-rs" / "crates" / "viewer-core" / "src" / "sniff.rs"
+    sniff_text = sniff_rs.read_text(encoding="utf-8")
+    font_match = re.search(
+        r"ALL_FONT_EXTENSIONS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+        sniff_text,
+        flags=re.DOTALL,
+    )
+    photo_match = re.search(
+        r"ALL_PHOTOMETRIC_EXTENSIONS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+        sniff_text,
+        flags=re.DOTALL,
+    )
+    excluded_match = re.search(
+        r"EXCLUDED_MEDIA_EXTENSIONS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+        sniff_text,
+        flags=re.DOTALL,
+    )
+    if font_match is not None:
+        assert set(re.findall(r'"([^"]+)"', font_match.group(1))) == set(
+            mod.ACCEPTED_FONT_EXTENSIONS
+        )
+        if excluded_match is not None:
+            excluded = set(re.findall(r'"([^"]+)"', excluded_match.group(1)))
+            assert "pfa" not in excluded
+            assert "pfb" not in excluded
+            assert len(excluded) == 16
+    if photo_match is not None:
+        assert set(re.findall(r'"([^"]+)"', photo_match.group(1))) == set(
+            mod.ACCEPTED_PHOTOMETRIC_EXTENSIONS
+        )
+
+    # Verify strict 11/11 plugin.json locale parity and updated descriptions mentioning fonts & photometric lighting.
+    manifest = load_manifest_file(VIEWER_PLUGIN_DIR / "plugin.json")
+    assert set(manifest.i18n.keys()) == set(ALL_11_LOCALES)
+    en_keys = set(manifest.i18n["en"].keys())
+    assert "font" in manifest.description.lower()
+    assert "photometric" in manifest.description.lower()
+    assert manifest.i18n["en"]["description"] == manifest.description
+    for loc in ALL_11_LOCALES:
+        tbl = manifest.i18n[loc]
+        assert set(tbl.keys()) == en_keys
+        assert tbl["description"].strip()
+        assert not contains_emoji(tbl["description"])
+        assert not BIDI_CONTROL_RE.search(tbl["description"])
+    # Distinct localized descriptions (no untranslated English copies in non-English locales)
+    for loc in ALL_11_LOCALES:
+        if loc != "en":
+            assert manifest.i18n[loc]["description"] != manifest.i18n["en"]["description"], loc

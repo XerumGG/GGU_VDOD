@@ -31,6 +31,8 @@ pub struct IpcMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blender_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sevenz_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ameba_ipc: Option<String>,
 }
 
@@ -76,6 +78,10 @@ impl IpcMessage {
                 .blender_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            sevenz_path: cli
+                .sevenz_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             ameba_ipc: cli.ameba_ipc.clone(),
         }
     }
@@ -93,6 +99,7 @@ impl IpcMessage {
             pdfium_path: None,
             assimp_path: None,
             blender_path: None,
+            sevenz_path: None,
             ameba_ipc: None,
         }
     }
@@ -353,6 +360,7 @@ mod tests {
             pdfium_path: Some(PathBuf::from("C:\\pdfium.dll")),
             assimp_path: Some(PathBuf::from("C:\\assimp.dll")),
             blender_path: Some(PathBuf::from("C:\\blender.exe")),
+            sevenz_path: Some(PathBuf::from("C:\\7z.exe")),
             ameba_ipc: Some(r"\\.\pipe\ameba_main".to_string()),
             paths: vec![PathBuf::from("a.png"), PathBuf::from("b.exr")],
         };
@@ -397,6 +405,7 @@ mod tests {
             pdfium_path: Some("C:\\samples\\pdfium.dll".to_string()),
             assimp_path: Some("C:\\samples\\assimp.dll".to_string()),
             blender_path: Some("C:\\samples\\blender.exe".to_string()),
+            sevenz_path: Some("C:\\samples\\7z.exe".to_string()),
             ameba_ipc: Some(r"\\.\pipe\ameba_parent".to_string()),
         };
 
@@ -429,5 +438,35 @@ mod tests {
 
         let cli_eq = CliArgs::parse_from(["--pdfium-path=D:\\pdfium.dll"]);
         assert_eq!(cli_eq.pdfium_path, Some(PathBuf::from("D:\\pdfium.dll")));
+    }
+
+    #[test]
+    fn cli_and_ipc_parse_sevenz_path_and_legacy_payload() {
+        let cli = CliArgs::parse_from([
+            "--sevenz-path",
+            "C:\\Program Files\\7-Zip\\7z.exe",
+            "bundle.7z",
+        ]);
+        assert_eq!(
+            cli.sevenz_path,
+            Some(PathBuf::from("C:\\Program Files\\7-Zip\\7z.exe"))
+        );
+        let msg = IpcMessage::open_files_from_cli(&cli);
+        assert_eq!(
+            msg.sevenz_path.as_deref(),
+            Some("C:\\Program Files\\7-Zip\\7z.exe")
+        );
+        let line = msg.to_json_line().expect("serialize");
+        let parsed = IpcMessage::from_json_line(&line).expect("deserialize");
+        assert_eq!(parsed.sevenz_path, msg.sevenz_path);
+
+        let cli_eq = CliArgs::parse_from(["--sevenz-path=D:\\tools\\7z.exe"]);
+        assert_eq!(cli_eq.sevenz_path, Some(PathBuf::from("D:\\tools\\7z.exe")));
+
+        // Legacy IPC payload without sevenz_path must still deserialize cleanly.
+        let legacy = r#"{"op":"open_files","paths":["C:\\old.zip"]}"#;
+        let parsed_legacy = IpcMessage::from_json_line(legacy).expect("legacy deserialize");
+        assert_eq!(parsed_legacy.sevenz_path, None);
+        assert_eq!(parsed_legacy.paths, vec!["C:\\old.zip".to_string()]);
     }
 }

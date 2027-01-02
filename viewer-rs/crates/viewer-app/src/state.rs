@@ -6,13 +6,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use viewer_core::{
-    is_mpeg_ts_bytes, sniff_file, AudioFormat, AudioMetadata, ContainerKind, CropRect,
-    DataCodeFormat, DecodedImage, DocumentFormat, DocumentLayoutMode, DocumentZoomMode, Histogram,
-    ImageFormat, ImageMetadata, LrcLine, Model3DFormat, OutlineItem, PaletteSwatch, PixelBuffer,
-    PixelSample, Rotation, StudioLightPreset, SyntaxTokenKind, TabId, TabMeta, TransformState,
-    VideoFormat, VideoMediaInfo, ALL_AUDIO_EXTENSIONS, ALL_DATA_CODE_EXTENSIONS,
-    ALL_DOCUMENT_EXTENSIONS, ALL_MODEL3D_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
+    default_peek_root_dir, is_mpeg_ts_bytes, sniff_file, ArchiveFormat, AudioFormat,
+    AudioMetadata, ContainerKind, CropRect, DataCodeFormat, DecodedImage, DocumentFormat,
+    DocumentLayoutMode, DocumentZoomMode, FontFormat, Histogram, ImageFormat, ImageMetadata,
+    LrcLine, Model3DFormat, OutlineItem, PaletteSwatch, PeekLease, PhotometricFormat, PixelBuffer,
+    PixelSample, Rotation, SniffResult, StudioLightPreset, SyntaxTokenKind, TabId, TabMeta,
+    TransformState, VideoFormat, VideoMediaInfo, ALL_ARCHIVE_EXTENSIONS, ALL_AUDIO_EXTENSIONS,
+    ALL_DATA_CODE_EXTENSIONS, ALL_DOCUMENT_EXTENSIONS, ALL_FONT_EXTENSIONS,
+    ALL_MODEL3D_EXTENSIONS, ALL_PHOTOMETRIC_EXTENSIONS, ALL_VIDEO_EXTENSIONS,
 };
+use crate::i18n::I18n;
 use crate::icons;
 use crate::message::Model3DClipAxis;
 use crate::theme::{rgb8, ViewerTheme};
@@ -242,6 +245,8 @@ pub struct TabEntry {
     pub model3d_loading: bool,
     pub model3d_loaded: bool,
     pub model3d_needs_backend: Option<String>,
+    /// Active lease keeping a peeked temp file alive independently of its parent archive tab.
+    pub peek_lease: Option<Arc<PeekLease>>,
     pub histogram: Option<Histogram>,
     pub palette: Option<Vec<PaletteSwatch>>,
     pub sha256: Sha256State,
@@ -279,6 +284,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -315,6 +321,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -351,6 +358,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -387,6 +395,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -423,6 +432,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -459,6 +469,7 @@ impl TabEntry {
             model3d_loading: true,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -467,61 +478,212 @@ impl TabEntry {
         }
     }
 
-    /// Create a Document, Audio, Video, DataCode, Model3D, or Image tab using magic-byte sniffing
-    /// when the file exists (accurately routing `.amf` XML/ZIP 3D vs binary Audio, `.ts` MPEG-TS
-    /// vs TypeScript, `.xml` VectorDrawable vs XML, `.3mf`, `.glb`, `.fbx`, `.vox`, `.md2`, etc.),
-    /// falling back to O(1) extension classification for non-existent paths.
+    pub fn new_archive(id: TabId, path: PathBuf, fmt: ArchiveFormat) -> Self {
+        let meta = TabMeta::new_archive(id, path, fmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
+            model3d_needs_backend: None,
+            peek_lease: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    pub fn new_font(id: TabId, path: PathBuf, fmt: FontFormat) -> Self {
+        let meta = TabMeta::new_font(id, path, fmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
+            model3d_needs_backend: None,
+            peek_lease: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    pub fn new_photometric(id: TabId, path: PathBuf, fmt: PhotometricFormat) -> Self {
+        let meta = TabMeta::new_photometric(id, path, fmt);
+        Self {
+            meta,
+            is_new_tab: false,
+            loading: false,
+            error: None,
+            needs_magick: false,
+            needs_libmpv: false,
+            dimensions: None,
+            metadata: None,
+            video_info: None,
+            audio_metadata: None,
+            audio_analysis_loading: false,
+            audio_waveform_unavailable: None,
+            cover_art_handle: None,
+            doc_loading: false,
+            doc_needs_backend: None,
+            doc_searching: false,
+            doc_probed: false,
+            active_outline_index: None,
+            data_code_loading: false,
+            data_code_searching: false,
+            data_code_loaded: false,
+            data_code_parse_note: None,
+            model3d_loading: false,
+            model3d_loaded: false,
+            model3d_needs_backend: None,
+            peek_lease: None,
+            histogram: None,
+            palette: None,
+            sha256: Sha256State::Idle,
+            generation: 1,
+            auto_fit_pending: false,
+        }
+    }
+
+    /// Create a Document, Audio, Video, DataCode, Model3D, Archive, Font, Photometric, or Image tab
+    /// using magic-byte sniffing when the file exists (avoiding double-probing when `cached_sniff`
+    /// is already supplied by `expand_input_paths_with_sniff`).
+    #[cfg(test)]
     pub fn new_media(id: TabId, path: PathBuf) -> Self {
-        if path.is_file() {
-            if let Ok(sniff) = sniff_file(&path) {
-                return match sniff.container_kind {
-                    ContainerKind::Model3D => {
-                        let mfmt = sniff
-                            .model3d_format
-                            .or_else(|| guess_model3d_format_from_extension(&path))
-                            .unwrap_or(Model3DFormat::Glb);
-                        Self::new_model3d(id, path, mfmt)
-                    }
-                    ContainerKind::Document => {
-                        let dfmt = sniff
-                            .document_format
-                            .or_else(|| guess_document_format_from_extension(&path))
-                            .unwrap_or(DocumentFormat::Pdf);
-                        Self::new_document(id, path, dfmt)
-                    }
-                    ContainerKind::Audio => {
-                        let afmt = sniff
-                            .audio_format
-                            .or_else(|| guess_audio_format_from_extension(&path))
-                            .unwrap_or(AudioFormat::Mp3);
-                        Self::new_audio(id, path, afmt)
-                    }
-                    ContainerKind::Video => {
-                        let vfmt = sniff
-                            .video_format
-                            .or_else(|| guess_video_format_from_extension(&path))
-                            .unwrap_or(VideoFormat::Ts);
-                        Self::new_video(id, path, vfmt)
-                    }
-                    ContainerKind::DataCode => {
-                        let dcfmt = sniff
-                            .data_code_format
-                            .or_else(|| guess_data_code_format_from_extension(&path))
-                            .unwrap_or(DataCodeFormat::PlainText);
-                        Self::new_data_code(id, path, dcfmt)
-                    }
-                    ContainerKind::Image => {
-                        let mut entry = Self::new_image(id, path);
-                        if sniff.format != ImageFormat::Unknown {
-                            entry.meta.format = sniff.format;
-                        }
-                        entry
-                    }
-                };
+        Self::new_media_with_sniff(id, path, None)
+    }
+
+    pub fn new_media_with_sniff(
+        id: TabId,
+        path: PathBuf,
+        cached_sniff: Option<SniffResult>,
+    ) -> Self {
+        let sniff = cached_sniff.or_else(|| {
+            if path.is_file() {
+                sniff_file(&path).ok()
+            } else {
+                None
             }
+        });
+        if let Some(sniff) = sniff {
+            return match sniff.container_kind {
+                ContainerKind::Font => {
+                    let ffmt = sniff
+                        .font_format
+                        .or_else(|| guess_font_format_from_extension(&path))
+                        .unwrap_or(FontFormat::Ttf);
+                    Self::new_font(id, path, ffmt)
+                }
+                ContainerKind::Photometric => {
+                    let pfmt = sniff
+                        .photometric_format
+                        .or_else(|| guess_photometric_format_from_extension(&path))
+                        .unwrap_or(PhotometricFormat::Ies);
+                    Self::new_photometric(id, path, pfmt)
+                }
+                ContainerKind::Archive => {
+                    let afmt = sniff
+                        .archive_format
+                        .or_else(|| guess_archive_format_from_path(&path))
+                        .unwrap_or(ArchiveFormat::Zip);
+                    Self::new_archive(id, path, afmt)
+                }
+                ContainerKind::Model3D => {
+                    let mfmt = sniff
+                        .model3d_format
+                        .or_else(|| guess_model3d_format_from_extension(&path))
+                        .unwrap_or(Model3DFormat::Glb);
+                    Self::new_model3d(id, path, mfmt)
+                }
+                ContainerKind::Document => {
+                    let dfmt = sniff
+                        .document_format
+                        .or_else(|| guess_document_format_from_extension(&path))
+                        .unwrap_or(DocumentFormat::Pdf);
+                    Self::new_document(id, path, dfmt)
+                }
+                ContainerKind::Audio => {
+                    let afmt = sniff
+                        .audio_format
+                        .or_else(|| guess_audio_format_from_extension(&path))
+                        .unwrap_or(AudioFormat::Mp3);
+                    Self::new_audio(id, path, afmt)
+                }
+                ContainerKind::Video => {
+                    let vfmt = sniff
+                        .video_format
+                        .or_else(|| guess_video_format_from_extension(&path))
+                        .unwrap_or(VideoFormat::Ts);
+                    Self::new_video(id, path, vfmt)
+                }
+                ContainerKind::DataCode => {
+                    let dcfmt = sniff
+                        .data_code_format
+                        .or_else(|| guess_data_code_format_from_extension(&path))
+                        .unwrap_or(DataCodeFormat::PlainText);
+                    Self::new_data_code(id, path, dcfmt)
+                }
+                ContainerKind::Image => {
+                    let mut entry = Self::new_image(id, path);
+                    if sniff.format != ImageFormat::Unknown {
+                        entry.meta.format = sniff.format;
+                    }
+                    entry
+                }
+            };
         }
 
-        if let Some(mfmt) = guess_model3d_format_from_extension(&path) {
+        if let Some(ffmt) = guess_font_format_from_extension(&path) {
+            Self::new_font(id, path, ffmt)
+        } else if let Some(pfmt) = guess_photometric_format_from_extension(&path) {
+            Self::new_photometric(id, path, pfmt)
+        } else if let Some(afmt) = guess_archive_format_from_path(&path) {
+            Self::new_archive(id, path, afmt)
+        } else if let Some(mfmt) = guess_model3d_format_from_extension(&path) {
             Self::new_model3d(id, path, mfmt)
         } else if let Some(dfmt) = guess_document_format_from_extension(&path) {
             Self::new_document(id, path, dfmt)
@@ -534,6 +696,25 @@ impl TabEntry {
         } else {
             Self::new_image(id, path)
         }
+    }
+
+    /// Create a tab backed by a [`PeekLease`], displaying the member's real container icon and
+    /// filename while preserving archive provenance and nesting lineage.
+    pub fn new_media_with_peek(
+        id: TabId,
+        lease: Arc<PeekLease>,
+        cached_sniff: Option<SniffResult>,
+    ) -> Self {
+        let mut entry = Self::new_media_with_sniff(id, lease.path.clone(), cached_sniff);
+        entry.meta.title = lease.display_name.clone();
+        if entry.is_archive() {
+            let astate = entry.meta.archive_state_mut();
+            astate.nested_depth = lease.nested_depth;
+            astate.lineage = lease.key.lineage.clone();
+            astate.lineage.push(lease.key.member_ordinal);
+        }
+        entry.peek_lease = Some(lease);
+        entry
     }
 
     pub fn is_video(&self) -> bool {
@@ -554,6 +735,22 @@ impl TabEntry {
 
     pub fn is_model3d(&self) -> bool {
         !self.is_new_tab && self.meta.container_kind == ContainerKind::Model3D
+    }
+
+    pub fn is_archive(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Archive
+    }
+
+    pub fn is_font(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Font
+    }
+
+    pub fn is_photometric(&self) -> bool {
+        !self.is_new_tab && self.meta.container_kind == ContainerKind::Photometric
+    }
+
+    pub fn is_peeked(&self) -> bool {
+        self.peek_lease.is_some()
     }
 
     pub fn new_empty_tab(id: TabId, title: String) -> Self {
@@ -585,6 +782,7 @@ impl TabEntry {
             model3d_loading: false,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -599,10 +797,13 @@ impl TabEntry {
         let is_doc = meta.container_kind == ContainerKind::Document;
         let is_dc = meta.container_kind == ContainerKind::DataCode;
         let is_m3d = meta.container_kind == ContainerKind::Model3D;
+        let is_arc = meta.container_kind == ContainerKind::Archive;
+        let is_font = meta.container_kind == ContainerKind::Font;
+        let is_photo = meta.container_kind == ContainerKind::Photometric;
         Self {
             meta,
             is_new_tab: false,
-            loading: !is_vid && !is_aud && !is_doc && !is_dc && !is_m3d,
+            loading: !is_vid && !is_aud && !is_doc && !is_dc && !is_m3d && !is_arc && !is_font && !is_photo,
             error: None,
             needs_magick: false,
             needs_libmpv: false,
@@ -625,6 +826,7 @@ impl TabEntry {
             model3d_loading: is_m3d,
             model3d_loaded: false,
             model3d_needs_backend: None,
+            peek_lease: None,
             histogram: None,
             palette: None,
             sha256: Sha256State::Idle,
@@ -639,6 +841,19 @@ impl TabEntry {
             format!("{} ({w}x{h})", self.meta.title)
         } else {
             self.meta.title.clone()
+        }
+    }
+
+    /// Localized tooltip appending archive provenance (`arc_from_archive`) for peeked child tabs.
+    pub fn tooltip_label_with_i18n(&self, i18n: &I18n) -> String {
+        let base = self.tooltip_label();
+        if let Some(lease) = self.peek_lease.as_ref() {
+            let from = i18n
+                .t("arc_from_archive")
+                .replace("{archive}", &lease.archive_label);
+            format!("{base} - {from}")
+        } else {
+            base
         }
     }
 
@@ -793,37 +1008,54 @@ pub fn fuzzy_match_tab(query: &str, entry: &TabEntry) -> bool {
 ///   all supported `DataCode` files cleanly (including dotfiles like `.env`, `.gitignore`).
 /// - For `.ts` files, inspect the first 512 bytes (`WinError 32` safe): MPEG-TS routes to Video,
 ///   UTF-8 non-NUL source routes to `DataCode(Code(TypeScript))`.
+#[cfg(test)]
 pub fn expand_input_paths(inputs: &[PathBuf]) -> Vec<PathBuf> {
+    expand_input_paths_with_sniff(inputs)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Expand mixed file & directory inputs preserving order and reusing any `SniffResult` produced
+/// during ZIP/magic disambiguation so `.zip` archives are never probed twice.
+pub fn expand_input_paths_with_sniff(inputs: &[PathBuf]) -> Vec<(PathBuf, Option<SniffResult>)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    let mut direct_files: Vec<PathBuf> = Vec::new();
+    let mut direct_files: Vec<(PathBuf, Option<SniffResult>)> = Vec::new();
     for path in inputs {
         if path.is_dir() {
             let mut dir_candidates = Vec::new();
             collect_dir_media(path, 0, &mut dir_candidates);
-            let has_av_image = dir_candidates.iter().any(|p| is_av_or_image_file(p));
-            for f in dir_candidates {
+            let has_av_image = dir_candidates
+                .iter()
+                .any(|(p, sn)| is_av_or_image_file_cached(p, sn.as_ref()));
+            for (f, sn) in dir_candidates {
                 if has_av_image && is_media_sidecar_extension(&f) {
                     continue;
                 }
                 if seen.insert(f.clone()) {
-                    out.push(f);
+                    out.push((f, sn));
                 }
             }
-        } else if path.is_file() && is_accepted_media_file(path) {
-            direct_files.push(path.clone());
+        } else if path.is_file() {
+            let (accepted, sn) = accept_media_file_with_sniff(path);
+            if accepted {
+                direct_files.push((path.clone(), sn));
+            }
         }
     }
 
-    let batch_has_av_image =
-        direct_files.len() > 1 && direct_files.iter().any(|p| is_av_or_image_file(p));
-    for f in direct_files {
+    let batch_has_av_image = direct_files.len() > 1
+        && direct_files
+            .iter()
+            .any(|(p, sn)| is_av_or_image_file_cached(p, sn.as_ref()));
+    for (f, sn) in direct_files {
         if batch_has_av_image && is_media_sidecar_extension(&f) {
             continue;
         }
         if seen.insert(f.clone()) {
-            out.push(f);
+            out.push((f, sn));
         }
     }
     out
@@ -851,7 +1083,13 @@ pub fn is_media_sidecar_extension(path: &Path) -> bool {
     )
 }
 
-fn is_av_or_image_file(path: &Path) -> bool {
+fn is_av_or_image_file_cached(path: &Path, cached_sniff: Option<&SniffResult>) -> bool {
+    if let Some(sn) = cached_sniff {
+        return matches!(
+            sn.container_kind,
+            ContainerKind::Image | ContainerKind::Video | ContainerKind::Audio
+        );
+    }
     let is_ts = path
         .extension()
         .and_then(|e| e.to_str())
@@ -873,9 +1111,58 @@ fn is_av_or_image_file(path: &Path) -> bool {
     if is_ase {
         return sniff_file(path).is_ok_and(|s| s.container_kind == ContainerKind::Image);
     }
+    if guess_archive_format_from_path(path).is_some() {
+        return false;
+    }
     guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
         || is_known_image_extension(path)
+}
+
+fn accept_media_file_with_sniff(path: &Path) -> (bool, Option<SniffResult>) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() == Some("zip") {
+        let sn = sniff_file(path).ok();
+        return (true, sn);
+    }
+    if ext.as_deref() == Some("ts") {
+        let Ok(file) = fs::File::open(path) else {
+            return (false, None);
+        };
+        let mut head = Vec::with_capacity(512);
+        if file.take(512).read_to_end(&mut head).is_err() {
+            return (false, None);
+        }
+        if is_mpeg_ts_bytes(&head) {
+            return (true, None);
+        }
+        return (!head.contains(&0) && std::str::from_utf8(&head).is_ok(), None);
+    }
+    if ext.as_deref() == Some("amf") {
+        let sn = sniff_file(path).ok();
+        let ok = sn
+            .as_ref()
+            .is_some_and(|s| s.container_kind == ContainerKind::Model3D);
+        return (ok, sn);
+    }
+    if ext.as_deref() == Some("ase") {
+        let sn = sniff_file(path).ok();
+        let ok = sn.as_ref().is_some_and(|s| {
+            matches!(
+                s.container_kind,
+                ContainerKind::Model3D | ContainerKind::Image
+            )
+        });
+        return (ok, sn);
+    }
+    if guess_archive_format_from_path(path).is_some() {
+        let sn = sniff_file(path).ok();
+        return (true, sn);
+    }
+    (is_known_media_extension(path), None)
 }
 
 fn is_mpeg_ts_on_disk(path: &Path) -> bool {
@@ -889,39 +1176,32 @@ fn is_mpeg_ts_on_disk(path: &Path) -> bool {
     is_mpeg_ts_bytes(&head)
 }
 
-/// True if an on-disk file should be accepted into viewer tabs across all 6 containers.
+/// True if an on-disk file should be accepted into viewer tabs across all 7 containers.
 /// Magic-gates `.ts` (MPEG-TS Video vs UTF-8 TypeScript) and `.amf` (XML/ZIP 3D vs Audio).
+#[cfg(test)]
 pub fn is_accepted_media_file(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    if ext.as_deref() == Some("ts") {
-        let Ok(file) = fs::File::open(path) else {
-            return false;
-        };
-        let mut head = Vec::with_capacity(512);
-        if file.take(512).read_to_end(&mut head).is_err() {
-            return false;
-        }
-        if is_mpeg_ts_bytes(&head) {
-            return true;
-        }
-        return !head.contains(&0) && std::str::from_utf8(&head).is_ok();
-    }
-    if ext.as_deref() == Some("amf") {
-        return sniff_file(path)
-            .is_ok_and(|s| s.container_kind == ContainerKind::Model3D);
-    }
-    if ext.as_deref() == Some("ase") {
-        return sniff_file(path).is_ok_and(|s| {
-            matches!(
-                s.container_kind,
-                ContainerKind::Model3D | ContainerKind::Image
-            )
-        });
-    }
-    is_known_media_extension(path)
+    accept_media_file_with_sniff(path).0
+}
+
+/// Find an already-open tab holding a [`PeekLease`] for the exact same immutable archive member.
+pub fn find_existing_peek_tab(tabs: &[TabEntry], key: &viewer_core::PeekKey) -> Option<TabId> {
+    tabs.iter()
+        .find(|t| t.peek_lease.as_ref().is_some_and(|l| &l.key == key))
+        .map(|t| t.meta.id)
+}
+
+/// True if `path` resides inside the temporary Archive Peek cache root (`ggu_viewer_archive_peek`).
+/// Used as defense-in-depth to prevent temp peek paths from ever entering Recents, history, or IPC.
+pub fn is_path_inside_peek_root(path: &Path) -> bool {
+    let root = default_peek_root_dir();
+    let root_norm = root.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    let path_norm = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    let prefix = if root_norm.ends_with('\\') {
+        root_norm
+    } else {
+        format!("{root_norm}\\")
+    };
+    path_norm == prefix.trim_end_matches('\\') || path_norm.starts_with(&prefix)
 }
 
 /// True if `path` is a synchronized lyrics sidecar file (`.lrc`).
@@ -931,7 +1211,7 @@ pub fn is_lyrics_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
 }
 
-fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, Option<SniffResult>)>) {
     if depth > 6 {
         return;
     }
@@ -944,17 +1224,29 @@ fn collect_dir_media(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let p = entry.path();
         if p.is_dir() {
             subdirs.push(p);
-        } else if is_accepted_media_file(&p) {
-            files.push(p);
+        } else {
+            let (ok, sn) = accept_media_file_with_sniff(&p);
+            if ok {
+                files.push((p, sn));
+            }
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     subdirs.sort();
     out.extend(files);
     for sub in subdirs {
         collect_dir_media(&sub, depth + 1, out);
     }
 }
+
+/// Canonical Font extensions synced directly with `viewer_core::ALL_FONT_EXTENSIONS` (10).
+pub const FONT_EXTENSIONS: &[&str] = ALL_FONT_EXTENSIONS;
+
+/// Canonical Photometric Lighting extensions synced directly with `viewer_core::ALL_PHOTOMETRIC_EXTENSIONS` (2).
+pub const PHOTOMETRIC_EXTENSIONS: &[&str] = ALL_PHOTOMETRIC_EXTENSIONS;
+
+/// Canonical Archive & Disk Image extensions synced directly with `viewer_core::ALL_ARCHIVE_EXTENSIONS` (62).
+pub const ARCHIVE_EXTENSIONS: &[&str] = ALL_ARCHIVE_EXTENSIONS;
 
 /// Canonical 3D Model extensions synced directly with `viewer_core::ALL_MODEL3D_EXTENSIONS` (31).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1009,7 +1301,7 @@ pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "rla", "palm",
 ];
 
-/// Build the deduplicated union of all 6 containers' extensions.
+/// Build the deduplicated union of all 9 containers' extensions.
 pub fn supported_media_extensions() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(
         SUPPORTED_IMAGE_EXTENSIONS.len()
@@ -1017,7 +1309,10 @@ pub fn supported_media_extensions() -> Vec<&'static str> {
             + ALL_AUDIO_EXTENSIONS.len()
             + ALL_DOCUMENT_EXTENSIONS.len()
             + ALL_DATA_CODE_EXTENSIONS.len()
-            + ALL_MODEL3D_EXTENSIONS.len(),
+            + ALL_MODEL3D_EXTENSIONS.len()
+            + ALL_ARCHIVE_EXTENSIONS.len()
+            + ALL_FONT_EXTENSIONS.len()
+            + ALL_PHOTOMETRIC_EXTENSIONS.len(),
     );
     let mut seen = HashSet::new();
     for &ext in SUPPORTED_IMAGE_EXTENSIONS
@@ -1027,6 +1322,9 @@ pub fn supported_media_extensions() -> Vec<&'static str> {
         .chain(ALL_DOCUMENT_EXTENSIONS.iter())
         .chain(ALL_DATA_CODE_EXTENSIONS.iter())
         .chain(ALL_MODEL3D_EXTENSIONS.iter())
+        .chain(ALL_ARCHIVE_EXTENSIONS.iter())
+        .chain(ALL_FONT_EXTENSIONS.iter())
+        .chain(ALL_PHOTOMETRIC_EXTENSIONS.iter())
     {
         if seen.insert(ext) {
             out.push(ext);
@@ -1040,15 +1338,35 @@ pub fn is_known_image_extension(path: &Path) -> bool {
     guess_format_from_extension(path) != ImageFormat::Unknown
 }
 
-/// True if `path` has a recognized image, video, audio, document, data/code, OR 3D model extension
-/// (including dotfiles `.env`, `.gitignore`, `.editorconfig`, `CMakeLists.txt`).
+/// True if `path` has a recognized image, video, audio, document, data/code, 3D model, archive,
+/// font, OR photometric lighting extension (including dotfiles and compound suffixes like `.tar.gz`).
 pub fn is_known_media_extension(path: &Path) -> bool {
-    guess_model3d_format_from_extension(path).is_some()
+    guess_font_format_from_extension(path).is_some()
+        || guess_photometric_format_from_extension(path).is_some()
+        || guess_archive_format_from_path(path).is_some()
+        || guess_model3d_format_from_extension(path).is_some()
         || guess_document_format_from_extension(path).is_some()
         || guess_audio_format_from_extension(path).is_some()
         || guess_video_format_from_extension(path).is_some()
         || guess_data_code_format_from_extension(path).is_some()
         || is_known_image_extension(path)
+}
+
+/// O(1) extension-only Font container classification delegating directly to `viewer_core`.
+pub fn guess_font_format_from_extension(path: &Path) -> Option<FontFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    FontFormat::from_extension(ext)
+}
+
+/// O(1) extension-only Photometric container classification delegating directly to `viewer_core`.
+pub fn guess_photometric_format_from_extension(path: &Path) -> Option<PhotometricFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    PhotometricFormat::from_extension(ext)
+}
+
+/// O(1) extension/compound-suffix Archive classification delegating directly to `viewer_core`.
+pub fn guess_archive_format_from_path(path: &Path) -> Option<ArchiveFormat> {
+    ArchiveFormat::from_path(path)
 }
 
 /// O(1) extension-only 3D model container classification delegating directly to `viewer_core`.
@@ -1090,7 +1408,7 @@ pub fn data_code_icon_bytes(format: DataCodeFormat) -> &'static [u8] {
     }
 }
 
-/// Target search drawer/input resolved by global `Ctrl+F` across all 6 containers.
+/// Target search drawer/input resolved by global `Ctrl+F` across all 9 containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalFindTarget {
     ImageMetadata,
@@ -1099,6 +1417,9 @@ pub enum GlobalFindTarget {
     DocumentSearch,
     DataCodeSearch,
     Model3DScene,
+    ArchiveSearch,
+    FontGlyphSearch,
+    PhotometricSearch,
 }
 
 /// Pure routing helper mapping every `ContainerKind` to its `Ctrl+F` search target.
@@ -1110,6 +1431,9 @@ pub fn resolve_global_find_target(container: ContainerKind) -> GlobalFindTarget 
         ContainerKind::Document => GlobalFindTarget::DocumentSearch,
         ContainerKind::DataCode => GlobalFindTarget::DataCodeSearch,
         ContainerKind::Model3D => GlobalFindTarget::Model3DScene,
+        ContainerKind::Archive => GlobalFindTarget::ArchiveSearch,
+        ContainerKind::Font => GlobalFindTarget::FontGlyphSearch,
+        ContainerKind::Photometric => GlobalFindTarget::PhotometricSearch,
     }
 }
 
@@ -2095,7 +2419,7 @@ mod tests {
         assert_eq!(DATA_CODE_EXTENSIONS.len(), 132);
         assert_eq!(MODEL3D_EXTENSIONS.len(), 31);
         assert_eq!(model3d_dialog_extensions().len(), 33);
-        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
+        assert_eq!(viewer_core::EXCLUDED_MEDIA_EXTENSIONS.len(), 16);
 
         for &ext in MODEL3D_EXTENSIONS {
             let p = PathBuf::from(format!("mesh.{ext}"));
@@ -2618,5 +2942,146 @@ mod tests {
 
         // DataCode video host safety invariant
         assert!(!crate::ui::video_host::should_show_video_host(false, true, false, false));
+    }
+
+    #[test]
+    fn archive_routing_global_find_peek_lease_survival_and_recent_exclusion() {
+        assert_eq!(
+            resolve_global_find_target(ContainerKind::Archive),
+            GlobalFindTarget::ArchiveSearch
+        );
+        assert_eq!(ARCHIVE_EXTENSIONS, ALL_ARCHIVE_EXTENSIONS);
+        assert_eq!(ARCHIVE_EXTENSIONS.len(), 62);
+        let all_media = supported_media_extensions();
+        for &ext in ARCHIVE_EXTENSIONS {
+            assert!(
+                all_media.contains(&ext),
+                "archive ext .{ext} missing from supported_media_extensions"
+            );
+            assert!(
+                !viewer_core::EXCLUDED_MEDIA_EXTENSIONS.contains(&ext),
+                "archive ext .{ext} overlaps EXCLUDED_MEDIA_EXTENSIONS"
+            );
+        }
+
+        // Archive tabs must NEVER show the video HWND host
+        let arc_entry = TabEntry::new_media(TabId(90), PathBuf::from("bundle.tar.gz"));
+        assert!(arc_entry.is_archive());
+        assert!(!crate::ui::video_host::should_show_video_host(
+            arc_entry.is_video(),
+            true,
+            false,
+            false
+        ));
+
+        // Peek root exclusion check
+        let fake_peek = default_peek_root_dir()
+            .join("sess_1")
+            .join("item_0.png");
+        assert!(is_path_inside_peek_root(&fake_peek));
+        assert!(!is_path_inside_peek_root(Path::new("C:\\photos\\item_0.png")));
+
+        // PeekLease survives parent tab drop and keeps provenance tooltip + leaf filename
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache = viewer_core::PeekCache::new_in(tmp.path(), 1024 * 1024).expect("peek cache");
+        let fake_src = tmp.path().join("pack.zip");
+        std::fs::write(&fake_src, b"PK").expect("write");
+        let fp = viewer_core::SourceFingerprint::capture(&fake_src).expect("fp");
+        let key = viewer_core::PeekKey::new(&fake_src, fp, Vec::new(), 0);
+        let lease = cache
+            .get_or_insert_with(
+                key.clone(),
+                "sprite.png",
+                "pack.zip",
+                Some(4),
+                false,
+                1,
+                viewer_core::ArchiveLimits::default(),
+                |target| {
+                    std::fs::write(target, b"PNG!").expect("write peek");
+                    Ok((4, Vec::new()))
+                },
+            )
+            .expect("lease");
+        let peek_path = lease.path.clone();
+        assert!(peek_path.is_file());
+
+        let parent = Some(TabEntry::new_archive(TabId(1), fake_src, ArchiveFormat::Zip));
+        let child = TabEntry::new_media_with_peek(TabId(2), Arc::new(lease), None);
+        assert!(child.is_peeked());
+        assert_eq!(child.meta.title, "sprite.png");
+        assert_eq!(child.meta.container_kind, ContainerKind::Image);
+        let i18n = I18n::new("en");
+        let tip = child.tooltip_label_with_i18n(&i18n);
+        assert!(tip.contains("sprite.png"), "missing leaf name: {tip}");
+        assert!(tip.contains("pack.zip"), "missing archive provenance: {tip}");
+
+        // Duplicate peek request focuses existing tab with matching PeekKey
+        let tabs = vec![child];
+        assert_eq!(find_existing_peek_tab(&tabs, &key), Some(TabId(2)));
+        let other_key = viewer_core::PeekKey::new(tmp.path().join("other.zip").as_path(), fp, Vec::new(), 1);
+        assert_eq!(find_existing_peek_tab(&tabs, &other_key), None);
+
+        drop(parent);
+        assert!(
+            peek_path.is_file(),
+            "peeked temp file must stay alive after parent archive tab closes"
+        );
+        drop(tabs);
+        // After dropping child, cache still holds the unleased entry until eviction/cleanup.
+        assert!(cache.get_lease(&key).is_some());
+    }
+
+    #[test]
+    fn font_and_photometric_routing_global_find_extensions_and_video_host_invariants() {
+        assert_eq!(
+            resolve_global_find_target(ContainerKind::Font),
+            GlobalFindTarget::FontGlyphSearch
+        );
+        assert_eq!(
+            resolve_global_find_target(ContainerKind::Photometric),
+            GlobalFindTarget::PhotometricSearch
+        );
+        assert_eq!(FONT_EXTENSIONS, ALL_FONT_EXTENSIONS);
+        assert_eq!(PHOTOMETRIC_EXTENSIONS, ALL_PHOTOMETRIC_EXTENSIONS);
+        assert_eq!(FONT_EXTENSIONS.len(), 10);
+        assert_eq!(PHOTOMETRIC_EXTENSIONS.len(), 2);
+
+        let all_media = supported_media_extensions();
+        for &ext in FONT_EXTENSIONS {
+            let p = PathBuf::from(format!("typeface.{ext}"));
+            assert!(guess_font_format_from_extension(&p).is_some(), "missing .{ext}");
+            assert!(all_media.contains(&ext), ".{ext} missing from supported_media_extensions");
+            assert!(
+                !viewer_core::EXCLUDED_MEDIA_EXTENSIONS.contains(&ext),
+                ".{ext} overlaps EXCLUDED_MEDIA_EXTENSIONS"
+            );
+            let entry = TabEntry::new_media(TabId(200), p);
+            assert!(entry.is_font(), ".{ext} must classify as Font");
+            assert!(!crate::ui::video_host::should_show_video_host(
+                entry.is_video(),
+                true,
+                false,
+                false
+            ));
+        }
+
+        for &ext in PHOTOMETRIC_EXTENSIONS {
+            let p = PathBuf::from(format!("fixture.{ext}"));
+            assert!(guess_photometric_format_from_extension(&p).is_some(), "missing .{ext}");
+            assert!(all_media.contains(&ext), ".{ext} missing from supported_media_extensions");
+            assert!(
+                !viewer_core::EXCLUDED_MEDIA_EXTENSIONS.contains(&ext),
+                ".{ext} overlaps EXCLUDED_MEDIA_EXTENSIONS"
+            );
+            let entry = TabEntry::new_media(TabId(201), p);
+            assert!(entry.is_photometric(), ".{ext} must classify as Photometric");
+            assert!(!crate::ui::video_host::should_show_video_host(
+                entry.is_video(),
+                true,
+                false,
+                false
+            ));
+        }
     }
 }
