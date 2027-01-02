@@ -12,6 +12,7 @@ pub struct CliArgs {
     pub pdfium_path: Option<PathBuf>,
     pub assimp_path: Option<PathBuf>,
     pub blender_path: Option<PathBuf>,
+    pub sevenz_path: Option<PathBuf>,
     pub ameba_ipc: Option<String>,
     pub paths: Vec<PathBuf>,
 }
@@ -95,6 +96,12 @@ impl CliArgs {
                 }
                 continue;
             }
+            if let Some(val) = arg.strip_prefix("--sevenz-path=") {
+                if !val.is_empty() {
+                    out.sevenz_path = Some(PathBuf::from(val));
+                }
+                continue;
+            }
             if let Some(val) = arg.strip_prefix("--ameba-ipc=") {
                 if !val.is_empty() {
                     out.ameba_ipc = Some(val.to_string());
@@ -175,6 +182,14 @@ impl CliArgs {
                         }
                     }
                 }
+                "--sevenz-path" => {
+                    if let Some(val) = args.next() {
+                        let s = val.as_ref();
+                        if !s.is_empty() {
+                            out.sevenz_path = Some(PathBuf::from(s));
+                        }
+                    }
+                }
                 "--ameba-ipc" => {
                     if let Some(val) = args.next() {
                         let s = val.as_ref();
@@ -237,6 +252,11 @@ impl CliArgs {
     pub fn resolved_blender_path(&self) -> Option<PathBuf> {
         viewer_core::discover_blender_path(self.blender_path.as_deref())
     }
+
+    /// Resolve `7z.exe` via explicit `--sevenz-path` override or runtime auto-discovery.
+    pub fn resolved_sevenz_path(&self) -> Option<PathBuf> {
+        viewer_core::discover_sevenz_path(self.sevenz_path.as_deref())
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +284,8 @@ mod tests {
             "C:\\tools\\assimp.dll",
             "--blender-path",
             "C:\\tools\\blender.exe",
+            "--sevenz-path",
+            "C:\\tools\\7z.exe",
             "--ameba-ipc",
             "\\\\.\\pipe\\ameba_host",
             "photo.png",
@@ -300,6 +322,10 @@ mod tests {
             parsed.blender_path,
             Some(PathBuf::from("C:\\tools\\blender.exe"))
         );
+        assert_eq!(
+            parsed.sevenz_path,
+            Some(PathBuf::from("C:\\tools\\7z.exe"))
+        );
         assert_eq!(parsed.ameba_ipc.as_deref(), Some("\\\\.\\pipe\\ameba_host"));
         assert_eq!(
             parsed.paths,
@@ -318,6 +344,7 @@ mod tests {
             "--pdfium-path=D:\\pdfium\\bin\\pdfium.dll",
             "--assimp-path=D:\\assimp\\assimp.dll",
             "--blender-path=D:\\blender\\blender.exe",
+            "--sevenz-path=D:\\7zip\\7z.exe",
             "--",
             "--weird-file.png",
         ]);
@@ -343,6 +370,10 @@ mod tests {
         assert_eq!(
             parsed.blender_path,
             Some(PathBuf::from("D:\\blender\\blender.exe"))
+        );
+        assert_eq!(
+            parsed.sevenz_path,
+            Some(PathBuf::from("D:\\7zip\\7z.exe"))
         );
         assert_eq!(parsed.paths, vec![PathBuf::from("--weird-file.png")]);
     }

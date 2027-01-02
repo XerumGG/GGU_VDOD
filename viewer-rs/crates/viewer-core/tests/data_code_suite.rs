@@ -84,7 +84,7 @@ fn make_minimal_xlsx() -> Vec<u8> {
 
 #[test]
 fn test_data_code_sniffing_dotfiles_and_five_container_isolation() {
-    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
+    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 16);
 
     let dc_set: HashSet<&str> = ALL_DATA_CODE_EXTENSIONS.iter().copied().collect();
     let vid_set: HashSet<&str> = ALL_VIDEO_EXTENSIONS.iter().copied().collect();
@@ -181,7 +181,7 @@ fn test_data_code_sniffing_dotfiles_and_five_container_isolation() {
         assert_eq!(r_dot.data_code_format, Some(DataCodeFormat::PlainText));
     }
 
-    // 5. All 18 excluded binary/archive/font/pseudo/MIDI formats stay rejected
+    // 5. All 16 excluded binary/pseudo/MIDI formats stay rejected
     for &ext in EXCLUDED_MEDIA_EXTENSIONS {
         let name = format!("bad.{ext}");
         let res = sniff_bytes(b"opaque bytes\x00\x01", Some(Path::new(&name)));

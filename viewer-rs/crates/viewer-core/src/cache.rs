@@ -5,17 +5,20 @@ use std::sync::{mpsc, Arc};
 
 use serde::{Deserialize, Serialize};
 
+use crate::archive::ArchiveTabState;
 use crate::audio::AudioTabState;
 use crate::buffer::DecodedImage;
 use crate::data_code::DataCodeTabState;
 use crate::decoders::{decode_file, DecodeOptions};
 use crate::document::DocumentTabState;
 use crate::error::ViewerError;
+use crate::font::FontTabState;
 use crate::model3d::Model3DTabState;
 use crate::ops::TransformState;
+use crate::photometric::PhotometricTabState;
 use crate::sniff::{
-    AudioFormat, ContainerKind, DataCodeFormat, DocumentFormat, ImageFormat, Model3DFormat,
-    VideoFormat,
+    ArchiveFormat, AudioFormat, ContainerKind, DataCodeFormat, DocumentFormat, FontFormat,
+    ImageFormat, Model3DFormat, PhotometricFormat, VideoFormat,
 };
 use crate::video::VideoTabState;
 
@@ -73,6 +76,9 @@ pub struct TabMeta {
     pub document_format: Option<DocumentFormat>,
     pub data_code_format: Option<DataCodeFormat>,
     pub model3d_format: Option<Model3DFormat>,
+    pub archive_format: Option<ArchiveFormat>,
+    pub font_format: Option<FontFormat>,
+    pub photometric_format: Option<PhotometricFormat>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub channel: ChannelMode,
@@ -95,6 +101,15 @@ pub struct TabMeta {
     pub data_code: Option<Box<DataCodeTabState>>,
     /// Boxed 3D model state (only allocated for Model3D tabs — 8 bytes inline on `TabMeta`).
     pub model3d: Option<Box<Model3DTabState>>,
+    /// Boxed archive state (RAM-only, password redacted in `Debug`, never persisted).
+    #[serde(skip)]
+    pub archive: Option<Box<ArchiveTabState>>,
+    /// Boxed font inspector state (RAM-only, never persisted).
+    #[serde(skip)]
+    pub font: Option<Box<FontTabState>>,
+    /// Boxed photometric luminaire state (RAM-only, never persisted).
+    #[serde(skip)]
+    pub photometric: Option<Box<PhotometricTabState>>,
 }
 
 impl TabMeta {
@@ -115,6 +130,9 @@ impl TabMeta {
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -132,6 +150,9 @@ impl TabMeta {
             document: None,
             data_code: None,
             model3d: None,
+            archive: None,
+            font: None,
+            photometric: None,
         }
     }
 
@@ -152,6 +173,9 @@ impl TabMeta {
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -169,6 +193,9 @@ impl TabMeta {
             document: None,
             data_code: None,
             model3d: None,
+            archive: None,
+            font: None,
+            photometric: None,
         }
     }
 
@@ -189,6 +216,9 @@ impl TabMeta {
             document_format: None,
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -206,6 +236,9 @@ impl TabMeta {
             document: None,
             data_code: None,
             model3d: None,
+            archive: None,
+            font: None,
+            photometric: None,
         }
     }
 
@@ -226,6 +259,9 @@ impl TabMeta {
             document_format: Some(doc_format),
             data_code_format: None,
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -243,6 +279,9 @@ impl TabMeta {
             document: Some(Box::new(DocumentTabState::new(doc_format))),
             data_code: None,
             model3d: None,
+            archive: None,
+            font: None,
+            photometric: None,
         }
     }
 
@@ -263,6 +302,9 @@ impl TabMeta {
             document_format: None,
             data_code_format: Some(fmt),
             model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -280,6 +322,9 @@ impl TabMeta {
             document: None,
             data_code: Some(Box::new(DataCodeTabState::new(fmt))),
             model3d: None,
+            archive: None,
+            font: None,
+            photometric: None,
         }
     }
 
@@ -300,6 +345,9 @@ impl TabMeta {
             document_format: None,
             data_code_format: None,
             model3d_format: Some(fmt),
+            archive_format: None,
+            font_format: None,
+            photometric_format: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
             channel: ChannelMode::Rgba,
@@ -317,6 +365,138 @@ impl TabMeta {
             document: None,
             data_code: None,
             model3d: Some(Box::new(Model3DTabState::new(fmt))),
+            archive: None,
+            font: None,
+            photometric: None,
+        }
+    }
+
+    pub fn new_archive(id: TabId, path: PathBuf, fmt: ArchiveFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Archive,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: None,
+            data_code_format: None,
+            model3d_format: None,
+            archive_format: Some(fmt),
+            font_format: None,
+            photometric_format: None,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidGray,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: None,
+            data_code: None,
+            model3d: None,
+            archive: Some(Box::new(ArchiveTabState::new(fmt))),
+            font: None,
+            photometric: None,
+        }
+    }
+
+    pub fn new_font(id: TabId, path: PathBuf, fmt: FontFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Font,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: None,
+            data_code_format: None,
+            model3d_format: None,
+            archive_format: None,
+            font_format: Some(fmt),
+            photometric_format: None,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidBlack,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: None,
+            data_code: None,
+            model3d: None,
+            archive: None,
+            font: Some(Box::new(FontTabState::new(fmt))),
+            photometric: None,
+        }
+    }
+
+    pub fn new_photometric(id: TabId, path: PathBuf, fmt: PhotometricFormat) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Self {
+            id,
+            path,
+            title,
+            container_kind: ContainerKind::Photometric,
+            format: ImageFormat::Unknown,
+            video_format: None,
+            audio_format: None,
+            document_format: None,
+            data_code_format: None,
+            model3d_format: None,
+            archive_format: None,
+            font_format: None,
+            photometric_format: Some(fmt),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            channel: ChannelMode::Rgba,
+            exposure: 0.0,
+            gamma: 2.2,
+            tonemap: TonemapMode::Aces,
+            frame: 0,
+            page: 0,
+            active_layer: None,
+            backdrop: BackdropMode::SolidBlack,
+            pixel_art_lock: false,
+            transform: TransformState::default(),
+            video: None,
+            audio: None,
+            document: None,
+            data_code: None,
+            model3d: None,
+            archive: None,
+            font: None,
+            photometric: Some(Box::new(PhotometricTabState::new(fmt))),
         }
     }
 
@@ -338,6 +518,18 @@ impl TabMeta {
 
     pub fn is_model3d(&self) -> bool {
         self.container_kind == ContainerKind::Model3D
+    }
+
+    pub fn is_archive(&self) -> bool {
+        self.container_kind == ContainerKind::Archive
+    }
+
+    pub fn is_font(&self) -> bool {
+        self.container_kind == ContainerKind::Font
+    }
+
+    pub fn is_photometric(&self) -> bool {
+        self.container_kind == ContainerKind::Photometric
     }
 
     pub fn video_state(&self) -> Option<&VideoTabState> {
@@ -386,6 +578,36 @@ impl TabMeta {
         let fmt = self.model3d_format.unwrap_or(Model3DFormat::Glb);
         self.model3d
             .get_or_insert_with(|| Box::new(Model3DTabState::new(fmt)))
+    }
+
+    pub fn archive_state(&self) -> Option<&ArchiveTabState> {
+        self.archive.as_deref()
+    }
+
+    pub fn archive_state_mut(&mut self) -> &mut ArchiveTabState {
+        let fmt = self.archive_format.unwrap_or(ArchiveFormat::Zip);
+        self.archive
+            .get_or_insert_with(|| Box::new(ArchiveTabState::new(fmt)))
+    }
+
+    pub fn font_state(&self) -> Option<&FontTabState> {
+        self.font.as_deref()
+    }
+
+    pub fn font_state_mut(&mut self) -> &mut FontTabState {
+        let fmt = self.font_format.unwrap_or(FontFormat::Ttf);
+        self.font
+            .get_or_insert_with(|| Box::new(FontTabState::new(fmt)))
+    }
+
+    pub fn photometric_state(&self) -> Option<&PhotometricTabState> {
+        self.photometric.as_deref()
+    }
+
+    pub fn photometric_state_mut(&mut self) -> &mut PhotometricTabState {
+        let fmt = self.photometric_format.unwrap_or(PhotometricFormat::Ies);
+        self.photometric
+            .get_or_insert_with(|| Box::new(PhotometricTabState::new(fmt)))
     }
 }
 

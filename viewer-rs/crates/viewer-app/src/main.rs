@@ -22,23 +22,28 @@ use iced::widget::{column, container, row, scrollable, stack, text_input, Space}
 use iced::window;
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use viewer_core::{
-    apply_transforms, build_ibl_from_hdri_path, build_procedural_ibl,
-    collect_all_expandable_paths, compute_histogram, compute_sha256, decode_bytes,
-    discover_assimp_path, discover_blender_path, discover_ffmpeg_path, discover_mpv_path,
-    discover_mutool_path, discover_pdfium_path, encode_jpeg, encode_png, encode_webp,
+    apply_transforms, build_ibl_from_hdri_path, build_procedural_ibl, cleanup_peek_cache,
+    cleanup_stale_peek_sessions, collect_all_expandable_paths, compute_histogram, compute_sha256,
+    decode_bytes, default_peek_root_dir, discover_assimp_path, discover_blender_path,
+    discover_ffmpeg_path, discover_mpv_path, discover_mutool_path, discover_pdfium_path,
+    discover_sevenz_path, encode_jpeg, encode_png, encode_webp, extract_glyph_outline,
     extract_metadata, extract_palette, filter_table_indices, flatten_visible_tree, format_row_csv,
     line_slice, office_plain_text, parse_lrc, pretty_format_json_or_xml, raycast_scene,
-    render_spectrogram_rgba, search_markdown, search_tree_nodes, sort_table_indices,
-    AudioAnalysis, AudioAnalysisCache, AudioAnalysisScheduler, AudioMetadata, AudioTabState,
-    BackdropMode, CropRect, DataCodeDrawerTab, DataCodeEvent, DataCodeFormat, DataCodeLoadResult,
-    DataCodeScheduler, DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler,
-    DecodedImageCache, DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode,
-    DocumentPageCache, DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode,
-    FlatTreeRow, Histogram, IblEnvironment, ImageMetadata, MeshHealthAudit, Model3DDrawerTab,
-    Model3DEvent, Model3DFormat, Model3DScheduler, Model3DTabState, MpvEngine, MpvEventKind,
-    PaletteSwatch, PixelSample, RenderedDocPage, Scene3D, SortDir, StudioLightPreset,
-    SyntaxHighlighter, SyntaxTokenKind, TabId, TabMeta, UpAxis, VideoLoopMode, VideoTabState,
-    ViewerError, DEFAULT_SQLITE_WINDOW_LIMIT,
+    render_spectrogram_rgba, search_markdown, search_tree_nodes, sniff_file, sort_table_indices,
+    ArchiveDrawerTab, ArchiveEvent, ArchiveFormat, ArchiveLimits, ArchiveOp, ArchiveScheduler,
+    ArchiveSortKey, ArchiveStatusCode, ArchiveTabState, AudioAnalysis, AudioAnalysisCache,
+    AudioAnalysisScheduler, AudioMetadata, AudioTabState, BackdropMode, ContainerKind, CropRect,
+    DataCodeDrawerTab, DataCodeEvent, DataCodeFormat, DataCodeLoadResult, DataCodeScheduler,
+    DataCodeTabState, DataCodeViewMode, DecodeOptions, DecodeScheduler, DecodedImageCache,
+    DocPageKey, DocumentDrawerTab, DocumentEvent, DocumentLayoutMode, DocumentPageCache,
+    DocumentReadingTheme, DocumentScheduler, DocumentTabState, DocumentZoomMode, FlatTreeRow,
+    FontDrawerTab, FontEvent, FontScheduler, FontTabState, FontViewMode, Histogram, IblEnvironment,
+    ImageMetadata, MeshHealthAudit, Model3DDrawerTab, Model3DEvent, Model3DFormat,
+    Model3DScheduler, Model3DTabState, MpvEngine, MpvEventKind, PaletteSwatch, PeekLease,
+    PhotometricDrawerTab, PhotometricEvent, PhotometricScheduler, PhotometricTabState,
+    PixelSample, RenderedDocPage, Scene3D, SortDir, StudioLightPreset, SyntaxHighlighter,
+    SyntaxTokenKind, TabId, TabMeta, UpAxis, VideoLoopMode, VideoTabState, ViewerError,
+    DEFAULT_SQLITE_WINDOW_LIMIT,
 };
 
 use crate::cli::CliArgs;
@@ -54,22 +59,29 @@ use crate::message::{
 use crate::state::{
     active_pixel_buffer, apply_sepia_tint_rgba, build_doc_page_offsets, compute_doc_effective_zoom,
     compute_fit_zoom, compute_spread_pairs, compute_tab_strip_available_width,
-    compute_visible_tab_window, data_code_line_height, effective_image_size, expand_input_paths,
-    flatten_outline_pages, format_timecode, fuzzy_match_tab, is_hdri_extension,
-    is_lyrics_extension, model3d_dialog_extensions, parse_timecode, quantize_doc_dpi,
-    resolve_global_find_target, slice_spectrogram_rgba, supported_media_extensions,
-    visible_fixed_row_range, visible_page_range_from_scroll, GlobalFindTarget, Model3DStudioState,
-    Sha256State, TabEntry, AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS, DOCUMENT_EXTENSIONS,
-    DOC_CONTINUOUS_PAD_TOP, DOC_PAGE_SLOT_EXTRA_H, SUPPORTED_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS,
+    compute_visible_tab_window, data_code_line_height, effective_image_size,
+    expand_input_paths_with_sniff, find_existing_peek_tab, flatten_outline_pages, format_timecode, fuzzy_match_tab,
+    is_hdri_extension, is_lyrics_extension, is_path_inside_peek_root, model3d_dialog_extensions,
+    parse_timecode, quantize_doc_dpi, resolve_global_find_target, slice_spectrogram_rgba,
+    supported_media_extensions, visible_fixed_row_range, visible_page_range_from_scroll,
+    GlobalFindTarget, Model3DStudioState, Sha256State, TabEntry, ARCHIVE_EXTENSIONS,
+    AUDIO_EXTENSIONS, DATA_CODE_EXTENSIONS, DOCUMENT_EXTENSIONS, DOC_CONTINUOUS_PAD_TOP,
+    DOC_PAGE_SLOT_EXTRA_H, FONT_EXTENSIONS, PHOTOMETRIC_EXTENSIONS, SUPPORTED_IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
 };
 use crate::theme::{rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::archive_view::{
+    archive_password_input_id, archive_scroll_id, fmt_loc, view_archive_canvas,
+    ARCHIVE_ROW_HEIGHT, ARCHIVE_VIRTUAL_WINDOW_MAX_ROWS,
+};
 use crate::ui::audio_transport::view_audio_transport;
 use crate::ui::audio_view::view_audio_canvas;
 use crate::ui::context_bar::{
-    view_animation_pill, view_audio_context_bar, view_context_bar, view_data_code_context_bar,
-    view_doc_backend_banner, view_document_context_bar, view_libmpv_banner, view_magick_banner,
-    view_model3d_backend_banner, view_model3d_context_bar, view_video_context_bar,
-    CONTEXT_BAR_HEIGHT,
+    view_animation_pill, view_archive_backend_banner, view_archive_context_bar,
+    view_audio_context_bar, view_context_bar, view_data_code_context_bar, view_doc_backend_banner,
+    view_document_context_bar, view_font_context_bar, view_libmpv_banner, view_magick_banner,
+    view_model3d_backend_banner, view_model3d_context_bar, view_photometric_context_bar,
+    view_video_context_bar, CONTEXT_BAR_HEIGHT,
 };
 use crate::ui::data_code_view::{
     data_code_goto_line_input_id, data_code_scroll_id, data_code_search_input_id,
@@ -80,12 +92,16 @@ use crate::ui::document_view::{
     doc_page_input_id, doc_password_input_id, doc_scroll_id, doc_search_input_id,
     view_document_canvas,
 };
+use crate::ui::font_view::{font_glyph_scroll_id, view_font_canvas};
 use crate::ui::gpu_canvas::{view_gpu_canvas, ViewportProgram};
 use crate::ui::inspector::{
-    audio_tag_search_input_id, image_metadata_search_input_id, jump_to_time_input_id,
-    model3d_scene_search_input_id, view_audio_drawer, view_data_code_drawer, view_document_drawer,
-    view_inspector, view_model3d_drawer, view_video_drawer, INSPECTOR_WIDTH,
+    archive_search_input_id, audio_tag_search_input_id, font_glyph_search_input_id,
+    image_metadata_search_input_id, jump_to_time_input_id, model3d_scene_search_input_id,
+    photometric_search_input_id, view_archive_drawer, view_audio_drawer, view_data_code_drawer,
+    view_document_drawer, view_font_drawer, view_inspector, view_model3d_drawer,
+    view_photometric_drawer, view_video_drawer, INSPECTOR_WIDTH,
 };
+use crate::ui::photometric_view::view_photometric_canvas;
 use crate::ui::model3d_gpu::{
     apply_dolly, apply_orbit, apply_pan, apply_preset_view, screen_to_world_ray,
     should_request_anim_frames, spawn_turntable_export, SnapshotSlot, TurntableEvent,
@@ -159,7 +175,7 @@ fn main() -> iced::Result {
 
     let init_box = std::sync::Mutex::new(Some((cli, ipc_rx)));
 
-    iced::application(
+    let res = iced::application(
         ViewerApp::title,
         ViewerApp::update,
         ViewerApp::view,
@@ -181,7 +197,9 @@ fn main() -> iced::Result {
             .take()
             .expect("init runs once");
         ViewerApp::new(cli, ipc_rx)
-    })
+    });
+    cleanup_peek_cache();
+    res
 }
 
 struct InspectOutput {
@@ -213,6 +231,7 @@ struct ViewerApp {
     pdfium_path: Option<PathBuf>,
     assimp_path: Option<PathBuf>,
     blender_path: Option<PathBuf>,
+    sevenz_path: Option<PathBuf>,
     ameba_ipc: Option<String>,
     modifiers: Modifiers,
 
@@ -316,6 +335,34 @@ struct ViewerApp {
     m3d_snapshot_req_id: u64,
     m3d_snapshot_slot: SnapshotSlot,
 
+    // Archive & Disk Image scheduler + RAM-only per-tab UI state
+    archive_scheduler: ArchiveScheduler,
+    archive_password_inputs: HashMap<TabId, String>,
+    archive_loading_started: HashMap<TabId, Instant>,
+    archive_busy_now: Instant,
+    archive_segment_start: HashMap<TabId, usize>,
+    archive_cancelling_extract: HashSet<TabId>,
+    archive_columns_menu_open: bool,
+    archive_more_menu_open: bool,
+    archive_last_click: Option<(TabId, u32, Instant)>,
+    archive_selection_anchor: HashMap<TabId, u32>,
+    archive_pre_search_anchor: HashMap<TabId, Option<u32>>,
+    archive_list_vp_h: f32,
+    archive_pending_revisions: HashMap<(TabId, ArchiveOp), (u64, u64)>,
+
+    // Font Studio & Photometric Studio schedulers + RAM-only UI state
+    font_scheduler: FontScheduler,
+    font_glyph_scroll_y: HashMap<TabId, f32>,
+    font_glyph_segment_start: HashMap<TabId, usize>,
+    font_last_glyph_click: Option<(TabId, u32, Instant)>,
+
+    photometric_scheduler: PhotometricScheduler,
+    photometric_log_scale: HashMap<TabId, bool>,
+    photometric_search: HashMap<TabId, String>,
+    photometric_table_scroll_y: HashMap<TabId, f32>,
+    photometric_wall_wash_handles: HashMap<TabId, iced::widget::image::Handle>,
+    photometric_file_sizes: HashMap<TabId, u64>,
+
     // UI toggles
     fullscreen_canvas: bool,
     inspector_open: bool,
@@ -376,6 +423,10 @@ impl ViewerApp {
         let m3d_scheduler = Model3DScheduler::new();
         m3d_scheduler.set_assimp_path(assimp_path.clone());
         m3d_scheduler.set_blender_path(blender_path.clone());
+        let sevenz_path = cli.resolved_sevenz_path();
+        let archive_scheduler = ArchiveScheduler::new();
+        archive_scheduler.set_sevenz_path(sevenz_path.clone());
+        cleanup_stale_peek_sessions(&default_peek_root_dir());
         let (m3d_ibl_tx, m3d_ibl_rx) = mpsc::channel();
         let (m3d_turntable_tx, m3d_turntable_rx) = mpsc::channel();
 
@@ -395,6 +446,7 @@ impl ViewerApp {
             pdfium_path,
             assimp_path,
             blender_path,
+            sevenz_path,
             ameba_ipc: cli.ameba_ipc,
             modifiers: Modifiers::default(),
 
@@ -492,6 +544,32 @@ impl ViewerApp {
             m3d_loading_now: Instant::now(),
             m3d_snapshot_req_id: 0,
             m3d_snapshot_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
+
+            archive_scheduler,
+            archive_password_inputs: HashMap::new(),
+            archive_loading_started: HashMap::new(),
+            archive_busy_now: Instant::now(),
+            archive_segment_start: HashMap::new(),
+            archive_cancelling_extract: HashSet::new(),
+            archive_columns_menu_open: false,
+            archive_more_menu_open: false,
+            archive_last_click: None,
+            archive_selection_anchor: HashMap::new(),
+            archive_pre_search_anchor: HashMap::new(),
+            archive_list_vp_h: 640.0,
+            archive_pending_revisions: HashMap::new(),
+
+            font_scheduler: FontScheduler::new(),
+            font_glyph_scroll_y: HashMap::new(),
+            font_glyph_segment_start: HashMap::new(),
+            font_last_glyph_click: None,
+
+            photometric_scheduler: PhotometricScheduler::new(),
+            photometric_log_scale: HashMap::new(),
+            photometric_search: HashMap::new(),
+            photometric_table_scroll_y: HashMap::new(),
+            photometric_wall_wash_handles: HashMap::new(),
+            photometric_file_sizes: HashMap::new(),
 
             fullscreen_canvas: false,
             inspector_open: false,
@@ -632,7 +710,7 @@ impl ViewerApp {
     }
 
     fn open_paths(&mut self, inputs: &[PathBuf]) {
-        let expanded = expand_input_paths(inputs);
+        let expanded = expand_input_paths_with_sniff(inputs);
         if expanded.is_empty() {
             return;
         }
@@ -643,12 +721,12 @@ impl ViewerApp {
         }
 
         let mut first_opened: Option<TabId> = None;
-        for path in expanded {
+        for (path, cached_sniff) in expanded {
             // Focus existing tab if already open
             if let Some(existing) = self
                 .tabs
                 .iter()
-                .find(|t| !t.is_new_tab && t.meta.path == path)
+                .find(|t| !t.is_new_tab && !t.is_peeked() && t.meta.path == path)
             {
                 if first_opened.is_none() {
                     first_opened = Some(existing.meta.id);
@@ -657,9 +735,11 @@ impl ViewerApp {
             }
 
             let id = self.alloc_tab_id();
-            let entry = TabEntry::new_media(id, path.clone());
+            let entry = TabEntry::new_media_with_sniff(id, path.clone(), cached_sniff);
             self.tabs.push(entry);
-            self.record_recent(path);
+            if !is_path_inside_peek_root(&path) {
+                self.record_recent(path);
+            }
             if first_opened.is_none() {
                 first_opened = Some(id);
             }
@@ -671,6 +751,9 @@ impl ViewerApp {
     }
 
     fn record_recent(&mut self, path: PathBuf) {
+        if is_path_inside_peek_root(&path) {
+            return;
+        }
         self.recent_files.retain(|p| p != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(12);
@@ -694,12 +777,20 @@ impl ViewerApp {
         self.mpv_banner_dismissed = false;
         self.doc_banner_dismissed = false;
         self.m3d_banner_dismissed = false;
+        self.archive_columns_menu_open = false;
+        self.archive_more_menu_open = false;
         self.video_timeline_hover = None;
         self.audio_canvas_hover = None;
         self.audio_transport_hover = None;
         self.ensure_tab_visible_in_strip(idx);
 
-        if self.tabs[idx].is_video() {
+        if self.tabs[idx].is_font() {
+            self.activate_font_tab(id);
+        } else if self.tabs[idx].is_photometric() {
+            self.activate_photometric_tab(id);
+        } else if self.tabs[idx].is_archive() {
+            self.activate_archive_tab(id);
+        } else if self.tabs[idx].is_video() {
             self.activate_video_tab(id);
         } else if self.tabs[idx].is_audio() {
             self.activate_audio_tab(id);
@@ -1240,7 +1331,567 @@ impl ViewerApp {
                 });
                 text_input::focus(model3d_scene_search_input_id())
             }
+            GlobalFindTarget::ArchiveSearch => {
+                let _ = self.with_active_archive_mut(|a| {
+                    a.drawer_tab = ArchiveDrawerTab::Summary;
+                });
+                text_input::focus(archive_search_input_id())
+            }
+            GlobalFindTarget::FontGlyphSearch => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.drawer_tab = FontDrawerTab::Glyph;
+                });
+                text_input::focus(font_glyph_search_input_id())
+            }
+            GlobalFindTarget::PhotometricSearch => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.drawer_tab = PhotometricDrawerTab::Table;
+                });
+                text_input::focus(photometric_search_input_id())
+            }
         }
+    }
+
+    fn with_active_font_mut(&mut self, f: impl FnOnce(&mut FontTabState)) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_font() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let fstate = self.tabs[idx].meta.font_state_mut();
+        f(fstate);
+        Some(id)
+    }
+
+    fn with_active_photometric_mut(
+        &mut self,
+        f: impl FnOnce(&mut PhotometricTabState),
+    ) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_photometric() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let pstate = self.tabs[idx].meta.photometric_state_mut();
+        f(pstate);
+        Some(id)
+    }
+
+    fn activate_font_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_font() {
+            return;
+        }
+        let path = self.tabs[idx].meta.path.clone();
+        let should_load = self.tabs[idx]
+            .meta
+            .font_state()
+            .is_none_or(|f| f.doc.is_none() && !f.is_loading && f.error_message.is_none());
+        if should_load {
+            let rev = {
+                let fstate = self.tabs[idx].meta.font_state_mut();
+                fstate.revision = fstate.revision.wrapping_add(1);
+                fstate.is_loading = true;
+                fstate.error_message = None;
+                fstate.revision
+            };
+            self.font_scheduler.schedule_load(id, rev, path);
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn refresh_active_font_outline(&mut self) {
+        let _ = self.with_active_font_mut(|f| {
+            let Some(doc) = f.doc.as_ref() else {
+                f.selected_outline = None;
+                return;
+            };
+            let upm = doc
+                .face(f.active_face_index)
+                .map(|fc| fc.metrics.units_per_em.max(1) as f32)
+                .unwrap_or(1000.0);
+            f.selected_outline = extract_glyph_outline(
+                doc,
+                f.active_face_index,
+                f.selected_glyph_id,
+                upm,
+                &f.axis_values,
+            );
+        });
+    }
+
+    fn activate_photometric_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_photometric() {
+            return;
+        }
+        let path = self.tabs[idx].meta.path.clone();
+        let sz = std::fs::metadata(&path).ok().map(|m| m.len());
+        if let Some(bytes) = sz {
+            self.photometric_file_sizes.insert(id, bytes);
+        }
+        let should_load = self.tabs[idx]
+            .meta
+            .photometric_state()
+            .is_none_or(|p| p.doc.is_none() && !p.is_loading && p.error_message.is_none());
+        if should_load {
+            let rev = {
+                let pstate = self.tabs[idx].meta.photometric_state_mut();
+                pstate.revision = pstate.revision.wrapping_add(1);
+                pstate.is_loading = true;
+                pstate.error_message = None;
+                pstate.revision
+            };
+            self.photometric_scheduler.schedule_load(id, rev, path);
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn schedule_active_wall_wash(&mut self) {
+        let Some(tab_id) = self.active_tab else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.meta.id == tab_id) else {
+            return;
+        };
+        if !tab.is_photometric() {
+            return;
+        }
+        let Some(pstate) = tab.meta.photometric_state() else {
+            return;
+        };
+        let Some(doc) = pstate.doc.clone() else {
+            return;
+        };
+        self.photometric_scheduler.schedule_wall_wash(
+            tab_id,
+            pstate.revision,
+            doc,
+            420,
+            420,
+            pstate.wall_dist_m,
+            pstate.mount_height_m,
+            pstate.exposure,
+            pstate.kelvin_cct,
+        );
+    }
+
+    fn with_active_archive_mut(&mut self, f: impl FnOnce(&mut ArchiveTabState)) -> Option<TabId> {
+        let idx = self.active_index()?;
+        if !self.tabs[idx].is_archive() {
+            return None;
+        }
+        let id = self.tabs[idx].meta.id;
+        let astate = self.tabs[idx].meta.archive_state_mut();
+        f(astate);
+        Some(id)
+    }
+
+    fn zeroize_password_draft(&mut self, tab_id: TabId) {
+        if let Some(mut pw) = self.archive_password_inputs.remove(&tab_id) {
+            // SAFETY: Zero owned UTF-8 draft bytes before deallocation.
+            let bytes = unsafe { pw.as_bytes_mut() };
+            for b in bytes.iter_mut() {
+                unsafe { std::ptr::write_volatile(b, 0) };
+            }
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        }
+    }
+
+    fn archive_action_flags(astate: &ArchiveTabState) -> (bool, bool, bool, bool) {
+        let has_index = astate.index.is_some();
+        let can_up = has_index && !astate.flat_mode && !astate.current_dir.is_empty();
+        let can_peek = has_index
+            && !astate.is_peeking
+            && astate.selected_ids.len() <= 1
+            && astate
+                .active_entry()
+                .is_some_and(|e| !e.is_dir && !e.is_link && !e.is_unsafe_path);
+        let can_extract_selected = has_index && !astate.is_extracting && !astate.selected_ids.is_empty();
+        let can_extract_all = has_index && !astate.is_extracting;
+        (can_up, can_peek, can_extract_selected, can_extract_all)
+    }
+
+    fn activate_archive_tab(&mut self, id: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == id) else {
+            return;
+        };
+        if !self.tabs[idx].is_archive() {
+            return;
+        }
+        let should_list = self.tabs[idx]
+            .meta
+            .archive_state()
+            .is_none_or(|a| a.index.is_none() && !a.is_loading && !a.is_unlocking && !a.password_required);
+        if should_list {
+            self.schedule_archive_list(id, false);
+        }
+        self.sync_video_host_layout();
+    }
+
+    fn schedule_archive_list(&mut self, tab_id: TabId, is_unlock: bool) {
+        let Some(idx) = self.tabs.iter().position(|t| t.meta.id == tab_id) else {
+            return;
+        };
+        if !self.tabs[idx].is_archive() {
+            return;
+        }
+        let path = self.tabs[idx].meta.path.clone();
+        let fmt = self.tabs[idx]
+            .meta
+            .archive_format
+            .unwrap_or(ArchiveFormat::Zip);
+        let source_size = std::fs::metadata(&path).ok().map(|m| m.len());
+        let (rev, pw) = {
+            let a = self.tabs[idx].meta.archive_state_mut();
+            a.revision = a.revision.wrapping_add(1);
+            a.source_size = source_size;
+            a.is_loading = !is_unlock;
+            a.is_unlocking = is_unlock;
+            a.error_message = None;
+            a.status_code = None;
+            a.backend_missing = false;
+            a.password_wrong = false;
+            if !is_unlock {
+                a.password_required = false;
+            }
+            (a.revision, a.password().map(str::to_string))
+        };
+        let now = Instant::now();
+        self.archive_loading_started.insert(tab_id, now);
+        self.archive_busy_now = now;
+        let gen = self
+            .archive_scheduler
+            .schedule_list(tab_id, rev, path, fmt, pw);
+        self.archive_pending_revisions
+            .insert((tab_id, ArchiveOp::List), (rev, gen));
+    }
+
+    fn schedule_archive_query(&mut self, tab_id: TabId) {
+        let Some(entry) = self.tabs.iter().find(|t| t.meta.id == tab_id) else {
+            return;
+        };
+        let Some(a) = entry.meta.archive_state() else {
+            return;
+        };
+        let Some(index) = a.index.clone() else {
+            return;
+        };
+        let rev = a.revision;
+        let cur_dir = a.current_dir.clone();
+        let flat = a.flat_mode;
+        let query = a.search_query.clone();
+        let sort_key = a.sort_key;
+        let sort_asc = a.sort_ascending;
+        let gen = self.archive_scheduler.schedule_query(
+            tab_id, rev, index, cur_dir, flat, query, sort_key, sort_asc,
+        );
+        self.archive_pending_revisions
+            .insert((tab_id, ArchiveOp::Query), (rev, gen));
+    }
+
+    fn is_archive_event_current(
+        &self,
+        tab_id: TabId,
+        op: ArchiveOp,
+        revision: u64,
+        generation: u64,
+    ) -> bool {
+        let expected = self.archive_pending_revisions.get(&(tab_id, op)).copied();
+        expected == Some((revision, generation))
+    }
+
+    fn apply_archive_error(a: &mut ArchiveTabState, err: ViewerError) {
+        match err {
+            ViewerError::PasswordRequired => {
+                a.password_required = true;
+                a.password_wrong = false;
+                a.error_message = None;
+                a.status_code = None;
+            }
+            ViewerError::WrongPassword => {
+                a.password_required = true;
+                a.password_wrong = true;
+                a.clear_password();
+                a.error_message = None;
+                a.status_code = None;
+            }
+            ViewerError::NeedsOptionalBackend(_) => {
+                a.backend_missing = true;
+                a.backend_banner_dismissed = false;
+                a.error_message = Some(err.to_string());
+                a.status_code = None;
+            }
+            ViewerError::MissingVolume(vol) => {
+                a.status_code = Some(ArchiveStatusCode::MissingVolume(vol.clone()));
+                a.error_message = Some(vol);
+            }
+            ViewerError::SourceChanged(msg) => {
+                a.status_code = Some(ArchiveStatusCode::SourceChanged);
+                a.error_message = Some(msg);
+            }
+            ViewerError::UnsupportedCodec(codec) => {
+                a.status_code = Some(ArchiveStatusCode::UnsupportedCodec(codec.clone()));
+                a.error_message = Some(codec);
+            }
+            ViewerError::UnsafeArchivePath(msg) => {
+                a.status_code = Some(ArchiveStatusCode::UnsafePath);
+                a.error_message = Some(msg);
+            }
+            ViewerError::CorruptArchive(msg) => {
+                a.status_code = Some(ArchiveStatusCode::Corrupt);
+                a.error_message = Some(msg);
+            }
+            ViewerError::LimitExceeded(msg) => {
+                a.status_code = Some(ArchiveStatusCode::PeekTooLarge(ArchiveLimits::default().peek_max_bytes));
+                a.error_message = Some(msg);
+            }
+            ViewerError::Cancelled => {
+                a.status_code = Some(ArchiveStatusCode::Cancelled);
+                a.error_message = None;
+            }
+            other => {
+                let s = other.to_string();
+                a.status_code = Some(ArchiveStatusCode::LoadFailed(s.clone()));
+                a.error_message = Some(s);
+            }
+        }
+    }
+
+    fn trigger_archive_peek(&mut self, tab_id: TabId, entry_id: u32) {
+        let limits = ArchiveLimits::default();
+        let existing_id = {
+            let Some(tab) = self.tabs.iter().find(|t| t.meta.id == tab_id) else {
+                return;
+            };
+            let Some(a) = tab.meta.archive_state() else {
+                return;
+            };
+            let Some(fp) = a.source_fingerprint else {
+                return;
+            };
+            let Some(index) = a.index.as_ref() else {
+                return;
+            };
+            let Some(member) = index.get_entry(entry_id) else {
+                return;
+            };
+            if member.is_dir || member.is_link || member.is_unsafe_path {
+                return;
+            }
+            let existing_key =
+                viewer_core::PeekKey::new(&tab.meta.path, fp, a.lineage.clone(), member.ordinal);
+            find_existing_peek_tab(&self.tabs, &existing_key)
+        };
+        if let Some(eid) = existing_id {
+            self.select_tab(eid);
+            return;
+        }
+
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) else {
+            return;
+        };
+        let path = tab.meta.path.clone();
+        let archive_label = tab.meta.title.clone();
+        let fmt = tab.meta.archive_format.unwrap_or(ArchiveFormat::Zip);
+        let a = tab.meta.archive_state_mut();
+        let Some(fp) = a.source_fingerprint else {
+            return;
+        };
+        let Some(index) = a.index.as_ref() else {
+            return;
+        };
+        let Some(member) = index.get_entry(entry_id) else {
+            return;
+        };
+        let child_is_archive = member.inferred_container == Some(ContainerKind::Archive)
+            || ArchiveFormat::from_path(Path::new(&member.name)).is_some();
+        let next_depth = a.nested_depth.saturating_add(1);
+        if child_is_archive && a.nested_depth >= limits.max_nested_depth {
+            a.status_code = Some(ArchiveStatusCode::NestedLimit);
+            return;
+        }
+        if member
+            .uncompressed_size
+            .is_some_and(|sz| sz > limits.peek_max_bytes)
+        {
+            a.status_code = Some(ArchiveStatusCode::PeekTooLarge(limits.peek_max_bytes));
+            return;
+        }
+
+        let rev = a.revision;
+        let lineage = a.lineage.clone();
+        let encrypted_source = member.encrypted || a.has_password();
+        let pw = a.password().map(str::to_string);
+        a.is_peeking = true;
+        a.status_code = None;
+        let gen = self.archive_scheduler.schedule_peek(
+            tab_id,
+            rev,
+            path,
+            fmt,
+            fp,
+            lineage,
+            next_depth,
+            member.ordinal,
+            member.path,
+            member.name,
+            archive_label,
+            member.uncompressed_size,
+            encrypted_source,
+            pw,
+            limits,
+        );
+        self.archive_pending_revisions
+            .insert((tab_id, ArchiveOp::Peek), (rev, gen));
+    }
+
+    fn open_peeked_member(&mut self, lease: PeekLease) {
+        // Deduplicate: pressing the same unchanged member twice focuses the existing tab.
+        if let Some(existing_id) = find_existing_peek_tab(&self.tabs, &lease.key) {
+            self.select_tab(existing_id);
+            return;
+        }
+
+        let sniff = if lease.path.is_file() {
+            sniff_file(&lease.path).ok()
+        } else {
+            None
+        };
+        let id = self.alloc_tab_id();
+        let entry = TabEntry::new_media_with_peek(id, Arc::new(lease), sniff);
+        // Never record peeked temp paths in Recents!
+        self.tabs.push(entry);
+        self.select_tab(id);
+    }
+
+    fn trigger_archive_extract(
+        &mut self,
+        tab_id: TabId,
+        selected_ids: Option<Vec<u32>>,
+    ) {
+        let Some(dest_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) else {
+            return;
+        };
+        let path = tab.meta.path.clone();
+        let fmt = tab.meta.archive_format.unwrap_or(ArchiveFormat::Zip);
+        let a = tab.meta.archive_state_mut();
+        let Some(fp) = a.source_fingerprint else {
+            return;
+        };
+        let Some(index) = a.index.as_ref() else {
+            return;
+        };
+        let (sel_ordinals, sel_paths) = if let Some(ids) = selected_ids {
+            let mut ords = HashSet::new();
+            let mut paths = Vec::new();
+            for id in ids {
+                if index.is_dir(id) {
+                    let prefix = index.path_of(id);
+                    for child_id in index.collect_file_ids_under(prefix) {
+                        if !index.is_unsafe(child_id) {
+                            ords.insert(index.ordinal_of(child_id));
+                            paths.push(index.path_of(child_id).to_string());
+                        }
+                    }
+                } else if !index.is_unsafe(id) {
+                    ords.insert(index.ordinal_of(id));
+                    paths.push(index.path_of(id).to_string());
+                }
+            }
+            if ords.is_empty() {
+                a.status_code = Some(ArchiveStatusCode::UnsafePath);
+                return;
+            }
+            let total = ords.len();
+            a.extract_total = total;
+            (Some(ords), Some(paths))
+        } else {
+            a.extract_total = index.stats().file_count;
+            (None, None)
+        };
+        a.extract_done = 0;
+        a.is_extracting = true;
+        a.last_extract_summary = None;
+        a.status_code = None;
+        self.archive_cancelling_extract.remove(&tab_id);
+        let rev = a.revision;
+        let pw = a.password().map(str::to_string);
+        let gen = self.archive_scheduler.schedule_extract(
+            tab_id,
+            rev,
+            path,
+            fmt,
+            fp,
+            dest_dir,
+            sel_ordinals,
+            sel_paths,
+            pw,
+            ArchiveLimits::default(),
+        );
+        self.archive_pending_revisions
+            .insert((tab_id, ArchiveOp::Extract), (rev, gen));
+    }
+
+    fn move_archive_selection(&mut self, tab_id: TabId, delta: isize, jump_end: Option<bool>) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) else {
+            return Task::none();
+        };
+        let a = tab.meta.archive_state_mut();
+        let len = a.visible_ids.len();
+        if len == 0 {
+            return Task::none();
+        }
+        let cur_pos = a
+            .active_entry_id
+            .and_then(|aid| a.visible_ids.iter().position(|&id| id == aid))
+            .unwrap_or(0);
+        let next_pos = match jump_end {
+            Some(false) => 0,
+            Some(true) => len - 1,
+            None => (cur_pos as isize + delta).clamp(0, (len - 1) as isize) as usize,
+        };
+        let next_id = a.visible_ids[next_pos];
+        a.active_entry_id = Some(next_id);
+        a.scroll_anchor_id = Some(next_id);
+        a.selected_ids.clear();
+        a.selected_ids.insert(next_id);
+        self.archive_selection_anchor.insert(tab_id, next_id);
+
+        let seg_start = if len > ARCHIVE_VIRTUAL_WINDOW_MAX_ROWS {
+            let cur_seg = self.archive_segment_start.get(&tab_id).copied().unwrap_or(0);
+            if next_pos < cur_seg || next_pos >= cur_seg + ARCHIVE_VIRTUAL_WINDOW_MAX_ROWS {
+                let target = next_pos
+                    .saturating_sub(ARCHIVE_VIRTUAL_WINDOW_MAX_ROWS / 2)
+                    .min(len.saturating_sub(ARCHIVE_VIRTUAL_WINDOW_MAX_ROWS));
+                self.archive_segment_start.insert(tab_id, target);
+                target
+            } else {
+                cur_seg
+            }
+        } else {
+            self.archive_segment_start.remove(&tab_id);
+            0
+        };
+        let local_pos = next_pos.saturating_sub(seg_start);
+        let target_y = (local_pos as f32) * ARCHIVE_ROW_HEIGHT;
+        let vp_h = self.archive_list_vp_h.max(180.0);
+        if target_y < a.scroll_offset_y || target_y + ARCHIVE_ROW_HEIGHT > a.scroll_offset_y + vp_h {
+            let centered = (target_y - vp_h * 0.4).max(0.0);
+            a.scroll_offset_y = centered;
+            return scrollable::scroll_to(
+                archive_scroll_id(tab_id),
+                scrollable::AbsoluteOffset { x: 0.0, y: centered },
+            );
+        }
+        Task::none()
     }
 
     fn active_doc_effective_zoom(&self, dstate: &DocumentTabState) -> f32 {
@@ -1800,11 +2451,41 @@ impl ViewerApp {
             self.snapshot_and_pause_current_video(None);
         }
         let removed = self.tabs.remove(idx);
-        if !removed.is_new_tab {
+        let is_peeked_temp = removed.is_peeked() || is_path_inside_peek_root(&removed.meta.path);
+        if !removed.is_new_tab && !is_peeked_temp {
             self.closed_stack.push(removed.meta);
             if self.closed_stack.len() > 64 {
                 self.closed_stack.remove(0);
             }
+        }
+        self.archive_scheduler.cancel_tab(id);
+        self.font_scheduler.cancel_tab(id);
+        self.font_glyph_scroll_y.remove(&id);
+        self.font_glyph_segment_start.remove(&id);
+        if self
+            .font_last_glyph_click
+            .is_some_and(|(tid, _, _)| tid == id)
+        {
+            self.font_last_glyph_click = None;
+        }
+        self.photometric_scheduler.cancel_tab(id);
+        self.photometric_log_scale.remove(&id);
+        self.photometric_search.remove(&id);
+        self.photometric_table_scroll_y.remove(&id);
+        self.photometric_wall_wash_handles.remove(&id);
+        self.photometric_file_sizes.remove(&id);
+        self.zeroize_password_draft(id);
+        self.archive_loading_started.remove(&id);
+        self.archive_segment_start.remove(&id);
+        self.archive_cancelling_extract.remove(&id);
+        self.archive_selection_anchor.remove(&id);
+        self.archive_pre_search_anchor.remove(&id);
+        self.archive_pending_revisions.retain(|(tid, _), _| *tid != id);
+        if self
+            .archive_last_click
+            .is_some_and(|(tid, _, _)| tid == id)
+        {
+            self.archive_last_click = None;
         }
         self.cache.remove(id);
         self.audio_cache.remove(id);
@@ -2094,6 +2775,17 @@ impl ViewerApp {
             self.m3d_scheduler
                 .set_blender_path(self.blender_path.clone());
         }
+        if let Some(sevenz) = msg.sevenz_path.as_deref() {
+            if !sevenz.is_empty() {
+                self.sevenz_path = discover_sevenz_path(Some(Path::new(sevenz)));
+                self.archive_scheduler
+                    .set_sevenz_path(self.sevenz_path.clone());
+            }
+        } else if !self.sevenz_path.as_ref().is_some_and(|p| p.exists()) {
+            self.sevenz_path = discover_sevenz_path(None);
+            self.archive_scheduler
+                .set_sevenz_path(self.sevenz_path.clone());
+        }
 
         if let Some(ameba_pipe) = msg.ameba_ipc {
             if !ameba_pipe.is_empty() {
@@ -2332,10 +3024,13 @@ impl ViewerApp {
                 let m3d_exts = model3d_dialog_extensions();
                 if let Some(files) = rfd::FileDialog::new()
                     .add_filter("Supported Media", &all_media)
+                    .add_filter("Archives & Disk Images", ARCHIVE_EXTENSIONS)
                     .add_filter("Images", SUPPORTED_IMAGE_EXTENSIONS)
                     .add_filter("3D Models", &m3d_exts)
                     .add_filter("Documents", DOCUMENT_EXTENSIONS)
                     .add_filter("Data, Spreadsheets & Code", DATA_CODE_EXTENSIONS)
+                    .add_filter("Fonts", FONT_EXTENSIONS)
+                    .add_filter("Photometric Lighting", PHOTOMETRIC_EXTENSIONS)
                     .add_filter("Videos", VIDEO_EXTENSIONS)
                     .add_filter("Audio", AUDIO_EXTENSIONS)
                     .add_filter("All Files", &["*"])
@@ -5007,12 +5702,624 @@ impl ViewerApp {
                 }
             }
 
+            // Archive & Disk Image controls
+            Message::ArchiveNavigateDir(dir) => {
+                self.archive_columns_menu_open = false;
+                self.archive_more_menu_open = false;
+                if let Some(id) = self.with_active_archive_mut(|a| {
+                    a.flat_mode = false;
+                    a.current_dir = dir;
+                    a.scroll_offset_y = 0.0;
+                    a.scroll_anchor_id = None;
+                    a.selected_ids.clear();
+                    a.active_entry_id = None;
+                }) {
+                    self.archive_segment_start.remove(&id);
+                    self.schedule_archive_query(id);
+                    return scrollable::scroll_to(
+                        archive_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::ArchiveNavigateUp => {
+                self.archive_columns_menu_open = false;
+                self.archive_more_menu_open = false;
+                if let Some(id) = self.with_active_archive_mut(|a| {
+                    if a.navigate_up() {
+                        a.selected_ids.clear();
+                        a.active_entry_id = None;
+                    }
+                }) {
+                    self.archive_segment_start.remove(&id);
+                    self.schedule_archive_query(id);
+                    return scrollable::scroll_to(
+                        archive_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::ArchiveToggleFlatMode => {
+                self.archive_more_menu_open = false;
+                if let Some(id) = self.with_active_archive_mut(|a| {
+                    a.flat_mode = !a.flat_mode;
+                    a.scroll_offset_y = 0.0;
+                    a.scroll_anchor_id = None;
+                }) {
+                    self.archive_segment_start.remove(&id);
+                    self.schedule_archive_query(id);
+                    return scrollable::scroll_to(
+                        archive_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::ArchiveSortBy(key) => {
+                if let Some(id) = self.with_active_archive_mut(|a| {
+                    if a.sort_key == key {
+                        a.sort_ascending = !a.sort_ascending;
+                    } else {
+                        a.sort_key = key;
+                        a.sort_ascending = matches!(key, ArchiveSortKey::Name | ArchiveSortKey::Method);
+                    }
+                    a.scroll_offset_y = 0.0;
+                }) {
+                    self.archive_segment_start.remove(&id);
+                    self.schedule_archive_query(id);
+                    return scrollable::scroll_to(
+                        archive_scroll_id(id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::ArchiveRowClick(entry_id) => {
+                self.archive_columns_menu_open = false;
+                self.archive_more_menu_open = false;
+                let Some(tab_id) = self.active_tab else {
+                    return Task::none();
+                };
+                let now = Instant::now();
+                let is_double = self.archive_last_click.is_some_and(|(tid, prev_id, ts)| {
+                    tid == tab_id && prev_id == entry_id && now.duration_since(ts).as_millis() <= 400
+                });
+                self.archive_last_click = if is_double {
+                    None
+                } else {
+                    Some((tab_id, entry_id, now))
+                };
+
+                let ctrl = self.modifiers.command();
+                let shift = self.modifiers.shift();
+                let mut open_dir: Option<String> = None;
+                let mut peek_file = false;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                    if tab.is_archive() {
+                        let a = tab.meta.archive_state_mut();
+                        if is_double {
+                            if let Some(idx) = a.index.as_ref() {
+                                if idx.is_dir(entry_id) {
+                                    open_dir = Some(idx.path_of(entry_id).to_string());
+                                } else {
+                                    peek_file = true;
+                                }
+                            }
+                        } else if shift {
+                            let anchor = self
+                                .archive_selection_anchor
+                                .get(&tab_id)
+                                .copied()
+                                .unwrap_or(entry_id);
+                            let p0 = a.visible_ids.iter().position(|&id| id == anchor);
+                            let p1 = a.visible_ids.iter().position(|&id| id == entry_id);
+                            if let (Some(i0), Some(i1)) = (p0, p1) {
+                                let (lo, hi) = if i0 <= i1 { (i0, i1) } else { (i1, i0) };
+                                a.selected_ids.clear();
+                                for &id in &a.visible_ids[lo..=hi] {
+                                    a.selected_ids.insert(id);
+                                }
+                            } else {
+                                a.selected_ids.insert(entry_id);
+                            }
+                            a.active_entry_id = Some(entry_id);
+                            a.scroll_anchor_id = Some(entry_id);
+                        } else if ctrl {
+                            if !a.selected_ids.remove(&entry_id) {
+                                a.selected_ids.insert(entry_id);
+                            }
+                            a.active_entry_id = Some(entry_id);
+                            a.scroll_anchor_id = Some(entry_id);
+                            self.archive_selection_anchor.insert(tab_id, entry_id);
+                        } else {
+                            a.selected_ids.clear();
+                            a.selected_ids.insert(entry_id);
+                            a.active_entry_id = Some(entry_id);
+                            a.scroll_anchor_id = Some(entry_id);
+                            self.archive_selection_anchor.insert(tab_id, entry_id);
+                        }
+                    }
+                }
+                if let Some(dir) = open_dir {
+                    return self.update(Message::ArchiveNavigateDir(dir));
+                }
+                if peek_file {
+                    self.trigger_archive_peek(tab_id, entry_id);
+                }
+            }
+            Message::ArchiveScrolled(scroll_y, viewport_h) => {
+                self.archive_list_vp_h = viewport_h.max(64.0);
+                let _ = self.with_active_archive_mut(|a| {
+                    a.scroll_offset_y = scroll_y.max(0.0);
+                });
+            }
+            Message::ArchiveJumpSegment(seg_start) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_segment_start.insert(tab_id, seg_start);
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.scroll_offset_y = 0.0;
+                    });
+                    return scrollable::scroll_to(
+                        archive_scroll_id(tab_id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::ArchiveSearchQueryChanged(q) => {
+                if let Some(tab_id) = self.active_tab {
+                    let was_empty = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.meta.id == tab_id)
+                        .and_then(|t| t.meta.archive_state())
+                        .is_some_and(|a| a.search_query.is_empty());
+                    if was_empty && !q.is_empty() {
+                        let prior = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.meta.id == tab_id)
+                            .and_then(|t| t.meta.archive_state())
+                            .and_then(|a| a.scroll_anchor_id);
+                        self.archive_pre_search_anchor.insert(tab_id, prior);
+                    }
+                    let cleared = q.is_empty();
+                    let restored_anchor = if cleared {
+                        self.archive_pre_search_anchor.remove(&tab_id).flatten()
+                    } else {
+                        None
+                    };
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.search_query = q;
+                        if cleared {
+                            a.active_entry_id = restored_anchor.or(a.active_entry_id);
+                            a.scroll_anchor_id = restored_anchor.or(a.scroll_anchor_id);
+                        } else {
+                            a.scroll_offset_y = 0.0;
+                        }
+                    });
+                    self.archive_segment_start.remove(&tab_id);
+                    // Typing NEVER cancels extraction — schedule_query uses ArchiveOp::Query only!
+                    self.schedule_archive_query(tab_id);
+                }
+            }
+            Message::ArchiveClearSearch => {
+                return self.update(Message::ArchiveSearchQueryChanged(String::new()));
+            }
+            Message::ArchiveSelectDrawerTab(tab) => {
+                let _ = self.with_active_archive_mut(|a| {
+                    a.drawer_tab = tab;
+                });
+            }
+            Message::ArchiveToggleColumnsMenu => {
+                self.archive_more_menu_open = false;
+                self.archive_columns_menu_open = !self.archive_columns_menu_open;
+            }
+            Message::ArchiveToggleColumn(key) => {
+                let _ = self.with_active_archive_mut(|a| match key {
+                    ArchiveSortKey::Size => a.columns.size = !a.columns.size,
+                    ArchiveSortKey::Packed => a.columns.packed = !a.columns.packed,
+                    ArchiveSortKey::Ratio => a.columns.ratio = !a.columns.ratio,
+                    ArchiveSortKey::Modified => a.columns.modified = !a.columns.modified,
+                    ArchiveSortKey::Method => a.columns.method = !a.columns.method,
+                    ArchiveSortKey::Crc32 => a.columns.crc32 = !a.columns.crc32,
+                    ArchiveSortKey::Name => {}
+                });
+            }
+            Message::ArchiveToggleMoreMenu => {
+                self.archive_columns_menu_open = false;
+                self.archive_more_menu_open = !self.archive_more_menu_open;
+            }
+            Message::ArchiveClosePopovers => {
+                self.archive_columns_menu_open = false;
+                self.archive_more_menu_open = false;
+            }
+            Message::ArchivePeekActive => {
+                self.archive_more_menu_open = false;
+                if let Some(tab_id) = self.active_tab {
+                    let active_id = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.meta.id == tab_id)
+                        .and_then(|t| t.meta.archive_state())
+                        .and_then(|a| a.active_entry_id);
+                    if let Some(eid) = active_id {
+                        self.trigger_archive_peek(tab_id, eid);
+                    }
+                }
+            }
+            Message::ArchivePeekEntry(entry_id) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.trigger_archive_peek(tab_id, entry_id);
+                }
+            }
+            Message::ArchiveCancelPeek => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_scheduler.cancel_op(tab_id, ArchiveOp::Peek);
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.is_peeking = false;
+                    });
+                }
+            }
+            Message::ArchiveExtractSelected => {
+                self.archive_more_menu_open = false;
+                if let Some(tab_id) = self.active_tab {
+                    let ids = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.meta.id == tab_id)
+                        .and_then(|t| t.meta.archive_state())
+                        .map(|a| a.selected_ids.iter().copied().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    if !ids.is_empty() {
+                        self.trigger_archive_extract(tab_id, Some(ids));
+                    }
+                }
+            }
+            Message::ArchiveExtractAll => {
+                self.archive_more_menu_open = false;
+                if let Some(tab_id) = self.active_tab {
+                    self.trigger_archive_extract(tab_id, None);
+                }
+            }
+            Message::ArchiveExtractEntry(entry_id) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.trigger_archive_extract(tab_id, Some(vec![entry_id]));
+                }
+            }
+            Message::ArchiveCancelExtract => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_cancelling_extract.insert(tab_id);
+                    self.archive_scheduler.cancel_op(tab_id, ArchiveOp::Extract);
+                }
+            }
+            Message::ArchivePasswordInputChanged(pw) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_password_inputs.insert(tab_id, pw);
+                }
+            }
+            Message::ArchivePasswordSubmit => {
+                if let Some(tab_id) = self.active_tab {
+                    let pw = self.archive_password_inputs.remove(&tab_id).unwrap_or_default();
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                        if tab.is_archive() {
+                            let a = tab.meta.archive_state_mut();
+                            a.set_password(pw);
+                        }
+                    }
+                    self.schedule_archive_list(tab_id, true);
+                }
+            }
+            Message::ArchivePasswordCancel => {
+                if let Some(tab_id) = self.active_tab {
+                    self.zeroize_password_draft(tab_id);
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.clear_password();
+                        a.is_unlocking = false;
+                        a.password_required = false;
+                        a.password_wrong = false;
+                        a.status_code = Some(ArchiveStatusCode::Cancelled);
+                    });
+                }
+            }
+            Message::ArchiveCancelLoading => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_scheduler.cancel_op(tab_id, ArchiveOp::List);
+                    self.archive_loading_started.remove(&tab_id);
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.is_loading = false;
+                        a.is_unlocking = false;
+                        a.status_code = Some(ArchiveStatusCode::Cancelled);
+                    });
+                }
+            }
+            Message::ArchiveRefresh => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_segment_start.remove(&tab_id);
+                    self.schedule_archive_list(tab_id, false);
+                }
+            }
+            Message::ArchiveDismissNotice => {
+                let _ = self.with_active_archive_mut(|a| {
+                    a.last_extract_summary = None;
+                    if a.index.is_some() {
+                        a.status_code = None;
+                    }
+                });
+            }
+            Message::ArchiveRetryBackend => {
+                self.sevenz_path = discover_sevenz_path(self.sevenz_path.as_deref());
+                self.archive_scheduler
+                    .set_sevenz_path(self.sevenz_path.clone());
+                if let Some(tab_id) = self.active_tab {
+                    self.schedule_archive_list(tab_id, false);
+                }
+            }
+            Message::ArchiveDismissBackendBanner => {
+                let _ = self.with_active_archive_mut(|a| {
+                    a.backend_banner_dismissed = true;
+                });
+            }
+            Message::ArchiveStartSha256 => {
+                if let Some(tab_id) = self.active_tab {
+                    let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) else {
+                        return Task::none();
+                    };
+                    if tab.is_archive() {
+                        let path = tab.meta.path.clone();
+                        let rev = {
+                            let a = tab.meta.archive_state_mut();
+                            a.is_hashing = true;
+                            a.sha256 = None;
+                            a.revision
+                        };
+                        let gen = self.archive_scheduler.schedule_sha256(tab_id, rev, path);
+                        self.archive_pending_revisions
+                            .insert((tab_id, ArchiveOp::Hash), (rev, gen));
+                    }
+                }
+            }
+            Message::ArchiveCancelSha256 => {
+                if let Some(tab_id) = self.active_tab {
+                    self.archive_scheduler.cancel_op(tab_id, ArchiveOp::Hash);
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.is_hashing = false;
+                    });
+                }
+            }
+
+            // Font Studio controls
+            Message::FontSetViewMode(mode) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.view_mode = mode;
+                });
+                if mode == FontViewMode::Anatomy {
+                    self.refresh_active_font_outline();
+                }
+            }
+            Message::FontSelectDrawerTab(tab) => {
+                self.inspector_open = true;
+                let _ = self.with_active_font_mut(|f| {
+                    f.drawer_tab = tab;
+                });
+                self.sync_video_host_layout();
+            }
+            Message::FontSelectFace(idx) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.set_active_face(idx);
+                });
+                if let Some(tab_id) = self.active_tab {
+                    self.font_glyph_scroll_y.insert(tab_id, 0.0);
+                    self.font_glyph_segment_start.insert(tab_id, 0);
+                }
+                self.refresh_active_font_outline();
+            }
+            Message::FontSampleTextChanged(txt) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.sample_text = txt;
+                });
+            }
+            Message::FontSelectPreset(preset) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.specimen_preset = preset;
+                    f.sample_text = preset.sample_text().to_string();
+                });
+            }
+            Message::FontSetSpecimenSize(px) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.specimen_size_px = px.clamp(12.0, 192.0);
+                });
+            }
+            Message::FontStepSpecimenSize(delta) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.specimen_size_px = (f.specimen_size_px + delta).clamp(12.0, 192.0);
+                });
+            }
+            Message::FontSetTracking(t) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.tracking = t.clamp(-4.0, 24.0);
+                });
+            }
+            Message::FontToggleGuides => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.show_metrics = !f.show_metrics;
+                });
+            }
+            Message::FontToggleControlPoints => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.show_control_points = !f.show_control_points;
+                });
+            }
+            Message::FontSetAxisValue(tag, val) => {
+                let _ = self.with_active_font_mut(|f| {
+                    if let Some((_, v)) = f.axis_values.iter_mut().find(|(t, _)| *t == tag) {
+                        *v = val;
+                    } else {
+                        f.axis_values.push((tag, val));
+                    }
+                });
+                self.refresh_active_font_outline();
+            }
+            Message::FontSelectNamedInstance(inst_idx) => {
+                let _ = self.with_active_font_mut(|f| {
+                    let Some(doc) = f.doc.as_ref() else {
+                        return;
+                    };
+                    let Some(face) = doc.face(f.active_face_index) else {
+                        return;
+                    };
+                    let Some(inst) = face.named_instances.get(inst_idx) else {
+                        return;
+                    };
+                    for &(tag, val) in &inst.coords {
+                        if let Some((_, cur)) = f.axis_values.iter_mut().find(|(t, _)| *t == tag) {
+                            *cur = val;
+                        } else {
+                            f.axis_values.push((tag, val));
+                        }
+                    }
+                });
+                self.refresh_active_font_outline();
+            }
+            Message::FontResetAxes => {
+                let _ = self.with_active_font_mut(|f| {
+                    let Some(doc) = f.doc.as_ref() else {
+                        return;
+                    };
+                    let Some(face) = doc.face(f.active_face_index) else {
+                        return;
+                    };
+                    f.axis_values = face
+                        .axes
+                        .iter()
+                        .map(|a| (a.tag, a.default_value))
+                        .collect();
+                });
+                self.refresh_active_font_outline();
+            }
+            Message::FontGlyphSearchChanged(q) => {
+                let _ = self.with_active_font_mut(|f| {
+                    f.glyph_search = q;
+                    f.refresh_filtered_glyphs();
+                });
+                if let Some(tab_id) = self.active_tab {
+                    self.font_glyph_scroll_y.insert(tab_id, 0.0);
+                    self.font_glyph_segment_start.insert(tab_id, 0);
+                }
+            }
+            Message::FontGlyphTileClicked(gid) => {
+                let now = Instant::now();
+                let is_double = self.active_tab.is_some_and(|tid| {
+                    self.font_last_glyph_click.is_some_and(|(lt, lg, ts)| {
+                        lt == tid && lg == gid && now.duration_since(ts).as_millis() <= 450
+                    })
+                });
+                if let Some(tid) = self.active_tab {
+                    self.font_last_glyph_click = Some((tid, gid, now));
+                }
+                self.inspector_open = true;
+                let _ = self.with_active_font_mut(|f| {
+                    f.selected_glyph_id = gid;
+                    f.drawer_tab = FontDrawerTab::Glyph;
+                    if is_double {
+                        f.view_mode = FontViewMode::Anatomy;
+                    }
+                });
+                self.refresh_active_font_outline();
+                self.sync_video_host_layout();
+            }
+            Message::FontGlyphGridScrolled(y, _vp_h) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.font_glyph_scroll_y.insert(tab_id, y.max(0.0));
+                }
+            }
+            Message::FontGlyphSegmentJump(row_idx) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.font_glyph_segment_start.insert(tab_id, row_idx);
+                    self.font_glyph_scroll_y.insert(tab_id, 0.0);
+                    return scrollable::scroll_to(
+                        font_glyph_scroll_id(tab_id),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+
+            // Photometric Studio controls
+            Message::PhotometricSetViewMode(mode) => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.view_mode = mode;
+                });
+            }
+            Message::PhotometricSelectDrawerTab(tab) => {
+                self.inspector_open = true;
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.drawer_tab = tab;
+                });
+                self.sync_video_host_layout();
+            }
+            Message::PhotometricToggleLogScale => {
+                if let Some(tab_id) = self.active_tab {
+                    let cur = self.photometric_log_scale.get(&tab_id).copied().unwrap_or(false);
+                    self.photometric_log_scale.insert(tab_id, !cur);
+                }
+            }
+            Message::PhotometricToggleC0 => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.show_c0_c180 = !p.show_c0_c180;
+                });
+            }
+            Message::PhotometricToggleC90 => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.show_c90_c270 = !p.show_c90_c270;
+                });
+            }
+            Message::PhotometricStepCPlane(delta) => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.active_h_angle = (p.active_h_angle + delta).rem_euclid(360.0);
+                });
+            }
+            Message::PhotometricSetCPlane(deg) => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.active_h_angle = deg.rem_euclid(360.0);
+                });
+            }
+            Message::PhotometricSetWallDistance(dist) => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.wall_dist_m = dist.clamp(0.5, 4.0);
+                });
+                self.schedule_active_wall_wash();
+            }
+            Message::PhotometricSetExposureMult(mult) => {
+                let clamped = mult.clamp(0.25, 4.0);
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.exposure = clamped.log2();
+                });
+                self.schedule_active_wall_wash();
+            }
+            Message::PhotometricSetCct(cct) => {
+                let _ = self.with_active_photometric_mut(|p| {
+                    p.kelvin_cct = cct.clamp(2700.0, 6500.0);
+                });
+                self.schedule_active_wall_wash();
+            }
+            Message::PhotometricSearchChanged(q) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.photometric_search.insert(tab_id, q);
+                    self.photometric_table_scroll_y.insert(tab_id, 0.0);
+                }
+            }
+            Message::PhotometricTableScrolled(y, _vp_h) => {
+                if let Some(tab_id) = self.active_tab {
+                    self.photometric_table_scroll_y.insert(tab_id, y.max(0.0));
+                }
+            }
+
             // Outbound AMEBA IPC
             Message::OpenInConverter => {
                 if let (Some(pipe), Some(entry)) =
                     (self.ameba_ipc.clone(), self.active_entry())
                 {
-                    if !entry.is_new_tab {
+                    if !entry.is_new_tab
+                        && !entry.is_peeked()
+                        && !is_path_inside_peek_root(&entry.meta.path)
+                    {
                         send_open_in_converter_async(pipe, entry.meta.path.clone());
                     }
                 }
@@ -5491,6 +6798,243 @@ impl ViewerApp {
                     };
                 }
 
+                // 4f. Drain background ArchiveScheduler events with strict (tab_id, revision, op, gen) guards
+                if !self.archive_loading_started.is_empty() {
+                    self.archive_busy_now = Instant::now();
+                }
+                let mut archive_focus_pw = false;
+                let mut pending_peeks: Vec<PeekLease> = Vec::new();
+                for ev in self.archive_scheduler.drain_events() {
+                    match ev {
+                        ArchiveEvent::Listed {
+                            tab_id,
+                            revision,
+                            generation,
+                            result,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::List,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            self.archive_loading_started.remove(&tab_id);
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if !tab.is_archive() {
+                                    continue;
+                                }
+                                let a = tab.meta.archive_state_mut();
+                                if a.revision != revision {
+                                    continue;
+                                }
+                                a.is_loading = false;
+                                a.is_unlocking = false;
+                                match result {
+                                    Ok((idx, fp, engine)) => {
+                                        a.index = Some(idx);
+                                        a.source_fingerprint = Some(fp);
+                                        a.engine = engine;
+                                        a.password_required = false;
+                                        a.password_wrong = false;
+                                        a.backend_missing = false;
+                                        a.error_message = None;
+                                        a.status_code = None;
+                                        a.refresh_visible();
+                                        if let Some(cur_dir_ok) =
+                                            a.index.as_ref().map(|i| i.has_folder(&a.current_dir))
+                                        {
+                                            if !cur_dir_ok {
+                                                a.current_dir.clear();
+                                                a.refresh_visible();
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let was_pw = matches!(
+                                            err,
+                                            ViewerError::PasswordRequired
+                                                | ViewerError::WrongPassword
+                                        );
+                                        Self::apply_archive_error(a, err);
+                                        if was_pw && Some(tab_id) == self.active_tab {
+                                            archive_focus_pw = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ArchiveEvent::Queried {
+                            tab_id,
+                            revision,
+                            generation,
+                            visible_ids,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::Query,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if tab.is_archive() {
+                                    let a = tab.meta.archive_state_mut();
+                                    if a.revision == revision {
+                                        a.visible_ids = visible_ids;
+                                        a.selected_ids.retain(|id| a.visible_ids.contains(id));
+                                        if a.active_entry_id
+                                            .is_some_and(|aid| !a.visible_ids.contains(&aid))
+                                        {
+                                            a.active_entry_id = a.visible_ids.first().copied();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ArchiveEvent::PeekReady {
+                            tab_id,
+                            revision,
+                            generation,
+                            member_ordinal: _,
+                            result,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::Peek,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if tab.is_archive() {
+                                    let a = tab.meta.archive_state_mut();
+                                    a.is_peeking = false;
+                                    match result {
+                                        Ok(lease) => {
+                                            if lease.encrypted_source {
+                                                self.show_toast(
+                                                    self.i18n
+                                                        .t("arc_encrypted_staging_note")
+                                                        .to_string(),
+                                                );
+                                            }
+                                            pending_peeks.push(lease);
+                                        }
+                                        Err(err) => Self::apply_archive_error(a, err),
+                                    }
+                                }
+                            }
+                        }
+                        ArchiveEvent::ExtractProgress {
+                            tab_id,
+                            revision,
+                            generation,
+                            done,
+                            total,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::Extract,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if tab.is_archive() {
+                                    let a = tab.meta.archive_state_mut();
+                                    a.extract_done = done;
+                                    a.extract_total = total;
+                                }
+                            }
+                        }
+                        ArchiveEvent::ExtractFinished {
+                            tab_id,
+                            revision,
+                            generation,
+                            result,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::Extract,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            self.archive_cancelling_extract.remove(&tab_id);
+                            let mut toast_msg: Option<String> = None;
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if tab.is_archive() {
+                                    let a = tab.meta.archive_state_mut();
+                                    a.is_extracting = false;
+                                    match result {
+                                        Ok((done, skipped, failed)) => {
+                                            a.last_extract_summary = Some((done, skipped, failed));
+                                            toast_msg = Some(fmt_loc(
+                                                self.i18n.t("arc_extract_done"),
+                                                &[
+                                                    ("done", done.to_string()),
+                                                    ("skipped", skipped.to_string()),
+                                                    ("failed", failed.to_string()),
+                                                ],
+                                            ));
+                                        }
+                                        Err(ViewerError::Cancelled) => {
+                                            a.status_code = Some(ArchiveStatusCode::Cancelled);
+                                            toast_msg = Some(
+                                                self.i18n.t("arc_extract_cancelled").to_string(),
+                                            );
+                                        }
+                                        Err(err) => Self::apply_archive_error(a, err),
+                                    }
+                                }
+                            }
+                            if let Some(msg) = toast_msg {
+                                self.show_toast(msg);
+                            }
+                        }
+                        ArchiveEvent::HashReady {
+                            tab_id,
+                            revision,
+                            generation,
+                            result,
+                        } => {
+                            if !self.is_archive_event_current(
+                                tab_id,
+                                ArchiveOp::Hash,
+                                revision,
+                                generation,
+                            ) {
+                                continue;
+                            }
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if tab.is_archive() {
+                                    let a = tab.meta.archive_state_mut();
+                                    a.is_hashing = false;
+                                    if let Ok(hex) = result {
+                                        a.sha256 = Some(hex);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for lease in pending_peeks {
+                    self.open_peeked_member(lease);
+                }
+                if archive_focus_pw {
+                    let ft = text_input::focus(archive_password_input_id());
+                    focus_task = match focus_task.take() {
+                        Some(prev) => Some(Task::batch([prev, ft])),
+                        None => Some(ft),
+                    };
+                }
+
                 // 4e. Drain background Model3DScheduler events (Loaded + AuditComputed),
                 // async HDRI builds, turntable export progress, and ready PNG snapshots
                 for ev in self.m3d_scheduler.drain_events() {
@@ -5696,6 +7240,126 @@ impl ViewerApp {
                     }
                 }
 
+                // 4f. Drain background FontScheduler events
+                for ev in self.font_scheduler.drain_events() {
+                    let FontEvent {
+                        tab_id,
+                        revision,
+                        generation: _,
+                        result,
+                    } = ev;
+                    if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                        if !entry.is_font() {
+                            continue;
+                        }
+                        let fstate = entry.meta.font_state_mut();
+                        if fstate.revision != revision {
+                            continue;
+                        }
+                        fstate.is_loading = false;
+                        match result {
+                            Ok(doc) => {
+                                fstate.error_message = None;
+                                fstate.doc = Some(doc);
+                                fstate.set_active_face(0);
+                                if let Some(d) = fstate.doc.as_ref() {
+                                    let upm = d
+                                        .face(fstate.active_face_index)
+                                        .map(|fc| fc.metrics.units_per_em.max(1) as f32)
+                                        .unwrap_or(1000.0);
+                                    fstate.selected_outline = extract_glyph_outline(
+                                        d,
+                                        fstate.active_face_index,
+                                        fstate.selected_glyph_id,
+                                        upm,
+                                        &fstate.axis_values,
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                fstate.error_message = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+
+                // 4g. Drain background PhotometricScheduler events
+                let mut wall_wash_to_schedule: Vec<TabId> = Vec::new();
+                for ev in self.photometric_scheduler.drain_events() {
+                    match ev {
+                        PhotometricEvent::Loaded {
+                            tab_id,
+                            revision,
+                            generation: _,
+                            result,
+                        } => {
+                            if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if !entry.is_photometric() {
+                                    continue;
+                                }
+                                let pstate = entry.meta.photometric_state_mut();
+                                if pstate.revision != revision {
+                                    continue;
+                                }
+                                pstate.is_loading = false;
+                                match result {
+                                    Ok(doc) => {
+                                        pstate.error_message = None;
+                                        pstate.doc = Some(doc);
+                                        wall_wash_to_schedule.push(tab_id);
+                                    }
+                                    Err(err) => {
+                                        pstate.error_message = Some(err.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        PhotometricEvent::WallWashReady {
+                            tab_id,
+                            revision,
+                            generation: _,
+                            width,
+                            height,
+                            rgba,
+                        } => {
+                            if let Some(entry) = self.tabs.iter_mut().find(|t| t.meta.id == tab_id) {
+                                if !entry.is_photometric() {
+                                    continue;
+                                }
+                                let pstate = entry.meta.photometric_state_mut();
+                                if pstate.revision != revision {
+                                    continue;
+                                }
+                                let bytes = rgba.as_ref().clone();
+                                pstate.wall_wash_rgba = Some((width, height, rgba));
+                                self.photometric_wall_wash_handles.insert(
+                                    tab_id,
+                                    iced::widget::image::Handle::from_rgba(width, height, bytes),
+                                );
+                            }
+                        }
+                    }
+                }
+                for tid in wall_wash_to_schedule {
+                    if let Some(entry) = self.tabs.iter().find(|t| t.meta.id == tid) {
+                        if let Some(pstate) = entry.meta.photometric_state() {
+                            if let Some(doc) = pstate.doc.clone() {
+                                self.photometric_scheduler.schedule_wall_wash(
+                                    tid,
+                                    pstate.revision,
+                                    doc,
+                                    420,
+                                    420,
+                                    pstate.wall_dist_m,
+                                    pstate.mount_height_m,
+                                    pstate.exposure,
+                                    pstate.kelvin_cct,
+                                );
+                            }
+                        }
+                    }
+                }
+
                 // 6. Advance animated image playback frame
                 if self.anim_playing {
                     if let Some(active_id) = self.active_tab {
@@ -5748,6 +7412,9 @@ impl ViewerApp {
         let is_doc = self.active_entry().is_some_and(TabEntry::is_document);
         let is_dc = self.active_entry().is_some_and(TabEntry::is_data_code);
         let is_m3d = self.active_entry().is_some_and(TabEntry::is_model3d);
+        let is_arc = self.active_entry().is_some_and(TabEntry::is_archive);
+        let is_font = self.active_entry().is_some_and(TabEntry::is_font);
+        let is_ies = self.active_entry().is_some_and(TabEntry::is_photometric);
         let doc_rtl = self
             .active_entry()
             .and_then(|e| e.meta.document_state())
@@ -5763,6 +7430,20 @@ impl ViewerApp {
             Key::Named(Named::Escape) => {
                 if self.tab_search_open {
                     return self.update(Message::CloseTabSearch);
+                } else if is_arc {
+                    let has_popovers =
+                        self.archive_columns_menu_open || self.archive_more_menu_open;
+                    let has_search = self
+                        .active_entry()
+                        .and_then(|e| e.meta.archive_state())
+                        .is_some_and(|a| !a.search_query.is_empty());
+                    if has_popovers {
+                        return self.update(Message::ArchiveClosePopovers);
+                    } else if has_search {
+                        return self.update(Message::ArchiveClearSearch);
+                    } else if self.fullscreen_canvas {
+                        return self.update(Message::ToggleFullscreenCanvas);
+                    }
                 } else if is_m3d {
                     let has_measure = self
                         .active_tab
@@ -5785,6 +7466,66 @@ impl ViewerApp {
                     return self.update(Message::ToggleFullscreenCanvas);
                 }
             }
+            Key::Named(Named::PageDown) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    let step = ((self.archive_list_vp_h / ARCHIVE_ROW_HEIGHT).floor() as isize)
+                        .max(5);
+                    return self.move_archive_selection(id, step, None);
+                }
+            }
+            Key::Named(Named::PageUp) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    let step = ((self.archive_list_vp_h / ARCHIVE_ROW_HEIGHT).floor() as isize)
+                        .max(5);
+                    return self.move_archive_selection(id, -step, None);
+                }
+            }
+            Key::Named(Named::Home) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    return self.move_archive_selection(id, 0, Some(false));
+                }
+            }
+            Key::Named(Named::End) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    return self.move_archive_selection(id, 0, Some(true));
+                }
+            }
+            Key::Named(Named::Enter) if is_arc => {
+                if let Some(tab_id) = self.active_tab {
+                    let action = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.meta.id == tab_id)
+                        .and_then(|t| t.meta.archive_state())
+                        .and_then(|a| {
+                            let aid = a.active_entry_id?;
+                            let idx = a.index.as_ref()?;
+                            if idx.is_dir(aid) {
+                                Some(Ok(idx.path_of(aid).to_string()))
+                            } else {
+                                Some(Err(aid))
+                            }
+                        });
+                    match action {
+                        Some(Ok(dir)) => return self.update(Message::ArchiveNavigateDir(dir)),
+                        Some(Err(eid)) => self.trigger_archive_peek(tab_id, eid),
+                        None => {}
+                    }
+                }
+            }
+            Key::Named(Named::Backspace) if is_arc => {
+                return self.update(Message::ArchiveNavigateUp);
+            }
+            Key::Named(Named::ArrowUp) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    return self.move_archive_selection(id, -1, None);
+                }
+            }
+            Key::Named(Named::ArrowDown) if is_arc => {
+                if let Some(id) = self.active_tab {
+                    return self.move_archive_selection(id, 1, None);
+                }
+            }
             Key::Named(Named::PageDown) if is_doc => {
                 return self.update(Message::DocStepPage(1));
             }
@@ -5803,7 +7544,7 @@ impl ViewerApp {
                     return self.update(Message::DocGotoPage(last));
                 }
             }
-            Key::Named(Named::Space) if !is_doc && !is_dc => {
+            Key::Named(Named::Space) if !is_doc && !is_dc && !is_arc && !is_font && !is_ies => {
                 if is_m3d {
                     return self.update(Message::Model3DToggleAnimPlay);
                 } else if is_video {
@@ -5816,7 +7557,7 @@ impl ViewerApp {
                     return self.update(Message::ToggleAnimationPlay);
                 }
             }
-            Key::Named(Named::ArrowLeft) if !is_dc => {
+            Key::Named(Named::ArrowLeft) if !is_dc && !is_arc && !is_font && !is_ies => {
                 if is_doc {
                     return self.update(Message::DocStepPage(if doc_rtl { 1 } else { -1 }));
                 } else if is_video {
@@ -5826,7 +7567,7 @@ impl ViewerApp {
                 }
                 return self.update(Message::StepFrame(-1));
             }
-            Key::Named(Named::ArrowRight) if !is_dc => {
+            Key::Named(Named::ArrowRight) if !is_dc && !is_arc && !is_font && !is_ies => {
                 if is_doc {
                     return self.update(Message::DocStepPage(if doc_rtl { -1 } else { 1 }));
                 } else if is_video {
@@ -5863,6 +7604,14 @@ impl ViewerApp {
                 "o" if ctrl => {
                     return self.update(Message::OpenFilesDialog);
                 }
+                "a" if ctrl && is_arc => {
+                    let _ = self.with_active_archive_mut(|a| {
+                        a.selected_ids.clear();
+                        for &id in a.visible_ids.iter() {
+                            a.selected_ids.insert(id);
+                        }
+                    });
+                }
                 "f" if ctrl => {
                     return self.update(Message::GlobalFind);
                 }
@@ -5872,13 +7621,13 @@ impl ViewerApp {
                 "g" if ctrl && is_dc => {
                     return self.update(Message::DataCodeFocusGoToLine);
                 }
-                "s" if ctrl && !is_audio && !is_doc && !is_dc => {
+                "s" if ctrl && !is_audio && !is_doc && !is_dc && !is_arc && !is_font && !is_ies => {
                     if is_video {
                         return self.update(Message::VideoSnapshot);
                     }
                     return self.update(Message::SaveCopyAs);
                 }
-                "c" if ctrl && !is_video && !is_audio && !is_doc && !is_dc => {
+                "c" if ctrl && !is_video && !is_audio && !is_doc && !is_dc && !is_arc && !is_font && !is_ies => {
                     return self.update(Message::CopyImageToClipboard);
                 }
                 "k" if ctrl => {
@@ -5959,13 +7708,13 @@ impl ViewerApp {
                 "h" if !ctrl && is_video => {
                     return self.update(Message::VideoAdjustSubDelay(50));
                 }
-                "r" if !ctrl && !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
+                "r" if !ctrl && !is_video && !is_audio && !is_doc && !is_dc && !is_m3d && !is_arc && !is_font && !is_ies => {
                     return self.update(Message::PinReferenceTab);
                 }
-                "0" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
+                "0" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d && !is_arc && !is_font && !is_ies => {
                     return self.update(Message::CanvasFit);
                 }
-                "1" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d => {
+                "1" if !is_video && !is_audio && !is_doc && !is_dc && !is_m3d && !is_arc && !is_font && !is_ies => {
                     return self.update(Message::CanvasActualSize);
                 }
                 _ => {}
@@ -5994,10 +7743,54 @@ impl ViewerApp {
 
         let mut root_col: Vec<Element<'_, Message>> = vec![tab_bar];
 
-        // Context-sensitive bar (morphs between Image, Video, Audio, Document, and DataCode modes; hidden in fullscreen)
+        // Context-sensitive bar (morphs between Image, Video, Audio, Document, DataCode, Model3D, Archive, Font, and Photometric modes; hidden in fullscreen)
         if let Some(entry) = active_entry {
+            let allow_converter_ipc = self.ameba_ipc.is_some()
+                && !entry.is_peeked()
+                && !is_path_inside_peek_root(&entry.meta.path);
             if !entry.is_new_tab && !self.fullscreen_canvas {
-                if entry.is_model3d() {
+                if entry.is_font() {
+                    if let Some(fstate) = entry.meta.font_state() {
+                        root_col.push(view_font_context_bar(
+                            fstate,
+                            self.inspector_open,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_photometric() {
+                    if let Some(pstate) = entry.meta.photometric_state() {
+                        let log_scale = self
+                            .photometric_log_scale
+                            .get(&entry.meta.id)
+                            .copied()
+                            .unwrap_or(false);
+                        root_col.push(view_photometric_context_bar(
+                            pstate,
+                            log_scale,
+                            self.inspector_open,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_archive() {
+                    if let Some(astate) = entry.meta.archive_state() {
+                        let (can_up, can_peek, can_extract_sel, can_extract_all) =
+                            Self::archive_action_flags(astate);
+                        root_col.push(view_archive_context_bar(
+                            astate,
+                            self.window_size.0,
+                            can_up,
+                            can_peek,
+                            can_extract_sel,
+                            can_extract_all,
+                            self.archive_more_menu_open,
+                            self.inspector_open,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else if entry.is_model3d() {
                     if let Some(mstate) = entry.meta.model3d_state() {
                         let scene_ref = self.m3d_scenes.get(&entry.meta.id).map(|(_, s)| s.as_ref());
                         let studio = self
@@ -6010,7 +7803,7 @@ impl ViewerApp {
                             scene_ref,
                             self.m3d_turntable_progress,
                             self.inspector_open,
-                            self.ameba_ipc.is_some(),
+                            allow_converter_ipc,
                             self.theme,
                             &self.i18n,
                         ));
@@ -6022,7 +7815,7 @@ impl ViewerApp {
                             dstate,
                             loaded,
                             self.inspector_open,
-                            self.ameba_ipc.is_some(),
+                            allow_converter_ipc,
                             self.theme,
                             &self.i18n,
                         ));
@@ -6035,7 +7828,7 @@ impl ViewerApp {
                             eff_zoom,
                             &self.doc_page_input,
                             self.inspector_open,
-                            self.ameba_ipc.is_some(),
+                            allow_converter_ipc,
                             self.theme,
                             &self.i18n,
                         ));
@@ -6046,7 +7839,7 @@ impl ViewerApp {
                             astate,
                             self.inspector_open,
                             self.audio_drawer_tab,
-                            self.ameba_ipc.is_some(),
+                            allow_converter_ipc,
                             self.theme,
                             &self.i18n,
                         ));
@@ -6057,7 +7850,7 @@ impl ViewerApp {
                             vstate,
                             self.inspector_open,
                             self.video_drawer_tab,
-                            self.ameba_ipc.is_some(),
+                            allow_converter_ipc,
                             self.theme,
                             &self.i18n,
                         ));
@@ -6072,7 +7865,7 @@ impl ViewerApp {
                         self.crop_mode,
                         self.draft_crop,
                         self.inspector_open,
-                        self.ameba_ipc.is_some(),
+                        allow_converter_ipc,
                         self.theme,
                         &self.i18n,
                     );
@@ -6080,7 +7873,7 @@ impl ViewerApp {
                 }
             }
 
-            // Optional Layer B engine banners (ImageMagick / libmpv)
+            // Optional Layer B engine banners (ImageMagick / libmpv / Document / Model3D / 7-Zip)
             if entry.needs_magick && !self.magick_banner_dismissed {
                 root_col.push(view_magick_banner(self.theme, &self.i18n));
             }
@@ -6097,6 +7890,11 @@ impl ViewerApp {
                     root_col.push(view_model3d_backend_banner(backend, self.theme, &self.i18n));
                 }
             }
+            if let Some(astate) = entry.meta.archive_state() {
+                if astate.backend_missing && !astate.backend_banner_dismissed {
+                    root_col.push(view_archive_backend_banner(self.theme, &self.i18n));
+                }
+            }
         }
 
         // Main workspace body (New Tab drop-zone OR Video host + transport OR Image GPU canvas)
@@ -6104,6 +7902,244 @@ impl ViewerApp {
             None => view_new_tab(&self.recent_files, self.theme, &self.i18n),
             Some(entry) if entry.is_new_tab => {
                 view_new_tab(&self.recent_files, self.theme, &self.i18n)
+            }
+            Some(entry) if entry.is_font() => {
+                let fstate = entry.meta.font_state();
+                let (vp_w, vp_h) = self.canvas_viewport_size();
+                let font_surface: Element<'_, Message> = if let Some(fs) = fstate {
+                    let sy = self
+                        .font_glyph_scroll_y
+                        .get(&entry.meta.id)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let seg = self
+                        .font_glyph_segment_start
+                        .get(&entry.meta.id)
+                        .copied()
+                        .unwrap_or(0);
+                    view_font_canvas(
+                        entry.meta.id,
+                        fs,
+                        sy,
+                        seg,
+                        vp_w,
+                        vp_h,
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(fs)) = (self.inspector_open, fstate) {
+                        main_row.push(view_font_drawer(entry, fs, self.theme, &self.i18n));
+                    }
+                    main_row.push(font_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(font_surface);
+                    if let (true, Some(fs)) = (self.inspector_open, fstate) {
+                        main_row.push(view_font_drawer(entry, fs, self.theme, &self.i18n));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            Some(entry) if entry.is_photometric() => {
+                let pstate = entry.meta.photometric_state();
+                let (_vp_w, vp_h) = self.canvas_viewport_size();
+                let log_scale = self
+                    .photometric_log_scale
+                    .get(&entry.meta.id)
+                    .copied()
+                    .unwrap_or(false);
+                let wall_handle = self.photometric_wall_wash_handles.get(&entry.meta.id);
+                let ies_surface: Element<'_, Message> = if let Some(ps) = pstate {
+                    view_photometric_canvas(ps, wall_handle, log_scale, self.theme, &self.i18n)
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let search_q = self
+                    .photometric_search
+                    .get(&entry.meta.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let tbl_scroll = self
+                    .photometric_table_scroll_y
+                    .get(&entry.meta.id)
+                    .copied()
+                    .unwrap_or(0.0);
+                let fsz = self.photometric_file_sizes.get(&entry.meta.id).copied();
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(ps)) = (self.inspector_open, pstate) {
+                        main_row.push(view_photometric_drawer(
+                            entry,
+                            ps,
+                            search_q,
+                            tbl_scroll,
+                            vp_h,
+                            fsz,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(ies_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(ies_surface);
+                    if let (true, Some(ps)) = (self.inspector_open, pstate) {
+                        main_row.push(view_photometric_drawer(
+                            entry,
+                            ps,
+                            search_q,
+                            tbl_scroll,
+                            vp_h,
+                            fsz,
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            Some(entry) if entry.is_archive() => {
+                let astate = entry.meta.archive_state();
+                let (vp_w, vp_h) = self.canvas_viewport_size();
+                let arc_surface: Element<'_, Message> = if let Some(a) = astate {
+                    let (can_up, can_peek, can_extract_sel, can_extract_all) =
+                        Self::archive_action_flags(a);
+                    let pw_draft = self
+                        .archive_password_inputs
+                        .get(&entry.meta.id)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let loading_started = self.archive_loading_started.get(&entry.meta.id).copied();
+                    let seg_start = self
+                        .archive_segment_start
+                        .get(&entry.meta.id)
+                        .copied()
+                        .unwrap_or(0);
+                    let cancelling_extract =
+                        self.archive_cancelling_extract.contains(&entry.meta.id);
+                    view_archive_canvas(
+                        entry,
+                        a,
+                        pw_draft,
+                        self.archive_busy_now,
+                        loading_started,
+                        seg_start,
+                        vp_w,
+                        vp_h,
+                        cancelling_extract,
+                        self.archive_columns_menu_open,
+                        self.archive_more_menu_open,
+                        can_up,
+                        can_peek,
+                        can_extract_sel,
+                        can_extract_all,
+                        self.theme,
+                        &self.i18n,
+                    )
+                } else {
+                    container(Space::new(Length::Fill, Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_t| self.theme.surface_style())
+                        .into()
+                };
+
+                let mut main_row: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+                if self.i18n.is_rtl() {
+                    if let (true, Some(a)) = (self.inspector_open, astate) {
+                        main_row.push(view_archive_drawer(entry, a, self.theme, &self.i18n));
+                    }
+                    main_row.push(arc_surface);
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                } else {
+                    if self.tab_search_open {
+                        main_row.push(view_tab_search_panel(
+                            &self.tabs,
+                            self.active_tab,
+                            &self.tab_search_query,
+                            !self.closed_stack.is_empty(),
+                            self.theme,
+                            &self.i18n,
+                        ));
+                    }
+                    main_row.push(arc_surface);
+                    if let (true, Some(a)) = (self.inspector_open, astate) {
+                        main_row.push(view_archive_drawer(entry, a, self.theme, &self.i18n));
+                    }
+                }
+                row(main_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             }
             Some(entry) if entry.is_model3d() => {
                 let mstate = entry.meta.model3d_state();

@@ -127,7 +127,7 @@ fn build_minimal_two_page_pdf() -> Vec<u8> {
 fn test_document_magic_byte_and_zip_sniffing_zero_collisions() {
     // 1. Canonical extension counts & zero cross-container collisions
     assert_eq!(ALL_DOCUMENT_EXTENSIONS.len(), 15);
-    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 18);
+    assert_eq!(EXCLUDED_MEDIA_EXTENSIONS.len(), 16);
 
     let doc_set: HashSet<&str> = ALL_DOCUMENT_EXTENSIONS.iter().copied().collect();
     let vid_set: HashSet<&str> = ALL_VIDEO_EXTENSIONS.iter().copied().collect();
@@ -234,10 +234,21 @@ fn test_document_magic_byte_and_zip_sniffing_zero_collisions() {
     assert_eq!(r_ora.format, ImageFormat::Ora);
     assert_eq!(r_ora.document_format, None);
 
-    // 4. PostScript Type 1 font `.pfa` / `.pfb` MUST stay excluded (NOT Document::Ps/Eps)
+    // 4. PostScript Type 1 font `.pfa` / `.pfb` graduated to ContainerKind::Font (NOT Document::Ps/Eps)
     let r_pfa = sniff_bytes(b"%!PS-AdobeFont-1.0\n", Some(Path::new("font.pfa")));
+    assert_eq!(r_pfa.container_kind, ContainerKind::Font);
+    assert_eq!(r_pfa.font_format, Some(viewer_core::FontFormat::Pfa));
     assert_eq!(r_pfa.document_format, None);
     assert_eq!(r_pfa.format, ImageFormat::Unknown);
+
+    let r_pfb = sniff_bytes(
+        &[0x80, 0x01, 0x06, 0x00, 0x00, 0x00, b'%', b'!', b'P', b'S'],
+        Some(Path::new("font.pfb")),
+    );
+    assert_eq!(r_pfb.container_kind, ContainerKind::Font);
+    assert_eq!(r_pfb.font_format, Some(viewer_core::FontFormat::Pfb));
+    assert_eq!(r_pfb.document_format, None);
+    assert_eq!(r_pfb.format, ImageFormat::Unknown);
 }
 
 #[test]

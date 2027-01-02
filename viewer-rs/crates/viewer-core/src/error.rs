@@ -35,6 +35,27 @@ pub enum ViewerError {
 
     #[error("document requires a password")]
     PasswordRequired,
+
+    #[error("incorrect archive password")]
+    WrongPassword,
+
+    #[error("missing archive volume: {0}")]
+    MissingVolume(String),
+
+    #[error("archive source changed or removed: {0}")]
+    SourceChanged(String),
+
+    #[error("unsupported archive codec: {0}")]
+    UnsupportedCodec(String),
+
+    #[error("unsafe archive entry path: {0}")]
+    UnsafeArchivePath(String),
+
+    #[error("archive safety limit exceeded: {0}")]
+    LimitExceeded(String),
+
+    #[error("corrupt or truncated archive: {0}")]
+    CorruptArchive(String),
 }
 
 pub type Result<T> = std::result::Result<T, ViewerError>;

@@ -2,10 +2,11 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, pick_list, row, slider, text, text_input, Space};
 use iced::{Background, Border, Element, Length, Padding, Shadow};
 use viewer_core::{
-    AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode, CropRect,
-    DataCodeFormat, DataCodeLoadResult, DataCodeTabState, DataCodeViewMode, DecodedImage,
-    DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState, DocumentZoomMode,
-    Model3DTabState, PixelBuffer, Scene3D, ShadingMode, TonemapMode, UpAxis, VideoAspectMode,
+    ArchiveTabState, AudioChannelMode, AudioTabState, AudioViewMode, BackdropMode, ChannelMode,
+    CropRect, DataCodeFormat, DataCodeLoadResult, DataCodeTabState, DataCodeViewMode,
+    DecodedImage, DeinterlaceMode, DocumentLayoutMode, DocumentReadingTheme, DocumentTabState,
+    DocumentZoomMode, FontTabState, FontViewMode, Model3DTabState, PhotometricTabState,
+    PhotometricViewMode, PixelBuffer, Scene3D, ShadingMode, TonemapMode, UpAxis, VideoAspectMode,
     VideoTabState,
 };
 
@@ -415,6 +416,194 @@ fn view_hdr_substrip<'a>(
     .height(Length::Fixed(32.0))
     .style(move |_t| container::Style {
         background: Some(Background::Color(theme.tab_inactive_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Responsive layout tier for the 36px Archive context bar so trailing controls never wrap or clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveBarMode {
+    Full,
+    CompactIcons,
+    Overflow,
+}
+
+/// Choose Archive context bar density strictly from current logical window width.
+pub fn archive_context_bar_mode(window_width: f32) -> ArchiveBarMode {
+    if window_width >= 960.0 {
+        ArchiveBarMode::Full
+    } else if window_width >= 680.0 {
+        ArchiveBarMode::CompactIcons
+    } else {
+        ArchiveBarMode::Overflow
+    }
+}
+
+/// Optional Layer B Archive engine banner (`7zip`) with Retry + Dismiss.
+pub fn view_archive_backend_banner<'a>(
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    view_optional_engine_banner(
+        i18n.t("arc_backend_missing_title"),
+        i18n.t("arc_backend_missing_body"),
+        Message::ArchiveRetryBackend,
+        Message::ArchiveDismissBackendBanner,
+        theme,
+        i18n,
+    )
+}
+
+/// Morphing 36px Archive & Disk Image Context Bar (`Up`, `Tree / Flat`, `Peek in Tab`,
+/// `Extract Selected`, `Extract All`, flex space, `Inspector`, `Fullscreen`).
+#[allow(clippy::too_many_arguments)]
+pub fn view_archive_context_bar<'a>(
+    astate: &'a ArchiveTabState,
+    window_width: f32,
+    can_up: bool,
+    can_peek: bool,
+    can_extract_selected: bool,
+    can_extract_all: bool,
+    more_menu_open: bool,
+    inspector_open: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let mode = archive_context_bar_mode(window_width);
+    let mode_icon = if astate.flat_mode {
+        icons::TREE
+    } else {
+        icons::LIST_FLAT
+    };
+    let mode_label = if astate.flat_mode {
+        i18n.t("arc_tree_view")
+    } else {
+        i18n.t("arc_flat_view")
+    };
+
+    let make_action = |icon_bytes: &'static [u8],
+                       label: &'a str,
+                       active: bool,
+                       enabled: bool,
+                       compact: bool,
+                       msg: Message|
+     -> Element<'a, Message> {
+        let fg = if !enabled {
+            with_alpha(theme.text_muted, 0.45)
+        } else if active {
+            theme.accent
+        } else {
+            theme.text_primary
+        };
+        let btn = if compact {
+            button(
+                container(icons::icon(icon_bytes, 14.0, fg))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .padding(0)
+            .style(move |_t, status| theme.icon_button_style(active, false, status))
+        } else {
+            button(
+                row![
+                    icons::icon(icon_bytes, 13.0, fg),
+                    ui_text(label)
+                        .size(11)
+                        .wrapping(text::Wrapping::None)
+                        .color(fg),
+                ]
+                .spacing(4)
+                .align_y(Vertical::Center),
+            )
+            .padding([4, 7])
+            .style(move |_t, status| theme.icon_button_style(active, false, status))
+        };
+        if enabled {
+            btn.on_press(msg).into()
+        } else {
+            btn.into()
+        }
+    };
+
+    let left_items: Vec<Element<'a, Message>> = match mode {
+        ArchiveBarMode::Full => vec![
+            make_action(icons::FOLDER_UP, i18n.t("arc_up"), false, can_up, false, Message::ArchiveNavigateUp),
+            make_action(mode_icon, mode_label, astate.flat_mode, true, false, Message::ArchiveToggleFlatMode),
+            v_sep(theme),
+            make_action(icons::PEEK, i18n.t("arc_peek_in_tab"), false, can_peek, false, Message::ArchivePeekActive),
+            v_sep(theme),
+            make_action(icons::EXTRACT, i18n.t("arc_extract_selected"), false, can_extract_selected, false, Message::ArchiveExtractSelected),
+            make_action(icons::EXTRACT, i18n.t("arc_extract_all"), false, can_extract_all, false, Message::ArchiveExtractAll),
+        ],
+        ArchiveBarMode::CompactIcons => vec![
+            make_action(icons::FOLDER_UP, i18n.t("arc_up"), false, can_up, true, Message::ArchiveNavigateUp),
+            make_action(mode_icon, mode_label, astate.flat_mode, true, true, Message::ArchiveToggleFlatMode),
+            v_sep(theme),
+            make_action(icons::PEEK, i18n.t("arc_peek_in_tab"), false, can_peek, true, Message::ArchivePeekActive),
+            v_sep(theme),
+            make_action(icons::EXTRACT, i18n.t("arc_extract_selected"), false, can_extract_selected, true, Message::ArchiveExtractSelected),
+            make_action(icons::EXTRACT, i18n.t("arc_extract_all"), false, can_extract_all, true, Message::ArchiveExtractAll),
+        ],
+        ArchiveBarMode::Overflow => vec![
+            make_action(icons::FOLDER_UP, i18n.t("arc_up"), false, can_up, true, Message::ArchiveNavigateUp),
+            make_action(icons::PEEK, i18n.t("arc_peek_in_tab"), false, can_peek, true, Message::ArchivePeekActive),
+            v_sep(theme),
+            make_action(icons::CHEVRON_DOWN, i18n.t("arc_more"), more_menu_open, true, false, Message::ArchiveToggleMoreMenu),
+        ],
+    };
+
+    let compact_right = mode != ArchiveBarMode::Full;
+    let right_items: Vec<Element<'a, Message>> = vec![
+        make_action(
+            icons::INSPECTOR,
+            i18n.t("inspector"),
+            inspector_open,
+            true,
+            compact_right,
+            Message::ToggleInspector,
+        ),
+        icon_only_btn(
+            icons::FULLSCREEN,
+            false,
+            theme,
+            Message::ToggleFullscreenCanvas,
+        ),
+    ];
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            row(left_items).spacing(3).align_y(Vertical::Center).into(),
+        ]
+    } else {
+        vec![
+            row(left_items).spacing(3).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            row(right_items).spacing(3).align_y(Vertical::Center).into(),
+        ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .clip(true)
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
         border: Border {
             color: theme.border,
             width: 1.0,
@@ -2008,6 +2197,290 @@ fn v_sep<'a>(theme: ViewerTheme) -> Element<'a, Message> {
         .into()
 }
 
+/// Morphing 36px Font Studio context bar (`Waterfall | Specimen | Glyphs | Anatomy`,
+/// collection Face picker, `A- / Size / A+`, `Guides`, `Points` in Anatomy, `Inspector`, `Fullscreen`).
+pub fn view_font_context_bar<'a>(
+    fstate: &'a FontTabState,
+    inspector_open: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let modes = [
+        (FontViewMode::Waterfall, i18n.t("font_mode_waterfall")),
+        (FontViewMode::Specimen, i18n.t("font_mode_specimen")),
+        (FontViewMode::Glyphs, i18n.t("font_mode_glyphs")),
+        (FontViewMode::Anatomy, i18n.t("font_mode_anatomy")),
+    ];
+    let mut mode_items: Vec<Element<'a, Message>> = Vec::with_capacity(modes.len());
+    for (mode, label) in modes {
+        mode_items.push(pill_btn(
+            None,
+            label,
+            fstate.view_mode == mode,
+            theme,
+            Message::FontSetViewMode(mode),
+        ));
+    }
+    let mode_group = row(mode_items).spacing(2).align_y(Vertical::Center);
+
+    let mut left_items: Vec<Element<'a, Message>> = vec![mode_group.into()];
+
+    if let Some(doc) = fstate.doc.as_ref() {
+        if doc.face_count > 1 && !doc.face_names.is_empty() {
+            left_items.push(v_sep(theme));
+            left_items.push(
+                ui_text(i18n.t("font_face"))
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+            let options: Vec<String> = doc.face_names.clone();
+            let selected = options.get(fstate.active_face_index).cloned();
+            let names_for_cb = options.clone();
+            left_items.push(
+                pick_list(options, selected, move |picked| {
+                    let idx = names_for_cb
+                        .iter()
+                        .position(|n| n == &picked)
+                        .unwrap_or(0);
+                    Message::FontSelectFace(idx)
+                })
+                .text_size(11)
+                .padding([3, 8])
+                .into(),
+            );
+        }
+    }
+
+    left_items.push(v_sep(theme));
+    let size_group = row![
+        pill_btn(None, "A-", false, theme, Message::FontStepSpecimenSize(-4.0)),
+        container(
+            ui_text(ltr_isolate(&format!(
+                "{} px",
+                fstate.specimen_size_px.round() as u32
+            )))
+            .size(11)
+            .wrapping(text::Wrapping::None)
+            .color(theme.text_primary),
+        )
+        .padding([0, 4]),
+        pill_btn(None, "A+", false, theme, Message::FontStepSpecimenSize(4.0)),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+    left_items.push(size_group.into());
+
+    left_items.push(v_sep(theme));
+    left_items.push(pill_btn(
+        None,
+        i18n.t("font_guides"),
+        fstate.show_metrics,
+        theme,
+        Message::FontToggleGuides,
+    ));
+    if fstate.view_mode == FontViewMode::Anatomy {
+        left_items.push(pill_btn(
+            None,
+            i18n.t("font_points"),
+            fstate.show_control_points,
+            theme,
+            Message::FontToggleControlPoints,
+        ));
+    }
+
+    let right_group = row![
+        pill_btn(
+            Some(icons::INSPECTOR),
+            i18n.t("inspector"),
+            inspector_open,
+            theme,
+            Message::ToggleInspector,
+        ),
+        icon_only_btn(
+            icons::FULLSCREEN,
+            false,
+            theme,
+            Message::ToggleFullscreenCanvas,
+        ),
+    ]
+    .spacing(3)
+    .align_y(Vertical::Center);
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            right_group.into(),
+            Space::with_width(Length::Fill).into(),
+            row(left_items).spacing(4).align_y(Vertical::Center).into(),
+        ]
+    } else {
+        vec![
+            row(left_items).spacing(4).align_y(Vertical::Center).into(),
+            Space::with_width(Length::Fill).into(),
+            right_group.into(),
+        ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .clip(true)
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Morphing 36px Photometric Studio context bar (`Split | Polar | Wall Wash`,
+/// `Linear | Log`, `C-Plane` readout/step, `Inspector`, `Fullscreen`).
+pub fn view_photometric_context_bar<'a>(
+    pstate: &'a PhotometricTabState,
+    log_scale: bool,
+    inspector_open: bool,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let modes = [
+        (PhotometricViewMode::Split, i18n.t("ies_mode_split")),
+        (PhotometricViewMode::Polar, i18n.t("ies_mode_polar")),
+        (PhotometricViewMode::WallWash, i18n.t("ies_mode_wall_wash")),
+    ];
+    let mut mode_items: Vec<Element<'a, Message>> = Vec::with_capacity(modes.len());
+    for (mode, label) in modes {
+        mode_items.push(pill_btn(
+            None,
+            label,
+            pstate.view_mode == mode,
+            theme,
+            Message::PhotometricSetViewMode(mode),
+        ));
+    }
+
+    let scale_group = row![
+        pill_btn(
+            None,
+            i18n.t("ies_scale_linear"),
+            !log_scale,
+            theme,
+            Message::PhotometricToggleLogScale,
+        ),
+        pill_btn(
+            None,
+            i18n.t("ies_scale_log"),
+            log_scale,
+            theme,
+            Message::PhotometricToggleLogScale,
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let c_plane_lbl = ltr_isolate(&format!(
+        "{} {}°",
+        i18n.t("ies_c_plane"),
+        pstate.active_h_angle.round() as i32
+    ));
+    let plane_group = row![
+        icon_only_btn(
+            icons::STEP_PREV,
+            false,
+            theme,
+            Message::PhotometricStepCPlane(-15.0),
+        ),
+        container(
+            ui_text(c_plane_lbl)
+                .size(11)
+                .wrapping(text::Wrapping::None)
+                .color(theme.text_primary),
+        )
+        .padding([0, 4]),
+        icon_only_btn(
+            icons::STEP_NEXT,
+            false,
+            theme,
+            Message::PhotometricStepCPlane(15.0),
+        ),
+    ]
+    .spacing(2)
+    .align_y(Vertical::Center);
+
+    let left_group = row![
+        row(mode_items).spacing(2).align_y(Vertical::Center),
+        v_sep(theme),
+        scale_group,
+        v_sep(theme),
+        plane_group,
+    ]
+    .spacing(4)
+    .align_y(Vertical::Center);
+
+    let right_group = row![
+        pill_btn(
+            Some(icons::INSPECTOR),
+            i18n.t("inspector"),
+            inspector_open,
+            theme,
+            Message::ToggleInspector,
+        ),
+        icon_only_btn(
+            icons::FULLSCREEN,
+            false,
+            theme,
+            Message::ToggleFullscreenCanvas,
+        ),
+    ]
+    .spacing(3)
+    .align_y(Vertical::Center);
+
+    let bar_items: Vec<Element<'a, Message>> = if i18n.is_rtl() {
+        vec![
+            right_group.into(),
+            Space::with_width(Length::Fill).into(),
+            left_group.into(),
+        ]
+    } else {
+        vec![
+            left_group.into(),
+            Space::with_width(Length::Fill).into(),
+            right_group.into(),
+        ]
+    };
+
+    container(
+        row(bar_items)
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .padding([0, 8])
+            .height(Length::Fixed(CONTEXT_BAR_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(CONTEXT_BAR_HEIGHT))
+    .clip(true)
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_active_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2034,5 +2507,15 @@ mod tests {
             audio_drawer_highlights(true, AudioDrawerTab::LyricsCues),
             (false, true)
         );
+    }
+
+    #[test]
+    fn archive_context_bar_collapses_cleanly_at_narrow_widths() {
+        assert_eq!(archive_context_bar_mode(1280.0), ArchiveBarMode::Full);
+        assert_eq!(archive_context_bar_mode(960.0), ArchiveBarMode::Full);
+        assert_eq!(archive_context_bar_mode(959.0), ArchiveBarMode::CompactIcons);
+        assert_eq!(archive_context_bar_mode(680.0), ArchiveBarMode::CompactIcons);
+        assert_eq!(archive_context_bar_mode(679.0), ArchiveBarMode::Overflow);
+        assert_eq!(archive_context_bar_mode(640.0), ArchiveBarMode::Overflow);
     }
 }

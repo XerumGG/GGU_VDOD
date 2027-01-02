@@ -11,10 +11,12 @@ use iced::{
     Size, Theme,
 };
 use viewer_core::{
-    AudioAnalysis, AudioEqPreset, AudioMetadata, AudioTabState, DataCodeDrawerTab,
-    DataCodeLoadResult, DataCodeTabState, DeinterlaceMode, DocumentDrawerTab, DocumentTabState,
-    Histogram, Model3DDrawerTab, Model3DTabState, OutlineItem, PixelSample, Scene3D,
-    VideoAspectMode, VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
+    extract_glyph_outline, ArchiveDrawerTab, ArchiveEngine, ArchiveTabState, AudioAnalysis,
+    AudioEqPreset, AudioMetadata, AudioTabState, DataCodeDrawerTab, DataCodeLoadResult,
+    DataCodeTabState, DeinterlaceMode, DocumentDrawerTab, DocumentTabState, FontDrawerTab,
+    FontTabState, Histogram, Model3DDrawerTab, Model3DTabState, OutlineItem, PhotometricDrawerTab,
+    PhotometricSymmetry, PhotometricTabState, PixelSample, Scene3D, VideoAspectMode,
+    VideoMediaInfo, VideoTabState, AUDIO_EQ_FREQUENCIES,
 };
 
 use crate::i18n::{ltr_isolate, I18n};
@@ -23,13 +25,31 @@ use crate::message::{AudioDrawerTab, Message, VideoDrawerTab};
 use crate::state::{
     active_lrc_line_index, data_code_icon_bytes, flatten_outline_pages, format_audio_kbps,
     format_audio_sample_rate, format_audio_timecode, format_bitrate, format_file_size,
-    format_timecode, format_unix_timestamp, resolve_active_outline_index, Sha256State, TabEntry,
+    format_timecode, format_unix_timestamp, resolve_active_outline_index, visible_fixed_row_range,
+    Sha256State, TabEntry,
 };
 use crate::theme::{format_rgb_hex, rgb8, ui_text, with_alpha, ViewerTheme};
+use crate::ui::archive_view::{fmt_loc, format_crc32, format_ratio_pct};
 use crate::ui::data_code_view::data_code_search_input_id;
 use crate::ui::document_view::doc_search_input_id;
+use crate::ui::font_view::view_glyph_preview_canvas;
 
 pub const INSPECTOR_WIDTH: f32 = 320.0;
+
+/// Stable widget ID for the Font Studio glyph search input (`Ctrl+F`).
+pub fn font_glyph_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_font_glyph_search_input")
+}
+
+/// Stable widget ID for the Photometric candela table search input (`Ctrl+F`).
+pub fn photometric_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_ies_search_input")
+}
+
+/// Stable widget ID for the Archive Summary search input (`Ctrl+F`).
+pub fn archive_search_input_id() -> text_input::Id {
+    text_input::Id::new("ggu_arc_search_input")
+}
 
 /// Stable widget ID for the Image EXIF/AI metadata search input (`Ctrl+F`).
 pub fn image_metadata_search_input_id() -> text_input::Id {
@@ -478,6 +498,15 @@ fn view_sha256_section<'a>(
     theme: ViewerTheme,
     i18n: &'a I18n,
 ) -> Element<'a, Message> {
+    view_sha256_section_titled(entry, i18n.t("section_checksum"), theme, i18n)
+}
+
+fn view_sha256_section_titled<'a>(
+    entry: &'a TabEntry,
+    title: &'a str,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
     match &entry.sha256 {
         Sha256State::Idle => {
@@ -560,7 +589,7 @@ fn view_sha256_section<'a>(
         }
     }
 
-    section_card(i18n.t("section_checksum"), rows, theme)
+    section_card(title, rows, theme)
 }
 
 /// 3-tab Video Right Drawer (`Info` | `Effects & Sync` | `Chapters`, 320px, mirrored in RTL).
@@ -3734,6 +3763,549 @@ fn view_data_code_info_sections<'a>(
     ]
 }
 
+/// 3-tab Archive & Disk Image Right Drawer (`Summary` | `Entry` | `Info`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_archive_drawer<'a>(
+    _entry: &'a TabEntry,
+    astate: &'a ArchiveTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header = row![
+        icons::icon(icons::ARCHIVE, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .wrapping(text::Wrapping::None)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("arc_tab_summary"),
+            astate.drawer_tab == ArchiveDrawerTab::Summary,
+            theme,
+            Message::ArchiveSelectDrawerTab(ArchiveDrawerTab::Summary),
+        ),
+        drawer_tab_btn(
+            i18n.t("arc_tab_entry"),
+            astate.drawer_tab == ArchiveDrawerTab::Entry,
+            theme,
+            Message::ArchiveSelectDrawerTab(ArchiveDrawerTab::Entry),
+        ),
+        drawer_tab_btn(
+            i18n.t("arc_tab_info"),
+            astate.drawer_tab == ArchiveDrawerTab::Info,
+            theme,
+            Message::ArchiveSelectDrawerTab(ArchiveDrawerTab::Info),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match astate.drawer_tab {
+        ArchiveDrawerTab::Summary => view_archive_summary_sections(astate, theme, i18n),
+        ArchiveDrawerTab::Entry => view_archive_entry_sections(astate, theme, i18n),
+        ArchiveDrawerTab::Info => view_archive_info_sections(astate, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_archive_summary_sections<'a>(
+    astate: &'a ArchiveTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    // Sole Archive search input (focused by GlobalFindTarget::ArchiveSearch / Ctrl+F)
+    let mut search_rows: Vec<Element<'a, Message>> = vec![text_input(
+        i18n.t("arc_search_placeholder"),
+        &astate.search_query,
+    )
+    .id(archive_search_input_id())
+    .on_input(Message::ArchiveSearchQueryChanged)
+    .padding([5, 8])
+    .size(11)
+    .style(move |_t, status| theme.text_input_style(status))
+    .into()];
+
+    if !astate.search_query.trim().is_empty() {
+        let match_lbl = fmt_loc(
+            i18n.t("arc_match_count"),
+            &[("count", astate.visible_ids.len().to_string())],
+        );
+        search_rows.push(
+            row![
+                ui_text(ltr_isolate(&match_lbl))
+                    .size(10)
+                    .wrapping(text::Wrapping::None)
+                    .color(theme.text_muted)
+                    .width(Length::Fill),
+                button(ui_text(i18n.t("arc_cancel")).size(10))
+                    .padding([2, 6])
+                    .style(move |_t, status| theme.icon_button_style(false, false, status))
+                    .on_press(Message::ArchiveClearSearch),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    }
+
+    let mut sections: Vec<Element<'a, Message>> =
+        vec![section_card(i18n.t("arc_filter_label"), search_rows, theme)];
+
+    let unknown = i18n.t("arc_unknown");
+    let Some(index) = astate.index.as_ref() else {
+        sections.push(section_card(
+            i18n.t("arc_tab_summary"),
+            vec![ui_text(unknown).size(11).color(theme.text_muted).into()],
+            theme,
+        ));
+        return sections;
+    };
+
+    let stats = index.stats();
+    let mut stat_rows: Vec<Element<'a, Message>> = vec![
+        kv_row(
+            i18n.t("arc_files"),
+            ltr_isolate(&stats.file_count.to_string()),
+            theme,
+        ),
+        kv_row(
+            i18n.t("arc_folders"),
+            ltr_isolate(&stats.folder_count.to_string()),
+            theme,
+        ),
+        kv_row(
+            i18n.t("arc_total_size"),
+            ltr_isolate(
+                &stats
+                    .total_logical_bytes
+                    .map(format_file_size)
+                    .unwrap_or_else(|| unknown.to_string()),
+            ),
+            theme,
+        ),
+        kv_row(
+            i18n.t("arc_packed_size"),
+            ltr_isolate(
+                &stats
+                    .total_packed_bytes
+                    .map(format_file_size)
+                    .unwrap_or_else(|| unknown.to_string()),
+            ),
+            theme,
+        ),
+    ];
+
+    if let Some(ratio) = stats.savings_ratio() {
+        let fill_frac = ratio.clamp(0.0, 1.0);
+        let pct_label = format!("{}%", (ratio * 100.0).round() as i64);
+        stat_rows.push(kv_row(i18n.t("arc_savings"), ltr_isolate(&pct_label), theme));
+        let bar_fill_pct = (fill_frac * 100.0).round() as u16;
+        let bar_rest_pct = 100u16.saturating_sub(bar_fill_pct);
+        let bar_track = if bar_fill_pct == 0 {
+            row![Space::with_width(Length::Fill)].into()
+        } else if bar_rest_pct == 0 {
+            row![container(Space::with_height(Length::Fixed(6.0)))
+                .width(Length::Fill)
+                .style(move |_t| container::Style {
+                    background: Some(Background::Color(theme.accent)),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })]
+            .into()
+        } else {
+            Element::from(row![
+                container(Space::with_height(Length::Fixed(6.0)))
+                    .width(Length::FillPortion(bar_fill_pct))
+                    .style(move |_t| container::Style {
+                        background: Some(Background::Color(theme.accent)),
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                Space::with_width(Length::FillPortion(bar_rest_pct)),
+            ])
+        };
+        stat_rows.push(
+            container(bar_track)
+                .width(Length::Fill)
+                .height(Length::Fixed(6.0))
+                .style(move |_t| container::Style {
+                    background: Some(Background::Color(theme.surface_bg)),
+                    border: Border {
+                        color: theme.border,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+
+    if stats.is_solid {
+        stat_rows.push(
+            ui_text(i18n.t("arc_solid_note"))
+                .size(10)
+                .color(theme.text_muted)
+                .into(),
+        );
+    }
+
+    if stats.encrypted_count > 0 {
+        let enc_lbl = fmt_loc(
+            i18n.t("arc_encrypted_count"),
+            &[("count", stats.encrypted_count.to_string())],
+        );
+        stat_rows.push(
+            row![
+                icons::icon(icons::LOCK, 12.0, theme.accent),
+                ui_text(ltr_isolate(&enc_lbl))
+                    .size(11)
+                    .color(theme.text_primary),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    }
+
+    sections.push(section_card(i18n.t("arc_tab_summary"), stat_rows, theme));
+
+    let b = &stats.breakdown;
+    let cats = [
+        (i18n.t("arc_cat_images"), b.images),
+        (i18n.t("arc_cat_video"), b.video),
+        (i18n.t("arc_cat_audio"), b.audio),
+        (i18n.t("arc_cat_docs"), b.documents),
+        (i18n.t("arc_cat_data_code"), b.data_code),
+        (i18n.t("arc_cat_model3d"), b.model3d),
+        (i18n.t("arc_cat_archive"), b.archives),
+        (i18n.t("arc_cat_other"), b.other),
+    ];
+    let mut bd_rows: Vec<Element<'a, Message>> = Vec::new();
+    for (lbl, cnt) in cats {
+        if cnt > 0 {
+            bd_rows.push(kv_row(lbl, ltr_isolate(&cnt.to_string()), theme));
+        }
+    }
+    if !bd_rows.is_empty() {
+        sections.push(section_card(i18n.t("arc_breakdown"), bd_rows, theme));
+    }
+
+    sections
+}
+
+fn view_archive_entry_sections<'a>(
+    astate: &'a ArchiveTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let Some(item) = astate.active_entry() else {
+        return vec![section_card(
+            i18n.t("arc_tab_entry"),
+            vec![ui_text(i18n.t("arc_entry_empty"))
+                .size(11)
+                .color(theme.text_muted)
+                .into()],
+            theme,
+        )];
+    };
+
+    let unknown = i18n.t("arc_unknown");
+    let kind_lbl = if item.is_link {
+        i18n.t("arc_entry_link")
+    } else if item.is_dir {
+        i18n.t("arc_entry_folder")
+    } else {
+        i18n.t("arc_entry_file")
+    };
+
+    let mut rows: Vec<Element<'a, Message>> = vec![
+        kv_row(i18n.t("arc_entry_path"), ltr_isolate(&item.path), theme),
+        kv_row(i18n.t("arc_entry_type"), kind_lbl.to_string(), theme),
+        kv_row(
+            i18n.t("arc_col_size"),
+            ltr_isolate(
+                &item
+                    .uncompressed_size
+                    .map(format_file_size)
+                    .unwrap_or_else(|| unknown.to_string()),
+            ),
+            theme,
+        ),
+        kv_row(
+            i18n.t("arc_col_packed"),
+            ltr_isolate(&if item.is_solid_shared {
+                unknown.to_string()
+            } else {
+                item.packed_size
+                    .map(format_file_size)
+                    .unwrap_or_else(|| unknown.to_string())
+            }),
+            theme,
+        ),
+    ];
+
+    if item.is_solid_shared {
+        rows.push(
+            ui_text(i18n.t("arc_solid_note"))
+                .size(10)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else if let (Some(sz), Some(pk)) = (item.uncompressed_size, item.packed_size) {
+        if let Some(ratio_str) = format_ratio_pct(sz, pk) {
+            rows.push(kv_row(i18n.t("arc_savings"), ltr_isolate(&ratio_str), theme));
+        }
+    }
+
+    rows.push(kv_row(
+        i18n.t("arc_entry_method"),
+        ltr_isolate(item.method.as_deref().unwrap_or(unknown)),
+        theme,
+    ));
+    rows.push(kv_row(
+        i18n.t("arc_entry_crc32"),
+        ltr_isolate(
+            &item
+                .crc32
+                .map(format_crc32)
+                .unwrap_or_else(|| unknown.to_string()),
+        ),
+        theme,
+    ));
+    rows.push(kv_row(
+        i18n.t("arc_entry_modified"),
+        ltr_isolate(item.modified.as_deref().unwrap_or(unknown)),
+        theme,
+    ));
+    rows.push(kv_row(
+        i18n.t("arc_encrypted"),
+        if item.encrypted {
+            i18n.t("arc_yes").to_string()
+        } else {
+            i18n.t("arc_no").to_string()
+        },
+        theme,
+    ));
+
+    if item.is_unsafe_path {
+        rows.push(
+            ui_text(i18n.t("arc_unsafe_path"))
+                .size(10)
+                .color(theme.danger)
+                .into(),
+        );
+    }
+
+    let can_peek = !item.is_dir && !item.is_link && !item.is_unsafe_path;
+    let can_extract = !item.is_dir && !item.is_unsafe_path && !astate.is_extracting;
+
+    let peek_btn = button(
+        row![
+            icons::icon(
+                icons::PEEK,
+                12.0,
+                if can_peek {
+                    rgb8(255, 255, 255)
+                } else {
+                    with_alpha(theme.text_muted, 0.5)
+                },
+            ),
+            ui_text(i18n.t("arc_peek_in_tab"))
+                .size(11)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::FillPortion(1))
+    .padding([6, 8])
+    .style(move |_t, status| theme.primary_button_style(status));
+    let peek_btn = if can_peek {
+        peek_btn.on_press(Message::ArchivePeekEntry(item.id))
+    } else {
+        peek_btn
+    };
+
+    let extract_btn = button(
+        row![
+            icons::icon(
+                icons::EXTRACT,
+                12.0,
+                if can_extract {
+                    theme.text_primary
+                } else {
+                    with_alpha(theme.text_muted, 0.5)
+                },
+            ),
+            ui_text(i18n.t("arc_extract_file"))
+                .size(11)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::FillPortion(1))
+    .padding([6, 8])
+    .style(move |_t, status| theme.secondary_button_style(status));
+    let extract_btn = if can_extract {
+        extract_btn.on_press(Message::ArchiveExtractEntry(item.id))
+    } else {
+        extract_btn
+    };
+
+    rows.push(
+        row![peek_btn, extract_btn]
+            .spacing(6)
+            .width(Length::Fill)
+            .into(),
+    );
+
+    vec![section_card(i18n.t("arc_tab_entry"), rows, theme)]
+}
+
+fn view_archive_info_sections<'a>(
+    astate: &'a ArchiveTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let unknown = i18n.t("arc_unknown");
+    let engine_lbl = match astate.engine {
+        ArchiveEngine::Native => i18n.t("arc_engine_native"),
+        ArchiveEngine::SevenZip => i18n.t("arc_engine_sevenz"),
+    };
+    let rows: Vec<Element<'a, Message>> = vec![
+        kv_row(
+            i18n.t("arc_format"),
+            ltr_isolate(astate.format.display_name()),
+            theme,
+        ),
+        kv_row("MIME", ltr_isolate(astate.format.mime()), theme),
+        kv_row(i18n.t("arc_engine"), engine_lbl.to_string(), theme),
+        kv_row(
+            i18n.t("arc_source_size"),
+            ltr_isolate(
+                &astate
+                    .source_size
+                    .map(format_file_size)
+                    .unwrap_or_else(|| unknown.to_string()),
+            ),
+            theme,
+        ),
+    ];
+
+    let mut sha_rows: Vec<Element<'a, Message>> = Vec::new();
+    if astate.is_hashing {
+        sha_rows.push(
+            row![
+                ui_text(i18n.t("sha256_computing"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .width(Length::Fill),
+                button(ui_text(i18n.t("sha256_cancel")).size(11))
+                    .padding([4, 8])
+                    .style(move |_t, status| theme.icon_button_style(false, true, status))
+                    .on_press(Message::ArchiveCancelSha256),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .into(),
+        );
+    } else if let Some(hash) = astate.sha256.as_deref() {
+        let half1 = &hash[..hash.len().min(32)];
+        let half2 = if hash.len() > 32 { &hash[32..] } else { "" };
+        sha_rows.push(
+            container(
+                column![
+                    ui_text(ltr_isolate(half1))
+                        .size(10)
+                        .color(theme.text_primary),
+                    ui_text(ltr_isolate(half2))
+                        .size(10)
+                        .color(theme.text_primary),
+                ]
+                .spacing(1),
+            )
+            .width(Length::Fill)
+            .padding([5, 7])
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(theme.surface_bg)),
+                border: Border {
+                    color: theme.border,
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        );
+        sha_rows.push(
+            button(
+                row![
+                    icons::icon(icons::COPY, 12.0, theme.text_primary),
+                    ui_text(i18n.t("sha256_copy")).size(11),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_t, status| theme.secondary_button_style(status))
+            .on_press(Message::CopyText(hash.to_string()))
+            .into(),
+        );
+    } else {
+        sha_rows.push(
+            button(ui_text(i18n.t("sha256_compute")).size(11))
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(move |_t, status| theme.secondary_button_style(status))
+                .on_press(Message::ArchiveStartSha256)
+                .into(),
+        );
+    }
+
+    vec![
+        section_card(i18n.t("arc_tab_info"), rows, theme),
+        section_card(i18n.t("arc_sha256_title"), sha_rows, theme),
+    ]
+}
+
 fn section_card<'a>(
     title: &'a str,
     mut children: Vec<Element<'a, Message>>,
@@ -3856,4 +4428,862 @@ impl canvas::Program<Message> for HistogramPlot {
 
         vec![frame.into_geometry()]
     }
+}
+
+/// 3-tab Font Studio Right Drawer (`Glyph` | `Axes & Tables` | `Info`, 320px, mirrored in RTL).
+pub fn view_font_drawer<'a>(
+    entry: &'a TabEntry,
+    fstate: &'a FontTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = match fstate.drawer_tab {
+        FontDrawerTab::Glyph => icons::GLYPH_GRID,
+        FontDrawerTab::AxesTables => icons::SLIDERS,
+        FontDrawerTab::Info => icons::FONT,
+    };
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("font_tab_glyph"),
+            fstate.drawer_tab == FontDrawerTab::Glyph,
+            theme,
+            Message::FontSelectDrawerTab(FontDrawerTab::Glyph),
+        ),
+        drawer_tab_btn(
+            i18n.t("font_tab_axes_tables"),
+            fstate.drawer_tab == FontDrawerTab::AxesTables,
+            theme,
+            Message::FontSelectDrawerTab(FontDrawerTab::AxesTables),
+        ),
+        drawer_tab_btn(
+            i18n.t("font_tab_info"),
+            fstate.drawer_tab == FontDrawerTab::Info,
+            theme,
+            Message::FontSelectDrawerTab(FontDrawerTab::Info),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let sections: Vec<Element<'a, Message>> = match fstate.drawer_tab {
+        FontDrawerTab::Glyph => view_font_glyph_sections(fstate, theme, i18n),
+        FontDrawerTab::AxesTables => view_font_axes_tables_sections(fstate, theme, i18n),
+        FontDrawerTab::Info => view_font_info_sections(entry, fstate, theme, i18n),
+    };
+
+    let body = scrollable(column(sections).spacing(10).padding(Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+        left: 10.0,
+    }))
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_font_glyph_sections<'a>(
+    fstate: &'a FontTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut search_rows: Vec<Element<'a, Message>> = vec![text_input(
+        i18n.t("font_search_placeholder"),
+        &fstate.glyph_search,
+    )
+    .id(font_glyph_search_input_id())
+    .on_input(Message::FontGlyphSearchChanged)
+    .padding([5, 8])
+    .size(11)
+    .style(move |_t, status| theme.text_input_style(status))
+    .into()];
+
+    if let Some(doc) = fstate.doc.as_ref() {
+        let count_str = i18n
+            .t("font_matches_count")
+            .replace("{count}", &fstate.filtered_glyph_indices.len().to_string());
+        search_rows.push(
+            ui_text(count_str)
+                .size(10)
+                .color(theme.text_muted)
+                .into(),
+        );
+
+        let mut sections = vec![section_card(i18n.t("font_tab_glyph"), search_rows, theme)];
+
+        let Some(face) = doc.face(fstate.active_face_index) else {
+            return sections;
+        };
+        let mut detail_rows: Vec<Element<'a, Message>> = Vec::new();
+        detail_rows.push(view_glyph_preview_canvas(
+            doc,
+            fstate.active_face_index,
+            fstate.selected_glyph_id,
+            &fstate.axis_values,
+            136.0,
+            theme,
+        ));
+
+        let entry_opt = face
+            .glyph_id_to_entry
+            .get(&fstate.selected_glyph_id)
+            .and_then(|&idx| face.glyphs.get(idx));
+
+        if let Some(ge) = entry_opt {
+            let mut copy_btns: Vec<Element<'a, Message>> = Vec::new();
+            if let Some(ch) = ge.codepoint.and_then(char::from_u32) {
+                copy_btns.push(
+                    button(
+                        row![
+                            icons::icon(icons::COPY, 11.0, theme.text_primary),
+                            ui_text(i18n.t("font_copy_char"))
+                                .size(11)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::FillPortion(1))
+                    .padding([5, 6])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::CopyText(ch.to_string()))
+                    .into(),
+                );
+            }
+            if !ge.unicode_hex.is_empty() {
+                copy_btns.push(
+                    button(
+                        row![
+                            icons::icon(icons::COPY, 11.0, theme.text_primary),
+                            ui_text(i18n.t("font_copy_codepoint"))
+                                .size(11)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::FillPortion(1))
+                    .padding([5, 6])
+                    .style(move |_t, status| theme.secondary_button_style(status))
+                    .on_press(Message::CopyText(ge.unicode_hex.clone()))
+                    .into(),
+                );
+            }
+            if !copy_btns.is_empty() {
+                detail_rows.push(row(copy_btns).spacing(6).width(Length::Fill).into());
+            }
+
+            let unknown = i18n.t("font_unknown");
+            detail_rows.push(kv_row(
+                i18n.t("font_glyph_id"),
+                ltr_isolate(&format!("#{}", ge.glyph_id)),
+                theme,
+            ));
+            detail_rows.push(kv_row(
+                i18n.t("font_codepoint"),
+                ltr_isolate(if ge.unicode_hex.is_empty() {
+                    unknown
+                } else {
+                    &ge.unicode_hex
+                }),
+                theme,
+            ));
+            detail_rows.push(kv_row(
+                i18n.t("font_glyph_name"),
+                ltr_isolate(ge.name.as_deref().unwrap_or(unknown)),
+                theme,
+            ));
+        } else {
+            detail_rows.push(
+                ui_text(i18n.t("font_select_glyph_hint"))
+                    .size(11)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+        }
+
+        let outline = fstate.selected_outline.clone().or_else(|| {
+            extract_glyph_outline(
+                doc,
+                fstate.active_face_index,
+                fstate.selected_glyph_id,
+                face.metrics.units_per_em.max(1) as f32,
+                &fstate.axis_values,
+            )
+        });
+        if let Some(ol) = outline {
+            detail_rows.push(kv_row(
+                i18n.t("font_advance"),
+                ltr_isolate(&format!("{:.1}", ol.advance_width)),
+                theme,
+            ));
+            detail_rows.push(kv_row(
+                i18n.t("font_lsb"),
+                ltr_isolate(&format!("{:.1}", ol.lsb)),
+                theme,
+            ));
+            detail_rows.push(kv_row(
+                i18n.t("font_rsb"),
+                ltr_isolate(&format!("{:.1}", ol.rsb)),
+                theme,
+            ));
+            let bbox_str = match ol.bbox {
+                Some([x0, y0, x1, y1]) => {
+                    format!("[{x0:.0}, {y0:.0}, {x1:.0}, {y1:.0}]")
+                }
+                None => i18n.t("font_unknown").to_string(),
+            };
+            detail_rows.push(kv_row(i18n.t("font_bbox"), ltr_isolate(&bbox_str), theme));
+        }
+
+        sections.push(section_card(i18n.t("font_tab_glyph"), detail_rows, theme));
+        sections
+    } else {
+        vec![section_card(i18n.t("font_tab_glyph"), search_rows, theme)]
+    }
+}
+
+fn view_font_axes_tables_sections<'a>(
+    fstate: &'a FontTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let Some(doc) = fstate.doc.as_ref() else {
+        return Vec::new();
+    };
+    let Some(face) = doc.face(fstate.active_face_index) else {
+        return Vec::new();
+    };
+
+    let mut axes_rows: Vec<Element<'a, Message>> = Vec::new();
+    if face.axes.is_empty() {
+        axes_rows.push(
+            ui_text(i18n.t("font_no_axes"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        if !face.named_instances.is_empty() {
+            axes_rows.push(
+                ui_text(i18n.t("font_named_instance"))
+                    .size(10)
+                    .color(theme.text_muted)
+                    .into(),
+            );
+            for (i, inst) in face.named_instances.iter().enumerate() {
+                let is_match = inst.coords.iter().all(|&(tag, target)| {
+                    fstate
+                        .axis_values
+                        .iter()
+                        .find(|(t, _)| *t == tag)
+                        .is_some_and(|(_, v)| (*v - target).abs() < 0.05)
+                });
+                axes_rows.push(
+                    button(
+                        ui_text(ltr_isolate(&inst.name))
+                            .size(11)
+                            .color(if is_match {
+                                theme.accent
+                            } else {
+                                theme.text_primary
+                            }),
+                    )
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(move |_t, status| theme.icon_button_style(is_match, false, status))
+                    .on_press(Message::FontSelectNamedInstance(i))
+                    .into(),
+                );
+            }
+        }
+
+        for axis in &face.axes {
+            let cur = fstate
+                .axis_values
+                .iter()
+                .find(|(t, _)| *t == axis.tag)
+                .map(|(_, v)| *v)
+                .unwrap_or(axis.default_value)
+                .clamp(axis.min_value, axis.max_value);
+            let tag = axis.tag;
+            let span = (axis.max_value - axis.min_value).max(0.01);
+            let step = if span > 20.0 { 1.0_f32 } else { 0.05_f32 };
+            let title = if axis.name.is_empty() {
+                axis.tag_str.clone()
+            } else {
+                format!("{} ({})", axis.name, axis.tag_str)
+            };
+            axes_rows.push(
+                column![
+                    row![
+                        ui_text(ltr_isolate(&title))
+                            .size(10)
+                            .color(theme.text_muted)
+                            .width(Length::Fill),
+                        ui_text(ltr_isolate(&format!("{cur:.1}")))
+                            .size(10)
+                            .color(theme.text_primary),
+                    ]
+                    .align_y(Vertical::Center),
+                    slider(axis.min_value..=axis.max_value, cur, move |v| {
+                        Message::FontSetAxisValue(tag, v)
+                    })
+                    .step(step)
+                    .width(Length::Fill),
+                ]
+                .spacing(2)
+                .into(),
+            );
+        }
+
+        axes_rows.push(
+            button(
+                row![
+                    icons::icon(icons::RESET, 11.0, theme.text_primary),
+                    ui_text(i18n.t("font_reset_axes")).size(11),
+                ]
+                .spacing(5)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_t, status| theme.secondary_button_style(status))
+            .on_press(Message::FontResetAxes)
+            .into(),
+        );
+    }
+
+    let mut table_rows: Vec<Element<'a, Message>> = Vec::new();
+    if face.tables.is_empty() {
+        table_rows.push(
+            ui_text(i18n.t("font_no_tables"))
+                .size(11)
+                .color(theme.text_muted)
+                .into(),
+        );
+    } else {
+        for tbl in &face.tables {
+            table_rows.push(
+                row![
+                    ui_text(ltr_isolate(&tbl.tag_str()))
+                        .size(11)
+                        .color(theme.accent)
+                        .width(Length::FillPortion(2)),
+                    ui_text(ltr_isolate(&format_file_size(tbl.length as u64)))
+                        .size(11)
+                        .color(theme.text_primary)
+                        .width(Length::FillPortion(3)),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center)
+                .into(),
+            );
+        }
+    }
+
+    vec![
+        section_card(i18n.t("font_section_axes"), axes_rows, theme),
+        section_card(i18n.t("font_section_tables"), table_rows, theme),
+    ]
+}
+
+fn view_font_info_sections<'a>(
+    entry: &'a TabEntry,
+    fstate: &'a FontTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let unknown = i18n.t("font_unknown");
+    let non_empty = |s: &str| {
+        if s.trim().is_empty() {
+            unknown.to_string()
+        } else {
+            s.to_string()
+        }
+    };
+
+    let mut info_rows: Vec<Element<'a, Message>> = vec![kv_row(
+        i18n.t("font_label_format"),
+        ltr_isolate(fstate.format.display_name()),
+        theme,
+    )];
+    let mut metrics_rows: Vec<Element<'a, Message>> = Vec::new();
+
+    if let Some(doc) = fstate.doc.as_ref() {
+        info_rows.push(kv_row(
+            i18n.t("font_label_file_size"),
+            ltr_isolate(&format_file_size(doc.source_bytes_len)),
+            theme,
+        ));
+        info_rows.push(kv_row(
+            i18n.t("font_label_face_count"),
+            ltr_isolate(&doc.face_count.to_string()),
+            theme,
+        ));
+        if let Some(face) = doc.face(fstate.active_face_index) {
+            let md = &face.metadata;
+            let mt = &face.metrics;
+            info_rows.push(kv_row(i18n.t("font_label_family"), ltr_isolate(&non_empty(&md.family)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_subfamily"), ltr_isolate(&non_empty(&md.subfamily)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_full_name"), ltr_isolate(&non_empty(&md.full_name)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_postscript"), ltr_isolate(&non_empty(&md.postscript_name)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_version"), ltr_isolate(&non_empty(&md.version)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_designer"), ltr_isolate(&non_empty(&md.designer)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_manufacturer"), ltr_isolate(&non_empty(&md.manufacturer)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_license"), ltr_isolate(&non_empty(&md.license)), theme));
+            info_rows.push(kv_row(i18n.t("font_label_copyright"), ltr_isolate(&non_empty(&md.copyright)), theme));
+
+            metrics_rows.push(kv_row(i18n.t("font_label_upm"), ltr_isolate(&mt.units_per_em.to_string()), theme));
+            metrics_rows.push(kv_row(i18n.t("font_label_ascender"), ltr_isolate(&format!("{:.0}", mt.ascender)), theme));
+            metrics_rows.push(kv_row(i18n.t("font_label_descender"), ltr_isolate(&format!("{:.0}", mt.descender)), theme));
+            metrics_rows.push(kv_row(
+                i18n.t("font_label_cap_height"),
+                ltr_isolate(&mt.cap_height.map(|v| format!("{v:.0}")).unwrap_or_else(|| unknown.to_string())),
+                theme,
+            ));
+            metrics_rows.push(kv_row(
+                i18n.t("font_label_x_height"),
+                ltr_isolate(&mt.x_height.map(|v| format!("{v:.0}")).unwrap_or_else(|| unknown.to_string())),
+                theme,
+            ));
+            metrics_rows.push(kv_row(i18n.t("font_label_line_gap"), ltr_isolate(&format!("{:.0}", mt.line_gap)), theme));
+            metrics_rows.push(kv_row(i18n.t("font_label_weight"), ltr_isolate(&mt.weight_class.to_string()), theme));
+            metrics_rows.push(kv_row(i18n.t("font_label_italic_angle"), ltr_isolate(&format!("{:.1}°", mt.italic_angle)), theme));
+            metrics_rows.push(kv_row(
+                i18n.t("font_label_monospace"),
+                if mt.is_monospace {
+                    i18n.t("font_yes").to_string()
+                } else {
+                    i18n.t("font_no").to_string()
+                },
+                theme,
+            ));
+            metrics_rows.push(kv_row(i18n.t("font_label_glyph_count"), ltr_isolate(&mt.glyph_count.to_string()), theme));
+        }
+    }
+
+    let mut sections = vec![section_card(i18n.t("font_tab_info"), info_rows, theme)];
+    if !metrics_rows.is_empty() {
+        sections.push(section_card(i18n.t("font_guides"), metrics_rows, theme));
+    }
+    sections.push(view_sha256_section_titled(
+        entry,
+        i18n.t("font_sha256_title"),
+        theme,
+        i18n,
+    ));
+    sections
+}
+
+/// 3-tab Photometric Studio Right Drawer (`Metrics` | `Table` | `Info`, 320px, mirrored in RTL).
+#[allow(clippy::too_many_arguments)]
+pub fn view_photometric_drawer<'a>(
+    entry: &'a TabEntry,
+    pstate: &'a PhotometricTabState,
+    table_search: &'a str,
+    table_scroll_y: f32,
+    viewport_h: f32,
+    file_size_bytes: Option<u64>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let header_icon = match pstate.drawer_tab {
+        PhotometricDrawerTab::Metrics => icons::POLAR_PLOT,
+        PhotometricDrawerTab::Table => icons::TABLE,
+        PhotometricDrawerTab::Info => icons::LIGHTBULB,
+    };
+    let header = row![
+        icons::icon(header_icon, 14.0, theme.accent),
+        ui_text(i18n.t("inspector_title"))
+            .size(13)
+            .color(theme.text_primary)
+            .width(Length::Fill),
+        button(icons::icon(icons::CLOSE, 13.0, theme.text_muted))
+            .padding(4)
+            .style(move |_t, status| theme.icon_button_style(false, false, status))
+            .on_press(Message::ToggleInspector),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .padding([8, 12]);
+
+    let tab_bar = row![
+        drawer_tab_btn(
+            i18n.t("ies_tab_metrics"),
+            pstate.drawer_tab == PhotometricDrawerTab::Metrics,
+            theme,
+            Message::PhotometricSelectDrawerTab(PhotometricDrawerTab::Metrics),
+        ),
+        drawer_tab_btn(
+            i18n.t("ies_tab_table"),
+            pstate.drawer_tab == PhotometricDrawerTab::Table,
+            theme,
+            Message::PhotometricSelectDrawerTab(PhotometricDrawerTab::Table),
+        ),
+        drawer_tab_btn(
+            i18n.t("ies_tab_info"),
+            pstate.drawer_tab == PhotometricDrawerTab::Info,
+            theme,
+            Message::PhotometricSelectDrawerTab(PhotometricDrawerTab::Info),
+        ),
+    ]
+    .spacing(4)
+    .padding([0, 10]);
+
+    let body: Element<'a, Message> = match pstate.drawer_tab {
+        PhotometricDrawerTab::Table => {
+            view_photometric_table_tab(pstate, table_search, table_scroll_y, viewport_h, theme, i18n)
+        }
+        PhotometricDrawerTab::Metrics => {
+            let sections = view_photometric_metrics_sections(pstate, theme, i18n);
+            scrollable(column(sections).spacing(10).padding(Padding {
+                top: 6.0,
+                right: 10.0,
+                bottom: 14.0,
+                left: 10.0,
+            }))
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into()
+        }
+        PhotometricDrawerTab::Info => {
+            let sections = view_photometric_info_sections(entry, pstate, file_size_bytes, theme, i18n);
+            scrollable(column(sections).spacing(10).padding(Padding {
+                top: 6.0,
+                right: 10.0,
+                bottom: 14.0,
+                left: 10.0,
+            }))
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into()
+        }
+    };
+
+    container(
+        column![header, tab_bar, body]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(INSPECTOR_WIDTH))
+    .height(Length::Fill)
+    .style(move |_t| theme.panel_style())
+    .into()
+}
+
+fn view_photometric_metrics_sections<'a>(
+    pstate: &'a PhotometricTabState,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let mut metrics_rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(doc) = pstate.doc.as_ref() {
+        let sym_label = match doc.symmetry {
+            PhotometricSymmetry::Axial => i18n.t("ies_sym_axial"),
+            PhotometricSymmetry::Quadrant => i18n.t("ies_sym_quadrant"),
+            PhotometricSymmetry::Bilateral => i18n.t("ies_sym_bilateral"),
+            PhotometricSymmetry::Asymmetric => i18n.t("ies_sym_asymmetric"),
+        };
+        let eff_str = doc
+            .efficacy_lm_per_w
+            .map(|e| format!("{e:.1} lm/W"))
+            .unwrap_or_else(|| i18n.t("ies_unknown").to_string());
+        let [dw, dl, dh] = doc.luminaire_dims_m;
+        metrics_rows.push(kv_row(i18n.t("ies_label_peak_candela"), ltr_isolate(&format!("{:.1} cd", doc.peak_candela)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_peak_angle"), ltr_isolate(&format!("V {:.1}° / H {:.1}°", doc.peak_v_angle, doc.peak_h_angle)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_total_lumens"), ltr_isolate(&format!("{:.0} lm", doc.total_lumens)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_nominal_lumens"), ltr_isolate(&format!("{:.0} lm", doc.nominal_lumens)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_input_watts"), ltr_isolate(&format!("{:.1} W", doc.input_watts)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_efficacy"), ltr_isolate(&eff_str), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_beam_angle"), ltr_isolate(&format!("{:.1}°", doc.beam_angle_deg)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_field_angle"), ltr_isolate(&format!("{:.1}°", doc.field_angle_deg)), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_symmetry"), sym_label.to_string(), theme));
+        metrics_rows.push(kv_row(i18n.t("ies_label_dimensions"), ltr_isolate(&format!("{dw:.2} x {dl:.2} x {dh:.2} m")), theme));
+    }
+
+    let exp_mult = 2.0_f32.powf(pstate.exposure).clamp(0.25, 4.0);
+    let wash_rows: Vec<Element<'a, Message>> = vec![
+        column![
+            row![
+                ui_text(i18n.t("ies_wall_distance")).size(10).color(theme.text_muted).width(Length::Fill),
+                ui_text(ltr_isolate(&format!("{:.2} m", pstate.wall_dist_m))).size(10).color(theme.text_primary),
+            ],
+            slider(0.5_f32..=4.0_f32, pstate.wall_dist_m.clamp(0.5, 4.0), Message::PhotometricSetWallDistance)
+                .step(0.05_f32)
+                .width(Length::Fill),
+        ]
+        .spacing(2)
+        .into(),
+        column![
+            row![
+                ui_text(i18n.t("ies_exposure")).size(10).color(theme.text_muted).width(Length::Fill),
+                ui_text(ltr_isolate(&format!("{exp_mult:.2}x"))).size(10).color(theme.text_primary),
+            ],
+            slider(0.25_f32..=4.0_f32, exp_mult, Message::PhotometricSetExposureMult)
+                .step(0.05_f32)
+                .width(Length::Fill),
+        ]
+        .spacing(2)
+        .into(),
+        column![
+            row![
+                ui_text(i18n.t("ies_cct")).size(10).color(theme.text_muted).width(Length::Fill),
+                ui_text(ltr_isolate(&format!("{} K", pstate.kelvin_cct.round() as u32))).size(10).color(theme.text_primary),
+            ],
+            slider(2700.0_f32..=6500.0_f32, pstate.kelvin_cct.clamp(2700.0, 6500.0), Message::PhotometricSetCct)
+                .step(100.0_f32)
+                .width(Length::Fill),
+        ]
+        .spacing(2)
+        .into(),
+        column![
+            row![
+                ui_text(i18n.t("ies_c_plane")).size(10).color(theme.text_muted).width(Length::Fill),
+                ui_text(ltr_isolate(&format!("C{}°", pstate.active_h_angle.round() as i32))).size(10).color(theme.text_primary),
+            ],
+            slider(0.0_f32..=355.0_f32, pstate.active_h_angle.rem_euclid(360.0).clamp(0.0, 355.0), Message::PhotometricSetCPlane)
+                .step(5.0_f32)
+                .width(Length::Fill),
+        ]
+        .spacing(2)
+        .into(),
+    ];
+
+    vec![
+        section_card(i18n.t("ies_section_metrics"), metrics_rows, theme),
+        section_card(i18n.t("ies_section_wall_wash"), wash_rows, theme),
+    ]
+}
+
+fn view_photometric_table_tab<'a>(
+    pstate: &'a PhotometricTabState,
+    query: &'a str,
+    scroll_y: f32,
+    viewport_h: f32,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Element<'a, Message> {
+    let search_box = container(
+        text_input(i18n.t("ies_search_placeholder"), query)
+            .id(photometric_search_input_id())
+            .on_input(Message::PhotometricSearchChanged)
+            .padding([5, 8])
+            .size(11)
+            .style(move |_t, status| theme.text_input_style(status)),
+    )
+    .padding([6, 10]);
+
+    let Some(doc) = pstate.doc.as_ref() else {
+        return column![search_box]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    };
+
+    let q = query.trim().to_ascii_lowercase();
+    let mut rows_data: Vec<(f32, f32, f32)> = Vec::new();
+    for (hi, &h_deg) in doc.horizontal_angles.iter().enumerate() {
+        for (vi, &v_deg) in doc.vertical_angles.iter().enumerate() {
+            let cd = doc
+                .candela_grid
+                .get(hi)
+                .and_then(|r| r.get(vi))
+                .copied()
+                .unwrap_or(0.0);
+            if !q.is_empty() {
+                let hay = format!("{v_deg:.1} {h_deg:.1} {cd:.1}");
+                if !hay.contains(&q) {
+                    continue;
+                }
+            }
+            rows_data.push((v_deg, h_deg, cd));
+        }
+    }
+
+    let count_line = container(
+        ui_text(
+            i18n.t("ies_matches_count")
+                .replace("{count}", &rows_data.len().to_string()),
+        )
+        .size(10)
+        .color(theme.text_muted),
+    )
+    .padding([0, 12]);
+
+    let header = container(
+        row![
+            ui_text(i18n.t("ies_col_v_angle"))
+                .size(10)
+                .color(theme.accent)
+                .width(Length::FillPortion(1)),
+            ui_text(i18n.t("ies_col_h_angle"))
+                .size(10)
+                .color(theme.accent)
+                .width(Length::FillPortion(1)),
+            ui_text(i18n.t("ies_col_candela"))
+                .size(10)
+                .color(theme.accent)
+                .width(Length::FillPortion(1)),
+        ]
+        .padding([4, 12]),
+    )
+    .width(Length::Fill)
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(theme.tab_strip_bg)),
+        border: Border {
+            color: theme.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    });
+
+    if rows_data.is_empty() {
+        return column![
+            search_box,
+            count_line,
+            header,
+            container(
+                ui_text(i18n.t("ies_no_matches"))
+                    .size(11)
+                    .color(theme.text_muted),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        ]
+        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
+    const ROW_H: f32 = 24.0;
+    let total = rows_data.len();
+    let list_vp_h = (viewport_h - 140.0).max(160.0);
+    let (start, end) = visible_fixed_row_range(total, ROW_H, scroll_y, list_vp_h, 6);
+    let top_h = (start as f32) * ROW_H;
+    let bot_h = (total.saturating_sub(end) as f32) * ROW_H;
+
+    let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(end.saturating_sub(start) + 2);
+    if top_h > 0.0 {
+        items.push(Space::with_height(Length::Fixed(top_h)).into());
+    }
+    for (idx, &(v_deg, h_deg, cd)) in rows_data[start..end].iter().enumerate() {
+        let abs_i = start + idx;
+        let bg = if abs_i % 2 == 0 {
+            theme.tab_inactive_bg
+        } else {
+            theme.surface_bg
+        };
+        items.push(
+            container(
+                row![
+                    ui_text(ltr_isolate(&format!("{v_deg:.1}°")))
+                        .size(10)
+                        .color(theme.text_primary)
+                        .width(Length::FillPortion(1)),
+                    ui_text(ltr_isolate(&format!("{h_deg:.1}°")))
+                        .size(10)
+                        .color(theme.text_muted)
+                        .width(Length::FillPortion(1)),
+                    ui_text(ltr_isolate(&format!("{cd:.1}")))
+                        .size(10)
+                        .color(theme.text_primary)
+                        .width(Length::FillPortion(1)),
+                ]
+                .align_y(Vertical::Center)
+                .padding([0, 12]),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(ROW_H))
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(bg)),
+                ..Default::default()
+            })
+            .into(),
+        );
+    }
+    if bot_h > 0.0 {
+        items.push(Space::with_height(Length::Fixed(bot_h)).into());
+    }
+
+    let list = scrollable(column(items).spacing(0).width(Length::Fill))
+        .on_scroll(|vp| Message::PhotometricTableScrolled(vp.absolute_offset().y, vp.bounds().height))
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    column![search_box, count_line, header, list]
+        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn view_photometric_info_sections<'a>(
+    entry: &'a TabEntry,
+    pstate: &'a PhotometricTabState,
+    file_size_bytes: Option<u64>,
+    theme: ViewerTheme,
+    i18n: &'a I18n,
+) -> Vec<Element<'a, Message>> {
+    let unknown = i18n.t("ies_unknown");
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(doc) = pstate.doc.as_ref() {
+        let meta_val = |key: &str| {
+            doc.metadata
+                .get(key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(unknown)
+                .to_string()
+        };
+        rows.push(kv_row(i18n.t("ies_label_standard"), ltr_isolate(&doc.standard), theme));
+        rows.push(kv_row(i18n.t("ies_label_manufacturer"), ltr_isolate(&meta_val("MANUFAC")), theme));
+        rows.push(kv_row(i18n.t("ies_label_catalog"), ltr_isolate(&meta_val("LUMCAT")), theme));
+        rows.push(kv_row(i18n.t("ies_label_luminaire"), ltr_isolate(&meta_val("LUMINAIRE")), theme));
+        rows.push(kv_row(i18n.t("ies_label_lamp"), ltr_isolate(&meta_val("LAMP")), theme));
+        rows.push(kv_row(i18n.t("ies_label_test"), ltr_isolate(&meta_val("TEST")), theme));
+        rows.push(kv_row(i18n.t("ies_label_test_lab"), ltr_isolate(&meta_val("TESTLAB")), theme));
+        rows.push(kv_row(i18n.t("ies_label_issue_date"), ltr_isolate(&meta_val("ISSUEDATE")), theme));
+    }
+    if let Some(sz) = file_size_bytes {
+        rows.push(kv_row(
+            i18n.t("ies_label_file_size"),
+            ltr_isolate(&format_file_size(sz)),
+            theme,
+        ));
+    }
+    vec![
+        section_card(i18n.t("ies_section_info"), rows, theme),
+        view_sha256_section_titled(entry, i18n.t("ies_sha256_title"), theme, i18n),
+    ]
 }

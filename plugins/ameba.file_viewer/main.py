@@ -23,6 +23,136 @@ VIEWER_ENV_VAR = "AMEBA_GGU_VIEWER_EXE"
 THEME_FILENAME = "theme.json"
 RECENT_FILES_FILENAME = "recent_files.json"
 MAX_RECENT_FILES = 20
+ARCHIVE_PEEK_DIRNAME = "ggu_viewer_archive_peek"
+
+# Exact 62 candidate archive & disk-image extensions matching viewer-core::sniff::ALL_ARCHIVE_EXTENSIONS.
+ACCEPTED_ARCHIVE_LAYER_A_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        "zip",
+        "sb3",
+        "jar",
+        "apk",
+        "gmd2",
+        "brarchive",
+        "tar",
+        "cbt",
+        "tgz",
+        "tbz2",
+        "txz",
+        "tzst",
+        "gz",
+        "bz2",
+        "xz",
+        "zst",
+        "lzma",
+        "7z",
+        "cb7",
+        "ar",
+        "cpio",
+        "wad",
+        "b64",
+        "ihex",
+    }
+)
+ACCEPTED_ARCHIVE_LAYER_B_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        "rar",
+        "cbr",
+        "iso",
+        "udf",
+        "dmg",
+        "vhd",
+        "vhdx",
+        "vmdk",
+        "qcow",
+        "qcow2",
+        "vdi",
+        "mbr",
+        "gpt",
+        "apfs",
+        "hfs",
+        "ntfs",
+        "fat",
+        "ext",
+        "squashfs",
+        "cramfs",
+        "wim",
+        "simg",
+        "cab",
+        "msi",
+        "nsis",
+        "chm",
+        "hxs",
+        "rpm",
+        "xar",
+        "arj",
+        "lzh",
+        "z",
+        "lzma86",
+        "mslz",
+        "mub",
+        "pmd",
+        "scap",
+        "001",
+    }
+)
+ACCEPTED_ARCHIVE_EXTENSIONS: frozenset[str] = (
+    ACCEPTED_ARCHIVE_LAYER_A_EXTENSIONS | ACCEPTED_ARCHIVE_LAYER_B_EXTENSIONS
+)
+ACCEPTED_ARCHIVE_COMPOUND_SUFFIXES: tuple[str, ...] = (
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tar.zst",
+)
+
+
+def is_accepted_archive_path(path: str | Path) -> bool:
+    """Return True when ``path`` matches one of the 62 archive candidates or compound tar suffixes."""
+    name = Path(path).name.lower()
+    if any(name.endswith(suffix) for suffix in ACCEPTED_ARCHIVE_COMPOUND_SUFFIXES):
+        return True
+    if "." not in name:
+        return False
+    ext = name.rsplit(".", 1)[-1]
+    return ext in ACCEPTED_ARCHIVE_EXTENSIONS
+
+
+# Exact 10 font extensions matching viewer-core::sniff::ALL_FONT_EXTENSIONS.
+ACCEPTED_FONT_EXTENSIONS: tuple[str, ...] = (
+    "ttf",
+    "otf",
+    "ttc",
+    "otc",
+    "woff",
+    "woff2",
+    "pfb",
+    "pfa",
+    "bdf",
+    "pcf",
+)
+
+# Exact 2 photometric lighting extensions matching viewer-core::sniff::ALL_PHOTOMETRIC_EXTENSIONS.
+ACCEPTED_PHOTOMETRIC_EXTENSIONS: tuple[str, ...] = (
+    "ies",
+    "ldt",
+)
+
+
+def is_accepted_font_path(path: str | Path) -> bool:
+    """Return True when ``path`` matches one of the 10 font extensions."""
+    name = Path(path).name.lower()
+    if "." not in name:
+        return False
+    return name.rsplit(".", 1)[-1] in ACCEPTED_FONT_EXTENSIONS
+
+
+def is_accepted_photometric_path(path: str | Path) -> bool:
+    """Return True when ``path`` matches one of the 2 photometric lighting extensions."""
+    name = Path(path).name.lower()
+    if "." not in name:
+        return False
+    return name.rsplit(".", 1)[-1] in ACCEPTED_PHOTOMETRIC_EXTENSIONS
 
 RTL_LANG_CODES = frozenset({"ar", "he", "fa", "ur"})
 
@@ -626,6 +756,194 @@ def resolve_blender_binary(*, blender_root: Path | str | None = None) -> Path | 
     return None
 
 
+def _is_under_dir(candidate: Path, forbidden: Path) -> bool:
+    try:
+        cand_resolved = candidate.resolve()
+        forb_resolved = forbidden.resolve()
+        return cand_resolved == forb_resolved or cand_resolved.is_relative_to(forb_resolved)
+    except OSError:
+        return True
+
+
+def _is_valid_sevenz_executable(
+    candidate: Path,
+    *,
+    reject_cwd: bool = False,
+    archive_dir: Path | None = None,
+) -> Path | None:
+    """Return resolved candidate if it is a safe, non-symlink file outside untrusted dirs."""
+    try:
+        if not candidate.is_absolute():
+            return None
+        if candidate.is_symlink() or not candidate.is_file():
+            return None
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            return None
+    except OSError:
+        return None
+
+    peek_root = Path(tempfile.gettempdir()) / ARCHIVE_PEEK_DIRNAME
+    if _is_under_dir(resolved, peek_root):
+        return None
+
+    if archive_dir is not None and _is_under_dir(resolved, archive_dir):
+        return None
+
+    if reject_cwd:
+        try:
+            cwd_resolved = Path.cwd().resolve()
+            if resolved == cwd_resolved or resolved.is_relative_to(cwd_resolved):
+                return None
+        except OSError:
+            return None
+
+    return resolved
+
+
+def _sevenz_trusted_path_lookup(exe_name: str, *, archive_dir: Path | None = None) -> Path | None:
+    """Search only explicit, absolute PATH entries — never cwd, relative entries, or temp peek."""
+    raw_path = os.environ.get("PATH", "")
+    if not raw_path:
+        return None
+    for entry in raw_path.split(os.pathsep):
+        cleaned = entry.strip().strip('"')
+        if not cleaned or cleaned in (".", ".."):
+            continue
+        if not os.path.isabs(cleaned):
+            continue
+        dir_path = Path(cleaned)
+        if not dir_path.is_dir():
+            continue
+        checked = _is_valid_sevenz_executable(
+            dir_path / exe_name,
+            reject_cwd=True,
+            archive_dir=archive_dir,
+        )
+        if checked is not None:
+            return checked
+    return None
+
+
+def resolve_sevenz_binary(
+    ctx: PluginContext | None = None,
+    *,
+    repo_root: Path | str | None = None,
+    deps_base_dir: Path | str | None = None,
+    archive_dir: Path | str | None = None,
+) -> Path | None:
+    """Resolve optional 7-Zip CLI (``7z.exe``, never ``7zr.exe``) from trusted locations only.
+
+    Lookup order:
+      1. Layer B ``ctx.deps.get_binary("7zip")`` / ``get_binary("7zip", "7z")``
+      2. Breadth-first depth-3 search inside ``%LOCALAPPDATA%\\AMEBA_Studio\\deps\\7zip\\``
+         (or ``deps_base_dir/7zip`` when specified)
+      3. Standard Windows install path ``C:\\Program Files\\7-Zip\\7z.exe``
+         (plus ``%ProgramFiles%`` / ``%ProgramW6432%``)
+      4. Validated app-relative locations up to 4 ancestors of the app/viewer executable
+      5. Trusted absolute ``PATH`` entries
+
+    Never resolves from ``cwd``, an archive directory, or ``%TEMP%\\ggu_viewer_archive_peek``.
+    """
+    exe_name = "7z.exe" if sys.platform == "win32" else "7z"
+    forbidden_archive = Path(archive_dir) if archive_dir is not None else None
+
+    if ctx is not None:
+        for bin_name in ("7zip", "7z", None):
+            try:
+                candidate = ctx.deps.get_binary("7zip", bin_name)
+                if candidate is not None:
+                    checked = _is_valid_sevenz_executable(
+                        Path(candidate),
+                        archive_dir=forbidden_archive,
+                    )
+                    if checked is not None:
+                        return checked
+            except Exception:
+                continue
+
+    if deps_base_dir is not None:
+        sevenz_roots = [Path(deps_base_dir) / "7zip"]
+    else:
+        sevenz_roots = []
+        if ctx is not None:
+            deps_obj = getattr(ctx, "deps", None)
+            mgr = (
+                getattr(deps_obj, "_dep_manager", None)
+                or getattr(deps_obj, "_manager", None)
+                or getattr(deps_obj, "manager", None)
+            )
+            mgr_base = getattr(mgr, "_base_dir", None)
+            if mgr_base is not None:
+                sevenz_roots.append(Path(mgr_base) / "7zip")
+        if not sevenz_roots:
+            sevenz_roots.append(_default_deps_root_dir() / "7zip")
+
+    for sevenz_root in sevenz_roots:
+        found = _find_binary_depth(sevenz_root, exe_name, max_depth=3)
+        if found is not None:
+            checked = _is_valid_sevenz_executable(found, archive_dir=forbidden_archive)
+            if checked is not None:
+                return checked
+
+    if sys.platform == "win32":
+        pf_candidates: list[Path] = []
+        for env_key in ("ProgramFiles", "ProgramW6432"):
+            raw_pf = os.environ.get(env_key, "").strip()
+            if raw_pf:
+                pf_path = Path(raw_pf) / "7-Zip" / exe_name
+                if pf_path not in pf_candidates:
+                    pf_candidates.append(pf_path)
+        default_pf = Path(r"C:\Program Files\7-Zip") / exe_name
+        if default_pf not in pf_candidates:
+            pf_candidates.append(default_pf)
+        for pf_candidate in pf_candidates:
+            checked = _is_valid_sevenz_executable(pf_candidate, archive_dir=forbidden_archive)
+            if checked is not None:
+                return checked
+
+    # Validated app-relative locations (up to 4 ancestors above executable / viewer binary).
+    app_bases: list[Path] = []
+    if getattr(sys, "frozen", False):
+        app_bases.append(Path(sys.executable).resolve().parent)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        app_bases.append(Path(meipass))
+    viewer_exe = resolve_viewer_binary(ctx, repo_root=repo_root)
+    if viewer_exe is not None:
+        viewer_parent = viewer_exe.resolve().parent
+        if viewer_parent not in app_bases:
+            app_bases.append(viewer_parent)
+
+    for base_dir in app_bases:
+        direct_candidates = (
+            base_dir / exe_name,
+            base_dir / "_internal" / "7zip" / exe_name,
+            base_dir / "_internal" / "7-Zip" / exe_name,
+            base_dir / "_internal" / exe_name,
+        )
+        for direct in direct_candidates:
+            checked = _is_valid_sevenz_executable(direct, archive_dir=forbidden_archive)
+            if checked is not None:
+                return checked
+
+        current = base_dir
+        for _level in range(5):  # base_dir plus up to 4 ancestors
+            for sub in ("7zip", "7-Zip"):
+                checked = _is_valid_sevenz_executable(
+                    current / sub / exe_name,
+                    archive_dir=forbidden_archive,
+                )
+                if checked is not None:
+                    return checked
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+
+    return _sevenz_trusted_path_lookup(exe_name, archive_dir=forbidden_archive)
+
+
 def _resolve_active_palette(explicit_palette: dict[str, Any] | None = None) -> dict[str, str]:
     """Fetch the active AMEBA theme palette dictionary without hardcoding colors."""
     if isinstance(explicit_palette, dict) and explicit_palette:
@@ -733,6 +1051,7 @@ def build_ipc_payload(
     pdfium_path: Path | str | None = None,
     assimp_path: Path | str | None = None,
     blender_path: Path | str | None = None,
+    sevenz_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the pinned single-instance JSON line payload for GGU_Viewer.exe."""
@@ -748,6 +1067,7 @@ def build_ipc_payload(
         "pdfium_path": str(pdfium_path) if pdfium_path else None,
         "assimp_path": str(assimp_path) if assimp_path else None,
         "blender_path": str(blender_path) if blender_path else None,
+        "sevenz_path": str(sevenz_path) if sevenz_path else None,
         "ameba_ipc": str(ameba_ipc) if ameba_ipc else None,
     }
 
@@ -797,6 +1117,7 @@ def build_launch_command(
     pdfium_path: Path | str | None = None,
     assimp_path: Path | str | None = None,
     blender_path: Path | str | None = None,
+    sevenz_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> list[str]:
     """Build the pinned CLI argv list for launching GGU_Viewer.exe."""
@@ -821,6 +1142,8 @@ def build_launch_command(
         cmd.extend(["--assimp-path", str(assimp_path)])
     if blender_path:
         cmd.extend(["--blender-path", str(blender_path)])
+    if sevenz_path:
+        cmd.extend(["--sevenz-path", str(sevenz_path)])
     if ameba_ipc:
         cmd.extend(["--ameba-ipc", str(ameba_ipc)])
     for raw in paths:
@@ -843,6 +1166,7 @@ def launch_viewer_process(
     pdfium_path: Path | str | None = None,
     assimp_path: Path | str | None = None,
     blender_path: Path | str | None = None,
+    sevenz_path: Path | str | None = None,
     ameba_ipc: str | None = None,
 ) -> subprocess.Popen[Any]:
     """Launch GGU_Viewer.exe non-blocking via ``subprocess.Popen``."""
@@ -858,6 +1182,7 @@ def launch_viewer_process(
         pdfium_path=pdfium_path,
         assimp_path=assimp_path,
         blender_path=blender_path,
+        sevenz_path=sevenz_path,
         ameba_ipc=ameba_ipc,
     )
     return subprocess.Popen(
@@ -1035,6 +1360,7 @@ class Plugin(AmebaPlugin):
         pdfium_path = resolve_pdfium_binary(ctx, repo_root=repo_root)
         assimp_path = resolve_assimp_binary(ctx, repo_root=repo_root)
         blender_path = resolve_blender_binary()
+        sevenz_path = resolve_sevenz_binary(ctx, repo_root=repo_root)
         ameba_ipc = self._current_ameba_ipc()
 
         payload = build_ipc_payload(
@@ -1048,6 +1374,7 @@ class Plugin(AmebaPlugin):
             pdfium_path=pdfium_path,
             assimp_path=assimp_path,
             blender_path=blender_path,
+            sevenz_path=sevenz_path,
             ameba_ipc=ameba_ipc,
         )
         pipe_name = get_viewer_pipe_name()
@@ -1072,6 +1399,7 @@ class Plugin(AmebaPlugin):
             pdfium_path=pdfium_path,
             assimp_path=assimp_path,
             blender_path=blender_path,
+            sevenz_path=sevenz_path,
             ameba_ipc=ameba_ipc,
         )
         self._record_recent_paths(normalized_paths)
@@ -1362,6 +1690,24 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             assimp_lay.addWidget(self.assimp_install_btn, 0)
             outer.addWidget(self.assimp_banner, 0)
 
+            # Optional Archive Engine (7-Zip) Layer B banner
+            self.sevenz_banner = QFrame(self)
+            self.sevenz_banner.setObjectName("panel")
+            sevenz_lay = QHBoxLayout(self.sevenz_banner)
+            sevenz_lay.setContentsMargins(16, 12, 16, 12)
+            sevenz_lay.setSpacing(12)
+
+            self.sevenz_label = QLabel(self.sevenz_banner)
+            self.sevenz_label.setWordWrap(True)
+            self.sevenz_install_btn = QPushButton(self.sevenz_banner)
+            self.sevenz_install_btn.setObjectName("primary")
+            self.sevenz_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.sevenz_install_btn.clicked.connect(self._on_install_sevenz_clicked)
+
+            sevenz_lay.addWidget(self.sevenz_label, 1)
+            sevenz_lay.addWidget(self.sevenz_install_btn, 0)
+            outer.addWidget(self.sevenz_banner, 0)
+
             # Recent files card
             self.recent_card = QFrame(self)
             self.recent_card.setObjectName("panel")
@@ -1407,7 +1753,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             self.subtitle_label.setText(
                 self._t(
                     "description",
-                    "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, code, and 3D model viewer powered by GGU Viewer.",
+                    "Fast GPU-accelerated native image, video, audio, document, data, spreadsheet, database, code, 3D model, archive, disk image, font, and photometric lighting viewer powered by GGU Viewer.",
                 )
             )
             self.launch_btn.setText(self._t("btn_launch", "Launch GGU Viewer"))
@@ -1497,6 +1843,22 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.assimp_install_btn.setText(
                     self._t("assimp_install_btn", "Install 3D Extended Engine (Assimp)")
                 )
+
+            self.sevenz_label.setText(
+                self._t(
+                    "sevenz_banner",
+                    "Install optional Archive Engine (7-Zip, Layer B) to enable RAR, ISO, UDF, DMG, VHDX, VMDK, QCOW2, SquashFS, NTFS, EXT, APFS, and split-volume archives.",
+                )
+            )
+            sevenz_worker = self._install_workers.get("7zip")
+            if sevenz_worker is not None and sevenz_worker.isRunning():
+                self.sevenz_install_btn.setText(
+                    self._t("sevenz_installing", "Installing Archive Engine (7-Zip)...")
+                )
+            else:
+                self.sevenz_install_btn.setText(
+                    self._t("sevenz_install_btn", "Install Archive Engine (7-Zip)")
+                )
             self.refresh_status()
 
         def refresh_theme(self, theme: dict[str, Any] | None = None) -> None:
@@ -1526,16 +1888,18 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
             has_mupdf = resolve_mutool_binary(self._ctx) is not None
             has_pdfium = resolve_pdfium_binary(self._ctx) is not None
             has_assimp = resolve_assimp_binary(self._ctx) is not None
+            has_sevenz = resolve_sevenz_binary(self._ctx) is not None
             self.magick_banner.setVisible(not has_magick)
             self.mpv_banner.setVisible(not has_mpv)
             self.mupdf_banner.setVisible(not has_mupdf)
             self.pdfium_banner.setVisible(not has_pdfium)
             self.assimp_banner.setVisible(not has_assimp)
+            self.sevenz_banner.setVisible(not has_sevenz)
             installed_lbl = self._t("engine_installed", "Installed")
             missing_lbl = self._t("engine_missing", "Not installed")
             status_tmpl = self._t(
                 "engines_status",
-                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv} | Document Engine (MuPDF): {mupdf} | PDF Fast Engine (PDFium): {pdfium} | 3D Extended Engine (Assimp): {assimp}",
+                "Optional engines — ImageMagick: {magick} | Video Engine (libmpv): {mpv} | Document Engine (MuPDF): {mupdf} | PDF Fast Engine (PDFium): {pdfium} | 3D Extended Engine (Assimp): {assimp} | Archive Engine (7-Zip): {sevenz}",
             )
             self.engines_status_label.setText(
                 status_tmpl.format(
@@ -1544,6 +1908,7 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                     mupdf=installed_lbl if has_mupdf else missing_lbl,
                     pdfium=installed_lbl if has_pdfium else missing_lbl,
                     assimp=installed_lbl if has_assimp else missing_lbl,
+                    sevenz=installed_lbl if has_sevenz else missing_lbl,
                 )
             )
 
@@ -1626,6 +1991,11 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 self.assimp_install_btn.setText(
                     self._t("assimp_installing", "Installing 3D Extended Engine (Assimp)...")
                 )
+            elif dep_id == "7zip":
+                self.sevenz_install_btn.setEnabled(False)
+                self.sevenz_install_btn.setText(
+                    self._t("sevenz_installing", "Installing Archive Engine (7-Zip)...")
+                )
             self.feedback_label.hide()
             worker = _OptionalDepInstallWorker(self._ctx, dep_id, parent=self)
             worker.finished_install.connect(self._on_install_dep_finished)
@@ -1646,6 +2016,9 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
 
         def _on_install_assimp_clicked(self) -> None:
             self._start_optional_dep_install("assimp")
+
+        def _on_install_sevenz_clicked(self) -> None:
+            self._start_optional_dep_install("7zip")
 
         def _on_install_dep_finished(self, dep_id: str, ok: bool, error_msg: str) -> None:
             worker = self._install_workers.pop(dep_id, None)
@@ -1728,6 +2101,22 @@ def _create_launcher_widget(plugin: Plugin, ctx: PluginContext) -> Any:
                 else:
                     tmpl = self._t(
                         "assimp_failed", "Failed to install 3D Extended Engine (Assimp): {error}"
+                    )
+                    self.feedback_label.setText(tmpl.format(error=error_msg))
+                self.feedback_label.show()
+            elif dep_id == "7zip":
+                self.sevenz_install_btn.setEnabled(True)
+                self.sevenz_install_btn.setText(
+                    self._t("sevenz_install_btn", "Install Archive Engine (7-Zip)")
+                )
+                if ok:
+                    self.sevenz_banner.hide()
+                    self.feedback_label.setText(
+                        self._t("sevenz_installed", "Archive Engine (7-Zip) installed and ready.")
+                    )
+                else:
+                    tmpl = self._t(
+                        "sevenz_failed", "Failed to install Archive Engine (7-Zip): {error}"
                     )
                     self.feedback_label.setText(tmpl.format(error=error_msg))
                 self.feedback_label.show()
